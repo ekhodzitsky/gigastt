@@ -15,7 +15,16 @@ use crate::sha256::{Sha256, hex_lower};
 
 use super::{MANIFEST_FILE, ModelPrecision};
 
+mod ctc;
 mod streaming;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use ctc::VerifiedV4CtcGraph;
+pub use ctc::{CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes};
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",
@@ -54,6 +63,18 @@ pub enum PackFamily {
 pub enum PackHead {
     /// Recurrent neural network transducer.
     Rnnt,
+    /// Connectionist temporal classification.
+    Ctc,
+}
+
+impl PackHead {
+    /// Stable head selector for explicit versioned profiles.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rnnt => "rnnt",
+            Self::Ctc => "ctc",
+        }
+    }
 }
 
 /// Independent output styles sharing the acoustic encoder.

@@ -7,15 +7,15 @@ use ort::{
 
 use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
-    ArtifactRole, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec, V4_RNNT_SPLIT_ABI,
-    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedV4Graph,
-    VerifiedV4StreamingGraph,
+    ArtifactRole, CtcArtifactRole, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec,
+    V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
+    VerifiedV4CtcGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
-fn load_error(role: ArtifactRole, message: impl std::fmt::Display) -> RuntimeError {
+fn load_error(role: &str, message: impl std::fmt::Display) -> RuntimeError {
     RuntimeError::LoadFailed {
-        path: role.as_str().into(),
+        path: role.into(),
         message: message.to_string(),
     }
 }
@@ -24,7 +24,7 @@ fn validate_outlets(
     actual: &[Outlet],
     expected: &[TensorSpec],
     encoder_output: bool,
-    role: ArtifactRole,
+    role: &str,
 ) -> Result<(), RuntimeError> {
     if actual.len() != expected.len() {
         return Err(load_error(role, "unexpected v4 graph input/output count"));
@@ -89,10 +89,59 @@ pub(crate) fn load_verified_cpu(
             (abi.joint_inputs, abi.joint_outputs, false)
         }
         ArtifactRole::RawTokenizer | ArtifactRole::E2eTokenizer => {
-            return Err(load_error(role, "tokenizer is not an ONNX graph"));
+            return Err(load_error(role.as_str(), "tokenizer is not an ONNX graph"));
         }
     };
-    let session = build_verified_cpu(graph.bytes(), |message| load_error(role, message))?;
+    load_cpu_bytes(
+        graph.bytes(),
+        role.as_str(),
+        inputs,
+        outputs,
+        encoder_output,
+    )
+}
+
+pub(crate) fn load_verified_ctc_cpu(
+    graph: VerifiedV4CtcGraph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    use TensorAxis::{Batch, Fixed, Frames};
+    const INPUT: &[TensorSpec] = &[TensorSpec {
+        name: "encoded",
+        element: TensorElement::F32,
+        axes: &[Batch, Fixed(768), Frames],
+    }];
+    const RAW: &[TensorSpec] = &[TensorSpec {
+        name: "log_probs",
+        element: TensorElement::F32,
+        axes: &[Batch, Frames, Fixed(61)],
+    }];
+    const E2E: &[TensorSpec] = &[TensorSpec {
+        name: "log_probs",
+        element: TensorElement::F32,
+        axes: &[Batch, Frames, Fixed(146)],
+    }];
+    let role = graph.role().as_str();
+    let (inputs, outputs, encoder) = match graph.role() {
+        CtcArtifactRole::Encoder => (
+            V4_RNNT_SPLIT_ABI.encoder_inputs,
+            V4_RNNT_SPLIT_ABI.encoder_outputs,
+            true,
+        ),
+        CtcArtifactRole::RawCtc => (INPUT, RAW, false),
+        CtcArtifactRole::E2eCtc => (INPUT, E2E, false),
+        CtcArtifactRole::Config => return Err(load_error(role, "CTC config is not an ONNX graph")),
+    };
+    load_cpu_bytes(graph.bytes(), role, inputs, outputs, encoder)
+}
+
+fn load_cpu_bytes(
+    bytes: &[u8],
+    role: &str,
+    inputs: &[TensorSpec],
+    outputs: &[TensorSpec],
+    encoder_output: bool,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    let session = build_verified_cpu(bytes, |message| load_error(role, message))?;
     validate_outlets(session.inputs(), inputs, false, role)?;
     validate_outlets(session.outputs(), outputs, encoder_output, role)?;
     Ok(Box::new(OrtSession::from_session(session)))

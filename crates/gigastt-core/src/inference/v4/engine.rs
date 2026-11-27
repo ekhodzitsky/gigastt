@@ -12,6 +12,8 @@ use crate::model::{ArtifactRole, QualifiedV4Pack, TranscriptStyle};
 use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
 use crate::transcript::{WordInfo, aggregate_confidence};
 
+mod ctc;
+pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
 pub(super) mod decode;
 #[cfg(feature = "file-decode")]
 mod file;
@@ -53,10 +55,10 @@ impl<'a> V4Pcm<'a> {
     }
 }
 
-/// Metadata for an emitted nonblank RNNT token.
+/// Metadata for an emitted nonblank v4 token.
 #[derive(Debug, Clone, PartialEq)]
 pub struct V4Token {
-    /// Exact SentencePiece ID (RNNT blank is never emitted here).
+    /// Exact ID in the selected head’s vocabulary (blank is never emitted).
     pub id: usize,
     /// Zero-based encoder frame on the full-context utterance or absolute streaming grid.
     pub frame: usize,
@@ -218,17 +220,7 @@ impl V4Engine {
         input: V4Pcm<'_>,
         cancel: Option<&AtomicBool>,
     ) -> Result<super::V4Features, GigasttError> {
-        decode::check_cancel(cancel)?;
-        validate_pcm(input.samples, input.valid_samples).map_err(|e| {
-            GigasttError::InvalidAudio {
-                reason: format!("{e:#}"),
-            }
-        })?;
-        let result = self
-            .frontend
-            .compute_padded(input.samples, input.valid_samples);
-        decode::check_cancel(cancel)?;
-        result.map_err(inference_error)
+        compute_features(&self.frontend, input, cancel)
     }
     fn encode(
         &self,
@@ -289,6 +281,20 @@ impl V4Engine {
         let features = self.features(input, cancel)?;
         self.decode_both(features.values, features.grid, cancel)
     }
+}
+
+fn compute_features(
+    frontend: &V4Frontend,
+    input: V4Pcm<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<super::V4Features, GigasttError> {
+    decode::check_cancel(cancel)?;
+    validate_pcm(input.samples, input.valid_samples).map_err(|e| GigasttError::InvalidAudio {
+        reason: format!("{e:#}"),
+    })?;
+    let result = frontend.compute_padded(input.samples, input.valid_samples);
+    decode::check_cancel(cancel)?;
+    result.map_err(inference_error)
 }
 
 pub(super) fn acquire_request_slot<'a>(

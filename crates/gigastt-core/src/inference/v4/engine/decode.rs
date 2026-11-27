@@ -7,7 +7,7 @@ use super::{V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
-const CHANNELS: usize = 768;
+pub(super) const CHANNELS: usize = 768;
 const HIDDEN: usize = 320;
 const BLANK: usize = 1024;
 const CLASSES: usize = BLANK + 1;
@@ -192,7 +192,7 @@ fn predictor(
     })
 }
 
-fn argmax_first(row: &[f32]) -> usize {
+pub(super) fn argmax_first(row: &[f32]) -> usize {
     // Only validated, finite, nonempty log-softmax rows reach here. Strict
     // comparison retains the first index on an equal score (author argmax).
     let mut best = 0;
