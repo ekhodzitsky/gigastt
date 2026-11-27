@@ -624,6 +624,7 @@ impl State {
             data,
             physical,
             valid,
+            channels: CHANNELS,
         }
         .valid_prefix();
         #[cfg(test)]

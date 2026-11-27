@@ -36,6 +36,55 @@ fn logits(labels: [usize; 8]) -> Tensor {
 }
 
 #[test]
+fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
+    let grid = V4FrameGrid::new(960, 641).unwrap();
+    let hint = "ru-en".parse::<LanguageHint>().unwrap();
+    let encoder = MockSession(move |inputs: &[Tensor]| {
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(inputs[0].shape().dims(), [1, 64, 5]);
+        assert_eq!(inputs[1].view().data().as_i64().unwrap(), &[3]);
+        assert_eq!(inputs[2].shape().dims(), [1, 32]);
+        assert_eq!(inputs[2].view().data().as_f32().unwrap(), hint.as_vector());
+        Ok(vec![
+            f32s(&[1, 1024, 2], (0..1024).flat_map(|_| [0.0, 1.0]).collect()),
+            i64s(&[1], vec![1]),
+        ])
+    });
+    let encoded =
+        decode::encode_multilingual(&encoder, vec![0.; 64 * 5], &grid, hint, None).unwrap();
+    for (style, classes) in [(TranscriptStyle::Raw, 2027), (TranscriptStyle::E2e, 4027)] {
+        let blank = classes - 1;
+        let calls = AtomicUsize::new(0);
+        let predict = MockSession(move |inputs: &[Tensor]| {
+            let call = calls.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(
+                inputs[0].view().data().as_i64().unwrap(),
+                &[if call == 0 { blank as i64 } else { 7 }]
+            );
+            Ok(predictor_outputs(0.))
+        });
+        let join = MockSession(move |inputs: &[Tensor]| {
+            assert_eq!(inputs[0].shape().dims(), [1, 1024, 8]);
+            assert_eq!(
+                &inputs[0].view().data().as_f32().unwrap()[..8],
+                &[0., 1., 1., 1., 1., 1., 1., 1.]
+            );
+            let mut p = vec![-10.0; classes * 8];
+            p[7] = -0.1;
+            for row in 1..8 {
+                p[row * classes + 9] = -0.1;
+            }
+            Ok(vec![f32s(&[1, 8, 1, classes], p)])
+        });
+        let result = decode::greedy_multilingual(&predict, &join, &encoded, style, None).unwrap();
+        assert_eq!(result.tokens.len(), 3);
+        assert!(result.tokens.iter().all(|t| t.id == 7 && t.frame == 0));
+        assert_eq!(result.trace.predictor_inputs.len(), 3);
+        assert_eq!(result.trace.joint_inputs.len(), 3);
+    }
+}
+
+#[test]
 fn test_v4_padded_physical_clamp_and_valid_only_scan() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let data: Vec<f32> = (0..768).flat_map(|_| [0.0, 1.0]).collect();

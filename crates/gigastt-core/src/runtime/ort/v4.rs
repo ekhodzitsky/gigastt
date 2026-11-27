@@ -7,9 +7,10 @@ use ort::{
 
 use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
-    ArtifactRole, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec, V4_RNNT_SPLIT_ABI,
-    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedV4Graph,
-    VerifiedV4StreamingGraph,
+    ArtifactRole, SplitAbi, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec,
+    TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES,
+    V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedMultilingualV2Graph, VerifiedV4Graph,
+    VerifiedV4StreamingGraph, multilingual_v2_abi,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
@@ -78,8 +79,29 @@ fn validate_outlets(
 pub(crate) fn load_verified_cpu(
     graph: VerifiedV4Graph,
 ) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
-    let role = graph.role();
-    let abi = &V4_RNNT_SPLIT_ABI;
+    load_cpu_bytes(graph.role(), graph.bytes(), [], &V4_RNNT_SPLIT_ABI)
+}
+
+/// Install the verified external initializer snapshots by their original
+/// ONNX locations; a graph path or unverified external directory never enters
+/// ORT. The builder owns these buffers through session creation.
+pub(crate) fn load_multilingual_cpu(
+    graph: VerifiedMultilingualV2Graph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    let (role, bytes, external) = graph.into_parts();
+    let style = match role {
+        ArtifactRole::E2eDecoder | ArtifactRole::E2eJoint => TranscriptStyle::E2e,
+        _ => TranscriptStyle::Raw,
+    };
+    load_cpu_bytes(role, &bytes, external, multilingual_v2_abi(style))
+}
+
+fn load_cpu_bytes(
+    role: ArtifactRole,
+    bytes: &[u8],
+    external: impl IntoIterator<Item = (String, std::sync::Arc<[u8]>)>,
+    abi: &SplitAbi,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
     let (inputs, outputs, encoder_output) = match role {
         ArtifactRole::Encoder => (abi.encoder_inputs, abi.encoder_outputs, true),
         ArtifactRole::RawDecoder | ArtifactRole::E2eDecoder => {
@@ -92,7 +114,7 @@ pub(crate) fn load_verified_cpu(
             return Err(load_error(role, "tokenizer is not an ONNX graph"));
         }
     };
-    let session = build_verified_cpu(graph.bytes(), |message| load_error(role, message))?;
+    let session = build_verified_cpu(bytes, external, |message| load_error(role, message))?;
     validate_outlets(session.inputs(), inputs, false, role)?;
     validate_outlets(session.outputs(), outputs, encoder_output, role)?;
     Ok(Box::new(OrtSession::from_session(session)))
@@ -100,6 +122,7 @@ pub(crate) fn load_verified_cpu(
 
 fn build_verified_cpu(
     bytes: &[u8],
+    external: impl IntoIterator<Item = (String, std::sync::Arc<[u8]>)>,
     error: impl Fn(String) -> RuntimeError,
 ) -> Result<Session, RuntimeError> {
     let environment = shared_environment()?;
@@ -120,6 +143,11 @@ fn build_verified_cpu(
         .map_err(|e| error(e.to_string()))?
         .with_inter_threads(1)
         .map_err(|e| error(e.to_string()))?;
+    for (name, bytes) in external {
+        builder = builder
+            .with_external_initializer_file_in_memory(name, bytes)
+            .map_err(|e| error(e.to_string()))?;
+    }
     let session = builder
         .commit_from_memory(bytes)
         .map_err(|e| error(e.to_string()))?;
@@ -138,7 +166,7 @@ pub(crate) fn load_verified_streaming_cpu(
     let (inputs, outputs) = role
         .graph_specs()
         .ok_or_else(|| error("not a v4 streaming ONNX role".into()))?;
-    let session = build_verified_cpu(graph.bytes(), error)?;
+    let session = build_verified_cpu(graph.bytes(), [], error)?;
     validate_streaming_outlets(session.inputs(), inputs, false).map_err(error)?;
     validate_streaming_outlets(session.outputs(), outputs, true).map_err(error)?;
     Ok(Box::new(OrtSession::from_session(session)))
