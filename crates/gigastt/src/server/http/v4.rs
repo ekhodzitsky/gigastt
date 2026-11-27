@@ -26,7 +26,7 @@ use gigastt_core::{
     error::GigasttError,
     inference::{
         TranscribeResult, TranscriptSegment,
-        v4::{V4Engine, V4Transcription},
+        v4::{LanguageHint, MultilingualV2Engine, V4Engine, V4Transcription},
     },
     model::TranscriptStyle,
 };
@@ -56,12 +56,16 @@ pub fn v4_result(result: V4Transcription) -> TranscribeResult {
 }
 
 type NativeRun = Arc<
-    dyn Fn(Bytes, Option<f64>, &AtomicBool) -> Result<TranscribeResult, GigasttError> + Send + Sync,
+    dyn Fn(Bytes, Option<f64>, LanguageHint, &AtomicBool) -> Result<TranscribeResult, GigasttError>
+        + Send
+        + Sync,
 >;
 #[derive(Clone)]
 struct FileRunner {
     decode: NativeRun,
     style: TranscriptStyle,
+    family: FileFamily,
+    job_store: Option<Arc<InMemoryJobStore>>,
     slot: Arc<Semaphore>,
     limits: Arc<RuntimeLimits>,
     shutdown: CancellationToken,
@@ -72,8 +76,47 @@ struct FileState {
     jobs: Option<JobServerState>,
 }
 
-fn model_id(style: TranscriptStyle) -> String {
-    format!("gigaam-v4-rnnt-{}-fp32", style.as_str())
+#[derive(Debug, Clone, Copy)]
+enum FileFamily {
+    V4,
+    MultilingualV2(LanguageHint),
+}
+
+impl FileFamily {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::V4 => "gigaam_v4",
+            Self::MultilingualV2(_) => "gigaam_multilingual_v2",
+        }
+    }
+
+    const fn display_name(self) -> &'static str {
+        match self {
+            Self::V4 => "GigaAM v4 RNNT FP32",
+            Self::MultilingualV2(_) => "GigaAM Multilingual-v2 RNNT FP32",
+        }
+    }
+
+    const fn vocab_size(self, style: TranscriptStyle) -> usize {
+        match self {
+            Self::V4 => 1025,
+            Self::MultilingualV2(_) => {
+                gigastt_core::model::multilingual_v2_abi(style).vocabulary_pieces + 1
+            }
+        }
+    }
+
+    fn default_hint(self) -> LanguageHint {
+        match self {
+            Self::V4 => LanguageHint::default(),
+            Self::MultilingualV2(hint) => hint,
+        }
+    }
+
+    fn model_id(self, style: TranscriptStyle) -> String {
+        let family = self.name().replace('_', "-");
+        format!("{family}-rnnt-{}-fp32", style.as_str())
+    }
 }
 fn style_name(style: TranscriptStyle) -> &'static str {
     style.as_str()
@@ -86,6 +129,7 @@ struct FileSelectors {
     transcript_style: Option<String>,
     model_precision: Option<String>,
     language: Option<String>,
+    language_hint: Option<String>,
     prompt: Option<String>,
 }
 #[derive(Default)]
@@ -115,6 +159,7 @@ impl FileParams {
                     | "transcript_style"
                     | "model_precision"
                     | "language"
+                    | "language_hint"
                     | "prompt"
                     | "format"
                     | "download"
@@ -144,13 +189,17 @@ impl FileParams {
 fn unsupported(message: &str) -> ApiError {
     api_error(StatusCode::BAD_REQUEST, message, "unsupported_v4_option")
 }
-fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), ApiError> {
+fn validate_params(
+    params: &FileParams,
+    style: TranscriptStyle,
+    family: FileFamily,
+) -> Result<LanguageHint, ApiError> {
     let e = &params.export;
     if params
         .selector
         .model_family
         .as_deref()
-        .is_some_and(|x| x != "gigaam_v4")
+        .is_some_and(|x| x != family.name())
         || params
             .selector
             .model_head
@@ -166,7 +215,9 @@ fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), Ap
             .model_precision
             .as_deref()
             .is_some_and(|x| x != "fp32")
-        || e.variant.as_deref().is_some_and(|x| x != model_id(style))
+        || e.variant
+            .as_deref()
+            .is_some_and(|x| x != family.model_id(style))
     {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -184,11 +235,12 @@ fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), Ap
         || e.codec.is_some()
         || e.sample_rate.is_some()
         || params.selector.language.is_some()
+        || matches!(family, FileFamily::V4) && params.selector.language_hint.is_some()
         || params.selector.prompt.is_some()
         || params.unknown
     {
         return Err(unsupported(
-            "v4 requires full-context mono file input without extra normalization, language hints, hotwords, diarization, VAD, split channels or headerless codecs",
+            "v4 requires full-context mono file input without extra normalization, unsupported request options, hotwords, diarization, VAD, split channels or headerless codecs",
         ));
     }
     if let Some(f) = &e.format {
@@ -201,7 +253,18 @@ fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), Ap
             )
         })?;
     }
-    Ok(())
+    params.selector.language_hint.as_deref().map_or_else(
+        || Ok(family.default_hint()),
+        |hint| {
+            hint.parse().map_err(|_| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid Multilingual-v2 language hint",
+                    "invalid_language_hint",
+                )
+            })
+        },
+    )
 }
 fn validate_body(limits: &RuntimeLimits, body: &Bytes) -> Result<(), ApiError> {
     if body.is_empty() {
@@ -296,7 +359,12 @@ async fn deadline(seconds: u64) {
     }
 }
 impl FileRunner {
-    async fn run(&self, body: Bytes, abort: Arc<AtomicBool>) -> Result<TranscribeResult, RunError> {
+    async fn run(
+        &self,
+        body: Bytes,
+        hint: LanguageHint,
+        abort: Arc<AtomicBool>,
+    ) -> Result<TranscribeResult, RunError> {
         let _abort = AbortOnDrop(abort.clone());
         let permit = tokio::select! {
             biased;
@@ -311,7 +379,7 @@ impl FileRunner {
             // Keep memory/admission and the request slot through the actual
             // native completion, even if the client timed out/disconnected.
             let _permit = permit;
-            decode(body, limit, &run_abort)
+            decode(body, limit, hint, &run_abort)
         });
         tokio::select! {
             biased;
@@ -347,11 +415,11 @@ async fn transcribe(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
+    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
     validate_body(&state.runner.limits, &body)?;
     let result = state
         .runner
-        .run(permit.retain(body), Arc::new(AtomicBool::new(false)))
+        .run(permit.retain(body), hint, Arc::new(AtomicBool::new(false)))
         .await
         .map_err(|e| api_run_error(e, &state.runner.limits))?;
     normal_response(result, &params.export)
@@ -363,7 +431,7 @@ async fn stream(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
+    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
     validate_body(&state.runner.limits, &body)?;
     if params.export.format.is_some()
         || params.export.download.is_some()
@@ -380,7 +448,7 @@ async fn stream(
     let stream = futures_util::stream::once(async move {
         let payload = match state
             .runner
-            .run(body, Arc::new(AtomicBool::new(false)))
+            .run(body, hint, Arc::new(AtomicBool::new(false)))
             .await
         {
             Ok(result) => {
@@ -409,13 +477,38 @@ async fn stream(
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text(""))
         .into_response())
 }
+fn validate_multilingual_openai_query(uri: &axum::http::Uri) -> Result<(), ApiError> {
+    let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid Multilingual-v2 OpenAI query options",
+            "invalid_query",
+        )
+    })?;
+    if pairs
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "language" | "language_hint"))
+    {
+        return Err(unsupported(
+            "Multilingual-v2 OpenAI uses the server language hint; use /v1/transcribe for per-request hints",
+        ));
+    }
+    Ok(())
+}
+
 async fn openai(
     State(state): State<Arc<FileState>>,
     Extension(permit): Extension<UploadPermit>,
+    uri: axum::http::Uri,
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
+    if matches!(state.runner.family, FileFamily::MultilingualV2(_)) {
+        validate_multilingual_openai_query(&uri)?;
+    }
     let req = crate::server::openai::parse_v4_openai_multipart(multipart).await?;
-    if req.options.model.as_deref() != Some(model_id(state.runner.style).as_str()) {
+    if req.options.model.as_deref()
+        != Some(state.runner.family.model_id(state.runner.style).as_str())
+    {
         return Err(api_error(
             StatusCode::CONFLICT,
             "Requested model is not loaded",
@@ -434,7 +527,11 @@ async fn openai(
     validate_body(&state.runner.limits, &req.file)?;
     let result = state
         .runner
-        .run(permit.retain(req.file), Arc::new(AtomicBool::new(false)))
+        .run(
+            permit.retain(req.file),
+            state.runner.family.default_hint(),
+            Arc::new(AtomicBool::new(false)),
+        )
         .await
         .map_err(|e| api_run_error(e, &state.runner.limits))?;
     Ok(crate::server::openai::render_openai_response(
@@ -471,11 +568,20 @@ impl JobExecution for FileRunner {
                 ..Default::default()
             },
             self.style,
+            self.family,
         )
         .map_err(|_| GigasttError::InvalidInput {
             message: "Unsupported v4 file job options".into(),
         })?;
-        let result = self.run(body, abort).await.map_err(|e| match e {
+        let hint = match self.family {
+            FileFamily::V4 => LanguageHint::default(),
+            FileFamily::MultilingualV2(_) => self
+                .job_store
+                .as_ref()
+                .and_then(|store| store.language_hint(id))
+                .ok_or_else(|| anyhow::anyhow!("missing stored Multilingual-v2 job hint"))?,
+        };
+        let result = self.run(body, hint, abort).await.map_err(|e| match e {
             RunError::Core(e) => anyhow::Error::new(e),
             other => anyhow::Error::new(other),
         })?;
@@ -508,14 +614,24 @@ async fn submit_job(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
-    super::jobs_api::submit_job_for(
-        require_jobs(&state)?,
-        &state.runner.limits,
-        params.export,
-        body,
-    )
-    .await
+    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
+    let jobs = require_jobs(&state)?;
+    let limits = &state.runner.limits;
+    if matches!(state.runner.family, FileFamily::MultilingualV2(_)) {
+        let store = state.runner.job_store.as_ref().ok_or_else(|| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to enqueue job",
+                "internal",
+            )
+        })?;
+        super::jobs_api::submit_job_for_using(jobs, limits, params.export, body, |job| async move {
+            store.create_with_language_hint(job, hint)
+        })
+        .await
+    } else {
+        super::jobs_api::submit_job_for(jobs, limits, params.export, body).await
+    }
 }
 async fn job_status(
     State(state): State<Arc<FileState>>,
@@ -546,12 +662,12 @@ async fn job_events(
 
 async fn health(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> {
     Json(
-        json!({"status":"ok","model":model_id(state.runner.style),"variant":model_id(state.runner.style),"family":"gigaam_v4","head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","version":env!("CARGO_PKG_VERSION"),"punctuation":false,"itn":false,"streaming":false}),
+        json!({"status":"ok","model":state.runner.family.model_id(state.runner.style),"variant":state.runner.family.model_id(state.runner.style),"family":state.runner.family.name(),"head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","version":env!("CARGO_PKG_VERSION"),"punctuation":false,"itn":false,"streaming":false}),
     )
 }
 async fn models(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> {
     Json(
-        json!({"id":model_id(state.runner.style),"name":"GigaAM v4 RNNT FP32","variant":model_id(state.runner.style),"family":"gigaam_v4","head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":1025,"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.limits.max_audio_secs_opt().unwrap_or(30.0).min(30.0),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":false}),
+        json!({"id":state.runner.family.model_id(state.runner.style),"name":state.runner.family.display_name(),"variant":state.runner.family.model_id(state.runner.style),"family":state.runner.family.name(),"head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":state.runner.family.vocab_size(state.runner.style),"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.limits.max_audio_secs_opt().unwrap_or(30.0).min(30.0),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":false}),
     )
 }
 async fn ready(State(state): State<Arc<FileState>>) -> Response {
@@ -610,6 +726,50 @@ pub async fn run_v4_files(
     config: ServerConfig,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    serve_file_profile(
+        Arc::new(move |body, limit, _, flag| {
+            engine
+                .transcribe_bytes_with_limit(body, style, Some(flag), limit)
+                .map(v4_result)
+        }),
+        style,
+        FileFamily::V4,
+        config,
+        shutdown,
+    )
+    .await
+}
+
+/// Start an explicit Multilingual-v2 full-context file server. REST/SSE/job
+/// queries may override the typed startup hint for that request only.
+pub async fn run_multilingual_v2_files(
+    engine: MultilingualV2Engine,
+    style: TranscriptStyle,
+    default_hint: LanguageHint,
+    config: ServerConfig,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
+    serve_file_profile(
+        Arc::new(move |body, limit, hint, flag| {
+            engine
+                .transcribe_bytes_with_limit(body, style, hint, Some(flag), limit)
+                .map(v4_result)
+        }),
+        style,
+        FileFamily::MultilingualV2(default_hint),
+        config,
+        shutdown,
+    )
+    .await
+}
+
+async fn serve_file_profile(
+    decode: NativeRun,
+    style: TranscriptStyle,
+    family: FileFamily,
+    config: ServerConfig,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
         !config.metrics_enabled
             && config.config_path.is_none()
@@ -621,20 +781,22 @@ pub async fn run_v4_files(
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let shutdown_root = CancellationToken::new();
     let tracker = TaskTracker::new();
+    let job_store = config
+        .limits
+        .jobs_enabled
+        .then(|| Arc::new(InMemoryJobStore::new(config.limits.clone())));
     let runner = FileRunner {
-        decode: Arc::new(move |body, limit, flag| {
-            engine
-                .transcribe_bytes_with_limit(body, style, Some(flag), limit)
-                .map(v4_result)
-        }),
+        decode,
         style,
+        family,
+        job_store: job_store.clone(),
         slot: Arc::new(Semaphore::new(1)),
         limits: Arc::new(config.limits.clone()),
         shutdown: shutdown_root.clone(),
         tracker: tracker.clone(),
     };
-    let jobs = if config.limits.jobs_enabled {
-        let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(config.limits.clone()));
+    let jobs = if let Some(store) = job_store {
+        let store: Arc<dyn JobStore> = store;
         let queue = JobQueue::new(store.clone(), 1, 0, shutdown_root.clone());
         queue.spawn(runner.clone(), &tracker);
         Some(JobServerState { store, queue })
@@ -766,7 +928,7 @@ mod tests {
         let p = parse(
             "model_family=gigaam_v4&model_head=rnnt&transcript_style=raw&model_precision=fp32&format=json&segments=true&punctuation=false",
         );
-        assert!(validate_params(&p, TranscriptStyle::Raw).is_ok());
+        assert!(validate_params(&p, TranscriptStyle::Raw, FileFamily::V4).is_ok());
         assert_eq!(p.export.segments, Some(true));
         assert_eq!(p.export.punctuation, Some(false));
         for query in [
@@ -783,10 +945,124 @@ mod tests {
             "variant=rnnt",
         ] {
             assert!(
-                validate_params(&parse(query), TranscriptStyle::Raw).is_err(),
+                validate_params(&parse(query), TranscriptStyle::Raw, FileFamily::V4).is_err(),
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn test_multilingual_query_hint_is_scoped_and_validated() {
+        let parse =
+            |q: &str| FileParams::parse(&format!("/v1/transcribe?{q}").parse().unwrap()).unwrap();
+        let default: LanguageHint = "ru".parse().unwrap();
+        let family = FileFamily::MultilingualV2(default);
+        assert_eq!(
+            validate_params(&parse(""), TranscriptStyle::Raw, family).unwrap(),
+            default
+        );
+        assert_eq!(
+            validate_params(
+                &parse("language_hint=kk-kz-en"),
+                TranscriptStyle::Raw,
+                family
+            )
+            .unwrap(),
+            "kk-kz-en".parse().unwrap()
+        );
+        for query in [
+            "language_hint=zz",
+            "language=ru",
+            "beam=4",
+            "hotwords=test",
+            "model_family=gigaam_v4",
+        ] {
+            assert!(
+                validate_params(&parse(query), TranscriptStyle::Raw, family).is_err(),
+                "{query}"
+            );
+        }
+        assert!(
+            validate_params(
+                &parse("language_hint=en"),
+                TranscriptStyle::Raw,
+                FileFamily::V4
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn test_multilingual_openai_query_does_not_silently_drop_language() {
+        for path in [
+            "/v1/audio/transcriptions?language=ru",
+            "/v1/audio/transcriptions?language_hint=kk",
+        ] {
+            assert!(validate_multilingual_openai_query(&path.parse().unwrap()).is_err());
+        }
+        assert!(
+            validate_multilingual_openai_query(&"/v1/audio/transcriptions".parse().unwrap())
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_multilingual_job_uses_submission_hint_not_server_default() {
+        let store = Arc::new(InMemoryJobStore::new(RuntimeLimits::default()));
+        let default: LanguageHint = "ru".parse().unwrap();
+        let expected: LanguageHint = "kk".parse().unwrap();
+        let mut runner = fake_runner(Arc::new(move |body, _, hint, _| {
+            assert_eq!(body, Bytes::from_static(b"fixture"));
+            assert_eq!(hint, expected);
+            Ok(TranscribeResult {
+                text: "test".into(),
+                words: vec![],
+                duration_s: 1.0,
+                confidence: None,
+            })
+        }));
+        runner.family = FileFamily::MultilingualV2(default);
+        runner.job_store = Some(store.clone());
+        let jobs = JobServerState {
+            store: store.clone(),
+            queue: JobQueue::new(store.clone(), 1, 0, CancellationToken::new()),
+        };
+        let state = Arc::new(FileState {
+            runner,
+            jobs: Some(jobs),
+        });
+        let rejected = submit_job(
+            State(state.clone()),
+            "/v1/jobs?language_hint=zz".parse().unwrap(),
+            Bytes::from_static(b"fixture"),
+        )
+        .await;
+        assert!(rejected.is_err());
+        assert!(store.next_queued().await.unwrap().is_none());
+        let response = submit_job(
+            State(state.clone()),
+            "/v1/jobs?language_hint=kz".parse().unwrap(),
+            Bytes::from_static(b"fixture"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let id = store.next_queued().await.unwrap().unwrap();
+        assert_eq!(store.language_hint(&id), Some(expected));
+        assert_eq!(
+            store
+                .transition(&id, crate::server::jobs::JobTransition::Start)
+                .await
+                .unwrap(),
+            crate::server::jobs::TransitionOutcome::Applied
+        );
+        let job = store.get(&id).await.unwrap().unwrap();
+        let result = state
+            .runner
+            .execute(&id, store, job.body, job.params)
+            .await
+            .unwrap();
+        assert_eq!(result.text, "test");
     }
 
     struct ReleaseOnDrop(Arc<AtomicBool>);
@@ -799,6 +1075,8 @@ mod tests {
         FileRunner {
             decode,
             style: TranscriptStyle::Raw,
+            family: FileFamily::V4,
+            job_store: None,
             slot: Arc::new(Semaphore::new(1)),
             limits: Arc::new(RuntimeLimits::default()),
             shutdown: CancellationToken::new(),
@@ -821,7 +1099,7 @@ mod tests {
             let entered = entered.clone();
             let released = released.clone();
             let observed = observed.clone();
-            move |_, _, abort| {
+            move |_, _, _, abort| {
                 entered.notify_one();
                 while !released.load(Ordering::Relaxed) {
                     if abort.load(Ordering::Relaxed) {
@@ -836,7 +1114,15 @@ mod tests {
         let task = tokio::spawn({
             let runner = runner.clone();
             let abort = abort.clone();
-            async move { runner.run(Bytes::from_static(b"fixture"), abort).await }
+            async move {
+                runner
+                    .run(
+                        Bytes::from_static(b"fixture"),
+                        LanguageHint::default(),
+                        abort,
+                    )
+                    .await
+            }
         });
         tokio::time::timeout(Duration::from_secs(2), entered.notified())
             .await
@@ -871,7 +1157,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let runner = fake_runner(Arc::new({
             let calls = calls.clone();
-            move |_, _, _| {
+            move |_, _, _, _| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 Err(GigasttError::Cancelled)
             }
@@ -879,7 +1165,13 @@ mod tests {
         let _occupied = runner.slot.clone().acquire_owned().await.unwrap();
         let flag = Arc::new(AtomicBool::new(true));
         assert!(matches!(
-            runner.run(Bytes::from_static(b"fixture"), flag).await,
+            runner
+                .run(
+                    Bytes::from_static(b"fixture"),
+                    LanguageHint::default(),
+                    flag
+                )
+                .await,
             Err(RunError::Core(GigasttError::Cancelled))
         ));
         assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -896,7 +1188,7 @@ mod tests {
                 let entered = entered.clone();
                 let release = release.clone();
                 let observed = observed.clone();
-                move |_, limit, abort| {
+                move |_, limit, _, abort| {
                     assert_eq!(limit, Some(3.0));
                     entered.notify_one();
                     while !release.load(Ordering::Relaxed) {
@@ -920,6 +1212,7 @@ mod tests {
                     runner
                         .run(
                             Bytes::from_static(b"fixture"),
+                            LanguageHint::default(),
                             Arc::new(AtomicBool::new(false)),
                         )
                         .await

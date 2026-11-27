@@ -15,6 +15,18 @@ use crate::sha256::{Sha256, hex_lower};
 
 use super::{MANIFEST_FILE, ModelPrecision};
 
+mod multilingual;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use multilingual::VerifiedMultilingualV2Graph;
+pub use multilingual::{
+    MultilingualV2PackDescriptor, QualifiedMultilingualV2Pack, multilingual_v2_abi,
+};
+
 const SCHEMA_VERSION: u32 = 1;
 const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;
 const SOURCE_REPOSITORY: &str = "https://github.com/salute-developers/GigaAM";
@@ -30,6 +42,9 @@ pub enum PackFamily {
     /// GigaAM v4 bilingual Zapformer.
     #[serde(rename = "gigaam_v4")]
     GigaamV4,
+    /// GigaAM Multilingual-v2 language-conditioned Zapformer.
+    #[serde(rename = "gigaam_multilingual_v2")]
+    GigaamMultilingualV2,
 }
 
 /// Recognition head architecture in a versioned pack.

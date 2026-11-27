@@ -117,14 +117,16 @@ same measure. Preserve data licenses and fixtures during cleanup.
 ### Optional v4 full-context file profile
 
 GNU Linux x86-64 builds with the Cargo feature `v4-mkl` can opt in to the
-qualified v4 RNNT FP32 pack for `serve` and `transcribe` with:
+qualified v4 or Multilingual-v2 RNNT FP32 pack for `serve` and `transcribe` with:
 
 - `--model-family` / `GIGASTT_MODEL_FAMILY`
 - `--model-head` / `GIGASTT_MODEL_HEAD`
 - `--transcript-style` / `GIGASTT_TRANSCRIPT_STYLE`
 - `--model-precision` / `GIGASTT_MODEL_PRECISION`
 - `--v4-mkl-runtime-dir` / `GIGASTT_V4_MKL_RUNTIME_DIR`
+- `--language-hint` / `GIGASTT_LANGUAGE_HINT` (Multilingual-v2 only)
 
-See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile).
+See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile) and
+[docs/multilingual-v2.md](docs/multilingual-v2.md).
 Default and lean v3 behavior is unchanged. V4 has no native WebSocket or
 implicit model fallback; file inputs are bounded to 30 seconds.

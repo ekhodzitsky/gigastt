@@ -7,7 +7,8 @@ use ort::{
 
 use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
-    ArtifactRole, TensorAxis, TensorElement, TensorSpec, V4_RNNT_SPLIT_ABI, VerifiedV4Graph,
+    ArtifactRole, SplitAbi, TensorAxis, TensorElement, TensorSpec, TranscriptStyle,
+    V4_RNNT_SPLIT_ABI, VerifiedMultilingualV2Graph, VerifiedV4Graph, multilingual_v2_abi,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
@@ -76,8 +77,29 @@ fn validate_outlets(
 pub(crate) fn load_verified_cpu(
     graph: VerifiedV4Graph,
 ) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
-    let role = graph.role();
-    let abi = &V4_RNNT_SPLIT_ABI;
+    load_cpu_bytes(graph.role(), graph.bytes(), [], &V4_RNNT_SPLIT_ABI)
+}
+
+/// Install the verified external initializer snapshots by their original
+/// ONNX locations; a graph path or unverified external directory never enters
+/// ORT. The builder owns these buffers through session creation.
+pub(crate) fn load_multilingual_cpu(
+    graph: VerifiedMultilingualV2Graph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    let (role, bytes, external) = graph.into_parts();
+    let style = match role {
+        ArtifactRole::E2eDecoder | ArtifactRole::E2eJoint => TranscriptStyle::E2e,
+        _ => TranscriptStyle::Raw,
+    };
+    load_cpu_bytes(role, &bytes, external, multilingual_v2_abi(style))
+}
+
+fn load_cpu_bytes(
+    role: ArtifactRole,
+    bytes: &[u8],
+    external: impl IntoIterator<Item = (String, std::sync::Arc<[u8]>)>,
+    abi: &SplitAbi,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
     let (inputs, outputs, encoder_output) = match role {
         ArtifactRole::Encoder => (abi.encoder_inputs, abi.encoder_outputs, true),
         ArtifactRole::RawDecoder | ArtifactRole::E2eDecoder => {
@@ -108,8 +130,13 @@ pub(crate) fn load_verified_cpu(
         .map_err(|e| load_error(role, e))?
         .with_inter_threads(1)
         .map_err(|e| load_error(role, e))?;
+    for (name, bytes) in external {
+        builder = builder
+            .with_external_initializer_file_in_memory(name, bytes)
+            .map_err(|e| load_error(role, e))?;
+    }
     let session = builder
-        .commit_from_memory(graph.bytes())
+        .commit_from_memory(bytes)
         .map_err(|e| load_error(role, e))?;
     validate_outlets(session.inputs(), inputs, false, role)?;
     validate_outlets(session.outputs(), outputs, encoder_output, role)?;

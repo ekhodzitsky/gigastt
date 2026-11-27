@@ -6,19 +6,19 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 
-fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
+pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
     value[key]
         .as_str()
         .with_context(|| format!("missing string {key}"))
 }
-fn number(value: &Value, key: &str) -> Result<usize> {
+pub(super) fn number(value: &Value, key: &str) -> Result<usize> {
     Ok(usize::try_from(
         value[key]
             .as_u64()
             .with_context(|| format!("missing integer {key}"))?,
     )?)
 }
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -26,7 +26,7 @@ fn digest(bytes: &[u8]) -> String {
     }
     result
 }
-fn read_floats(path: &Path, sha: &str) -> Result<Vec<f32>> {
+pub(super) fn read_floats(path: &Path, sha: &str) -> Result<Vec<f32>> {
     let bytes = fs::read(path)?;
     ensure!(digest(&bytes) == sha, "input SHA-256 mismatch");
     let (chunks, remainder) = bytes.as_chunks::<4>();
@@ -38,7 +38,7 @@ fn read_floats(path: &Path, sha: &str) -> Result<Vec<f32>> {
 fn asset(value: &Value) -> Result<Vec<f32>> {
     read_floats(Path::new(string(value, "path")?), string(value, "sha256")?)
 }
-fn write_floats(path: &Path, data: &[f32]) -> Result<Value> {
+pub(super) fn write_floats(path: &Path, data: &[f32]) -> Result<Value> {
     let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
     fs::write(path, &bytes)?;
     Ok(json!({"path":path,"sha256":digest(&bytes),"bytes":bytes.len()}))
@@ -62,7 +62,7 @@ fn numeric(data: &[f32], reference: &Value) -> Result<Value> {
     let mean = sum / data.len() as f64;
     Ok(json!({"max_abs":max,"mean_abs":mean,"pass":within&&mean<=0.001}))
 }
-fn feature_numeric(data: &[f32], reference: &[f32]) -> Result<Value> {
+pub(super) fn feature_numeric(data: &[f32], reference: &[f32]) -> Result<Value> {
     ensure!(
         data.len() == reference.len() && !data.is_empty(),
         "feature shape mismatch"
@@ -90,7 +90,7 @@ fn feature_numeric(data: &[f32], reference: &[f32]) -> Result<Value> {
         json!({"max_abs":max,"active_max_abs":active_max,"active_mean_abs":mean,"active_count":active,"pass":max<0.001&&active_max<0.001&&mean<0.00001}),
     )
 }
-fn number_array_equal(actual: &[f64], expected: &Value, tolerance: f64) -> bool {
+pub(super) fn number_array_equal(actual: &[f64], expected: &Value, tolerance: f64) -> bool {
     expected.as_array().is_some_and(|arr| {
         arr.len() == actual.len()
             && actual

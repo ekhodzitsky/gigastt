@@ -16,13 +16,16 @@ Options:
                          network fetch — model download, punctuation /
                          diarization / VAD auto-fetch — with an error naming
                          the missing file instead of a connect timeout
-  --model-family <FAMILY>  Explicit family: gigaam_v3 (legacy default) | gigaam_v4.
+  --model-family <FAMILY>  Explicit family: gigaam_v3 (legacy default), gigaam_v4,
+                         or gigaam_multilingual_v2.
                          Env: GIGASTT_MODEL_FAMILY.
   --model-head <HEAD>     Explicit v4 head: rnnt. Env: GIGASTT_MODEL_HEAD.
   --transcript-style <STYLE>  Explicit v4 style: raw | e2e.
                          Env: GIGASTT_TRANSCRIPT_STYLE.
   --model-precision <PRECISION>  Explicit v4 precision: fp32.
                          Env: GIGASTT_MODEL_PRECISION.
+  --language-hint <TAGS> Multilingual-v2 conditioning (auto or hyphen-separated tags).
+                         Env: GIGASTT_LANGUAGE_HINT. Default: auto in that family only.
   --v4-mkl-runtime-dir <PATH>  Verified operator-supplied MKL runtime.
                          Env: GIGASTT_V4_MKL_RUNTIME_DIR.
 
@@ -447,3 +450,13 @@ Explicit conflicting options are rejected rather than silently ignored.
 Asynchronous file jobs have no automatic retries. See the
 [API's v4 profile section](api.md#explicit-v4-full-context-file-profile) for
 the exact server route subset and errors.
+
+
+## Explicit Multilingual-v2 full-context file profile
+
+Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](multilingual-v2.md),
+`--model-dir`, `--model-head rnnt`, `--model-precision fp32`, explicit
+`--transcript-style raw|e2e`, and the same explicit `--v4-mkl-runtime-dir`.
+`--language-hint` / `GIGASTT_LANGUAGE_HINT` is only available for this family;
+it sets the file hint or the server default. Existing v3 and bilingual v4
+selection are unchanged.

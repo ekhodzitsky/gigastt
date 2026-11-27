@@ -31,18 +31,19 @@ pub use manifest::{
     MANIFEST_FILE, ManifestFiles, ModelManifest, ModelPrecision, ResolvedEncoder,
     reject_versioned_pack,
 };
+pub use versioned::{
+    ArtifactRole, MultilingualV2PackDescriptor, PackAbi, PackArtifact, PackFamily, PackHead,
+    PackMode, PackProvenance, PackSelection, QualifiedMultilingualV2Pack, QualifiedV4Pack,
+    SplitAbi, TensorAxis, TensorElement, TensorSpec, TranscriptStyle, V4_RNNT_SPLIT_ABI,
+    V4HeadFiles, VersionedPackDescriptor, multilingual_v2_abi,
+};
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) use versioned::VerifiedV4Graph;
-pub use versioned::{
-    ArtifactRole, PackAbi, PackArtifact, PackFamily, PackHead, PackMode, PackProvenance,
-    PackSelection, QualifiedV4Pack, SplitAbi, TensorAxis, TensorElement, TensorSpec,
-    TranscriptStyle, V4_RNNT_SPLIT_ABI, V4HeadFiles, VersionedPackDescriptor,
-};
+pub(crate) use versioned::{VerifiedMultilingualV2Graph, VerifiedV4Graph};
 
 #[cfg(all(feature = "net", feature = "ane"))]
 pub use download::ensure_ane_packages;

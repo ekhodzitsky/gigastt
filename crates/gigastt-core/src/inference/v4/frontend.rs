@@ -115,6 +115,12 @@ impl V4Frontend {
         match pack.descriptor().abi {
             PackAbi::V4RnntSplitV1 => {}
         }
+        Self::open(runtime_dir)
+    }
+
+    // Both independently qualified profiles pin exactly these coefficients
+    // and the same window, mel, FFT and accumulation semantics.
+    pub(super) fn open(runtime_dir: &Path) -> Result<Self> {
         let runtime = mkl::MklRuntime::open(runtime_dir)?;
         let coeff: Vec<f32> = COEFFICIENTS
             .as_chunks::<4>()

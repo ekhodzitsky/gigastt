@@ -15,6 +15,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add an explicit GigaAM Multilingual-v2 CPU FP32 full-context file profile
+  for the CLI, library, and file server. It uses a separately verified local
+  pack and optional language conditioning; existing v3 defaults are unchanged.
+  See [the profile guide](docs/multilingual-v2.md).
+
 - Add experimental, default-off `serve --jobs-file-zero-context` for native
   mono-routing CPU INT8 RNN-T jobs. It adds bounded zero context to full file
   windows and retries the original window once if a synthetic-tail token is
