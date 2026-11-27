@@ -8,8 +8,8 @@ use ort::{
 use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
     ArtifactRole, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec, V4_RNNT_SPLIT_ABI,
-    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedV4Graph,
-    VerifiedV4StreamingGraph,
+    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedGigaamVadGraph,
+    VerifiedV4Graph, VerifiedV4StreamingGraph,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
@@ -126,6 +126,39 @@ fn build_verified_cpu(
     Ok(session)
 }
 
+/// Load the exact separately authenticated author GigaAM VAD graph.
+pub(crate) fn load_verified_vad_cpu(
+    graph: VerifiedGigaamVadGraph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    const INPUTS: &[StreamingTensorSpec] = &[
+        StreamingTensorSpec {
+            name: "features",
+            element: TensorElement::F32,
+            shape: &[-1, 64, -1],
+        },
+        StreamingTensorSpec {
+            name: "lengths",
+            element: TensorElement::I64,
+            shape: &[-1],
+        },
+    ];
+    const OUTPUTS: &[StreamingTensorSpec] = &[StreamingTensorSpec {
+        name: "logits",
+        element: TensorElement::F32,
+        shape: &[-1, -1],
+    }];
+    let error = |message: String| RuntimeError::LoadFailed {
+        path: "gigaam_vad".into(),
+        message,
+    };
+    let session = build_verified_cpu(graph.bytes(), error)?;
+    for (actual, expected) in [(session.inputs(), INPUTS), (session.outputs(), OUTPUTS)] {
+        validate_streaming_outlets(actual, expected, false)
+            .map_err(|message| error(format!("GigaAM VAD ABI: {message}")))?;
+    }
+    Ok(Box::new(OrtSession::from_session(session)))
+}
+
 /// Load only exact role-pinned streaming graphs, not arbitrary ONNX bytes.
 pub(crate) fn load_verified_streaming_cpu(
     graph: VerifiedV4StreamingGraph,
@@ -150,7 +183,7 @@ fn validate_streaming_outlets(
     output: bool,
 ) -> Result<(), String> {
     if actual.len() != expected.len() {
-        return Err("unexpected v4 streaming graph input/output count".into());
+        return Err("unexpected graph input/output count".into());
     }
     for (actual, expected) in actual.iter().zip(expected) {
         let ty = match expected.element {
@@ -159,14 +192,14 @@ fn validate_streaming_outlets(
         };
         if actual.name() != expected.name || actual.dtype().tensor_type() != Some(ty) {
             return Err(format!(
-                "unexpected v4 streaming graph outlet {} type/name",
+                "unexpected graph outlet {} type/name",
                 expected.name
             ));
         }
         let shape = actual
             .dtype()
             .tensor_shape()
-            .ok_or_else(|| format!("non-tensor v4 streaming outlet {}", expected.name))?;
+            .ok_or_else(|| format!("non-tensor graph outlet {}", expected.name))?;
         let shape_ok = shape.len() == expected.shape.len()
             && shape
                 .iter()

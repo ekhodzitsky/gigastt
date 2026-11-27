@@ -126,8 +126,11 @@ qualified v4 RNNT FP32 pack for `serve` and `transcribe` with:
 - `--v4-mkl-runtime-dir` / `GIGASTT_V4_MKL_RUNTIME_DIR`
 
 See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile).
-Default and lean v3 behavior is unchanged. File inputs are bounded to 30
-seconds and there is no implicit model fallback. Optionally, `serve` may
+Default and lean v3 behavior is unchanged. Ordinary file inputs are bounded to
+30 seconds and there is no implicit model fallback. Explicit raw v4 RNNT FP32
+`transcribe` can opt in to the separate [GigaAM VAD](docs/v4-gigaam-vad.md)
+sidecar with `--v4-gigaam-vad-model` / `GIGASTT_V4_GIGAAM_VAD_MODEL` (120-second
+source cap, at most 30 seconds per recognized segment). Optionally, `serve` may
 provision the separate [native v4 WebSocket profile](docs/v4-native-websocket.md):
 
 - `--v4-streaming-model-dir` / `GIGASTT_V4_STREAMING_MODEL_DIR`

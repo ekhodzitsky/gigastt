@@ -36,7 +36,9 @@ mod engine;
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub use engine::{V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription};
+pub use engine::{
+    V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription, V4VadTranscription,
+};
 
 #[cfg(all(
     feature = "v4-mkl",
@@ -55,6 +57,21 @@ pub use stream::{
     V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS,
     V4StreamingDelta, V4StreamingEngine, V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
 };
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+mod vad;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
 const WINDOW_SAMPLES: usize = 320;
 const HOP_SAMPLES: usize = 160;

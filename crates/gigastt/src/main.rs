@@ -225,6 +225,11 @@ enum Commands {
         #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
         vad: bool,
 
+        /// Optional local qualified GigaAM VAD ONNX, for v4 raw RNNT FP32 files only.
+        /// Default off. Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
+        #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
+        v4_gigaam_vad_model: Option<std::path::PathBuf>,
+
         /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
         /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
         #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
@@ -360,9 +365,7 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     let v4_selection = cli.family.resolve()?;
-    if v4_selection.is_some() {
-        v4_cli::validate_command(&matches)?;
-    }
+    v4_cli::validate_requested_profile(&matches, v4_selection.as_ref())?;
 
     if cli.offline {
         model::enable_offline_mode();
@@ -439,6 +442,7 @@ async fn main() -> anyhow::Result<()> {
             hotwords_default,
             hotwords_boost,
             vad,
+            v4_gigaam_vad_model,
             vad_threshold,
             vad_min_silence_ms,
             vad_model_dir,
@@ -458,6 +462,7 @@ async fn main() -> anyhow::Result<()> {
                     selection,
                     file,
                     model_dir,
+                    v4_gigaam_vad_model,
                     format,
                     output,
                     max_chars_per_line,

@@ -13,6 +13,8 @@ use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
 use crate::transcript::{WordInfo, aggregate_confidence};
 
 pub(super) mod decode;
+mod vad_file;
+pub use vad_file::V4VadTranscription;
 #[cfg(feature = "file-decode")]
 mod file;
 
@@ -270,6 +272,15 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
         let _slot = self.acquire(cancel)?;
+        self.transcribe_in_slot(input, style, cancel)
+    }
+
+    fn transcribe_in_slot(
+        &self,
+        input: V4Pcm<'_>,
+        style: TranscriptStyle,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4Transcription, GigasttError> {
         let features = self.features(input, cancel)?;
         let encoded = self.encode(features.values, &features.grid, cancel)?;
         let head = match style {
