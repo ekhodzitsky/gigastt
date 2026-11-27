@@ -7,10 +7,12 @@ use ort::{
 
 use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
-    ArtifactRole, SplitAbi, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec,
-    TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES,
-    V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedMultilingualV2Graph, VerifiedV4Graph,
-    VerifiedV4StreamingGraph, multilingual_v2_abi,
+    ArtifactRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+    MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, SplitAbi, StreamingTensorSpec, TensorAxis,
+    TensorElement, TensorSpec, TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES,
+    V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedMultilingualStreamingGraph,
+    VerifiedMultilingualV2Graph, VerifiedV4Graph, VerifiedV4StreamingGraph,
+    multilingual_streaming_graph_specs, multilingual_v2_abi,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
@@ -167,15 +169,65 @@ pub(crate) fn load_verified_streaming_cpu(
         .graph_specs()
         .ok_or_else(|| error("not a v4 streaming ONNX role".into()))?;
     let session = build_verified_cpu(graph.bytes(), [], error)?;
-    validate_streaming_outlets(session.inputs(), inputs, false).map_err(error)?;
-    validate_streaming_outlets(session.outputs(), outputs, true).map_err(error)?;
+    validate_streaming_outlets(
+        session.inputs(),
+        inputs,
+        false,
+        (
+            768,
+            V4_STREAMING_FRONT_CACHE_SHAPES,
+            V4_STREAMING_LAYER_CACHE_SHAPES,
+        ),
+    )
+    .map_err(error)?;
+    validate_streaming_outlets(
+        session.outputs(),
+        outputs,
+        true,
+        (
+            768,
+            V4_STREAMING_FRONT_CACHE_SHAPES,
+            V4_STREAMING_LAYER_CACHE_SHAPES,
+        ),
+    )
+    .map_err(error)?;
     Ok(Box::new(OrtSession::from_session(session)))
 }
+
+/// Load one immutable, role-qualified conditioned streaming graph. External
+/// initializer buffers remain owned by ORT through session construction.
+pub(crate) fn load_multilingual_streaming_cpu(
+    graph: VerifiedMultilingualStreamingGraph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    let (role, bytes, external) = graph.into_parts();
+    let error = |message: String| RuntimeError::LoadFailed {
+        path: role.as_str().into(),
+        message,
+    };
+    let (inputs, outputs) = multilingual_streaming_graph_specs(role)
+        .ok_or_else(|| error("not a conditioned streaming graph".into()))?;
+    let session = build_verified_cpu(&bytes, external, error)?;
+    let geometry = (
+        1024,
+        MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+        MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+    );
+    validate_streaming_outlets(session.inputs(), inputs, false, geometry).map_err(error)?;
+    validate_streaming_outlets(session.outputs(), outputs, true, geometry).map_err(error)?;
+    Ok(Box::new(OrtSession::from_session(session)))
+}
+
+type StreamingGeometry = (
+    usize,
+    &'static [&'static [usize]],
+    &'static [&'static [usize]],
+);
 
 fn validate_streaming_outlets(
     actual: &[Outlet],
     expected: &[StreamingTensorSpec],
     output: bool,
+    geometry: StreamingGeometry,
 ) -> Result<(), String> {
     if actual.len() != expected.len() {
         return Err("unexpected v4 streaming graph input/output count".into());
@@ -204,7 +256,8 @@ fn validate_streaming_outlets(
                     got == want
                         || (output
                             && want == -1
-                            && inferred_streaming_output_axis(expected.name, axis) == Some(got))
+                            && inferred_streaming_output_axis(expected.name, axis, geometry)
+                                == Some(got))
                 });
         if !shape_ok {
             return Err(format!(
@@ -219,21 +272,23 @@ fn validate_streaming_outlets(
 
 // ORT can resolve a symbolic output axis to its known physical geometry.
 // Do not accept a fixed temporal width or any unqualified specialization.
-fn inferred_streaming_output_axis(name: &str, axis: usize) -> Option<i64> {
+fn inferred_streaming_output_axis(
+    name: &str,
+    axis: usize,
+    geometry: StreamingGeometry,
+) -> Option<i64> {
+    let (channels, front, layers) = geometry;
     let known = if name == "pre_encoded" || name == "encoded" {
         match (name, axis) {
             (_, 0) => 1,
-            ("encoded", 1) | ("pre_encoded", 2) => 768,
+            ("encoded", 1) | ("pre_encoded", 2) => channels,
             _ => return None,
         }
     } else {
         let (index, shapes) = if let Some(index) = name.strip_prefix("next_front_") {
-            (index, V4_STREAMING_FRONT_CACHE_SHAPES)
+            (index, front)
         } else {
-            (
-                name.strip_prefix("next_cache_")?,
-                V4_STREAMING_LAYER_CACHE_SHAPES,
-            )
+            (name.strip_prefix("next_cache_")?, layers)
         };
         *shapes.get(index.parse::<usize>().ok()?)?.get(axis)?
     };

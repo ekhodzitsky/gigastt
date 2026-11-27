@@ -220,12 +220,12 @@ impl MultilingualV2PackDescriptor {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct FilePin {
-    bytes: u64,
-    sha256: String,
+pub(super) struct FilePin {
+    pub(super) bytes: u64,
+    pub(super) sha256: String,
 }
 
-fn parse_external_index(
+pub(super) fn parse_external_index(
     bytes: &[u8],
     expected_count: usize,
     expected_bytes: u64,
@@ -286,7 +286,7 @@ fn parse_external_index(
     Ok(files)
 }
 
-fn open_regular(path: &Path, max: u64) -> Result<File> {
+pub(super) fn open_regular(path: &Path, max: u64) -> Result<File> {
     let meta = std::fs::symlink_metadata(path).context("missing Multilingual-v2 pack file")?;
     ensure!(
         meta.is_file() && meta.len() <= max,
@@ -308,7 +308,7 @@ fn open_regular(path: &Path, max: u64) -> Result<File> {
     Ok(file)
 }
 
-fn checked_bytes(path: &Path, length: u64, digest: &str) -> Result<Vec<u8>> {
+pub(super) fn checked_bytes(path: &Path, length: u64, digest: &str) -> Result<Vec<u8>> {
     let file = open_regular(path, length)?;
     ensure!(file.metadata()?.len() == length, "pack file size mismatch");
     let limit = length.checked_add(1).context("pack file size overflow")?;
@@ -335,11 +335,11 @@ fn checked_bytes(path: &Path, length: u64, digest: &str) -> Result<Vec<u8>> {
         target_env = "gnu"
     )
 ))]
-fn read_checked(path: &Path, pin: &FilePin) -> Result<Vec<u8>> {
+pub(super) fn read_checked(path: &Path, pin: &FilePin) -> Result<Vec<u8>> {
     checked_bytes(path, pin.bytes, &pin.sha256)
 }
 
-fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
+pub(super) fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
     let file = open_regular(path, bytes)?;
     ensure!(file.metadata()?.len() == bytes, "pack file size mismatch");
     let mut reader = file.take(bytes.checked_add(1).context("pack file size overflow")?);

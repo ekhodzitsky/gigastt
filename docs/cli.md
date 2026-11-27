@@ -117,7 +117,7 @@ gigastt serve [OPTIONS]
                             without widening the window [default: true].
                             Opt out with --stream-stable-prefix=false.
                             Env: GIGASTT_STREAM_STABLE_PREFIX.
-  --v4-streaming-model-dir <PATH> Qualified native v4 streaming pack (optional).
+  --v4-streaming-model-dir <PATH> Qualified same-family native streaming pack (optional).
                             Env: GIGASTT_V4_STREAMING_MODEL_DIR.
   --v4-streaming-future-context-ms <MS> Default native v4 context: 160, 320, or 640 [default: 320].
                             Requires the native pack. Env: GIGASTT_V4_STREAMING_FUTURE_CONTEXT_MS.
@@ -464,4 +464,8 @@ Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](mul
 `--transcript-style raw|e2e`, and the same explicit `--v4-mkl-runtime-dir`.
 `--language-hint` / `GIGASTT_LANGUAGE_HINT` is only available for this family;
 it sets the file hint or the server default. Existing v3 and bilingual v4
-selection are unchanged.
+selection are unchanged. To enable native conditioned WebSocket, additionally
+provide the exact same-family `--v4-streaming-model-dir` and optional
+`--v4-streaming-future-context-ms` (160/320/640). The file and streaming packs
+are distinct; incompatible families and full-context graphs are rejected.
+See [the native conditioned streaming profile](multilingual-v2.md#native-conditioned-streaming).

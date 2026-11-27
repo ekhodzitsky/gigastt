@@ -4,6 +4,7 @@ fn base() -> Selection {
     Selection {
         context: V4StreamContext::Ms320,
         style: TranscriptStyle::Raw,
+        hint: None,
     }
 }
 
@@ -28,7 +29,8 @@ fn test_v4_query_rejects_unknown_duplicate_and_cross_family_selectors() {
         select("future_context_ms=640&transcript_style=e2e").unwrap(),
         Selection {
             context: V4StreamContext::Ms640,
-            style: TranscriptStyle::E2e
+            style: TranscriptStyle::E2e,
+            hint: None,
         }
     );
     for q in [
@@ -227,4 +229,59 @@ async fn test_v4_native_stalled_writer_is_bounded() {
         .await
         .is_err()
     );
+}
+
+#[test]
+fn test_multilingual_wire_hint_is_explicit_typed_and_cannot_change_live_state() {
+    let default = Selection {
+        hint: Some(LanguageHint::default()),
+        ..base()
+    };
+    let parse = |q: &str, default: Selection| {
+        parse_selection(&format!("/v1/ws?{q}").parse().unwrap(), default)
+    };
+    assert_eq!(
+        parse("", default).unwrap().hint,
+        Some(LanguageHint::default())
+    );
+    let kk = parse(
+        "model_family=gigaam_multilingual_v2&language_hint=kz&future_context_ms=640",
+        default,
+    )
+    .unwrap();
+    assert_eq!(
+        kk.hint.unwrap().as_vector(),
+        "kk".parse::<LanguageHint>().unwrap().as_vector()
+    );
+    assert_eq!(kk.protocol_version(), "1.5");
+    assert_eq!(base().protocol_version(), "1.4");
+    for query in [
+        "language_hint=xx",
+        "language_hint=ru&language_hint=en",
+        "model_family=gigaam_v4",
+        "language=ru",
+    ] {
+        assert!(parse(query, default).is_err());
+    }
+    assert!(parse("language_hint=ru", base()).is_err());
+    assert!(
+        command(
+            r#"{"type":"configure","language_hint":"kk","protocol_version":"1.5"}"#,
+            kk,
+            false
+        )
+        .is_ok()
+    );
+    assert!(command(r#"{"type":"configure","language_hint":"kk-kz"}"#, kk, false).is_ok());
+    assert!(command(r#"{"type":"configure","language_hint":"en"}"#, kk, false).is_err());
+    assert!(command(r#"{"type":"configure","language_hint":"kk"}"#, kk, true).is_err());
+    assert!(
+        command(
+            r#"{"type":"configure","protocol_version":"1.5"}"#,
+            base(),
+            false
+        )
+        .is_err()
+    );
+    assert!(command(r#"{"type":"stop"}"#, kk, true).is_ok());
 }

@@ -1788,3 +1788,15 @@ async fn test_ws_endpoint_override_survives_reconfigure_and_file_output_unchange
         serde_json::to_value(after).unwrap()
     );
 }
+
+#[test]
+fn test_conditioned_native_protocol_is_distinct_from_existing_dialects() {
+    use gigastt::protocol::{PROTOCOL_VERSION, native_v4};
+    // The explicitly selected conditioned family has an additive version.
+    // Legacy clients and existing bilingual native clients retain their wire
+    // contracts and use the same explicit subprotocol negotiation boundary.
+    assert_eq!(PROTOCOL_VERSION, "1.3");
+    assert_eq!(native_v4::PROTOCOL_VERSION, "1.4");
+    assert_eq!(native_v4::MULTILINGUAL_PROTOCOL_VERSION, "1.5");
+    assert_eq!(native_v4::SUBPROTOCOL, "gigastt-native-v4");
+}

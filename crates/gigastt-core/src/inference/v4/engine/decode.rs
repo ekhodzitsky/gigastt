@@ -258,7 +258,7 @@ impl Default for GreedyState {
     }
 }
 impl GreedyState {
-    fn new(blank: usize) -> Self {
+    pub(in crate::inference::v4) fn new(blank: usize) -> Self {
         Self {
             label: blank,
             h: vec![0.0; HIDDEN],
@@ -292,6 +292,24 @@ pub(super) fn greedy_multilingual(
         }
         TranscriptStyle::E2e => {
             greedy_profile::<4027, 3>(predict, join, encoded, &mut GreedyState::new(4026), cancel)
+        }
+    }
+}
+
+pub(in crate::inference::v4) fn greedy_multilingual_block(
+    predict: &dyn RuntimeSession,
+    join: &dyn RuntimeSession,
+    encoded: &Encoded,
+    style: crate::model::TranscriptStyle,
+    state: &mut GreedyState,
+    cancel: Option<&AtomicBool>,
+) -> Result<Trajectory, GigasttError> {
+    match style {
+        crate::model::TranscriptStyle::Raw => {
+            greedy_profile::<2027, 3>(predict, join, encoded, state, cancel)
+        }
+        crate::model::TranscriptStyle::E2e => {
+            greedy_profile::<4027, 3>(predict, join, encoded, state, cancel)
         }
     }
 }

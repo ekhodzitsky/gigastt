@@ -32,14 +32,16 @@ pub use manifest::{
     reject_versioned_pack,
 };
 pub use versioned::{
-    ArtifactRole, MultilingualV2PackDescriptor, PackAbi, PackArtifact, PackFamily, PackHead,
-    PackMode, PackProvenance, PackSelection, QualifiedMultilingualV2Pack, QualifiedV4Pack,
-    QualifiedV4StreamingPack, SplitAbi, StreamingArtifactRole, StreamingPackAbi,
+    ArtifactRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+    MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, MultilingualStreamingPackDescriptor,
+    MultilingualV2PackDescriptor, PackAbi, PackArtifact, PackFamily, PackHead, PackMode,
+    PackProvenance, PackSelection, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack,
+    QualifiedV4Pack, QualifiedV4StreamingPack, SplitAbi, StreamingArtifactRole, StreamingPackAbi,
     StreamingPackDescriptor, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec,
     TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_CONTEXTS_MS, V4_STREAMING_FRAME_SHIFT_SECONDS,
     V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
     V4_STREAMING_LEFT_CONTEXT_FRAMES, V4HeadFiles, V4StreamContext, VersionedPackDescriptor,
-    multilingual_v2_abi,
+    multilingual_streaming_graph_specs, multilingual_v2_abi,
 };
 #[cfg(all(
     feature = "v4-mkl",
@@ -48,7 +50,8 @@ pub use versioned::{
     target_env = "gnu"
 ))]
 pub(crate) use versioned::{
-    VerifiedMultilingualV2Graph, VerifiedV4Graph, VerifiedV4StreamingGraph,
+    VerifiedMultilingualStreamingGraph, VerifiedMultilingualV2Graph, VerifiedV4Graph,
+    VerifiedV4StreamingGraph,
 };
 
 #[cfg(all(feature = "net", feature = "ane"))]

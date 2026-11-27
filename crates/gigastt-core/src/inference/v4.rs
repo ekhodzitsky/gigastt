@@ -7,7 +7,8 @@ use anyhow::{Context, Result, ensure};
 use sentencepiece_rs::{ModelType, PieceType, SentencePieceProcessor};
 
 use crate::model::{
-    QualifiedMultilingualV2Pack, QualifiedV4Pack, TranscriptStyle, multilingual_v2_abi,
+    QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, QualifiedV4Pack,
+    TranscriptStyle, multilingual_v2_abi,
 };
 
 mod multilingual;
@@ -59,8 +60,9 @@ mod stream;
     target_env = "gnu"
 ))]
 pub use stream::{
-    V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS,
-    V4StreamingDelta, V4StreamingEngine, V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
+    MultilingualV2StreamingEngine, MultilingualV2StreamingSession, V4_STREAM_MAX_PACKET_SAMPLES,
+    V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingDelta, V4StreamingEngine,
+    V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
 };
 
 const WINDOW_SAMPLES: usize = 320;
@@ -199,6 +201,22 @@ impl V4Tokenizer {
             &pack.read_tokenizer_bytes(style)?,
             multilingual_v2_abi(style).vocabulary_pieces,
             user_defined,
+        )
+    }
+
+    /// Independently pinned streaming tokenizer for the conditioned model.
+    pub fn from_multilingual_streaming_pack(
+        pack: &QualifiedMultilingualStreamingPack,
+        style: TranscriptStyle,
+    ) -> Result<Self> {
+        Self::from_profile(
+            style,
+            &pack.read_tokenizer_bytes(style)?,
+            multilingual_v2_abi(style).vocabulary_pieces,
+            match style {
+                TranscriptStyle::Raw => 2,
+                TranscriptStyle::E2e => 29,
+            },
         )
     }
 

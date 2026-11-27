@@ -24,7 +24,8 @@ pub use http::EngineBuilder;
     target_env = "gnu"
 ))]
 pub use http::v4::{
-    run_multilingual_v2_files, run_v4_files, run_v4_files_with_streaming, v4_result,
+    run_multilingual_v2_files, run_multilingual_v2_files_with_streaming, run_v4_files,
+    run_v4_files_with_streaming, v4_result,
 };
 #[cfg(all(
     feature = "v4-mkl",

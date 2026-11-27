@@ -6,7 +6,10 @@ both the [full-context file pack](v4-pack-validation.md) and the separate
 oneMKL directory is shared. This enables native v4 on the existing `/v1/ws`
 route of that v4 server only; the ordinary v3 listener and wire version 1.3
 are unchanged. The full-context file profile without a streaming pack still
-rejects `/v1/ws`.
+rejects `/v1/ws`. The separate [Multilingual-v2 native profile](multilingual-v2.md#native-conditioned-streaming)
+uses the same transport with explicit family selection and a typed language
+hint; only that family advertises version 1.5. This document describes the
+unchanged bilingual native v4 dialect.
 
 ```sh
 gigastt serve --model-family gigaam_v4 --model-head rnnt --model-precision fp32 \

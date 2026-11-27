@@ -4,7 +4,7 @@ GigaAM Multilingual-v2 is a separately selected CPU FP32 full-context RNNT
 profile for GNU/Linux x86-64 builds with `v4-mkl`. It is not a replacement
 for the default v3 RNNT, the legacy multilingual CTC models, or bilingual
 GigaAM v4. There is no automatic fallback, model download, optimized graph
-cache, or native streaming. Keep the pack in its own directory.
+cache, or automatic selection. Native streaming is separately provisioned as described below. Keep each pack in its own directory.
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/multilingual-v2-pack \
@@ -78,3 +78,74 @@ memory estimate. This full-context profile is not qualified for low-memory
 devices or multiple session slots. The parity evidence covers an explicit
 finite fixture matrix, not broad quality, language identification, or
 code-switch accuracy.
+
+## Native conditioned streaming
+
+The optional cached streaming profile is separate from the full-context
+encoder. Provision both exact packs from the same pinned author checkpoint
+and use the same explicit local MKL runtime. Keep the existing default file
+and legacy profiles unchanged:
+
+```sh
+gigastt serve --model-family gigaam_multilingual_v2 --model-head rnnt \
+  --model-precision fp32 --transcript-style e2e --language-hint auto \
+  --model-dir /path/to/multilingual-v2-file-pack \
+  --v4-mkl-runtime-dir /path/to/runtime \
+  --v4-streaming-model-dir /path/to/multilingual-v2-streaming-pack \
+  --v4-streaming-future-context-ms 320
+```
+
+Use the official dynamic streaming export (FP32, maximum context 640 ms,
+left context 32 frames), the qualified split frontend and step graphs, both
+separate decoder and joiner pairs, their respective tokenizers and the three
+official metadata files. The token-only fused or advance graphs are not
+accepted. Use the [separate conditioned streaming manifest](examples/gigaam-multilingual-v2-streaming.toml)
+as `manifest.toml`; its exact external-data closure is generated with:
+
+```sh
+python3 scripts/multilingual-v2-external-index.py --streaming /path/to/multilingual-v2-streaming-pack \
+  > /path/to/multilingual-v2-streaming-pack/multilingual_v2_stream_step_external_index.json
+```
+
+The step references 532 individually authenticated initializer files, about
+3.08 GB in total. The manifest pins their separate 92,685-byte canonical
+index; the runtime retains verified buffers when constructing the CPU session.
+This is additional to the full-context file pack, not a small overlay. Allow
+RAM for both model groups and temporary initialization; there is no download,
+provider or graph fallback. Only explicit FP32 GNU/Linux x86-64 CPU support
+is qualified. No claims apply to quantization, other platforms or mobile.
+
+The [native WebSocket transport](v4-native-websocket.md) uses the same explicit
+`gigastt-native-v4` subprotocol, 16 kHz mono little-endian PCM16, at most one
+second per packet, manual Stop, append-only deltas and one terminal final.
+Only this family advertises native version 1.5. The legacy v3 and bilingual
+native v4 versions and contracts are unchanged. Select explicitly, e.g.
+`/v1/ws?model_family=gigaam_multilingual_v2&transcript_style=e2e&future_context_ms=640&language_hint=ru-en`.
+Omitting `language_hint` uses the server default. The negotiated `native_v4`
+capability contains `language_conditioning` with the exact 32-slot normalized
+vector, supported tags, `alias_kz` and `detected_language: false`. This is an
+input to recognition, not language detection. Unknown or duplicate query
+fields fail before admission. Configure before audio may only confirm the
+same effective hint; reconnect to change context, style or language. Stop
+flushes and closes the socket; it is not a same-socket reset. Existing v4 SDK
+negotiation is not a claim of Multilingual-v2 1.5 SDK compatibility.
+
+For direct Rust sessions use `MultilingualV2StreamingEngine`,
+`MultilingualV2StreamingSession`, typed `LanguageHint`, `V4StreamContext`, and
+`V4StreamingStyles`. There are at most two independently owned streams and
+one serialized CPU execution slot. The session owns all 4 frontend and 100
+encoder caches plus selected recurrent head state. `reset` and `set_language`
+explicitly discard every PCM, cached feature, acoustic, head and publication
+state, even after EOF. The server uses a separate fresh connection instead.
+Empty/sub-window packets do not call the acoustic models; final pending complete
+Mel frames are padded to context geometry while valid encoder length bounds
+recognition. The timestamps use the absolute 40 ms grid and derived selected
+label confidence. Cancellation is cooperative; in-flight errors discard the
+packet state rather than exposing a partially updated transcript.
+
+Qualification is a fixed representative technical parity suite covering five
+natural languages, all three supported contexts, both heads, explicit hints,
+aliases, interleaved sessions and reset. The artificial RU/EN concatenation is
+not natural code-switch speech. Context and packet partitions may change
+recognition; neither all-language quality nor full-context equivalence is
+claimed.

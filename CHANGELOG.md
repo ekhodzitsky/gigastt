@@ -15,6 +15,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add optional native cached Multilingual-v2 RNNT streaming for the explicitly
+  selected CPU FP32 profile, with independent language-conditioned sessions,
+  160/320/640 ms context, and the additive native WebSocket 1.5 dialect.
+
 - Add an explicit GigaAM Multilingual-v2 CPU FP32 full-context file profile
   for the CLI, library, and file server. It uses a separately verified local
   pack and optional language conditioning; existing v3 defaults are unchanged.

@@ -1,0 +1,79 @@
+schema_version = 1
+family = "gigaam_multilingual_v2"
+head = "rnnt"
+styles = ["raw", "e2e"]
+mode = "streaming"
+precision = "fp32"
+provider = "cpu"
+abi = "multilingual_v2_rnnt_streaming_split_v1"
+future_context_ms = [160, 320, 640]
+left_context_frames = 32
+state_schema = "multilingual_v2_zapformer_cache_v1"
+
+[provenance]
+source_repository = "https://github.com/salute-developers/GigaAM"
+source_revision = "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d"
+model_repository = "ai-sage/GigaAM-Multilingual-v2"
+model_revision = "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8"
+checkpoint_sha256 = "1ea6b24faa308791b02e6916450a63b2a2ff401a7d890e08deaf34fc2acfe869"
+license = "MIT"
+
+[encoder_external_index]
+file = "multilingual_v2_stream_step_external_index.json"
+bytes = 92685
+sha256 = "ffe9d78fa59c6334719e7581ed6bf4bee2d0c567b3ab72ef23a48723c6a75a3c"
+
+[artifacts.frontend]
+file = "multilingual_v2_rnnt_dynamic_stream_frontend.onnx"
+bytes = 8688958
+sha256 = "c4e85b42315dce85fd0edb2284783d2842e6ba6dc510cabd5b8b167399e108bd"
+
+[artifacts.step]
+file = "multilingual_v2_rnnt_dynamic_stream_step.onnx"
+bytes = 2296100
+sha256 = "61659d4f82750d4e13b53c1cda31d823356b13df6eca43e5124300dfc8497853"
+
+[artifacts.raw_decoder]
+file = "multilingual_v2_rnnt_dynamic_raw_decoder.onnx"
+bytes = 5882532
+sha256 = "bc2ccc1b0094370d5c60b1198e24b0753e72e69399b5d205fdda313a7719d3f3"
+
+[artifacts.raw_joint]
+file = "multilingual_v2_rnnt_dynamic_raw_joint.onnx"
+bytes = 4327188
+sha256 = "44469485f2d496aace02a2eb70a9984cfaa8487f3b57a9bc97c629835f30958b"
+
+[artifacts.raw_tokenizer]
+file = "multilingual_v2_rnnt_dynamic_raw_tokenizer.model"
+bytes = 26877
+sha256 = "c51fe228b747218891e3facdaeda12957065f4238452c377f38f76d3c2d4c423"
+
+[artifacts.e2e_decoder]
+file = "multilingual_v2_rnnt_dynamic_e2e_decoder.onnx"
+bytes = 8442532
+sha256 = "700cb6ba63077e27810a5f686c610063109684f24f72cba880beacac771a338d"
+
+[artifacts.e2e_joint]
+file = "multilingual_v2_rnnt_dynamic_e2e_joint.onnx"
+bytes = 6895188
+sha256 = "da60fae34213c6da2c747c7baeef693747994c2b0c71bc575925261fbdc90085"
+
+[artifacts.e2e_tokenizer]
+file = "multilingual_v2_rnnt_dynamic_e2e_tokenizer.model"
+bytes = 54214
+sha256 = "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a"
+
+[artifacts.official_state_manifest]
+file = "streaming.json"
+bytes = 11010
+sha256 = "36609551a7f4fcc64340b3aa0d7cb3436e123fd82f0cfdc09716a3a2ded61c91"
+
+[artifacts.official_manifest_alias]
+file = "multilingual_v2_rnnt_dynamic.streaming.json"
+bytes = 11010
+sha256 = "36609551a7f4fcc64340b3aa0d7cb3436e123fd82f0cfdc09716a3a2ded61c91"
+
+[artifacts.official_saved_config]
+file = "multilingual_v2_rnnt_dynamic.yaml"
+bytes = 2262
+sha256 = "9f98d5e72d42bb442b23235ed21108f7214218c1a2cfe4be1ab0fb574cc9f4c7"

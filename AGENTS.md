@@ -129,11 +129,14 @@ qualified v4 or Multilingual-v2 RNNT FP32 pack for `serve` and `transcribe` with
 See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile) and
 [docs/multilingual-v2.md](docs/multilingual-v2.md).
 Default and lean v3 behavior is unchanged. File inputs are bounded to 30
-seconds and there is no implicit model fallback. Optionally, `serve` for `gigaam_v4` may
-provision the separate [native v4 WebSocket profile](docs/v4-native-websocket.md):
+seconds and there is no implicit model fallback. Optionally, `serve` may provision the distinct same-family
+[native v4 WebSocket profile](docs/v4-native-websocket.md) or
+[conditioned Multilingual-v2 streaming profile](docs/multilingual-v2.md#native-conditioned-streaming):
 
 - `--v4-streaming-model-dir` / `GIGASTT_V4_STREAMING_MODEL_DIR`
 - `--v4-streaming-future-context-ms` / `GIGASTT_V4_STREAMING_FUTURE_CONTEXT_MS`
 
 Native WebSocket clients must explicitly offer `gigastt-native-v4`; the
-legacy v3 dialect retains its existing version and semantics.
+legacy v3 dialect retains its existing version and semantics. Bilingual native
+v4 remains 1.4; conditioned Multilingual-v2 advertises 1.5 and accepts a typed
+per-connection `language_hint` (reconnect to change it).

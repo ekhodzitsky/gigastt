@@ -16,6 +16,12 @@ use crate::sha256::{Sha256, hex_lower};
 use super::{MANIFEST_FILE, ModelPrecision};
 
 mod multilingual;
+mod multilingual_streaming;
+pub use multilingual_streaming::{
+    MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES, MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+    MultilingualStreamingPackDescriptor, QualifiedMultilingualStreamingPack,
+    multilingual_streaming_graph_specs,
+};
 mod streaming;
 pub use multilingual::{
     MultilingualV2PackDescriptor, QualifiedMultilingualV2Pack, multilingual_v2_abi,
@@ -32,7 +38,11 @@ pub use streaming::{
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) use {multilingual::VerifiedMultilingualV2Graph, streaming::VerifiedV4StreamingGraph};
+pub(crate) use {
+    multilingual::VerifiedMultilingualV2Graph,
+    multilingual_streaming::VerifiedMultilingualStreamingGraph,
+    streaming::VerifiedV4StreamingGraph,
+};
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;

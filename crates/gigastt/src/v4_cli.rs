@@ -187,11 +187,6 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
             "v4 supports at most 30 seconds per full-context file"
         );
         if explicit(args, "v4_streaming_model_dir") {
-            ensure!(
-                args.get_one::<String>("model_family")
-                    .is_some_and(|family| family == "gigaam_v4"),
-                "native streaming packs are supported only by the gigaam_v4 family"
-            );
             gigastt_core::model::V4StreamContext::from_millis(
                 args.get_one::<u16>("v4_streaming_future_context_ms")
                     .copied()
@@ -336,11 +331,34 @@ pub(crate) async fn serve(
         use std::path::Path;
         let style = selection.style;
         if let Some(hint) = selection.multilingual_hint {
-            let engine = tokio::task::spawn_blocking(move || {
-                MultilingualV2Engine::load(Path::new(&model_dir), &selection.mkl_dir)
+            let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                // Validate both separately typed packs before constructing either model.
+                if let Some(dir) = streaming_dir.as_deref() {
+                    let pack = gigastt_core::model::QualifiedMultilingualStreamingPack::load(dir)?;
+                    let file_pack = gigastt_core::model::QualifiedMultilingualV2Pack::load(
+                        Path::new(&model_dir),
+                    )?;
+                    let streaming = gigastt::server::NativeV4Streaming::from_multilingual_pack(
+                        &pack,
+                        &selection.mkl_dir,
+                        context,
+                        hint,
+                    )?;
+                    let engine = MultilingualV2Engine::from_pack(&file_pack, &selection.mkl_dir)?;
+                    Ok((engine, Some(streaming)))
+                } else {
+                    Ok((
+                        MultilingualV2Engine::load(Path::new(&model_dir), &selection.mkl_dir)?,
+                        None,
+                    ))
+                }
             })
             .await??;
-            gigastt::server::run_multilingual_v2_files(engine, style, hint, config, None).await
+            gigastt::server::run_multilingual_v2_files_with_streaming(
+                engine, style, hint, config, streaming, None,
+            )
+            .await
         } else {
             let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
@@ -382,7 +400,7 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn test_multilingual_file_profile_does_not_load_v4_streaming_pack() {
+    fn test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack() {
         use clap::CommandFactory;
         let args = crate::Cli::command()
             .try_get_matches_from([
@@ -404,11 +422,29 @@ mod tests {
                 "v4",
             ])
             .unwrap();
+        let selection = super::validate_command(&args);
+        if cfg!(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            assert!(selection.is_ok());
+        } else {
+            assert!(
+                selection
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
+            );
+        }
+        let full = include_str!("../../../docs/examples/gigaam-multilingual-v2.toml");
+        assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
+        let streaming =
+            include_str!("../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
+        let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
         assert!(
-            super::validate_command(&args)
-                .unwrap_err()
-                .to_string()
-                .contains("supported only by the gigaam_v4 family")
+            gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()
         );
     }
 

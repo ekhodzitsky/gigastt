@@ -778,6 +778,19 @@ pub async fn run_multilingual_v2_files(
     config: ServerConfig,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    run_multilingual_v2_files_with_streaming(engine, style, default_hint, config, None, shutdown)
+        .await
+}
+
+/// Explicit Multilingual-v2 file profile with a separately verified same-family native streaming pack.
+pub async fn run_multilingual_v2_files_with_streaming(
+    engine: MultilingualV2Engine,
+    style: TranscriptStyle,
+    default_hint: LanguageHint,
+    config: ServerConfig,
+    streaming: Option<NativeV4Streaming>,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
     serve_file_profile(
         Arc::new(move |body, limit, hint, flag| {
             engine
@@ -787,7 +800,7 @@ pub async fn run_multilingual_v2_files(
         style,
         FileFamily::MultilingualV2(default_hint),
         config,
-        None,
+        streaming,
         shutdown,
     )
     .await
@@ -807,6 +820,12 @@ async fn serve_file_profile(
             && config.batch_pool_size == 0
             && config.limits.max_audio_secs <= 30,
         "v4 requires an audio limit no greater than 30 seconds, without metrics, config reload or a separate batch pool"
+    );
+    anyhow::ensure!(
+        streaming
+            .as_ref()
+            .is_none_or(|stream| stream.family() == family.name()),
+        "native streaming pack family must match the file profile"
     );
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

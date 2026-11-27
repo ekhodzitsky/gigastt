@@ -1120,5 +1120,7 @@ its validated submission hint even while other requests use different ones.
 The OpenAI-compatible route uses the configured server hint and rejects
 per-request language fields. This option does not report detected language.
 
-No WebSocket, reload, hotwords, beam search, alternate model fallback or
-automatically chunked long files are provided by this profile.
+Without a separate same-family streaming pack, WebSocket remains unsupported.
+No reload, hotwords, beam search, alternate model fallback or automatically
+chunked long files are provided. See [native conditioned streaming](multilingual-v2.md#native-conditioned-streaming)
+for the explicitly selected 1.5 WebSocket dialect and language-hint contract.
