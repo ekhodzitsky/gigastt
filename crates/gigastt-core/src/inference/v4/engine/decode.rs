@@ -7,7 +7,7 @@ use super::{V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
-const CHANNELS: usize = 768;
+pub(super) const CHANNELS: usize = 768;
 const HIDDEN: usize = 320;
 const BLANK: usize = 1024;
 const CLASSES: usize = BLANK + 1;
@@ -33,7 +33,7 @@ pub(super) fn run_session(
     result.map_err(Into::into)
 }
 
-fn f32_tensor(shape: &[usize], data: Vec<f32>) -> Result<Tensor, GigasttError> {
+pub(super) fn f32_tensor(shape: &[usize], data: Vec<f32>) -> Result<Tensor, GigasttError> {
     Ok(Tensor::new(
         Shape::new(shape.to_vec()),
         TensorData::F32(data),
@@ -45,7 +45,7 @@ fn i64_tensor(shape: &[usize], data: Vec<i64>) -> Result<Tensor, GigasttError> {
         TensorData::I64(data),
     )?)
 }
-fn f32_output(tensor: Tensor, shape: &[usize], label: &str) -> AnyResult<Vec<f32>> {
+pub(super) fn f32_output(tensor: Tensor, shape: &[usize], label: &str) -> AnyResult<Vec<f32>> {
     ensure!(tensor.shape().dims() == shape, "unexpected {label} shape");
     let TensorData::F32(data) = tensor.into_data() else {
         anyhow::bail!("unexpected {label} element type");
@@ -165,7 +165,7 @@ fn predictor(
     })
 }
 
-fn argmax_first(row: &[f32]) -> usize {
+pub(super) fn argmax_first(row: &[f32]) -> usize {
     // Only validated, finite, nonempty log-softmax rows reach here. Strict
     // comparison retains the first index on an equal score (author argmax).
     let mut best = 0;

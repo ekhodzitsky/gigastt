@@ -1,9 +1,14 @@
 # Versioned GigaAM v4 model pack validation
 
-This is a **validation-only** library contract. GigaAM v4 inference is not yet
-available through the engine, CLI, HTTP, WebSocket, or bindings. Existing v3
-variants, download behavior, precision defaults, and unversioned manifests are
-unchanged. Do not replace an installed v3 pack or add v3 files to a v4 directory.
+This is the validation contract for the explicit GigaAM v4 RNN-T file
+profile. Validating a pack does not itself create a session; the
+[full-context CPU engine](#explicit-experimental-core-cpu-engine) consumes
+its verified artifacts. Existing v3 variants, download behavior, precision
+defaults and unversioned manifests are unchanged. Keep v3 and v4 packs in
+separate directories.
+
+The separate [v4 CTC FP32 profile](v4-ctc-pack.md) uses a different ABI and
+checkpoint. Its manifests are not accepted by the RNN-T pack loader.
 
 The first profile covers the bilingual GigaAM v4 RNN-T FP32 split encoder and
 both independent `raw` and `e2e` heads on an explicitly selected CPU, using

@@ -1056,18 +1056,19 @@ immediately. An automatic final ends an utterance without closing the WebSocket;
 ## Explicit v4 full-context file profile
 
 An explicitly configured GNU Linux x86-64 `v4-mkl` server may instead load
-the pinned v4 RNNT FP32 local pack. This does not change ordinary v3 behavior.
+a pinned v4 RNNT or [CTC](v4-ctc-pack.md) FP32 local pack. This does not change ordinary v3 behavior.
 See [CLI selection](cli.md#explicit-v4-full-context-file-profile) and
 [verified pack/runtime requirements](v4-pack-validation.md).
 
 - `GET /v1/models` lists exactly the active style with ID
-  `gigaam-v4-rnnt-raw-fp32` or `gigaam-v4-rnnt-e2e-fp32`, and reports
-  family `gigaam_v4`, head `rnnt`, style, precision `fp32`, CPU provider,
+  `gigaam-v4-{rnnt|ctc}-{raw|e2e}-fp32`, and reports
+  family `gigaam_v4`, the loaded head and style, precision `fp32`, CPU provider,
   mode `full_context`, one request slot, `streaming: false` and the audio limit.
 - `POST /v1/transcribe` accepts supported audio files and uses the same
   JSON/export envelope as v3. The complete text and literal word groups
   come from the selected v4 style; word confidence and duration follow the
-  [v4 core contract](v4-pack-validation.md#explicit-experimental-core-cpu-engine).
+  [RNNT](v4-pack-validation.md#explicit-experimental-core-cpu-engine) or
+  [CTC](v4-ctc-pack.md#output-contract) core contract.
   Optional query selectors `model_family`, `model_head`, `transcript_style`,
   `model_precision` and `variant` must match the loaded profile (the latter
   uses its full model ID). They never switch models. A conflicting selector

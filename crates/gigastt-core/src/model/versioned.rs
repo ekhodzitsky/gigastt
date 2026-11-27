@@ -15,6 +15,16 @@ use crate::sha256::{Sha256, hex_lower};
 
 use super::{MANIFEST_FILE, ModelPrecision};
 
+mod ctc;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use ctc::VerifiedV4CtcGraph;
+pub use ctc::{CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes};
+
 const SCHEMA_VERSION: u32 = 1;
 const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;
 const SOURCE_REPOSITORY: &str = "https://github.com/salute-developers/GigaAM";
@@ -39,6 +49,18 @@ pub enum PackFamily {
 pub enum PackHead {
     /// Recurrent neural network transducer.
     Rnnt,
+    /// Connectionist temporal classification.
+    Ctc,
+}
+
+impl PackHead {
+    /// Stable head selector for explicit versioned profiles.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rnnt => "rnnt",
+            Self::Ctc => "ctc",
+        }
+    }
 }
 
 /// Independent output styles sharing the acoustic encoder.
@@ -427,18 +449,7 @@ impl VersionedPackDescriptor {
     /// Load a regular, bounded `manifest.toml`. A missing manifest is an error
     /// here, not permission to fall back to a legacy model directory.
     pub fn load(dir: &Path) -> Result<Self> {
-        let path = dir.join(MANIFEST_FILE);
-        let meta =
-            std::fs::symlink_metadata(&path).context("missing versioned model pack manifest")?;
-        ensure!(
-            meta.is_file() && meta.len() <= MAX_DESCRIPTOR_BYTES,
-            "versioned pack manifest must be a bounded regular file"
-        );
-        let mut text = String::new();
-        std::fs::File::open(&path)?
-            .take(MAX_DESCRIPTOR_BYTES + 1)
-            .read_to_string(&mut text)?;
-        Self::parse(&text)
+        Self::parse(&read_manifest_text(dir)?)
     }
 
     fn validate_profile(&self) -> Result<()> {
@@ -575,6 +586,50 @@ impl VersionedPackDescriptor {
         }
         hex_lower(&hash.finalize())
     }
+}
+
+fn read_manifest_text(dir: &Path) -> Result<String> {
+    let path = dir.join(MANIFEST_FILE);
+    let meta = std::fs::symlink_metadata(&path).context("missing versioned model pack manifest")?;
+    ensure!(
+        meta.is_file() && meta.len() <= MAX_DESCRIPTOR_BYTES,
+        "versioned pack manifest must be a bounded regular file"
+    );
+    let mut text = String::new();
+    std::fs::File::open(&path)?
+        .take(MAX_DESCRIPTOR_BYTES + 1)
+        .read_to_string(&mut text)?;
+    Ok(text)
+}
+
+fn read_artifact_bytes(path: &Path, artifact: &PackArtifact) -> Result<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    ensure!(
+        meta.is_file() && meta.len() == artifact.bytes,
+        "artifact is not a regular file of the verified size"
+    );
+    let file = std::fs::File::open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() == artifact.bytes,
+        "artifact changed before reading"
+    );
+    let mut bytes = Vec::new();
+    let limit = artifact
+        .bytes
+        .checked_add(1)
+        .context("artifact size overflow")?;
+    bytes
+        .try_reserve_exact(usize::try_from(limit)?)
+        .context("allocate verified artifact buffer")?;
+    file.take(limit).read_to_end(&mut bytes)?;
+    let mut hash = Sha256::new();
+    hash.update(&bytes);
+    ensure!(
+        bytes.len() as u64 == artifact.bytes && hex_lower(&hash.finalize()) == artifact.sha256,
+        "artifact bytes changed after pack validation"
+    );
+    Ok(bytes)
 }
 
 fn valid_basename(name: &str) -> bool {
@@ -771,34 +826,7 @@ impl QualifiedV4Pack {
             .artifacts
             .get(&role)
             .context("missing validated artifact")?;
-        let path = self.dir.join(&artifact.file);
-        let meta = std::fs::symlink_metadata(&path)?;
-        ensure!(
-            meta.is_file() && meta.len() == artifact.bytes,
-            "artifact is not a regular file of the verified size"
-        );
-        let file = std::fs::File::open(&path)?;
-        let meta = file.metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() == artifact.bytes,
-            "artifact changed before reading"
-        );
-        let mut bytes = Vec::new();
-        let limit = artifact
-            .bytes
-            .checked_add(1)
-            .context("artifact size overflow")?;
-        bytes
-            .try_reserve_exact(usize::try_from(limit)?)
-            .context("allocate verified artifact buffer")?;
-        file.take(limit).read_to_end(&mut bytes)?;
-        let mut hash = Sha256::new();
-        hash.update(&bytes);
-        ensure!(
-            bytes.len() as u64 == artifact.bytes && hex_lower(&hash.finalize()) == artifact.sha256,
-            "artifact bytes changed after pack validation"
-        );
-        Ok(bytes)
+        read_artifact_bytes(&self.dir.join(&artifact.file), artifact)
     }
 
     /// Stable whole-pack content identity, separate from the legacy optimized

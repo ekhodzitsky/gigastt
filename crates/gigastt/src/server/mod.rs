@@ -23,7 +23,7 @@ pub use http::EngineBuilder;
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub use http::v4::{run_v4_files, v4_result};
+pub use http::v4::{run_v4_ctc_files, run_v4_files, v4_ctc_result, v4_result};
 
 use anyhow::Result;
 

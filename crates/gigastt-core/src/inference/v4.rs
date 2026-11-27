@@ -36,7 +36,10 @@ mod engine;
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub use engine::{V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription};
+pub use engine::{
+    V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription, V4DualTranscription, V4Engine, V4Pcm,
+    V4Token, V4Transcription,
+};
 
 const WINDOW_SAMPLES: usize = 320;
 const HOP_SAMPLES: usize = 160;

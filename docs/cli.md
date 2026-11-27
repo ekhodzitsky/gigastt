@@ -18,7 +18,7 @@ Options:
                          the missing file instead of a connect timeout
   --model-family <FAMILY>  Explicit family: gigaam_v3 (legacy default) | gigaam_v4.
                          Env: GIGASTT_MODEL_FAMILY.
-  --model-head <HEAD>     Explicit v4 head: rnnt. Env: GIGASTT_MODEL_HEAD.
+  --model-head <HEAD>     Explicit v4 head: rnnt or ctc. Env: GIGASTT_MODEL_HEAD.
   --transcript-style <STYLE>  Explicit v4 style: raw | e2e.
                          Env: GIGASTT_TRANSCRIPT_STYLE.
   --model-precision <PRECISION>  Explicit v4 precision: fp32.
@@ -422,7 +422,7 @@ gigastt cache-gc [OPTIONS]
 Build the server with the optional Cargo feature `v4-mkl` in release mode
 on GNU Linux x86-64 and supply the [qualified v4 pack and MKL runtime](v4-pack-validation.md).
 Global model family/head/style/precision options do not change the legacy
-defaults. The first v4 profile requires all five explicit options together
+defaults. Each v4 full-context profile requires all five explicit options together
 and a local model directory. It only supports `serve` and `transcribe`:
 
 ```sh
@@ -434,6 +434,11 @@ gigastt serve --model-dir /path/to/v4-pack --model-family gigaam_v4 \
   --model-head rnnt --model-precision fp32 --transcript-style raw \
   --v4-mkl-runtime-dir /path/to/runtime --enable-jobs
 ```
+
+Select `--model-head ctc` and the separate [qualified CTC pack](v4-ctc-pack.md)
+for CTC instead. The CTC and RNN-T packs are not interchangeable. The CTC
+file route uses greedy decoding only; it does not use the legacy CTC beam
+or hotword path.
 
 Both styles use the verified CPU FP32 split graphs with one CPU inference
 thread and one full-context request slot, without downloads, warmup, optimized

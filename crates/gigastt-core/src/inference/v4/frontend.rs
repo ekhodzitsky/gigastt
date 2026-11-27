@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 use super::V4FrameGrid;
-use crate::model::{PackAbi, QualifiedV4Pack};
+use crate::model::{PackAbi, QualifiedV4CtcPack, QualifiedV4Pack};
 
 mod mkl;
 
@@ -115,6 +115,15 @@ impl V4Frontend {
         match pack.descriptor().abi {
             PackAbi::V4RnntSplitV1 => {}
         }
+        Self::open(runtime_dir)
+    }
+
+    /// Use the same qualified acoustic coefficients with the pinned v4 CTC pack.
+    pub fn from_ctc_pack(_pack: &QualifiedV4CtcPack, runtime_dir: &Path) -> Result<Self> {
+        Self::open(runtime_dir)
+    }
+
+    fn open(runtime_dir: &Path) -> Result<Self> {
         let runtime = mkl::MklRuntime::open(runtime_dir)?;
         let coeff: Vec<f32> = COEFFICIENTS
             .as_chunks::<4>()
