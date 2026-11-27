@@ -192,7 +192,7 @@ fn predictor(
     })
 }
 
-pub(super) fn argmax_first(row: &[f32]) -> usize {
+pub(in crate::inference::v4) fn argmax_first(row: &[f32]) -> usize {
     // Only validated, finite, nonempty log-softmax rows reach here. Strict
     // comparison retains the first index on an equal score (author argmax).
     let mut best = 0;

@@ -43,13 +43,18 @@ pub use versioned::{
 pub use versioned::{
     CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes,
 };
+pub use versioned::{
+    CtcStreamingArtifactRole, CtcStreamingPackDescriptor, QualifiedV4CtcStreamingPack,
+};
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) use versioned::{VerifiedV4CtcGraph, VerifiedV4Graph, VerifiedV4StreamingGraph};
+pub(crate) use versioned::{
+    VerifiedV4CtcGraph, VerifiedV4CtcStreamingGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
+};
 
 #[cfg(all(feature = "net", feature = "ane"))]
 pub use download::ensure_ane_packages;

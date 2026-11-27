@@ -57,3 +57,14 @@ it("rejects an incorrect native Ready even when the server echoes the subprotoco
     await expect(GigasttClient.connect(ws.url, { nativeV4: { transcriptStyle: "e2e", futureContextMs: 640 } })).rejects.toMatchObject({ code: "native_v4_mismatch" });
   } finally { ws.close(); }
 });
+
+it("requires an explicitly selected CTC head and rejects an RNNT Ready", async () => {
+  const ws = await listener();
+  ws.server.on("connection", (conn, req) => {
+    expect(new URL(req.url ?? "", ws.url).searchParams.get("model_head")).toBe("ctc");
+    conn.once("message", () => conn.send(JSON.stringify(ready)));
+  });
+  try {
+    await expect(GigasttClient.connect(ws.url, { nativeV4: { head: "ctc", transcriptStyle: "e2e", futureContextMs: 640 } })).rejects.toMatchObject({ code: "native_v4_mismatch" });
+  } finally { ws.close(); }
+});

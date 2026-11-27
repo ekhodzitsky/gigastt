@@ -9,7 +9,7 @@ info:
     describes the legacy v3 profile. An explicitly selected, optional GNU Linux x86-64
     v4 RNNT or CTC FP32 server serves full-context file transcription with one loaded
     raw or e2e style, one CPU slot, and a 30-second decoded audio limit. A separately
-    verified RNNT streaming pack optionally enables native v4 WebSocket sessions; see
+    matching verified RNNT or CTC streaming pack optionally enables native v4 WebSocket sessions; see
     docs/v4-native-websocket.md and docs/asyncapi.yaml. V4 has no hot reload or implicit
     model fallback. See the v4 profile section in docs/api.md for selector details.
 

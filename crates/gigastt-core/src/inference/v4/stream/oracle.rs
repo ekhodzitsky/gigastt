@@ -244,12 +244,15 @@ fn check_head(
     state: &HeadState,
     metadata: &Value,
 ) -> AnyResult<Value> {
+    if let StreamDecoder::Ctc(state_ctc) = &state.decoder {
+        return check_ctc_head(archive, name, delta, state, state_ctc, metadata);
+    }
     let ids = token_ids(&delta.tokens);
     let token_frames = frames(&delta.tokens);
     let probs = confidence(&delta.tokens);
     let words=delta.words.iter().map(|w|json!({"text":w.word,"start":w.start,"end":w.end,"confidence":w.confidence,"speaker":w.speaker})).collect::<Vec<_>>();
     let trace = &delta.trace;
-    let state_metadata = json!({"previous":if state.greedy.label==1024{Value::Null}else{json!(state.greedy.label)},"frame_offset":state.greedy.frame_offset,"tokens":token_ids(&state.tokens),"frames":frames(&state.tokens),"published":state.published,"published_words":state.published_words,"prediction_some":state.greedy.prediction.is_some()});
+    let state_metadata = json!({"previous":if state.greedy().label==1024{Value::Null}else{json!(state.greedy().label)},"frame_offset":state.greedy().frame_offset,"tokens":token_ids(&state.tokens),"frames":frames(&state.tokens),"published":state.published,"published_words":state.published_words,"prediction_some":state.greedy().prediction.is_some()});
     for lane in ["pt", "ort"] {
         let expected = &metadata[lane]["replay"][name];
         let out = &metadata[lane]["result"][name];
@@ -301,7 +304,7 @@ fn check_head(
             ]
             .iter()
             .all(|&k| state_metadata[k] == after[k])
-                && state.greedy.prediction.is_some() == !after["state"]["prediction"].is_null(),
+                && state.greedy().prediction.is_some() == !after["state"]["prediction"].is_null(),
         );
     }
     for (i, ((pred, h), c)) in trace
@@ -343,7 +346,7 @@ fn check_head(
     archive.compare(
         &format!("{name}_state_hidden_h"),
         &[1, 1, 320],
-        &state.greedy.h,
+        &state.greedy().h,
         "numeric",
         false,
         true,
@@ -351,12 +354,12 @@ fn check_head(
     archive.compare(
         &format!("{name}_state_hidden_c"),
         &[1, 1, 320],
-        &state.greedy.c,
+        &state.greedy().c,
         "numeric",
         false,
         true,
     )?;
-    if let Some(p) = &state.greedy.prediction {
+    if let Some(p) = &state.greedy().prediction {
         for (key, values) in [
             ("prediction", &p.values),
             ("next_h", &p.h),
@@ -374,6 +377,83 @@ fn check_head(
     }
     Ok(
         json!({"text":delta.text,"words":words,"tokens":ids,"frames":token_frames,"confidence":probs,"state":state_metadata,"predictor_inputs":trace.predictor_inputs,"joint_inputs":trace.joint_inputs}),
+    )
+}
+
+fn check_ctc_head(
+    archive: &mut Archive,
+    name: &str,
+    delta: &V4StreamingDelta,
+    state: &HeadState,
+    ctc: &CtcState,
+    metadata: &Value,
+) -> AnyResult<Value> {
+    let ids = token_ids(&delta.tokens);
+    let token_frames = frames(&delta.tokens);
+    let probs = confidence(&delta.tokens);
+    let words=delta.words.iter().map(|w|json!({"text":w.word,"start":w.start,"end":w.end,"confidence":w.confidence,"speaker":w.speaker})).collect::<Vec<_>>();
+    let state_metadata = json!({"previous":ctc.previous,"frame_offset":ctc.frame_offset,"tokens":token_ids(&state.tokens),"frames":frames(&state.tokens),"published":state.published,"published_words":state.published_words});
+    for lane in ["pt", "ort"] {
+        let expected = &metadata[lane]["replay"][name];
+        let out = &metadata[lane]["result"][name];
+        let after = &metadata[lane]["after"]["heads"][name];
+        let groups = array(&archive.index["published_word_confidence_groups"][lane][name])?;
+        let w = array(&out["words"])?;
+        archive.check(
+            &format!("{lane}_{name}_publication"),
+            out["text"] == delta.text
+                && w.len() == words.len()
+                && w.len() == groups.len()
+                && words.iter().zip(w.iter().zip(groups)).all(|(a, (b, g))| {
+                    a["text"] == b["text"]
+                        && a["text"] == g["text"]
+                        && ["start", "end"]
+                            .iter()
+                            .all(|k| near_number(a[k].as_f64().unwrap_or(f64::NAN), &b[k], 1e-9))
+                        && near_number(
+                            a["confidence"].as_f64().unwrap_or(f64::NAN),
+                            &g["confidence"],
+                            0.001,
+                        )
+                        && a["speaker"].is_null()
+                }),
+        );
+        archive.check(
+            &format!("{lane}_{name}_ctc_raw_trajectory"),
+            expected["labels"] == json!(delta.ctc_labels)
+                && expected["tokens"] == json!(ids)
+                && expected["absolute_frames"] == json!(token_frames)
+                && close_list(&probs, &expected["confidence"], 0.001)
+                && expected["prev_after"] == json!(ctc.previous)
+                && expected["head_calls"] == json!(usize::from(!delta.ctc_log_probs.is_empty())),
+        );
+        archive.check(
+            &format!("{lane}_{name}_state"),
+            [
+                "previous",
+                "frame_offset",
+                "tokens",
+                "frames",
+                "published",
+                "published_words",
+            ]
+            .iter()
+            .all(|k| state_metadata[k] == after[k]),
+        );
+    }
+    if !delta.ctc_log_probs.is_empty() {
+        let classes = if name == "raw" { 61 } else { 146 };
+        archive.compare(
+            &format!("{name}_log_probs"),
+            &[1, delta.ctc_labels.len(), classes],
+            &delta.ctc_log_probs,
+            "numeric",
+            false,
+            false,
+        )?;
+    }
+    Ok(
+        json!({"text":delta.text,"words":words,"tokens":ids,"frames":token_frames,"confidence":probs,"state":state_metadata,"labels":delta.ctc_labels}),
     )
 }
 
@@ -468,16 +548,28 @@ fn evaluate_packet(
             && packet.e2e.is_some() == session.styles.e2e(),
     );
     let high = &metadata["ort"]["calls"];
-    let expected = [
-        "preprocessor",
-        "frontend",
-        "step",
-        "e2e_predict",
-        "e2e_joint",
-        "raw_predict",
-        "raw_joint",
-    ]
-    .map(|key| {
+    let keys = if session.engine.head() == PackHead::Ctc {
+        [
+            "preprocessor",
+            "frontend",
+            "step",
+            "e2e_ctc_head",
+            "",
+            "raw_ctc_head",
+            "",
+        ]
+    } else {
+        [
+            "preprocessor",
+            "frontend",
+            "step",
+            "e2e_predict",
+            "e2e_joint",
+            "raw_predict",
+            "raw_joint",
+        ]
+    };
+    let expected = keys.map(|key| {
         if (key.starts_with("raw_") && !session.styles.raw())
             || (key.starts_with("e2e_") && !session.styles.e2e())
         {
@@ -625,14 +717,15 @@ fn state_zero(session: &V4StreamingSession) -> bool {
                 h.tokens.is_empty()
                     && h.published.is_empty()
                     && h.published_words == 0
-                    && h.greedy.label == 1024
-                    && h.greedy.frame_offset == 0
-                    && h.greedy
-                        .h
-                        .iter()
-                        .chain(&h.greedy.c)
-                        .all(|v| v.to_bits() == 0)
-                    && h.greedy.prediction.is_none()
+                    && match &h.decoder {
+                        StreamDecoder::Rnnt(g) => {
+                            g.label == 1024
+                                && g.frame_offset == 0
+                                && g.h.iter().chain(&g.c).all(|v| v.to_bits() == 0)
+                                && g.prediction.is_none()
+                        }
+                        StreamDecoder::Ctc(c) => c.previous.is_none() && c.frame_offset == 0,
+                    }
             })
     })
 }
@@ -663,14 +756,22 @@ fn fingerprint_state(state: &State) -> String {
         hash.update(bytes(t.view().data().as_f32().unwrap_or_default()));
     }
     for h in state.raw.iter().chain(&state.e2e) {
-        hash.update(h.greedy.label.to_le_bytes());
-        hash.update(h.greedy.frame_offset.to_le_bytes());
-        hash.update(bytes(&h.greedy.h));
-        hash.update(bytes(&h.greedy.c));
-        if let Some(p) = &h.greedy.prediction {
-            hash.update(bytes(&p.values));
-            hash.update(bytes(&p.h));
-            hash.update(bytes(&p.c));
+        match &h.decoder {
+            StreamDecoder::Rnnt(g) => {
+                hash.update(g.label.to_le_bytes());
+                hash.update(g.frame_offset.to_le_bytes());
+                hash.update(bytes(&g.h));
+                hash.update(bytes(&g.c));
+                if let Some(p) = &g.prediction {
+                    hash.update(bytes(&p.values));
+                    hash.update(bytes(&p.h));
+                    hash.update(bytes(&p.c));
+                }
+            }
+            StreamDecoder::Ctc(c) => {
+                hash.update(c.previous.unwrap_or(usize::MAX).to_le_bytes());
+                hash.update(c.frame_offset.to_le_bytes());
+            }
         }
         for t in &h.tokens {
             hash.update(t.id.to_le_bytes());
@@ -826,6 +927,8 @@ impl CaseRun {
                         && h.tokens.is_empty()
                         && h.trace.predictor_inputs.is_empty()
                         && h.trace.joint_inputs.is_empty()
+                        && h.ctc_labels.is_empty()
+                        && h.ctc_log_probs.is_empty()
                 })
                 && packet.trace.new_mel.is_empty();
             self.pass &= pass;
@@ -842,10 +945,15 @@ impl CaseRun {
         for (name, head) in [("raw", &state.raw), ("e2e", &state.e2e)] {
             if let Some(head) = head {
                 for lane in ["pt", "ort"] {
-                    self.pass &= prev["accumulated"][lane][name]["text"] == head.published
+                    let accumulated = if self.session.engine.head() == PackHead::Ctc {
+                        &prev["results"]
+                    } else {
+                        &prev["accumulated"]
+                    };
+                    self.pass &= accumulated[lane][name]["text"] == head.published
                         && close_list(
                             &confidence(&head.tokens),
-                            &prev["accumulated"][lane][name]["token_confidence"],
+                            &accumulated[lane][name]["token_confidence"],
                             0.001,
                         );
                 }
@@ -914,15 +1022,27 @@ fn instrument(engine: V4StreamingEngine, counts: &Arc<PhysicalCounts>) -> V4Stre
         }),
         front: wrap(front, 1),
         step: wrap(step, 2),
-        e2e: Head {
-            tokenizer: e2e.tokenizer,
-            predictor: wrap(e2e.predictor, 3),
-            joiner: wrap(e2e.joiner, 4),
+        e2e: match e2e {
+            StreamHead::Rnnt(head) => StreamHead::Rnnt(Box::new(Head {
+                tokenizer: head.tokenizer,
+                predictor: wrap(head.predictor, 3),
+                joiner: wrap(head.joiner, 4),
+            })),
+            StreamHead::Ctc(head) => StreamHead::Ctc(CtcHead {
+                vocabulary: head.vocabulary,
+                scorer: wrap(head.scorer, 3),
+            }),
         },
-        raw: Head {
-            tokenizer: raw.tokenizer,
-            predictor: wrap(raw.predictor, 5),
-            joiner: wrap(raw.joiner, 6),
+        raw: match raw {
+            StreamHead::Rnnt(head) => StreamHead::Rnnt(Box::new(Head {
+                tokenizer: head.tokenizer,
+                predictor: wrap(head.predictor, 5),
+                joiner: wrap(head.joiner, 6),
+            })),
+            StreamHead::Ctc(head) => StreamHead::Ctc(CtcHead {
+                vocabulary: head.vocabulary,
+                scorer: wrap(head.scorer, 5),
+            }),
         },
         request,
         active,
@@ -1136,5 +1256,118 @@ fn test_v4_streaming_native_against_frozen_official_helpers() -> AnyResult<()> {
         pass,
         "one or more frozen native streaming parity checks failed"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires exact local CTC streaming pack, MKL runtime and frozen private oracle"]
+fn test_v4_ctc_streaming_native_against_frozen_official_helpers() -> AnyResult<()> {
+    let manifest = read_json(
+        &json!(std::env::var("GIGASTT_V4_CTC_STREAM_ORACLE")?),
+        &json!(std::env::var("GIGASTT_V4_CTC_STREAM_ORACLE_SHA256")?),
+    )?;
+    let pack = PathBuf::from(std::env::var("GIGASTT_V4_CTC_STREAM_PACK")?);
+    let mkl = PathBuf::from(std::env::var("GIGASTT_V4_STREAM_MKL")?);
+    let output = PathBuf::from(std::env::var("GIGASTT_V4_CTC_STREAM_OUTPUT")?);
+    let cases = array(&manifest["cases"])?;
+    ensure!(cases.len() == 16, "expected fixed sixteen CTC cases");
+    fs::create_dir(&output)?;
+    let counts = Arc::new(PhysicalCounts::default());
+    let engine = Arc::new(instrument(
+        V4StreamingEngine::load_ctc(&pack, &mkl)?,
+        &counts,
+    ));
+    let mut actual = Counts::default();
+    let mut summaries = BTreeMap::<String, Value>::new();
+    let mut pass = true;
+    let a = cases
+        .iter()
+        .find(|c| c["id"] == "ctx160-ru_short")
+        .context("missing interleave source")?;
+    let b = cases
+        .iter()
+        .find(|c| c["id"] == "ctx640-negation")
+        .context("missing interleave source")?;
+    let mut a = CaseRun::new(
+        a,
+        &engine,
+        V4StreamingStyles::Both,
+        &output.join("ctx160-ru_short"),
+    )?;
+    let mut b = CaseRun::new(
+        b,
+        &engine,
+        V4StreamingStyles::Both,
+        &output.join("ctx640-negation"),
+    )?;
+    let owner_limit = engine
+        .start_session(V4StreamContext::Ms320, V4StreamingStyles::Both)
+        .is_err();
+    pass &= owner_limit;
+    while a.has_packet() || b.has_packet() {
+        if a.has_packet() {
+            a.step(&mut actual, &counts)?;
+        }
+        if b.has_packet() {
+            b.step(&mut actual, &counts)?;
+        }
+    }
+    for (id, run) in [("ctx160-ru_short", &mut a), ("ctx640-negation", &mut b)] {
+        let summary = run.finish(&mut actual, &counts)?;
+        pass &= summary["pass"] == true;
+        summaries.insert(id.to_owned(), summary);
+    }
+    drop(a);
+    drop(b);
+    let released =
+        engine.active.load(Ordering::Acquire) == 0 && engine.request.try_lock().is_some();
+    pass &= released;
+    write_json(
+        &output.join("interleave-ownership.json"),
+        &json!({"third_state_rejected":owner_limit,"both_released":released}),
+    )?;
+    let mut prior = None::<V4StreamingSession>;
+    for case in cases {
+        let id = case_output_name(case)?;
+        if summaries.contains_key(id) {
+            continue;
+        }
+        let mut run = if let Some(mut session) = prior.take() {
+            session.reset(case_context(case)?)?;
+            CaseRun::with_session(case, case_pcm(case)?, session, &output.join(id))?
+        } else {
+            CaseRun::new(case, &engine, V4StreamingStyles::Both, &output.join(id))?
+        };
+        while run.has_packet() {
+            run.step(&mut actual, &counts)?;
+        }
+        let mut summary = run.finish(&mut actual, &counts)?;
+        if let Some(previous) = case["same_context_exact_reset_replay_of"].as_str() {
+            let expected = summaries
+                .get(previous)
+                .context("missing exact reset reference")?;
+            let exact = summary["packets"] == expected["packets"]
+                && summary["final_fingerprint"] == expected["final_fingerprint"];
+            summary["same_context_reset_bit_exact"] = json!(exact);
+            summary["pass"] = json!(summary["pass"] == true && exact);
+            write_json(&run.out.join("result.json"), &summary)?;
+        }
+        pass &= summary["pass"] == true;
+        summaries.insert(id.to_owned(), summary);
+        prior = Some(run.session);
+    }
+    drop(prior);
+    pass &= exact_counts(&actual, 526, 32, 183, 1743, 366)
+        && actual.feature == 463
+        && actual.physical == 1840
+        && counts.snapshot() == [463, 183, 183, 183, 0, 183, 0]
+        && engine.active.load(Ordering::Acquire) == 0
+        && engine.request.try_lock().is_some()
+        && summaries.len() == 16;
+    write_json(
+        &output.join("completion.json"),
+        &json!({"pass":pass,"counts":actual.value(),"physical":counts.snapshot(),"cases":summaries,"pack_identity":engine.pack_identity()}),
+    )?;
+    ensure!(pass, "frozen native CTC streaming parity gates failed");
     Ok(())
 }

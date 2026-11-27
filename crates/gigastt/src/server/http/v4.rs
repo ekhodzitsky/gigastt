@@ -697,6 +697,17 @@ pub async fn run_v4_ctc_files(
     config: ServerConfig,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    run_v4_ctc_files_with_streaming(engine, style, config, None, shutdown).await
+}
+
+/// Start the explicit CTC file server with its own independently verified native pack.
+pub async fn run_v4_ctc_files_with_streaming(
+    engine: V4CtcEngine,
+    style: TranscriptStyle,
+    config: ServerConfig,
+    streaming: Option<NativeV4Streaming>,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
     run_files(
         FileProfile {
             head: PackHead::Ctc,
@@ -708,7 +719,7 @@ pub async fn run_v4_ctc_files(
                 .map(v4_ctc_result)
         }),
         config,
-        None,
+        streaming,
         shutdown,
     )
     .await
@@ -721,6 +732,12 @@ async fn run_files(
     streaming: Option<NativeV4Streaming>,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        streaming
+            .as_ref()
+            .is_none_or(|native| native.head() == profile.head),
+        "file and native streaming recognition heads must match"
+    );
     anyhow::ensure!(
         !config.metrics_enabled
             && config.config_path.is_none()

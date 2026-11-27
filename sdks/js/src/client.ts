@@ -62,6 +62,8 @@ export type WebSocketFactory = (url: string, protocols?: string[]) => WebSocketL
 
 /** Explicit native cached v4 session selection. */
 export interface NativeV4Options {
+  /** Recognition head; defaults to RNNT for existing clients. */
+  head?: "rnnt" | "ctc";
   futureContextMs: 160 | 320 | 640;
   transcriptStyle: "raw" | "e2e";
 }
@@ -507,12 +509,13 @@ function nativeV4URL(input: string, options: ClientOptions): string {
   if (native === undefined) return input;
   if (![160, 320, 640].includes(native.futureContextMs) ||
       !["raw", "e2e"].includes(native.transcriptStyle) ||
+      !["rnnt", "ctc"].includes(native.head ?? "rnnt") ||
       (options.sampleRate !== undefined && options.sampleRate !== 16000) ||
       options.diarization === true || options.endpointSilenceMs !== undefined) {
     throw new Error("gigastt: incompatible native v4 configuration");
   }
   const url = new URL(input);
-  for (const [key, value] of Object.entries({ model_family: "gigaam_v4", model_head: "rnnt",
+  for (const [key, value] of Object.entries({ model_family: "gigaam_v4", model_head: native.head ?? "rnnt",
     model_precision: "fp32", transcript_style: native.transcriptStyle,
     future_context_ms: String(native.futureContextMs) })) {
     const previous = url.searchParams.getAll(key);
@@ -529,7 +532,7 @@ function matchesNativeV4(ready: ReadyMessage, want: NativeV4Options): boolean {
   return got !== undefined && got !== null && ready.version === NATIVE_V4_PROTOCOL_VERSION &&
     ready.sample_rate === 16000 && Array.isArray(ready.supported_rates) &&
     ready.supported_rates.length === 1 && ready.supported_rates[0] === 16000 &&
-    got.model_family === "gigaam_v4" && got.model_head === "rnnt" && got.model_precision === "fp32" &&
+    got.model_family === "gigaam_v4" && got.model_head === (want.head ?? "rnnt") && got.model_precision === "fp32" &&
     got.transcript_style === want.transcriptStyle && got.future_context_ms === want.futureContextMs &&
     got.endpoint_mode === "manual" && Number.isInteger(got.max_packet_bytes) &&
     got.max_packet_bytes >= 2 && got.max_packet_bytes <= 32000 &&

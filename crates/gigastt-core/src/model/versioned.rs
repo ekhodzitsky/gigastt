@@ -16,6 +16,7 @@ use crate::sha256::{Sha256, hex_lower};
 use super::{MANIFEST_FILE, ModelPrecision};
 
 mod ctc;
+mod ctc_streaming;
 mod streaming;
 #[cfg(all(
     feature = "v4-mkl",
@@ -25,6 +26,16 @@ mod streaming;
 ))]
 pub(crate) use ctc::VerifiedV4CtcGraph;
 pub use ctc::{CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes};
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use ctc_streaming::VerifiedV4CtcStreamingGraph;
+pub use ctc_streaming::{
+    CtcStreamingArtifactRole, CtcStreamingPackDescriptor, QualifiedV4CtcStreamingPack,
+};
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",

@@ -18,7 +18,7 @@ export const NATIVE_V4_SUBPROTOCOL = "gigastt-native-v4";
 
 export interface NativeV4Capability {
   model_family: "gigaam_v4";
-  model_head: "rnnt";
+  model_head: "rnnt" | "ctc";
   model_precision: "fp32";
   transcript_style: "raw" | "e2e";
   future_context_ms: 160 | 320 | 640;

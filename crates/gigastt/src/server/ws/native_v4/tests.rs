@@ -22,7 +22,7 @@ fn test_v4_pcm16_even_unaligned_packet_geometry_and_exact_scale() {
 fn test_v4_query_rejects_unknown_duplicate_and_cross_family_selectors() {
     let select = |query: &str| {
         let uri = format!("/v1/ws?{query}").parse().unwrap();
-        parse_selection(&uri, base())
+        parse_selection(&uri, base(), PackHead::Rnnt)
     };
     assert_eq!(
         select("future_context_ms=640&transcript_style=e2e").unwrap(),
@@ -227,4 +227,21 @@ async fn test_v4_native_stalled_writer_is_bounded() {
         .await
         .is_err()
     );
+}
+
+#[test]
+fn test_v4_native_ctc_selector_is_explicit_and_cannot_choose_rnnt() {
+    let select = |head, query: &str| {
+        let uri = format!("/v1/ws?{query}").parse().unwrap();
+        parse_selection(&uri, base(), head)
+    };
+    assert!(
+        select(
+            PackHead::Ctc,
+            "model_head=ctc&model_family=gigaam_v4&model_precision=fp32"
+        )
+        .is_ok()
+    );
+    assert!(select(PackHead::Ctc, "model_head=rnnt").is_err());
+    assert!(select(PackHead::Rnnt, "model_head=ctc").is_err());
 }

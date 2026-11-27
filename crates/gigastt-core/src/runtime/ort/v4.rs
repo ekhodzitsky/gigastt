@@ -9,7 +9,7 @@ use super::{factory::shared_environment, session::OrtSession};
 use crate::model::{
     ArtifactRole, CtcArtifactRole, StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec,
     V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
-    VerifiedV4CtcGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
+    VerifiedV4CtcGraph, VerifiedV4CtcStreamingGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
 };
 use crate::runtime::{RuntimeError, RuntimeSession};
 
@@ -187,6 +187,21 @@ pub(crate) fn load_verified_streaming_cpu(
     let (inputs, outputs) = role
         .graph_specs()
         .ok_or_else(|| error("not a v4 streaming ONNX role".into()))?;
+    let session = build_verified_cpu(graph.bytes(), error)?;
+    validate_streaming_outlets(session.inputs(), inputs, false).map_err(error)?;
+    validate_streaming_outlets(session.outputs(), outputs, true).map_err(error)?;
+    Ok(Box::new(OrtSession::from_session(session)))
+}
+
+/// Verify the exact CTC cached graph role at runtime; no generic graph load.
+pub(crate) fn load_verified_ctc_streaming_cpu(
+    graph: VerifiedV4CtcStreamingGraph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    let role = graph.role();
+    let error = |message: String| load_error(role.as_str(), message);
+    let (inputs, outputs) = role
+        .graph_specs()
+        .ok_or_else(|| error("not a v4 CTC streaming graph".into()))?;
     let session = build_verified_cpu(graph.bytes(), error)?;
     validate_streaming_outlets(session.inputs(), inputs, false).map_err(error)?;
     validate_streaming_outlets(session.outputs(), outputs, true).map_err(error)?;

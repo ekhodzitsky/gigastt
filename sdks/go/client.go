@@ -42,6 +42,7 @@ type Handlers struct {
 }
 
 type nativeV4Selection struct {
+	head            string
 	style           string
 	futureContextMS uint16
 }
@@ -80,7 +81,14 @@ func WithSampleRate(hz uint32) Option {
 // WithNativeV4 requires the explicit native cached RNNT FP32 subprotocol,
 // 16 kHz mono PCM16, and matching Ready style/context. It never falls back.
 func WithNativeV4(style string, futureContextMS uint16) Option {
-	return func(c *config) { c.nativeV4 = &nativeV4Selection{style: style, futureContextMS: futureContextMS} }
+	return WithNativeV4Head("rnnt", style, futureContextMS)
+}
+
+// WithNativeV4Head requires the selected native cached RNNT or CTC profile.
+func WithNativeV4Head(head, style string, futureContextMS uint16) Option {
+	return func(c *config) {
+		c.nativeV4 = &nativeV4Selection{head: head, style: style, futureContextMS: futureContextMS}
+	}
 }
 
 // WithEndpointSilenceMS sets the decoder blank-run duration (40–2000 ms).
@@ -422,7 +430,7 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 		return endpoint, nil
 	}
 	ctx := native.futureContextMS
-	if (ctx != 160 && ctx != 320 && ctx != 640) || (native.style != "raw" && native.style != "e2e") ||
+	if (ctx != 160 && ctx != 320 && ctx != 640) || (native.style != "raw" && native.style != "e2e") || (native.head != "rnnt" && native.head != "ctc") ||
 		(cfg.sampleRate != 0 && cfg.sampleRate != 16000) || (cfg.diarization != nil && *cfg.diarization) || cfg.endpointSilenceMS != nil {
 		return "", errors.New("gigastt: incompatible native v4 configuration")
 	}
@@ -434,7 +442,7 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for key, want := range map[string]string{"model_family": "gigaam_v4", "model_head": "rnnt", "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
+	for key, want := range map[string]string{"model_family": "gigaam_v4", "model_head": native.head, "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
 		if prev := q[key]; len(prev) > 1 || (len(prev) == 1 && prev[0] != want) {
 			return "", fmt.Errorf("gigastt: conflicting native v4 query field %s", key)
 		}
@@ -447,7 +455,7 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 func matchesNativeV4(r Ready, want nativeV4Selection) bool {
 	got := r.NativeV4
 	return got != nil && r.Version == NativeV4ProtocolVersion && r.SampleRate == 16000 && len(r.SupportedRates) == 1 && r.SupportedRates[0] == 16000 &&
-		got.ModelFamily == "gigaam_v4" && got.ModelHead == "rnnt" && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
+		got.ModelFamily == "gigaam_v4" && got.ModelHead == want.head && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
 		got.FutureContextMS == want.futureContextMS && got.EndpointMode == "manual" && got.MaxPacketBytes >= 2 && got.MaxPacketBytes <= 32000 &&
 		len(got.SupportedFutureContextMS) == 3 && got.SupportedFutureContextMS[0] == 160 && got.SupportedFutureContextMS[1] == 320 && got.SupportedFutureContextMS[2] == 640
 }

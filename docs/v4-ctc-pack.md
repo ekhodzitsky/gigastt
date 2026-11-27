@@ -69,7 +69,7 @@ The server reports `gigaam-v4-ctc-raw-fp32` or
 `gigaam-v4-ctc-e2e-fp32`. The normal REST/JSON and final-only SSE expose words
 and scores, not raw logits or character traces. OpenAI compatibility
 does not provide character scores or verbose Whisper metadata. There is
-no native CTC streaming, beam/hotword decoding, language hints, sidecar
+no beam/hotword decoding, language hints, sidecar
 postprocessing, or binding-specific CTC API in this profile. Existing
 multilingual v3 CTC choices retain their original behavior.
 
@@ -78,3 +78,43 @@ reference for Russian and English short and long clips, both orders of a
 synthetic Russian/English concatenation, and three length controls. This
 checks the export/decoding machinery; it does not establish recognition
 quality for natural code-switching or a performance claim.
+
+
+## Native cached streaming
+
+Use the same verified full-context CTC pack and a distinct side-loaded
+streaming pack with the same recognition head. Do not point native streaming
+at a full-context encoder. The native server uses the fixed cached
+`v4_ctc_streaming_split_v1` ABI, FP32 CPU batch one, and 160/320/640 ms
+future-context options with left context 32. Its manifest uses the same
+provenance as above, `mode = "streaming"`,
+`future_context_ms = [160, 320, 640]`, `left_context_frames = 32`, and
+`state_schema = "v4_zapformer_cache_v1"`. Specify both styles.
+
+| Artifact role | Bytes | SHA-256 |
+|---|---:|---|
+| `frontend` | 3228802 | `762ef12ec156800fa0c9bc35a5646cb6042fae2c00f66a035bb16aeae92e2712` |
+| `step` | 948135257 | `0de22214c7731879c5d6772137c08c631151d8589c3cf02355faa4f81063b96b` |
+| `raw_ctc` | 188265 | `ab41d2d5188ca24fe15d69533306f74bd725bd318e3a90ba978d83a3936be10f` |
+| `e2e_ctc` | 449728 | `e678c6373d389176a908c625c0ceaa97b5ff95091e671b5e69a8cc589972d1be` |
+| `official_state_manifest` | 6261 | `da4309ebe4832f3de688ca5db2098ec087a11b410d784d369421f2f82b1c3c90` |
+| `official_manifest_alias` | 6261 | `da4309ebe4832f3de688ca5db2098ec087a11b410d784d369421f2f82b1c3c90` |
+| `official_saved_config` | 3194 | `6fc3dcc746bf20c1a1904fb2727333e35f98a504e173426e238e511981e17773` |
+
+The two official manifest JSONs and saved YAML are pinned provenance only;
+the native runtime opens the four split graph files. It does not execute the
+fused labels-only export. The vocabulary is the corresponding literal
+character table with a separate final blank (raw ID 60, e2e ID 145). Valid
+frame scores are used for the first-argmax CTC decoder. The previous valid
+label, including blank, persists across packets, so a repeated character
+without an intervening blank is not emitted twice. EOF trimming and
+40 ms absolute frames follow the [native core contract](v4-native-streaming.md).
+The selected-label/word confidence is derived from the model log probabilities,
+not an author-provided confidence or calibrated accuracy estimate.
+
+For example, use `--model-head ctc --v4-streaming-model-dir /path/to/ctc-native-pack`
+alongside the usual file/profile/runtime options. See the
+[native WebSocket contract](v4-native-websocket.md); the native client's
+selected head must match the server. There is no hidden RNNT or legacy
+fallback, automatic CTC pack download, VAD, beam decoder, or generic
+arbitrary-graph support.

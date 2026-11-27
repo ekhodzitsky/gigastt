@@ -338,15 +338,27 @@ pub(crate) async fn serve(
                     .await
             }
             PackHead::Ctc => {
-                anyhow::ensure!(
-                    streaming_dir.is_none(),
-                    "CTC native streaming is not available"
-                );
-                let engine = tokio::task::spawn_blocking(move || {
-                    V4CtcEngine::load(Path::new(&model_dir), &selection.mkl_dir)
+                let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let context =
+                        gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                    let engine = V4CtcEngine::load(Path::new(&model_dir), &selection.mkl_dir)?;
+                    let streaming = streaming_dir
+                        .as_deref()
+                        .map(|dir| {
+                            gigastt::server::NativeV4Streaming::load_ctc(
+                                dir,
+                                &selection.mkl_dir,
+                                context,
+                            )
+                        })
+                        .transpose()?;
+                    Ok((engine, streaming))
                 })
                 .await??;
-                gigastt::server::run_v4_ctc_files(engine, style, config, None).await
+                gigastt::server::run_v4_ctc_files_with_streaming(
+                    engine, style, config, streaming, None,
+                )
+                .await
             }
             _ => anyhow::bail!("unsupported v4 head"),
         }

@@ -1,4 +1,4 @@
-//! Session-owned, native cached v4 RNNT streaming. No legacy window cursor.
+//! Session-owned, native cached v4 RNNT and CTC streaming. No legacy window cursor.
 
 use anyhow::{Context, Result as AnyResult, ensure};
 use parking_lot::Mutex;
@@ -20,11 +20,15 @@ use super::{
 use crate::{
     error::GigasttError,
     model::{
+        CtcStreamingArtifactRole as CtcRole, PackHead, QualifiedV4CtcStreamingPack,
         QualifiedV4StreamingPack, StreamingArtifactRole as Role, TranscriptStyle,
         V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
         V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
     },
-    runtime::{RuntimeSession, Tensor, TensorData, ort::v4::load_verified_streaming_cpu},
+    runtime::{
+        RuntimeSession, Tensor, TensorData,
+        ort::v4::{load_verified_ctc_streaming_cpu, load_verified_streaming_cpu},
+    },
     transcript::WordInfo,
 };
 
@@ -43,7 +47,7 @@ pub const V4_STREAM_MAX_SESSION_SAMPLES: usize = 3600 * SAMPLE_RATE;
 /// calls share one execution slot; the states themselves never share caches.
 pub const V4_STREAM_MAX_SESSIONS: usize = 2;
 
-/// Select either independent RNNT head, or both sharing the acoustic steps.
+/// Select either independent transcript head, or both sharing the acoustic steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V4StreamingStyles {
     /// Unformatted raw head.
@@ -74,7 +78,7 @@ impl From<TranscriptStyle> for V4StreamingStyles {
 /// and word publication (which waits for a completed lexical boundary).
 #[derive(Debug, Clone)]
 pub struct V4StreamingDelta {
-    /// Newly committed SentencePiece-decoded text, without any extra normalization.
+    /// Newly committed literal decoded text, without any extra normalization.
     pub text: String,
     /// New literal word groups on the absolute 40ms grid, with derived confidence.
     pub words: Vec<WordInfo>,
@@ -83,6 +87,10 @@ pub struct V4StreamingDelta {
     pub tokens: Vec<V4Token>,
     #[cfg(test)]
     trace: decode::Trace,
+    #[cfg(test)]
+    ctc_log_probs: Vec<f32>,
+    #[cfg(test)]
+    ctc_labels: Vec<usize>,
 }
 impl V4StreamingDelta {
     fn empty() -> Self {
@@ -92,6 +100,10 @@ impl V4StreamingDelta {
             tokens: Vec::new(),
             #[cfg(test)]
             trace: decode::Trace::default(),
+            #[cfg(test)]
+            ctc_log_probs: Vec::new(),
+            #[cfg(test)]
+            ctc_labels: Vec::new(),
         }
     }
 }
@@ -132,17 +144,148 @@ impl Head {
     }
 }
 
+struct CtcHead {
+    vocabulary: Vec<String>,
+    scorer: Box<dyn RuntimeSession>,
+}
+impl CtcHead {
+    fn load(pack: &QualifiedV4CtcStreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
+        let role = match style {
+            TranscriptStyle::Raw => CtcRole::RawCtc,
+            TranscriptStyle::E2e => CtcRole::E2eCtc,
+        };
+        Ok(Self {
+            vocabulary: pack
+                .vocabulary(style)?
+                .into_iter()
+                .map(|c| c.to_string())
+                .collect(),
+            scorer: load_verified_ctc_streaming_cpu(pack.read_graph(role)?)?,
+        })
+    }
+}
+enum StreamHead {
+    Rnnt(Box<Head>),
+    Ctc(CtcHead),
+}
+impl StreamHead {
+    fn piece(&self, id: usize) -> AnyResult<&str> {
+        match self {
+            Self::Rnnt(head) => head.tokenizer.id_to_piece(id),
+            Self::Ctc(head) => head
+                .vocabulary
+                .get(id)
+                .map(String::as_str)
+                .context("invalid CTC token ID"),
+        }
+    }
+    fn text(&self, ids: &[usize]) -> AnyResult<String> {
+        match self {
+            Self::Rnnt(head) => head.tokenizer.decode(ids),
+            Self::Ctc(_) => ids.iter().map(|id| self.piece(*id)).collect(),
+        }
+    }
+}
 #[derive(Default)]
+struct CtcState {
+    previous: Option<usize>,
+    frame_offset: usize,
+}
+impl CtcState {
+    fn collapse(
+        &mut self,
+        scores: &[f32],
+        classes: usize,
+        delta: &mut V4StreamingDelta,
+    ) -> AnyResult<()> {
+        ensure!(
+            classes > 1 && scores.len().is_multiple_of(classes),
+            "invalid CTC logit geometry"
+        );
+        let blank = classes - 1;
+        for (local, row) in scores.chunks_exact(classes).enumerate() {
+            let id = decode::argmax_first(row);
+            #[cfg(test)]
+            delta.ctc_labels.push(id);
+            if id != blank && self.previous != Some(id) {
+                ensure!(
+                    row[id] <= 0.0 && row[id].is_finite(),
+                    "invalid CTC selected log probability"
+                );
+                delta.tokens.push(V4Token {
+                    id,
+                    frame: self.frame_offset + local,
+                    confidence: f64::from(row[id]).exp(),
+                });
+            }
+            self.previous = Some(id);
+        }
+        self.frame_offset += scores.len() / classes;
+        Ok(())
+    }
+    fn advance(
+        &mut self,
+        head: &CtcHead,
+        encoded: &Encoded,
+        delta: &mut V4StreamingDelta,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<(), GigasttError> {
+        let input = f32_tensor(&[1, CHANNELS, encoded.valid], encoded.data.clone())?;
+        let outputs = run_session(head.scorer.as_ref(), &[input], cancel)?;
+        let [scores]: [Tensor; 1] = outputs.try_into().map_err(|_| {
+            inference_error(anyhow::anyhow!("expected one streaming CTC score tensor"))
+        })?;
+        let classes = head.vocabulary.len() + 1;
+        let scores = f32_output(scores, &[1, encoded.valid, classes], "streaming CTC scores")
+            .map_err(inference_error)?;
+        self.collapse(&scores, classes, delta)
+            .map_err(inference_error)?;
+        #[cfg(test)]
+        {
+            delta.ctc_log_probs = scores;
+        }
+        Ok(())
+    }
+}
+
+enum StreamDecoder {
+    Rnnt(GreedyState),
+    Ctc(CtcState),
+}
 struct HeadState {
-    greedy: GreedyState,
+    decoder: StreamDecoder,
     tokens: Vec<V4Token>,
     published: String,
     published_words: usize,
 }
 impl HeadState {
+    fn new(head: PackHead) -> Self {
+        Self {
+            decoder: match head {
+                PackHead::Rnnt => StreamDecoder::Rnnt(GreedyState::default()),
+                PackHead::Ctc => StreamDecoder::Ctc(CtcState::default()),
+            },
+            tokens: Vec::new(),
+            published: String::new(),
+            published_words: 0,
+        }
+    }
+    fn frame_offset(&self) -> usize {
+        match &self.decoder {
+            StreamDecoder::Rnnt(state) => state.frame_offset,
+            StreamDecoder::Ctc(state) => state.frame_offset,
+        }
+    }
+    #[cfg(test)]
+    fn greedy(&self) -> &GreedyState {
+        match &self.decoder {
+            StreamDecoder::Rnnt(state) => state,
+            StreamDecoder::Ctc(_) => panic!("expected RNNT oracle state"),
+        }
+    }
     fn advance(
         &mut self,
-        head: &Head,
+        head: &StreamHead,
         encoded: Option<&Encoded>,
         samples: usize,
         final_packet: bool,
@@ -150,19 +293,31 @@ impl HeadState {
     ) -> Result<V4StreamingDelta, GigasttError> {
         let mut delta = V4StreamingDelta::empty();
         if let Some(encoded) = encoded {
-            let trajectory = decode::greedy_block(
-                head.predictor.as_ref(),
-                head.joiner.as_ref(),
-                encoded,
-                &mut self.greedy,
-                cancel,
-            )?;
-            self.tokens.extend_from_slice(&trajectory.tokens);
-            delta.tokens = trajectory.tokens;
-            #[cfg(test)]
-            {
-                delta.trace = trajectory.trace;
+            match (&mut self.decoder, head) {
+                (StreamDecoder::Rnnt(state), StreamHead::Rnnt(head)) => {
+                    let trajectory = decode::greedy_block(
+                        head.predictor.as_ref(),
+                        head.joiner.as_ref(),
+                        encoded,
+                        state,
+                        cancel,
+                    )?;
+                    delta.tokens = trajectory.tokens;
+                    #[cfg(test)]
+                    {
+                        delta.trace = trajectory.trace;
+                    }
+                }
+                (StreamDecoder::Ctc(state), StreamHead::Ctc(head)) => {
+                    state.advance(head, encoded, &mut delta, cancel)?
+                }
+                _ => {
+                    return Err(inference_error(anyhow::anyhow!(
+                        "streaming decoder profile mismatch"
+                    )));
+                }
             }
+            self.tokens.extend_from_slice(&delta.tokens);
         }
         // The publishable prefix depends only on tokens, not packet count.
         // Avoid re-decoding an unchanged history on blank-only packets.
@@ -173,10 +328,7 @@ impl HeadState {
         if !final_packet {
             count = 0;
             for (index, token) in self.tokens.iter().enumerate().rev() {
-                let piece = head
-                    .tokenizer
-                    .id_to_piece(token.id)
-                    .map_err(inference_error)?;
+                let piece = head.piece(token.id).map_err(inference_error)?;
                 if piece == " " || piece.starts_with('▁') {
                     count = if piece == " " { index + 1 } else { index };
                     break;
@@ -186,7 +338,7 @@ impl HeadState {
         let tokens = &self.tokens[..count];
         let ids: Vec<_> = tokens.iter().map(|token| token.id).collect();
         let frames: Vec<_> = tokens.iter().map(|token| token.frame).collect();
-        let text = head.tokenizer.decode(&ids).map_err(inference_error)?;
+        let text = head.text(&ids).map_err(inference_error)?;
         // The upstream helper computes a character-count suffix; a rewrite
         // of already published text is not a representable append-only delta.
         delta.text = text
@@ -196,11 +348,11 @@ impl HeadState {
             .to_owned();
         let pieces = ids
             .iter()
-            .map(|&id| head.tokenizer.id_to_piece(id))
+            .map(|&id| head.piece(id))
             .collect::<AnyResult<Vec<_>>>()
             .map_err(inference_error)?;
         let groups = group_word_spans_at(pieces.into_iter(), &frames, |frame| {
-            (frame < self.greedy.frame_offset).then_some((
+            (frame < self.frame_offset()).then_some((
                 frame as f64 * FRAME_SECONDS,
                 (frame + 1) as f64 * FRAME_SECONDS,
             ))
@@ -246,8 +398,8 @@ pub struct V4StreamingEngine {
     mel: Box<MelComputer>,
     front: Box<dyn RuntimeSession>,
     step: Box<dyn RuntimeSession>,
-    raw: Head,
-    e2e: Head,
+    raw: StreamHead,
+    e2e: StreamHead,
     request: Mutex<()>,
     active: AtomicUsize,
     pack_identity: String,
@@ -270,8 +422,8 @@ impl V4StreamingEngine {
                 mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
                 front: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
                 step: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
-                e2e: Head::load(pack, TranscriptStyle::E2e)?,
-                raw: Head::load(pack, TranscriptStyle::Raw)?,
+                e2e: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::E2e)?)),
+                raw: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::Raw)?)),
                 request: Mutex::new(()),
                 active: AtomicUsize::new(0),
                 pack_identity: pack.identity().to_owned(),
@@ -283,6 +435,44 @@ impl V4StreamingEngine {
                 e,
             )
         })
+    }
+    /// Explicitly load a distinct pinned CTC streaming profile. No RNNT fallback.
+    pub fn load_ctc(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        let pack = QualifiedV4CtcStreamingPack::load(pack_dir)
+            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
+        Self::from_ctc_pack(&pack, mkl_runtime_dir)
+    }
+    /// Load the exact verified native CTC graph group and independent heads.
+    pub fn from_ctc_pack(
+        pack: &QualifiedV4CtcStreamingPack,
+        mkl_runtime_dir: &Path,
+    ) -> Result<Self, GigasttError> {
+        let load = || -> AnyResult<Self> {
+            let frontend = V4Frontend::from_ctc_streaming_pack(pack, mkl_runtime_dir)?;
+            Ok(Self {
+                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+                front: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Frontend)?)?,
+                step: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Step)?)?,
+                e2e: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::E2e)?),
+                raw: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::Raw)?),
+                request: Mutex::new(()),
+                active: AtomicUsize::new(0),
+                pack_identity: pack.identity().to_owned(),
+            })
+        };
+        load().map_err(|e| {
+            model_error(
+                format!("qualified v4 CTC streaming pack {}", pack.identity()),
+                e,
+            )
+        })
+    }
+    /// Recognition architecture of this loaded streaming graph group.
+    pub fn head(&self) -> PackHead {
+        match &self.raw {
+            StreamHead::Rnnt(_) => PackHead::Rnnt,
+            StreamHead::Ctc(_) => PackHead::Ctc,
+        }
     }
     /// Content identity of the pinned graph group and metadata.
     pub fn pack_identity(&self) -> &str {
@@ -344,7 +534,7 @@ impl V4StreamingSession {
     pub fn reset(&mut self, context: V4StreamContext) -> Result<(), GigasttError> {
         self.state = None;
         self.context = context;
-        self.state = Some(State::new(self.styles)?);
+        self.state = Some(State::new(self.styles, self.engine.head())?);
         Ok(())
     }
     /// Submit one canonical finite 16 kHz mono f32 packet. No hidden padding,
@@ -441,7 +631,7 @@ struct State {
     e2e: Option<HeadState>,
 }
 impl State {
-    fn new(styles: V4StreamingStyles) -> Result<Self, GigasttError> {
+    fn new(styles: V4StreamingStyles, head: PackHead) -> Result<Self, GigasttError> {
         Ok(Self {
             samples: 0,
             finished: false,
@@ -451,8 +641,8 @@ impl State {
             cache_valid: 0,
             front: zeros(V4_STREAMING_FRONT_CACHE_SHAPES)?,
             layers: zeros(V4_STREAMING_LAYER_CACHE_SHAPES)?,
-            raw: styles.raw().then(HeadState::default),
-            e2e: styles.e2e().then(HeadState::default),
+            raw: styles.raw().then(|| HeadState::new(head)),
+            e2e: styles.e2e().then(|| HeadState::new(head)),
         })
     }
     fn empty_packet(&self) -> V4StreamingPacket {
