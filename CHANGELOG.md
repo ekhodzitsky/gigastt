@@ -13,7 +13,14 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-11-28
+
 ### Added
+
+- Prepare the combined CPU FP32 opt-in profile and model-pack delivery with the [fixed 19-language benchmark](docs/benchmarks/v4-2026-11-28/benchmark.md).
+  All 8,435 attempts are accounted for, including 376 retained legacy WebSocket
+  transport failures. No v4 INT8 artifact is qualified; legacy INT8 remains the
+  default. Release assets require the completed signed publication workflow.
 
 - Add separate deterministic bounded-volume installers for the qualified v4
   CTC, Multilingual-v2 and optional GigaAM VAD FP32 CPU packs. Installation
@@ -3098,7 +3105,8 @@ _Release candidate for v0.9.0 — bundles five P0 fixes plus two supporting item
 - Multi-format audio support: WAV, MP3, M4A/AAC, OGG/Vorbis, FLAC (via symphonia).
 - 39 unit tests (tokenizer, features, decode, inference, protocol).
 
-[Unreleased]: https://github.com/ekhodzitsky/gigastt/compare/v2.22.0...HEAD
+[Unreleased]: https://github.com/ekhodzitsky/gigastt/compare/v2.23.0...HEAD
+[2.23.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.22.0...v2.23.0
 [2.22.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.21.0...v2.22.0
 [2.21.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.20.0...v2.21.0
 [2.20.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.19.0...v2.20.0

@@ -80,13 +80,36 @@ the release unpublished by this workflow; an interrupted partial draft must be i
 and corrected explicitly before another authorized attempt. There is no unsigned fallback
 for combined releases.
 
-The combined model-side verification files are:
+After the signed v2.23.0 release has actually been published, the combined
+model-side verification files are available at these intended immutable URLs:
 
-- V4-MODEL-CATALOGUE.json (tag-scoped immutable model bundle pins).
-- V4-BENCHMARK-RECEIPT.json (public aggregate request accounting and exact evidence
-  identities, not raw audio/transcripts or a quality-pass assertion).
-- V4-MODEL-SHA256SUMS.txt (archive/index, catalogue and benchmark receipt digests).
-- Detached minisign signatures for each of the above and every model archive/index.
+- [V4-MODEL-CATALOGUE.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json.minisig) (tag-scoped immutable model bundle pins).
+- [V4-BENCHMARK-RECEIPT.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json.minisig) (public aggregate request accounting and exact evidence identities, not raw audio/transcripts or a quality-pass assertion).
+- [V4-MODEL-SHA256SUMS.txt](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-SHA256SUMS.txt) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-SHA256SUMS.txt.minisig) (archive/index, catalogue and benchmark receipt digests).
+- [Optional-v4 Linux GNU x86-64 application archive](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz.minisig).
+- Detached minisign signatures for every model archive/index; exact names and
+  links are in the [RNNT](v4-rnnt-delivery.md#verify-and-install) and
+  [supplemental pack](v4-supplemental-delivery.md#verify-and-install-including-offline)
+  guides.
+
+The links specify the prepared asset names, not a claim that the release has
+already been published. Download the desired archives, indices and detached
+signatures from the completed release. Obtain the already trusted key above
+(or its [identical checked-in file](../models/gigastt-release-minisign.pub))
+independently of the downloaded assets. In the download directory, with the
+signature files alongside their payloads, verify the model metadata first:
+
+```sh
+minisign -Vm V4-MODEL-CATALOGUE.json -p gigastt.pub
+minisign -Vm V4-BENCHMARK-RECEIPT.json -p gigastt.pub
+minisign -Vm V4-MODEL-SHA256SUMS.txt -p gigastt.pub
+```
+
+Verify each chosen archive/index and its detached signature separately,
+compare its SHA-256 to the signed model checksum manifest, and then run the
+strict installer with the matching trusted digest. Verify the application
+archive and its signature against the existing signed application checksum
+manifest, which is separate from the model checksum manifest.
 
 Verify the chosen release's model checksum manifest and each downloaded asset against
 the already trusted public key, then follow the

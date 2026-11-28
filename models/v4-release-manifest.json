@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "application_tag": "v2.23.0",
+  "benchmark": {
+    "status": "complete",
+    "matrix_sha256": "d3028066cd961201a38afef42e4e71aa37e74298545daffc06bb94c7cf134295",
+    "report_sha256": "5061634c3c6df254c2b6a24c04c18cd9ec9f9d869f271881467f8e3e54351c36"
+  },
+  "bundles": [
+    {
+      "id": "gigaam-v4-rnnt-fp32-cpu-v1",
+      "catalogue_sha256": "4cff5aa225613971b0c814b1c59d3d91ab2b3f936fe59a59afbb058fd902cdc7",
+      "archive": {
+        "name": "gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz",
+        "bytes": 1219839612,
+        "sha256": "7894659c91616154b253eb066309c9e2a34a6d24f4efdf682b40d748c414c2d3"
+      }
+    },
+    {
+      "id": "gigaam-v4-ctc-fp32-cpu-v1",
+      "trusted_plan_sha256": "59c588fc2305609b169ac4339203c351915e58e5ee118c9591a08423e7fa02de",
+      "index": {
+        "name": "gigaam-v4-ctc-fp32-cpu-v1-index.json",
+        "bytes": 451,
+        "sha256": "0a0f21cda7d42043d6c70d1a40f32117156f385c78ddf96291570b25acc13657"
+      },
+      "volumes": [
+        {
+          "name": "gigaam-v4-ctc-fp32-cpu-v1-part01-of02.tar.gz",
+          "bytes": 599440370,
+          "sha256": "0a1911d35e82a0405d193da8777bd8b9cc3de2622f59159833d82128800b08b3"
+        },
+        {
+          "name": "gigaam-v4-ctc-fp32-cpu-v1-part02-of02.tar.gz",
+          "bytes": 594324072,
+          "sha256": "feedeac397f95c6dd7c8bc7fa4f46d08b8c590e59fd0f75b3528ace1d6d29ed1"
+        }
+      ]
+    },
+    {
+      "id": "gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1",
+      "trusted_plan_sha256": "d3ec161226ae4f8b2d5d1737f2ad1e9f610fd0de77334953707186b1d6a1858e",
+      "index": {
+        "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-index.json",
+        "bytes": 509,
+        "sha256": "1945472b72fa885f693f33fc861e0865f909253832560179e35ede074b9e3d34"
+      },
+      "volumes": [
+        {
+          "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part01-of02.tar.gz",
+          "bytes": 1064279575,
+          "sha256": "f4cde3eb0366972fad4b7e2dddace6460cd4148c16e63f1cbc297ad6af3f6ead"
+        },
+        {
+          "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part02-of02.tar.gz",
+          "bytes": 905634238,
+          "sha256": "8aaca2e09dcc47a47cd99092934c686198e20420fa09e4c341db805a2494aeed"
+        }
+      ]
+    },
+    {
+      "id": "gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1",
+      "trusted_plan_sha256": "0ff9717ad9e43a399d0683617fd3cea3f6d7bb68880c39e6a7c68e942dc0dc44",
+      "index": {
+        "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-index.json",
+        "bytes": 515,
+        "sha256": "32482394c6f03afc3649ce9a82cbf3975104cfbe4d0adab8c66b00037e411b4f"
+      },
+      "volumes": [
+        {
+          "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part01-of02.tar.gz",
+          "bytes": 1067936495,
+          "sha256": "0a551a6c880dc9827ff48205f531c97235c81a18edb7bda7c144289f37445d7b"
+        },
+        {
+          "name": "gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part02-of02.tar.gz",
+          "bytes": 902089719,
+          "sha256": "6db444a8ed509f63707669d9f9b8aa0e460335be19a8fa3c3fa450f1e2c98253"
+        }
+      ]
+    },
+    {
+      "id": "gigaam-v4-vad-fp32-cpu-v1",
+      "trusted_plan_sha256": "f4de432e6f83935217e61e965e301fc972d9f5f95e52837b25a83c8dfdbf4b3f",
+      "index": {
+        "name": "gigaam-v4-vad-fp32-cpu-v1-index.json",
+        "bytes": 299,
+        "sha256": "aa4177d469e2ea8cc157a9b105a40d2562694bf70b64fb3899c9a45bf04d6c72"
+      },
+      "volumes": [
+        {
+          "name": "gigaam-v4-vad-fp32-cpu-v1-part01-of01.tar.gz",
+          "bytes": 6203530,
+          "sha256": "7d793bc4382a9446cf1a0bfaa592714ed5c30bb539aad8847580ad1d9af4ea12"
+        }
+      ]
+    }
+  ]
+}

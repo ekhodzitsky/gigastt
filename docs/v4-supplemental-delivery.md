@@ -85,11 +85,42 @@ bytes by SHA-256 and size, not just model-file hashes.
 
 ## Verify and install, including offline
 
-Obtain the canonical `index.json` SHA-256 from authenticated release metadata.
-Use an independently trusted public key if a distributor provides a minisign
-signature of the index. A checksum obtained only from an untrusted mirror is
-not distributor authentication. See [release verification](verifying-releases.md).
-There is no built-in supplemental release URL or implicit model download.
+There is no implicit supplemental download. The first combined v2.23.0
+application/model release is prepared with the following exact assets. These
+versioned URLs become available only after the signed release is published.
+The index SHA-256 values are pinned in the
+[release catalogue](../models/v4-release-manifest.json); each index binds all
+its volume names, sizes and SHA-256 values.
+
+| Bundle | Index and signature | Volumes and signatures |
+|---|---|---|
+| `gigaam-v4-ctc-fp32-cpu-v1` | [index](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-index.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-index.json.minisig) | [part 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-part01-of02.tar.gz) · [signature 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-part01-of02.tar.gz.minisig) · [part 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-part02-of02.tar.gz) · [signature 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-part02-of02.tar.gz.minisig) |
+| `gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1` | [index](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-index.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-index.json.minisig) | [part 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part01-of02.tar.gz) · [signature 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part01-of02.tar.gz.minisig) · [part 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part02-of02.tar.gz) · [signature 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1-part02-of02.tar.gz.minisig) |
+| `gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1` | [index](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-index.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-index.json.minisig) | [part 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part01-of02.tar.gz) · [signature 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part01-of02.tar.gz.minisig) · [part 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part02-of02.tar.gz) · [signature 2](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1-part02-of02.tar.gz.minisig) |
+| `gigaam-v4-vad-fp32-cpu-v1` | [index](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-vad-fp32-cpu-v1-index.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-vad-fp32-cpu-v1-index.json.minisig) | [part 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-vad-fp32-cpu-v1-part01-of01.tar.gz) · [signature 1](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-vad-fp32-cpu-v1-part01-of01.tar.gz.minisig) |
+
+Obtain the chosen index SHA-256 from the authenticated signed catalogue and
+[model checksum manifest](verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
+Verify the corresponding minisign signatures with the independently trusted
+release key. A checksum obtained only from an untrusted mirror is not
+distributor authentication. To install offline, save the release index and all
+its volumes alongside one another under the exact volume names, verify each
+signature and checksum, and pass the saved index path to the installer below.
+The release index has a unique name; its bytes are those of the generated
+canonical index. For example, after publication:
+
+```sh
+INDEX_URL=https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-index.json
+INDEX_SHA256=0a0f21cda7d42043d6c70d1a40f32117156f385c78ddf96291570b25acc13657
+curl --fail --location "$INDEX_URL" --output index.json
+curl --fail --location "$INDEX_URL.minisig" --output index.json.minisig
+minisign -Vm index.json -p gigastt.pub
+```
+
+Supply the trusted digest as shown below. The download alternative resolves
+the exact volume names from the authenticated index relative to its HTTPS URL.
+Use the separate [release verification guide](verifying-releases.md) for the
+application archive, catalogue, signed checksum manifest and model signatures.
 
 ```sh
 python3 scripts/package_v4_profiles.py --offline \
@@ -137,10 +168,10 @@ legacy v3 model directories or assume an unsupported binding/mode falls back.
 
 ## Combined release preparation
 
-The combined application release workflow, when explicitly authorized after the
-final benchmark and receipt review, requires production signatures on all exact
-model archives and indices. No verified published asset URL is implied by this
-preparation. The signed tag-scoped catalogue, model checksums and sanitized
+The combined application release workflow for v2.23.0, after the completed
+benchmark and receipt review, requires production signatures on all exact
+model archives and indices. The versioned asset URLs above identify the
+approved draft inventory; they are not evidence of actual publication. The signed tag-scoped catalogue, model checksums and sanitized
 benchmark receipt identify the complete distribution; see
 [release verification](verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
 Use an explicitly selected FP32 profile and independently sideload the qualified
