@@ -1,6 +1,10 @@
 //! Bounded native mono file decoding for explicit v4 requests.
 
-use super::{V4Engine, V4Pcm, V4Transcription, decode};
+use super::{
+    LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
+    decode,
+};
+use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, vad::RATE};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
@@ -40,13 +44,21 @@ fn finish_decoded(
     Ok(pcm)
 }
 
-fn decode_file(
+pub(super) fn decode_file(
     path: &Path,
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
     let limit = effective_limit(max_audio_secs)?;
+    decode_file_bounded(path, limit, cancel)
+}
+
+pub(super) fn decode_file_bounded(
+    path: &Path,
+    limit: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>, GigasttError> {
     let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
         message: "audio path must be valid UTF-8".into(),
     })?;
@@ -62,7 +74,7 @@ fn decode_file(
     finish_decoded(pcm, limit, cancel)
 }
 
-fn decode_bytes(
+pub(super) fn decode_bytes(
     bytes: Bytes,
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
@@ -107,6 +119,21 @@ impl V4Engine {
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
+    /// Decode a bounded file and use the explicit GigaAM VAD profile. This
+    /// does not alter the 30-second ordinary file API or any streaming path.
+    pub fn transcribe_file_with_gigaam_vad(
+        &self,
+        path: &Path,
+        style: TranscriptStyle,
+        vad: &GigaamVad,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4VadTranscription, GigasttError> {
+        decode::check_cancel(cancel)?;
+        let limit = GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64;
+        let pcm = decode_file_bounded(path, limit, cancel)?;
+        self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
+    }
+
     /// Decode a shared container buffer without cloning encoded bytes, then
     /// recognize one explicit style under the same whole-context limit.
     pub fn transcribe_bytes(
@@ -134,9 +161,91 @@ impl V4Engine {
     }
 }
 
+impl MultilingualV2Engine {
+    /// Decode a supported container to mono 16 kHz and recognize one style
+    /// with the supplied conditioning hint, without automatic file splitting.
+    pub fn transcribe_file(
+        &self,
+        path: &Path,
+        style: TranscriptStyle,
+        language: LanguageHint,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4Transcription, GigasttError> {
+        let pcm = decode_file(path, None, cancel)?;
+        self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
+    }
+
+    /// Like [Self::transcribe_file], taking an owned/shared container buffer.
+    pub fn transcribe_bytes(
+        &self,
+        bytes: Bytes,
+        style: TranscriptStyle,
+        language: LanguageHint,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4Transcription, GigasttError> {
+        self.transcribe_bytes_with_limit(bytes, style, language, cancel, None)
+    }
+
+    /// Like [Self::transcribe_bytes], allowing the operator to lower the
+    /// 30-second whole-context cap before decoding or calling the model.
+    pub fn transcribe_bytes_with_limit(
+        &self,
+        bytes: Bytes,
+        style: TranscriptStyle,
+        language: LanguageHint,
+        cancel: Option<&AtomicBool>,
+        max_audio_secs: Option<f64>,
+    ) -> Result<V4Transcription, GigasttError> {
+        let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
+        self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(not(miri))]
+    #[ignore = "local exact Multilingual-v2 wave files; decode only, no sessions or inference"]
+    fn test_multilingual_public_route_pcm_matches_archived_oracle() {
+        use super::super::oracle::digest;
+        let manifest = std::env::var_os("GIGASTT_MULTILINGUAL_ORACLE").expect("oracle manifest");
+        let source: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        let checked = [
+            "ru_short_ru_en",
+            "en_short_en",
+            "kk_kk",
+            "ky_ky",
+            "uz_uz",
+            "ru_short_ru",
+        ];
+        for id in checked {
+            let c = source["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["fixture"]["id"] == id)
+                .unwrap();
+            let f = &c["fixture"];
+            let path = Path::new(f["source_wav"].as_str().unwrap());
+            let raw = std::fs::read(path).unwrap();
+            assert_eq!(digest(&raw), f["source_wav_sha256"].as_str().unwrap());
+            let actual_file = decode_file(path, None, None).unwrap();
+            let actual_bytes = decode_bytes(Bytes::from(raw), None, None).unwrap();
+            let bits = |data: Vec<f32>| {
+                data.into_iter()
+                    .flat_map(f32::to_le_bytes)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(actual_file.len(), f["samples"].as_u64().unwrap() as usize);
+            let a = bits(actual_file);
+            let b = bits(actual_bytes);
+            assert_eq!(a, b);
+            assert_eq!(digest(&a), f["pcm_sha256"].as_str().unwrap(), "{id}");
+        }
+    }
 
     #[test]
     fn test_v4_file_limit_never_exceeds_full_context() {

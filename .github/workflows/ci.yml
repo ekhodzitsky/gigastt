@@ -85,6 +85,8 @@ jobs:
       - run: python3 scripts/test-resolve-android.py
       - run: python3 scripts/test-release-assets.py
       - run: python3 scripts/test_v4_rnnt_pack.py
+      - run: python3 scripts/test_v4_profiles_pack.py
+      - run: python3 scripts/test_release_v4_models.py
       - run: python3 scripts/test_homebrew_release_tag.py
       - run: python3 scripts/test_android_runtime.py
       - run: python3 scripts/test_phrase_loss_diagnostic.py

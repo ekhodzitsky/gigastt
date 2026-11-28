@@ -1,0 +1,19 @@
+anchor_analyzable_memberships	anchor_diagnostic_memberships	anchors_hit	anchors_observed	failed	memberships	silence_diagnostic_memberships	silence_intervals	silence_observed_outputs	silence_output_word_count	silence_reported_word_intersections	silence_word_metadata_available	stratum.context_ms	stratum.corpus	stratum.language	stratum.mode	stratum.profile.family	stratum.profile.head	stratum.profile.hint	stratum.profile.precision	stratum.profile.style	stratum.profile.variant	whole_silence_memberships	whole_silence_nonempty_outputs
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_multilingual_v2	rnnt	auto	fp32	e2e			
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_multilingual_v2	rnnt	ru	fp32	e2e			
+2	2	2	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_multilingual_v2	rnnt	auto	fp32	raw			
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_multilingual_v2	rnnt	ru	fp32	raw			
+2	2	2	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_v4	ctc		fp32	e2e			
+2	2	2	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_v4	ctc		fp32	raw			
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_v4	rnnt		fp32	e2e			
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	gigaam_v4	rnnt		fp32	raw			
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	v3_legacy	ctc		int8	legacy_character	ml_ctc		
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	v3_legacy	ctc		int8	legacy_character	ml_ctc_large		
+2	2	1	3	0	2								historical_phrase_anchors	ru	file_rest	v3_legacy	rnnt		int8	e2e	e2e_rnnt		
+2	2	0	3	0	2								historical_phrase_anchors	ru	file_rest	v3_legacy	rnnt		int8	raw	rnnt		
+	0			0	1	1	1	1	0	0	1		historical_vad_controls	ru	file_cli_compare_vad	gigaam_v4	rnnt		fp32	raw		1	0
+	0			0	1	1	1	1	0	0	1		historical_vad_controls	ru	file_rest	gigaam_v4	rnnt		fp32	raw		1	0
+	0			0	1	1	1	1	0	0	1	160	historical_vad_controls	ru	native_unpaced_quality	gigaam_v4	rnnt		fp32	raw		1	0
+	0			0	1	1	1	1	0	0	1	320	historical_vad_controls	ru	native_unpaced_quality	gigaam_v4	rnnt		fp32	raw		1	0
+	0			0	1	1	1	1	0	0	1	640	historical_vad_controls	ru	native_unpaced_quality	gigaam_v4	rnnt		fp32	raw		1	0
+	0			0	2	2	5	2	46	0	2		historical_vad_controls	ru	vad_cli	gigaam_v4	rnnt		fp32	raw		1	0

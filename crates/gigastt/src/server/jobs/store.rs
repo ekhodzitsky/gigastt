@@ -356,10 +356,36 @@ pub trait JobStore: Send + Sync + 'static {
     fn is_full<'a>(&'a self) -> JobStoreFuture<'a, bool>;
 }
 
+struct JobEntry {
+    job: Job,
+    #[cfg(all(
+        feature = "v4-mkl",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    ))]
+    language_hint: Option<gigastt_core::inference::v4::LanguageHint>,
+}
+
+impl JobEntry {
+    fn legacy(job: Job) -> Self {
+        Self {
+            job,
+            #[cfg(all(
+                feature = "v4-mkl",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_env = "gnu"
+            ))]
+            language_hint: None,
+        }
+    }
+}
+
 /// In-memory FIFO job store with TTL eviction.
 pub struct InMemoryJobStore {
     limits: RuntimeLimits,
-    jobs: Mutex<HashMap<String, Job>>,
+    jobs: Mutex<HashMap<String, JobEntry>>,
     queue: Mutex<VecDeque<String>>,
 }
 
@@ -374,7 +400,11 @@ impl InMemoryJobStore {
     }
 
     /// Evict terminal jobs whose TTL has expired. Must be called with both locks held.
-    fn evict_expired_locked(&self, jobs: &mut HashMap<String, Job>, queue: &mut VecDeque<String>) {
+    fn evict_expired_locked(
+        &self,
+        jobs: &mut HashMap<String, JobEntry>,
+        queue: &mut VecDeque<String>,
+    ) {
         let ttl = self.limits.jobs_ttl_secs;
         if ttl == 0 {
             return;
@@ -382,7 +412,7 @@ impl InMemoryJobStore {
         let now = gigastt_core::inference::now_timestamp();
         let expired: Vec<String> = jobs
             .iter()
-            .filter(|(_, j)| j.status.is_terminal() && now - j.updated_at > ttl as f64)
+            .filter(|(_, j)| j.job.status.is_terminal() && now - j.job.updated_at > ttl as f64)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {
@@ -395,8 +425,8 @@ impl InMemoryJobStore {
     /// Terminal jobs release their body (`Bytes::new()`), so this is the live
     /// upload footprint — the quantity `jobs_max_bytes` bounds. O(jobs), and
     /// `jobs_max` already caps the count, so this is a short walk.
-    fn resident_body_bytes(jobs: &HashMap<String, Job>) -> usize {
-        jobs.values().map(|j| j.body.len()).sum()
+    fn resident_body_bytes(jobs: &HashMap<String, JobEntry>) -> usize {
+        jobs.values().map(|j| j.job.body.len()).sum()
     }
 
     /// Whether the store is at capacity by count OR by resident upload bytes.
@@ -405,35 +435,66 @@ impl InMemoryJobStore {
     /// new error type. Bounds live upload RAM to `jobs_max_bytes` plus at most
     /// one `body_limit_bytes` (the job that crosses the line is admitted, the
     /// next is refused), mirroring how the count cap admits exactly `jobs_max`.
-    fn at_capacity(&self, jobs: &HashMap<String, Job>) -> bool {
+    fn at_capacity(&self, jobs: &HashMap<String, JobEntry>) -> bool {
         jobs.len() >= self.limits.jobs_max
             || Self::resident_body_bytes(jobs) >= self.limits.jobs_max_bytes
+    }
+
+    fn insert(&self, entry: JobEntry) -> anyhow::Result<String> {
+        let mut jobs = self.jobs.lock();
+        let mut queue = self.queue.lock();
+        self.evict_expired_locked(&mut jobs, &mut queue);
+        // Admission and insertion share the lock, including optional options.
+        if self.at_capacity(&jobs) {
+            return Err(JobStoreFull.into());
+        }
+        let id = entry.job.id.clone();
+        jobs.insert(id.clone(), entry);
+        queue.push_back(id.clone());
+        Ok(id)
+    }
+
+    #[cfg(all(
+        feature = "v4-mkl",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    ))]
+    pub(crate) fn create_with_language_hint(
+        &self,
+        job: Job,
+        hint: gigastt_core::inference::v4::LanguageHint,
+    ) -> anyhow::Result<String> {
+        self.insert(JobEntry {
+            job,
+            language_hint: Some(hint),
+        })
+    }
+
+    #[cfg(all(
+        feature = "v4-mkl",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    ))]
+    pub(crate) fn language_hint(
+        &self,
+        id: &str,
+    ) -> Option<gigastt_core::inference::v4::LanguageHint> {
+        self.jobs.lock().get(id)?.language_hint
     }
 }
 
 impl JobStore for InMemoryJobStore {
     fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>> {
-        Box::pin(async move {
-            let mut jobs = self.jobs.lock();
-            let mut queue = self.queue.lock();
-            self.evict_expired_locked(&mut jobs, &mut queue);
-            // Admission and insertion share the lock: concurrent uploads see
-            // the same count/byte budget and receive typed backpressure.
-            if self.at_capacity(&jobs) {
-                return Err(JobStoreFull.into());
-            }
-            let id = job.id.clone();
-            jobs.insert(id.clone(), job);
-            queue.push_back(id.clone());
-            Ok(id)
-        })
+        Box::pin(async move { self.insert(JobEntry::legacy(job)) })
     }
 
     fn get<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
         let id = id.to_owned();
         Box::pin(async move {
             let jobs = self.jobs.lock();
-            Ok(jobs.get(&id).cloned())
+            Ok(jobs.get(&id).map(|entry| entry.job.clone()))
         })
     }
 
@@ -446,7 +507,7 @@ impl JobStore for InMemoryJobStore {
             let snapshot = {
                 let jobs = self.jobs.lock();
                 jobs.get(&id)
-                    .map(|job| (job_status_metadata(job), job.partial.clone()))
+                    .map(|entry| (job_status_metadata(&entry.job), entry.job.partial.clone()))
             };
             // A snapshot can be updated by a blocking inference worker. Resolve
             // its text after releasing the store lock, including after eviction.
@@ -465,7 +526,7 @@ impl JobStore for InMemoryJobStore {
         let id = id.to_owned();
         Box::pin(async move {
             let mut jobs = self.jobs.lock();
-            let Some(job) = jobs.get_mut(&id) else {
+            let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(false);
             };
             job.subscribe(tx);
@@ -481,7 +542,7 @@ impl JobStore for InMemoryJobStore {
         let id = id.to_owned();
         Box::pin(async move {
             let mut jobs = self.jobs.lock();
-            let Some(job) = jobs.get_mut(&id) else {
+            let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(TransitionOutcome::Missing);
             };
             let retry = matches!(transition, JobTransition::Retry);
@@ -501,7 +562,7 @@ impl JobStore for InMemoryJobStore {
         let id = id.to_owned();
         Box::pin(async move {
             let mut jobs = self.jobs.lock();
-            let Some(job) = jobs.get_mut(&id) else {
+            let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Err(anyhow::anyhow!("job not found"));
             };
             f(job);
@@ -516,7 +577,7 @@ impl JobStore for InMemoryJobStore {
             let mut queue = self.queue.lock();
             self.evict_expired_locked(&mut jobs, &mut queue);
             while let Some(id) = queue.pop_front() {
-                if let Some(job) = jobs.get(&id)
+                if let Some(job) = jobs.get(&id).map(|entry| &entry.job)
                     && matches!(job.status, JobStatus::Queued)
                 {
                     return Ok(Some(id));
@@ -551,7 +612,7 @@ impl InMemoryJobStore {
     pub async fn backdate(&self, id: &str, seconds: f64) {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(id) {
-            job.updated_at -= seconds;
+            job.job.updated_at -= seconds;
         }
     }
 }
@@ -573,13 +634,13 @@ mod polling_benchmark {
             confidence: None,
         });
         let id = job.id.clone();
-        store.jobs.lock().insert(id.clone(), job);
+        store.jobs.lock().insert(id.clone(), JobEntry::legacy(job));
         for legacy in [true, false] {
             let mut elapsed = std::time::Duration::ZERO;
             for _ in 0..200 {
                 let jobs = store.jobs.lock();
                 let started = std::time::Instant::now();
-                let job = jobs.get(&id).unwrap();
+                let job = &jobs.get(&id).unwrap().job;
                 if legacy {
                     let snapshot = std::hint::black_box(job.clone());
                     elapsed += started.elapsed();

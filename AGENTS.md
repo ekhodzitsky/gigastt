@@ -117,21 +117,33 @@ same measure. Preserve data licenses and fixtures during cleanup.
 ### Optional v4 full-context file profile
 
 GNU Linux x86-64 builds with the Cargo feature `v4-mkl` can opt in to the
-qualified v4 RNNT FP32 pack for `serve` and `transcribe` with:
+qualified bilingual v4 RNNT or CTC, or Multilingual-v2 RNNT FP32 pack for
+`serve` and `transcribe` with:
 
 - `--model-family` / `GIGASTT_MODEL_FAMILY`
 - `--model-head` / `GIGASTT_MODEL_HEAD`
 - `--transcript-style` / `GIGASTT_TRANSCRIPT_STYLE`
 - `--model-precision` / `GIGASTT_MODEL_PRECISION`
 - `--v4-mkl-runtime-dir` / `GIGASTT_V4_MKL_RUNTIME_DIR`
+- `--language-hint` / `GIGASTT_LANGUAGE_HINT` (Multilingual-v2 only)
 
-See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile).
-Default and lean v3 behavior is unchanged. File inputs are bounded to 30
-seconds and there is no implicit model fallback. Optionally, `serve` may
-provision the separate [native v4 WebSocket profile](docs/v4-native-websocket.md):
+See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile) and
+[docs/multilingual-v2.md](docs/multilingual-v2.md). The [supplemental FP32
+delivery guide](docs/v4-supplemental-delivery.md) documents explicit bounded
+volume installations; the default `gigastt download` is unchanged.
+Default and lean v3 behavior is unchanged. Ordinary file inputs are bounded to
+30 seconds and there is no implicit model fallback. Explicit raw v4 RNNT FP32
+`transcribe` can opt in to the separate [GigaAM VAD](docs/v4-gigaam-vad.md)
+sidecar with `--v4-gigaam-vad-model` / `GIGASTT_V4_GIGAAM_VAD_MODEL` (120-second
+source cap, at most 30 seconds per recognized segment). Optionally, `serve` may
+provision the distinct same-family and same-head
+[native v4 WebSocket profile](docs/v4-native-websocket.md) or
+[conditioned Multilingual-v2 streaming profile](docs/multilingual-v2.md#native-conditioned-streaming):
 
 - `--v4-streaming-model-dir` / `GIGASTT_V4_STREAMING_MODEL_DIR`
 - `--v4-streaming-future-context-ms` / `GIGASTT_V4_STREAMING_FUTURE_CONTEXT_MS`
 
 Native WebSocket clients must explicitly offer `gigastt-native-v4`; the
-legacy v3 dialect retains its existing version and semantics.
+legacy v3 dialect retains its existing version and semantics. Bilingual native
+v4 remains 1.4; conditioned Multilingual-v2 advertises 1.5 and accepts a typed
+per-connection `language_hint` (reconnect to change it).

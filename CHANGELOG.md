@@ -13,7 +13,20 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+## [2.23.0] - 2026-11-28
+
 ### Added
+
+- Prepare the combined CPU FP32 opt-in profile and model-pack delivery with the [fixed 19-language benchmark](docs/benchmarks/v4-2026-11-28/benchmark.md).
+  All 8,435 attempts are accounted for, including 376 retained legacy WebSocket
+  transport failures. No v4 INT8 artifact is qualified; legacy INT8 remains the
+  default. Release assets require the completed signed publication workflow.
+
+- Add separate deterministic bounded-volume installers for the qualified v4
+  CTC, Multilingual-v2 and optional GigaAM VAD FP32 CPU packs. Installation
+  verifies the exact per-profile inventory and publishes only complete packs;
+  the RNNT v1 bundle and legacy downloads are unchanged. See
+  [supplemental FP32 delivery](docs/v4-supplemental-delivery.md).
 
 - Add an explicit, default-off GigaAM v4 RNNT FP32 CPU profile on the qualified
   GNU Linux x86-64 host, including file transcription, separate bindings and
@@ -21,6 +34,26 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   external MKL runtime are explicitly provisioned; v3 remains the default. See
   [v4 delivery](docs/v4-rnnt-delivery.md) for package preparation, measured scope
   and limitations. No INT8 or general v4 quality guarantee.
+
+- Add opt-in GigaAM v4 CTC FP32 file recognition on GNU Linux x86-64.
+  Select `--model-head ctc` and a verified local CTC pack; raw and e2e use
+  literal-character decoding with confidence from the actual model scores.
+  Existing defaults and model variants are unchanged. See the
+  [CTC pack and limits](docs/v4-ctc-pack.md).
+
+- Add optional native cached Multilingual-v2 RNNT streaming for the explicitly
+  selected CPU FP32 profile, with independent language-conditioned sessions,
+  160/320/640 ms context, and the additive native WebSocket 1.5 dialect.
+
+- Add an explicit GigaAM Multilingual-v2 CPU FP32 full-context file profile
+  for the CLI, library, and file server. It uses a separately verified local
+  pack and optional language conditioning; existing v3 defaults are unchanged.
+  See [the profile guide](docs/multilingual-v2.md).
+
+- Add default-off `transcribe --v4-gigaam-vad-model` for the explicit raw GigaAM
+  v4 RNNT FP32 file profile. The verified local sidecar segments up to 120
+  seconds of audio without changing default file or server behavior. See
+  [GigaAM VAD](docs/v4-gigaam-vad.md) for limits and qualification scope.
 
 - Add experimental, default-off `serve --jobs-file-zero-context` for native
   mono-routing CPU INT8 RNN-T jobs. It adds bounded zero context to full file
@@ -3072,7 +3105,8 @@ _Release candidate for v0.9.0 — bundles five P0 fixes plus two supporting item
 - Multi-format audio support: WAV, MP3, M4A/AAC, OGG/Vorbis, FLAC (via symphonia).
 - 39 unit tests (tokenizer, features, decode, inference, protocol).
 
-[Unreleased]: https://github.com/ekhodzitsky/gigastt/compare/v2.22.0...HEAD
+[Unreleased]: https://github.com/ekhodzitsky/gigastt/compare/v2.23.0...HEAD
+[2.23.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.22.0...v2.23.0
 [2.22.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.21.0...v2.22.0
 [2.21.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.20.0...v2.21.0
 [2.20.0]: https://github.com/ekhodzitsky/gigastt/compare/v2.19.0...v2.20.0

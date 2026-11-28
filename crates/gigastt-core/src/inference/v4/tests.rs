@@ -199,3 +199,84 @@ fn test_v4_pinned_author_tokenizer_parity() {
     );
     assert!(token_results.iter().all(|x| x["pass"] == true));
 }
+
+#[test]
+#[ignore = "requires the frozen tokenizer and language metadata fixtures, no inference"]
+fn test_multilingual_sentencepiece_and_language_reference() {
+    fn json(path: &std::path::Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("GIGASTT_MULTILINGUAL_REFERENCE_DIR").expect("reference directory"),
+    );
+    let reference = json(&dir.join("tokenizer-reference.json"));
+    for (style, pieces, user_defined) in [
+        (TranscriptStyle::Raw, 2026, 2),
+        (TranscriptStyle::E2e, 4026, 29),
+    ] {
+        let style_ref = &reference["tokenizers"][style.as_str()];
+        let mut hash = crate::sha256::Sha256::new();
+        let bytes = std::fs::read(
+            dir.join("hf")
+                .join(format!("{}_tokenizer.model", style.as_str())),
+        )
+        .unwrap();
+        hash.update(&bytes);
+        assert_eq!(
+            crate::sha256::hex_lower(&hash.finalize()),
+            style_ref["metadata"]["sha256"].as_str().unwrap()
+        );
+        let tokenizer = V4Tokenizer::from_profile(style, &bytes, pieces, user_defined).unwrap();
+        let space = style_ref["literal_space_piece"].as_u64().unwrap() as usize;
+        let entries = style_ref["all_id_decode_contexts"].as_array().unwrap();
+        assert_eq!(entries.len(), pieces);
+        for (id, entry) in entries.iter().enumerate() {
+            assert_eq!(entry["id"], id);
+            let piece = entry["piece"].as_str().unwrap();
+            assert_eq!(tokenizer.id_to_piece(id).unwrap(), piece);
+            assert_eq!(tokenizer.piece_to_id(piece), id);
+            for (ids, context) in [
+                (vec![id], "alone"),
+                (vec![space, id], "after_literal_space"),
+                (vec![id, space], "before_literal_space"),
+                (vec![0, id], "after_unknown"),
+                (vec![id, 0], "before_unknown"),
+            ] {
+                assert_eq!(
+                    tokenizer.decode(&ids).unwrap(),
+                    entry[context].as_str().unwrap(),
+                    "{style:?}: {id} {context}"
+                );
+            }
+        }
+        assert!(tokenizer.decode(&[pieces]).is_err());
+        assert!(tokenizer.decode(&[pieces + 1]).is_err());
+        assert!(tokenizer.id_to_piece(pieces).is_err());
+        for test in style_ref["unicode_encode_probes"].as_array().unwrap() {
+            let text = test["text"].as_str().unwrap();
+            let ids: Vec<usize> = serde_json::from_value(test["ids"].clone()).unwrap();
+            assert_eq!(tokenizer.encode(text).unwrap(), ids, "{style:?}: {text:?}");
+            assert_eq!(
+                tokenizer.decode(&ids).unwrap(),
+                test["decoded"].as_str().unwrap()
+            );
+        }
+    }
+    let reference = json(&dir.join("parity/language-map.json"));
+    for (tag, fields) in reference["probes"].as_object().unwrap() {
+        let hint: LanguageHint = if tag == "<omitted>" {
+            LanguageHint::default()
+        } else {
+            tag.parse().unwrap()
+        };
+        let mut hash = crate::sha256::Sha256::new();
+        for n in hint.as_vector() {
+            hash.update(&n.to_le_bytes());
+        }
+        assert_eq!(
+            crate::sha256::hex_lower(&hash.finalize()),
+            fields["sha256"].as_str().unwrap(),
+            "{tag}"
+        );
+    }
+}

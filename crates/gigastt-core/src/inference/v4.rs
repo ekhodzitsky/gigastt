@@ -6,7 +6,13 @@
 use anyhow::{Context, Result, ensure};
 use sentencepiece_rs::{ModelType, PieceType, SentencePieceProcessor};
 
-use crate::model::{QualifiedV4Pack, TranscriptStyle};
+use crate::model::{
+    QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, QualifiedV4Pack,
+    TranscriptStyle, multilingual_v2_abi,
+};
+
+mod multilingual;
+pub use multilingual::{InvalidLanguageHint, LanguageHint};
 
 #[cfg(all(
     feature = "v4-mkl",
@@ -36,7 +42,10 @@ mod engine;
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub use engine::{V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription};
+pub use engine::{
+    MultilingualV2Engine, V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription,
+    V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription, V4VadTranscription,
+};
 
 #[cfg(all(
     feature = "v4-mkl",
@@ -52,9 +61,25 @@ mod stream;
     target_env = "gnu"
 ))]
 pub use stream::{
-    V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS,
-    V4StreamingDelta, V4StreamingEngine, V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
+    MultilingualV2StreamingEngine, MultilingualV2StreamingSession, V4_STREAM_MAX_PACKET_SAMPLES,
+    V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingDelta, V4StreamingEngine,
+    V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
 };
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+mod vad;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
 const WINDOW_SAMPLES: usize = 320;
 const HOP_SAMPLES: usize = 160;
@@ -155,14 +180,15 @@ pub struct V4WordTiming {
     pub end: f64,
 }
 
-/// Tokenizer of exactly one verified v4 transcript style.
+/// Tokenizer of one verified versioned RNNT transcript style.
 ///
-/// The appended RNNT blank belongs to the decoder, not the 1024-piece model.
-/// The SentencePiece implementation is qualified for these exact two models;
+/// The appended RNNT blank belongs to the decoder, outside the vocabulary.
+/// The SentencePiece implementation is qualified only for the pinned models;
 /// this is not a generic arbitrary-model tokenizer API.
 pub struct V4Tokenizer {
     processor: SentencePieceProcessor,
     style: TranscriptStyle,
+    pieces: usize,
 }
 
 impl V4Tokenizer {
@@ -173,11 +199,54 @@ impl V4Tokenizer {
     }
 
     fn from_bytes(style: TranscriptStyle, bytes: &[u8]) -> Result<Self> {
+        Self::from_profile(style, bytes, PIECES, 0)
+    }
+
+    /// Read the independently qualified Multilingual-v2 tokenizer for this
+    /// style. Its legal user-defined and whitespace pieces are not filtered.
+    pub fn from_multilingual_v2_pack(
+        pack: &QualifiedMultilingualV2Pack,
+        style: TranscriptStyle,
+    ) -> Result<Self> {
+        let user_defined = match style {
+            TranscriptStyle::Raw => 2,
+            TranscriptStyle::E2e => 29,
+        };
+        Self::from_profile(
+            style,
+            &pack.read_tokenizer_bytes(style)?,
+            multilingual_v2_abi(style).vocabulary_pieces,
+            user_defined,
+        )
+    }
+
+    /// Independently pinned streaming tokenizer for the conditioned model.
+    pub fn from_multilingual_streaming_pack(
+        pack: &QualifiedMultilingualStreamingPack,
+        style: TranscriptStyle,
+    ) -> Result<Self> {
+        Self::from_profile(
+            style,
+            &pack.read_tokenizer_bytes(style)?,
+            multilingual_v2_abi(style).vocabulary_pieces,
+            match style {
+                TranscriptStyle::Raw => 2,
+                TranscriptStyle::E2e => 29,
+            },
+        )
+    }
+
+    fn from_profile(
+        style: TranscriptStyle,
+        bytes: &[u8],
+        pieces: usize,
+        user_defined: usize,
+    ) -> Result<Self> {
         let processor = SentencePieceProcessor::from_serialized_model(bytes)
             .context("invalid v4 SentencePiece model")?;
         let model = processor.model();
         ensure!(
-            model.model_type() == ModelType::Bpe && model.vocab_size() == PIECES,
+            model.model_type() == ModelType::Bpe && model.vocab_size() == pieces,
             "unexpected v4 SentencePiece model type or size"
         );
         ensure!(
@@ -189,16 +258,24 @@ impl V4Tokenizer {
         );
         ensure!(
             model.pieces().iter().enumerate().all(|(id, piece)| {
-                piece.kind
-                    == if id == 0 {
-                        PieceType::Unknown
-                    } else {
-                        PieceType::Normal
-                    }
-            }),
+                if id == 0 {
+                    piece.kind == PieceType::Unknown
+                } else {
+                    matches!(piece.kind, PieceType::Normal | PieceType::UserDefined)
+                }
+            }) && model
+                .pieces()
+                .iter()
+                .filter(|p| p.kind == PieceType::UserDefined)
+                .count()
+                == user_defined,
             "unexpected control or byte pieces in v4 SentencePiece vocabulary"
         );
-        Ok(Self { processor, style })
+        Ok(Self {
+            processor,
+            style,
+            pieces,
+        })
     }
 
     /// Selected independent transcript style.
@@ -208,12 +285,12 @@ impl V4Tokenizer {
 
     /// Number of actual SentencePiece entries, excluding RNNT blank.
     pub fn piece_count(&self) -> usize {
-        PIECES
+        self.pieces
     }
 
     /// Appended RNNT blank label, outside the SentencePiece vocabulary.
     pub fn blank_id(&self) -> usize {
-        PIECES
+        self.pieces
     }
 
     /// Unknown SentencePiece ID (not blank).
@@ -232,7 +309,7 @@ impl V4Tokenizer {
     /// unknown-token and whitespace semantics. Blank/out-of-range is an error.
     pub fn decode(&self, ids: &[usize]) -> Result<String> {
         ensure!(
-            ids.iter().all(|&id| id < PIECES),
+            ids.iter().all(|&id| id < self.pieces),
             "v4 token ID outside SentencePiece vocabulary"
         );
         self.processor
@@ -242,7 +319,10 @@ impl V4Tokenizer {
 
     /// Exact literal SentencePiece name; this is not singleton decoded text.
     pub fn id_to_piece(&self, id: usize) -> Result<&str> {
-        ensure!(id < PIECES, "v4 token ID outside SentencePiece vocabulary");
+        ensure!(
+            id < self.pieces,
+            "v4 token ID outside SentencePiece vocabulary"
+        );
         self.processor
             .id_to_piece(id)
             .context("v4 SentencePiece lookup failed")

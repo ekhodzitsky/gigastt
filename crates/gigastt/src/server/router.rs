@@ -13,7 +13,7 @@ use super::ws;
 /// New explicit v4 request selectors are reserved, never interpreted as
 /// legacy aliases. Other historic OpenAI model aliases remain compatible.
 pub(crate) fn is_v4_model_id(id: &str) -> bool {
-    id.starts_with("gigaam-v4-")
+    id.starts_with("gigaam-v4-") || id.starts_with("gigaam-multilingual-v2-")
 }
 pub(crate) fn is_v4_selector(key: &str) -> bool {
     matches!(
@@ -23,6 +23,7 @@ pub(crate) fn is_v4_selector(key: &str) -> bool {
             | "transcript_style"
             | "model_precision"
             | "v4_mkl_runtime_dir"
+            | "language_hint"
     )
 }
 fn requests_v4(query: &[(String, String)]) -> bool {
@@ -148,6 +149,10 @@ mod tests {
             "variant=gigaam-v4-rnnt-e2e-fp32",
             "model=gigaam-v4-unqualified",
             "model=gigaam-v4-rnnt-raw-fp32&model=whisper-1",
+            "model_family=gigaam_multilingual_v2",
+            "language_hint=kk",
+            "model=gigaam-multilingual-v2-rnnt-raw-fp32",
+            "variant=gigaam-multilingual-v2-rnnt-e2e-fp32",
         ] {
             let uri = format!("/v1/transcribe?{query}").parse().unwrap();
             let axum::extract::Query(fields) =
@@ -156,6 +161,8 @@ mod tests {
         }
         for query in [
             "variant=rnnt",
+            "variant=ml_ctc",
+            "variant=ml_ctc_large",
             "model=whisper-1",
             "unknown_legacy=ok",
             "format=json",

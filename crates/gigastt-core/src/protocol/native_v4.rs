@@ -5,6 +5,8 @@ use serde::Serialize;
 
 /// Protocol used only by the native v4 WebSocket endpoint.
 pub const PROTOCOL_VERSION: &str = "1.4";
+/// Explicit conditioned Multilingual-v2 extension; v3 and unconditioned v4 remain unchanged.
+pub const MULTILINGUAL_PROTOCOL_VERSION: &str = "1.5";
 /// Optional upgrade negotiation used by clients that require the v4 dialect.
 pub const SUBPROTOCOL: &str = "gigastt-native-v4";
 

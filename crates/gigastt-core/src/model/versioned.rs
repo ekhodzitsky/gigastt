@@ -15,19 +15,40 @@ use crate::sha256::{Sha256, hex_lower};
 
 use super::{MANIFEST_FILE, ModelPrecision};
 
+mod ctc;
+mod ctc_streaming;
+pub use ctc::{CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes};
+pub use ctc_streaming::{
+    CtcStreamingArtifactRole, CtcStreamingPackDescriptor, QualifiedV4CtcStreamingPack,
+};
+mod multilingual;
+mod multilingual_streaming;
+pub use multilingual_streaming::{
+    MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES, MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+    MultilingualStreamingPackDescriptor, QualifiedMultilingualStreamingPack,
+    multilingual_streaming_graph_specs,
+};
 mod streaming;
+pub use multilingual::{
+    MultilingualV2PackDescriptor, QualifiedMultilingualV2Pack, multilingual_v2_abi,
+};
+pub use streaming::{
+    QualifiedV4StreamingPack, StreamingArtifactRole, StreamingPackAbi, StreamingPackDescriptor,
+    StreamingTensorSpec, V4_STREAMING_CONTEXTS_MS, V4_STREAMING_FRAME_SHIFT_SECONDS,
+    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
+    V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
+};
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) use streaming::VerifiedV4StreamingGraph;
-pub use streaming::{
-    QualifiedV4StreamingPack, StreamingArtifactRole, StreamingPackAbi, StreamingPackDescriptor,
-    StreamingTensorSpec, V4_STREAMING_CONTEXTS_MS, V4_STREAMING_FRAME_SHIFT_SECONDS,
-    V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
-    V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
+pub(crate) use {
+    ctc::VerifiedV4CtcGraph, ctc_streaming::VerifiedV4CtcStreamingGraph,
+    multilingual::VerifiedMultilingualV2Graph,
+    multilingual_streaming::VerifiedMultilingualStreamingGraph,
+    streaming::VerifiedV4StreamingGraph,
 };
 
 const SCHEMA_VERSION: u32 = 1;
@@ -45,6 +66,9 @@ pub enum PackFamily {
     /// GigaAM v4 bilingual Zapformer.
     #[serde(rename = "gigaam_v4")]
     GigaamV4,
+    /// GigaAM Multilingual-v2 language-conditioned Zapformer.
+    #[serde(rename = "gigaam_multilingual_v2")]
+    GigaamMultilingualV2,
 }
 
 /// Recognition head architecture in a versioned pack.
@@ -54,6 +78,17 @@ pub enum PackFamily {
 pub enum PackHead {
     /// Recurrent neural network transducer.
     Rnnt,
+    /// Connectionist temporal classification.
+    Ctc,
+}
+impl PackHead {
+    /// Stable head selector for explicit versioned profiles.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rnnt => "rnnt",
+            Self::Ctc => "ctc",
+        }
+    }
 }
 
 /// Independent output styles sharing the acoustic encoder.

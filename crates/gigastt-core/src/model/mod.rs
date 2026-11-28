@@ -14,6 +14,20 @@
 
 mod cache;
 mod download;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+mod gigaam_vad;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use gigaam_vad::VerifiedGigaamVadGraph;
 mod manifest;
 mod progress;
 mod variant;
@@ -32,13 +46,18 @@ pub use manifest::{
     reject_versioned_pack,
 };
 pub use versioned::{
-    ArtifactRole, PackAbi, PackArtifact, PackFamily, PackHead, PackMode, PackProvenance,
-    PackSelection, QualifiedV4Pack, QualifiedV4StreamingPack, SplitAbi, StreamingArtifactRole,
-    StreamingPackAbi, StreamingPackDescriptor, StreamingTensorSpec, TensorAxis, TensorElement,
-    TensorSpec, TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_CONTEXTS_MS,
-    V4_STREAMING_FRAME_SHIFT_SECONDS, V4_STREAMING_FRONT_CACHE_SHAPES,
+    ArtifactRole, CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, CtcStreamingArtifactRole,
+    CtcStreamingPackDescriptor, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+    MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, MultilingualStreamingPackDescriptor,
+    MultilingualV2PackDescriptor, PackAbi, PackArtifact, PackFamily, PackHead, PackMode,
+    PackProvenance, PackSelection, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack,
+    QualifiedV4CtcPack, QualifiedV4CtcStreamingPack, QualifiedV4Pack, QualifiedV4StreamingPack,
+    SplitAbi, StreamingArtifactRole, StreamingPackAbi, StreamingPackDescriptor,
+    StreamingTensorSpec, TensorAxis, TensorElement, TensorSpec, TranscriptStyle, V4_RNNT_SPLIT_ABI,
+    V4_STREAMING_CONTEXTS_MS, V4_STREAMING_FRAME_SHIFT_SECONDS, V4_STREAMING_FRONT_CACHE_SHAPES,
     V4_STREAMING_LAYER_CACHE_SHAPES, V4_STREAMING_LEFT_CONTEXT_FRAMES, V4HeadFiles,
-    V4StreamContext, VersionedPackDescriptor,
+    V4StreamContext, VersionedPackDescriptor, ctc_classes, multilingual_streaming_graph_specs,
+    multilingual_v2_abi,
 };
 #[cfg(all(
     feature = "v4-mkl",
@@ -46,7 +65,10 @@ pub use versioned::{
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) use versioned::{VerifiedV4Graph, VerifiedV4StreamingGraph};
+pub(crate) use versioned::{
+    VerifiedMultilingualStreamingGraph, VerifiedMultilingualV2Graph, VerifiedV4CtcGraph,
+    VerifiedV4CtcStreamingGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
+};
 
 #[cfg(all(feature = "net", feature = "ane"))]
 pub use download::ensure_ane_packages;

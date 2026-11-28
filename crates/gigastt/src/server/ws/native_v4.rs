@@ -21,10 +21,11 @@ use futures_util::{Sink, SinkExt, StreamExt};
 use gigastt_core::{
     error::GigasttError,
     inference::v4::{
+        LanguageHint, MultilingualV2StreamingEngine, MultilingualV2StreamingSession,
         V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingEngine, V4StreamingPacket,
         V4StreamingSession,
     },
-    model::{TranscriptStyle, V4_STREAMING_CONTEXTS_MS, V4StreamContext},
+    model::{PackHead, TranscriptStyle, V4_STREAMING_CONTEXTS_MS, V4StreamContext},
     protocol::{ServerMessage, native_v4 as wire},
     transcript::WordInfo,
 };
@@ -41,6 +42,24 @@ use crate::server::{RuntimeLimits, config::pool_retry_after_ms, json_text};
 struct Selection {
     context: V4StreamContext,
     style: TranscriptStyle,
+    hint: Option<LanguageHint>,
+    head: PackHead,
+}
+impl Selection {
+    fn family(self) -> &'static str {
+        if self.hint.is_some() {
+            "gigaam_multilingual_v2"
+        } else {
+            "gigaam_v4"
+        }
+    }
+    fn protocol_version(self) -> &'static str {
+        if self.hint.is_some() {
+            wire::MULTILINGUAL_PROTOCOL_VERSION
+        } else {
+            wire::PROTOCOL_VERSION
+        }
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -50,17 +69,22 @@ struct Selectors {
     model_family: Option<String>,
     model_head: Option<String>,
     model_precision: Option<String>,
+    language_hint: Option<String>,
 }
 fn parse_selection(uri: &Uri, default: Selection) -> Result<Selection, Problem> {
     let Query(q) = Query::<Selectors>::try_from_uri(uri)
         .map_err(|_| Problem::new("invalid_query", "Invalid native v4 WebSocket query"))?;
-    if q.model_family.as_deref().is_some_and(|x| x != "gigaam_v4")
-        || q.model_head.as_deref().is_some_and(|x| x != "rnnt")
+    if q.model_family
+        .as_deref()
+        .is_some_and(|x| x != default.family())
+        || q.model_head
+            .as_deref()
+            .is_some_and(|x| x != default.head.as_str())
         || q.model_precision.as_deref().is_some_and(|x| x != "fp32")
     {
         return Err(Problem::new(
             "unsupported_model",
-            "Native v4 streaming requires the GigaAM v4 RNNT FP32 profile",
+            "Native streaming model selection must match the loaded FP32 family and head",
         ));
     }
     let context = q
@@ -85,7 +109,33 @@ fn parse_selection(uri: &Uri, default: Selection) -> Result<Selection, Problem> 
             )
         })?
         .unwrap_or(default.style);
-    Ok(Selection { context, style })
+    let hint = match (default.hint, q.language_hint) {
+        (Some(default), value) => Some(
+            value
+                .map(|v| v.parse())
+                .transpose()
+                .map_err(|_| {
+                    Problem::new(
+                        "invalid_language_hint",
+                        "Invalid Multilingual-v2 language hint",
+                    )
+                })?
+                .unwrap_or(default),
+        ),
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(Problem::new(
+                "invalid_query",
+                "Language hint requires Multilingual-v2 streaming",
+            ));
+        }
+    };
+    Ok(Selection {
+        context,
+        style,
+        hint,
+        head: default.head,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +151,7 @@ enum Control {
         endpoint_mode: Option<String>,
         future_context_ms: Option<u16>,
         transcript_style: Option<String>,
+        language_hint: Option<String>,
     },
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -124,6 +175,7 @@ fn command(text: &str, selection: Selection, started: bool) -> Result<Command, P
         endpoint_mode,
         future_context_ms,
         transcript_style,
+        language_hint,
     } = decoded
     else {
         return Ok(Command::Stop);
@@ -140,13 +192,17 @@ fn command(text: &str, selection: Selection, started: bool) -> Result<Command, P
             "Native v4 streaming requires 16 kHz mono PCM16",
         ));
     }
-    if protocol_version
-        .as_deref()
-        .is_some_and(|v| !matches!(v, "1.0" | "1.1" | "1.2" | "1.3" | wire::PROTOCOL_VERSION))
-    {
+    if protocol_version.as_deref().is_some_and(|v| {
+        !matches!(v, "1.0" | "1.1" | "1.2" | "1.3" | wire::PROTOCOL_VERSION)
+            && v != selection.protocol_version()
+    }) {
         return Err(Problem::new(
             "unsupported_protocol_version",
-            "Native v4 streaming accepts protocol 1.0 through 1.4",
+            if selection.hint.is_some() {
+                "Multilingual-v2 streaming accepts protocol 1.0 through 1.5"
+            } else {
+                "Native v4 streaming accepts protocol 1.0 through 1.4"
+            },
         ));
     }
     if diarization == Some(true)
@@ -168,6 +224,26 @@ fn command(text: &str, selection: Selection, started: bool) -> Result<Command, P
             "configuration_locked",
             "Select native v4 style and context in the WebSocket URL; reconnect to change them",
         ));
+    }
+    if let Some(hint) = language_hint {
+        let Some(active) = selection.hint else {
+            return Err(Problem::new(
+                "invalid_configure",
+                "Language hint requires Multilingual-v2 streaming",
+            ));
+        };
+        let requested: LanguageHint = hint.parse().map_err(|_| {
+            Problem::new(
+                "invalid_language_hint",
+                "Invalid Multilingual-v2 language hint",
+            )
+        })?;
+        if active.as_vector() != requested.as_vector() {
+            return Err(Problem::new(
+                "configuration_locked",
+                "Select language hint in the WebSocket URL; reconnect to change it",
+            ));
+        }
     }
     Ok(Command::Configure)
 }
@@ -222,8 +298,59 @@ fn pcm16(bytes: &[u8], limit: usize) -> Result<Vec<f32>, Problem> {
 
 /// Explicit side-loaded native streaming model for a v4 file server.
 pub struct NativeV4Streaming {
-    engine: Arc<V4StreamingEngine>,
+    engine: NativeEngine,
     default_context: V4StreamContext,
+    default_hint: Option<LanguageHint>,
+}
+enum NativeEngine {
+    V4(Arc<V4StreamingEngine>),
+    Multilingual(MultilingualV2StreamingEngine),
+}
+enum NativeSession {
+    V4(V4StreamingSession),
+    Multilingual(MultilingualV2StreamingSession),
+}
+impl NativeSession {
+    fn flush(&mut self, cancel: Option<&AtomicBool>) -> Result<V4StreamingPacket, GigasttError> {
+        self.push_pcm(&[], true, cancel)
+    }
+    fn push_pcm(
+        &mut self,
+        pcm: &[f32],
+        final_packet: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4StreamingPacket, GigasttError> {
+        match self {
+            Self::V4(s) => s.push_pcm(pcm, final_packet, cancel),
+            Self::Multilingual(s) => s.push_pcm(pcm, final_packet, cancel),
+        }
+    }
+}
+impl NativeEngine {
+    fn head(&self) -> PackHead {
+        match self {
+            Self::V4(e) => e.head(),
+            Self::Multilingual(_) => PackHead::Rnnt,
+        }
+    }
+    fn start(&self, s: Selection) -> Result<NativeSession, GigasttError> {
+        if self.head() != s.head {
+            return Err(GigasttError::InvalidInput {
+                message: "native streaming head mismatch".into(),
+            });
+        }
+        match (self, s.hint) {
+            (Self::V4(e), None) => e
+                .start_session(s.context, s.style.into())
+                .map(NativeSession::V4),
+            (Self::Multilingual(e), Some(h)) => e
+                .start_session(s.context, s.style.into(), h)
+                .map(NativeSession::Multilingual),
+            _ => Err(GigasttError::InvalidInput {
+                message: "native streaming family mismatch".into(),
+            }),
+        }
+    }
 }
 impl NativeV4Streaming {
     /// Verify and load the exact cached streaming pack. No download or fallback.
@@ -233,14 +360,66 @@ impl NativeV4Streaming {
         default_context: V4StreamContext,
     ) -> Result<Self, GigasttError> {
         Ok(Self {
-            engine: Arc::new(V4StreamingEngine::load(pack, runtime)?),
+            engine: NativeEngine::V4(Arc::new(V4StreamingEngine::load(pack, runtime)?)),
             default_context,
+            default_hint: None,
         })
+    }
+    /// Load the distinct qualified v4 CTC streaming graph group.
+    pub fn load_ctc(
+        pack: &Path,
+        runtime: &Path,
+        default_context: V4StreamContext,
+    ) -> Result<Self, GigasttError> {
+        Ok(Self {
+            engine: NativeEngine::V4(Arc::new(V4StreamingEngine::load_ctc(pack, runtime)?)),
+            default_context,
+            default_hint: None,
+        })
+    }
+    /// Recognition architecture of this loaded native streaming profile.
+    pub fn head(&self) -> PackHead {
+        self.engine.head()
+    }
+    /// Explicitly load a conditioned native streaming pack, never a v4 or file fallback.
+    pub fn load_multilingual(
+        pack: &Path,
+        runtime: &Path,
+        default_context: V4StreamContext,
+        hint: LanguageHint,
+    ) -> Result<Self, GigasttError> {
+        Ok(Self {
+            engine: NativeEngine::Multilingual(MultilingualV2StreamingEngine::load(pack, runtime)?),
+            default_context,
+            default_hint: Some(hint),
+        })
+    }
+    /// Load a previously verified same-family streaming descriptor; consumed graph bytes are rehashed.
+    pub fn from_multilingual_pack(
+        pack: &gigastt_core::model::QualifiedMultilingualStreamingPack,
+        runtime: &Path,
+        default_context: V4StreamContext,
+        hint: LanguageHint,
+    ) -> Result<Self, GigasttError> {
+        Ok(Self {
+            engine: NativeEngine::Multilingual(MultilingualV2StreamingEngine::from_pack(
+                pack, runtime,
+            )?),
+            default_context,
+            default_hint: Some(hint),
+        })
+    }
+    pub(crate) fn family(&self) -> &'static str {
+        if self.default_hint.is_some() {
+            "gigaam_multilingual_v2"
+        } else {
+            "gigaam_v4"
+        }
     }
 }
 
 pub(crate) struct NativeState {
-    engine: Arc<V4StreamingEngine>,
+    engine: NativeEngine,
     default: Selection,
     slots: Arc<Semaphore>,
     limits: Arc<RuntimeLimits>,
@@ -255,11 +434,14 @@ impl NativeState {
         shutdown: CancellationToken,
         tracker: TaskTracker,
     ) -> Self {
+        let head = stream.head();
         Self {
             engine: stream.engine,
             default: Selection {
                 context: stream.default_context,
                 style,
+                hint: stream.default_hint,
+                head,
             },
             slots: Arc::new(Semaphore::new(V4_STREAM_MAX_SESSIONS)),
             limits,
@@ -272,20 +454,24 @@ impl NativeState {
             .ws_frame_max_bytes
             .min(V4_STREAM_MAX_PACKET_SAMPLES * 2)
     }
-    pub(crate) fn capability(&self) -> wire::ReadyCapability {
+    pub(crate) fn capability(&self) -> serde_json::Value {
         self.capability_for(self.default)
     }
-    fn capability_for(&self, selection: Selection) -> wire::ReadyCapability {
-        wire::ReadyCapability {
-            model_family: "gigaam_v4",
-            model_head: "rnnt",
+    fn capability_for(&self, selection: Selection) -> serde_json::Value {
+        let mut value = json!(wire::ReadyCapability {
+            model_family: selection.family(),
+            model_head: selection.head.as_str(),
             model_precision: "fp32",
             transcript_style: selection.style.as_str(),
             future_context_ms: selection.context.future_context_ms(),
             supported_future_context_ms: V4_STREAMING_CONTEXTS_MS,
             max_packet_bytes: self.max_bytes(),
             endpoint_mode: "manual",
+        });
+        if let Some(hint) = selection.hint {
+            value["language_conditioning"] = json!({"vector":hint.as_vector(),"supported_tags":LanguageHint::TAGS,"alias_kz":"kk","detected_language":false});
         }
+        value
     }
     pub(crate) fn upgrade(
         self: Arc<Self>,
@@ -351,14 +537,12 @@ impl NativeState {
                 Err(_)=>{Problem::new("timeout","Server busy, try again later").send(&mut sink,Some(pool_retry_after_ms(&self.limits))).await?;close(&mut sink,1013,"server busy").await;return Ok(())}
             }
         };
-        let session = self
-            .engine
-            .start_session(selection.context, selection.style.into())?;
+        let session = self.engine.start(selection)?;
         let mut leased = Leased {
             session,
             _permit: permit,
         };
-        let ready = json!({"type":"ready","model":format!("gigaam-v4-rnnt-{}-fp32-streaming",selection.style.as_str()),"sample_rate":16000,"version":wire::PROTOCOL_VERSION,"min_protocol_version":"1.0","supported_rates":[16000],"max_session_secs":self.limits.max_session_secs,"idle_timeout_secs":self.limits.idle_timeout_secs,"native_v4":self.capability_for(selection)});
+        let ready = json!({"type":"ready","model":format!("{}-{}-{}-fp32-streaming",selection.family().replace('_',"-"),selection.head.as_str(),selection.style.as_str()),"sample_rate":16000,"version":selection.protocol_version(),"min_protocol_version":"1.0","supported_rates":[16000],"max_session_secs":self.limits.max_session_secs,"idle_timeout_secs":self.limits.idle_timeout_secs,"native_v4":self.capability_for(selection)});
         send(&mut sink, Message::Text(json_text(&ready).into())).await?;
         let deadline = session_deadline(self.limits.max_session_secs);
         let idle = Duration::from_secs(self.limits.idle_timeout_secs);
@@ -486,7 +670,7 @@ fn next_idle_deadline(idle: Duration) -> tokio::time::Instant {
 }
 
 struct Leased {
-    session: V4StreamingSession,
+    session: NativeSession,
     _permit: OwnedSemaphorePermit,
 }
 #[derive(Debug, PartialEq, Eq)]

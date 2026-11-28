@@ -118,9 +118,25 @@ pins a different bundle; see [the model transition](docs/rnnt-quantization.md).
 [Benchmarks](docs/benchmarks.md) records corpus, model and hardware provenance.
 Historical M1 figures do not describe the new bundle. Legacy v3 WebSocket recognition
 uses an offline model with buffered incremental decoding, so file WER and speed
-must not be presented as live-stream measurements. The upcoming opt-in v4 FP32 CPU
-profile also supports native stateful streaming; see [v4 delivery](docs/v4-rnnt-delivery.md)
-for the measured scope, model packs and limitations.
+must not be presented as live-stream measurements. The opt-in v4 FP32 CPU
+profiles also support native stateful streaming. The
+[fixed 19-language benchmark](docs/benchmarks/v4-2026-11-28/benchmark.md)
+reports 8,435 attempts, including 376 legacy WebSocket transport failures
+whose failed-empty scores are not lexical recognition WER. Bashkir and Turkmen
+were not evaluated. No v4 INT8 artifact is qualified; the v3 INT8 default remains.
+
+The first combined application/model delivery is prepared for
+[v2.23.0](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0).
+After the signed release has actually been published, Linux x86-64 GNU users
+can download the [optional-v4 application archive](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz)
+and its [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz.minisig),
+then verify and install the separate [RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
+or [CTC, Multilingual-v2 and optional VAD packs](docs/v4-supplemental-delivery.md#verify-and-install-including-offline).
+These guides list the versioned archives, indices and signatures; follow
+[release verification](docs/verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
+The external MKL runtime is a separate explicit sideload, not part of these archives.
+These links identify intended versioned assets, not a claim of publication before
+the release is complete.
 
 ## Embed the engine
 

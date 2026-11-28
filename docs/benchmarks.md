@@ -8,6 +8,11 @@
 
 ## Which evidence applies
 
+- [GigaAM v4 CPU FP32 benchmark (2026-11-28)](benchmarks/v4-2026-11-28/benchmark.md):
+  fixed 19-language file/native evaluation, matched legacy controls and resource
+  measurements. All 8,435 attempts are accounted for, including 376 legacy
+  transport failures; their failed-empty scores are not delivered-text WER.
+  Bashkir and Turkmen were not evaluated. No v4 INT8 is qualified.
 - [Current main RNN-T bundle](rnnt-quantization.md): pinned October weights,
   measured Linux quality/speed/resource trade-offs and upgrade instructions.
 - [Multilingual evaluation](languages.md): matched reading and conversational

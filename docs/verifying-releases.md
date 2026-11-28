@@ -26,7 +26,7 @@ package + `SHA256SUMS.txt` + SBOM gets a detached `.minisig` signature. This
 protects against a compromised release (the attacker would also need
 the minisign private key).
 
-Signing is optional when the CI secret is absent. Unsigned releases still require
+For older legacy-only releases, signing is optional when the CI secret is absent. Unsigned legacy releases still require
 all binary, checksum and SBOM asset categories. When signing is enabled, upload
 also requires a signature for every tarball, Debian package, checksum manifest
 and SBOM; an incomplete signature set stops publication.
@@ -47,6 +47,87 @@ gh release download v2.22.0 -R ekhodzitsky/gigastt \
     -p '*.tar.gz' -p '*.tar.gz.minisig'
 minisign -Vm gigastt-2.22.0-aarch64-apple-darwin.tar.gz -p gigastt.pub
 ```
+
+### Combined FP32 v4 model and application delivery
+
+A combined release is prepared only for a reviewed application tag that contains both the
+exact model catalogue and the sanitized, complete benchmark receipt. The manual Release
+workflow requires explicit combined publication authorization. Its existing exact-main-CI
+performance and quality checks still apply. Older tagged source follows the legacy
+release path. The first application tag for combined v4 delivery (v2.23.0) requires the
+exact receipt and complete draft; it cannot silently take the ordinary path.
+Subsequent v4-aware application releases retain the optional Linux GNU
+capability and packaged model-free check while reusing the previous immutable
+model release, without requiring another large model upload or benchmark.
+An explicitly requested later combined delivery must have new valid
+current-tag catalogue and benchmark receipts.
+
+Before publication, the maintainer stages exactly the RNNT archive and all seven
+supplemental volumes plus their four unique indices in a single **draft** release.
+A read-only-in-operation validation job verifies asset IDs, sizes and hashes,
+installs every bundle one at a time with the checked-in strict installers, and
+rechecks the draft. Its token needs Contents write solely because GitHub lists
+draft releases only to callers with push access; the job makes GET/download
+requests only, disables persisted checkout credentials, and receives no signing
+secret. The combined
+publication step requires the production minisign secret, signs and verifies every model
+archive/index, the catalogue, public benchmark receipt and model checksum manifest under
+the public key above. It uploads the exact signed model and complete application assets
+to that same draft without replacement, rechecks the exact asset inventory, and only
+then publishes. Do not modify or publish the draft from other clients during the workflow;
+the hosting service does not offer an atomic multi-asset transaction. A failure leaves
+the release unpublished by this workflow; an interrupted partial draft must be inspected
+and corrected explicitly before another authorized attempt. There is no unsigned fallback
+for combined releases.
+
+After the signed v2.23.0 release has actually been published, the combined
+model-side verification files are available at these intended immutable URLs:
+
+- [V4-MODEL-CATALOGUE.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json.minisig) (tag-scoped immutable model bundle pins).
+- [V4-BENCHMARK-RECEIPT.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json.minisig) (public aggregate request accounting and exact evidence identities, not raw audio/transcripts or a quality-pass assertion).
+- [V4-MODEL-SHA256SUMS.txt](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-SHA256SUMS.txt) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-SHA256SUMS.txt.minisig) (archive/index, catalogue and benchmark receipt digests).
+- [Optional-v4 Linux GNU x86-64 application archive](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz.minisig).
+- Detached minisign signatures for every model archive/index; exact names and
+  links are in the [RNNT](v4-rnnt-delivery.md#verify-and-install) and
+  [supplemental pack](v4-supplemental-delivery.md#verify-and-install-including-offline)
+  guides.
+
+The links specify the prepared asset names, not a claim that the release has
+already been published. Download the desired archives, indices and detached
+signatures from the completed release. Obtain the already trusted key above
+(or its [identical checked-in file](../models/gigastt-release-minisign.pub))
+independently of the downloaded assets. In the download directory, with the
+signature files alongside their payloads, verify the model metadata first:
+
+```sh
+minisign -Vm V4-MODEL-CATALOGUE.json -p gigastt.pub
+minisign -Vm V4-BENCHMARK-RECEIPT.json -p gigastt.pub
+minisign -Vm V4-MODEL-SHA256SUMS.txt -p gigastt.pub
+```
+
+Verify each chosen archive/index and its detached signature separately,
+compare its SHA-256 to the signed model checksum manifest, and then run the
+strict installer with the matching trusted digest. Verify the application
+archive and its signature against the existing signed application checksum
+manifest, which is separate from the model checksum manifest.
+
+Verify the chosen release's model checksum manifest and each downloaded asset against
+the already trusted public key, then follow the
+[explicit FP32 sideload instructions](v4-supplemental-delivery.md). Model payload
+signatures bind the prebuilt qualified artifacts; the SLSA build attestation below
+continues to describe binaries built by the application release workflow, not an
+unperformed model export.
+
+The Linux x86-64 GNU CPU application binary contains the optional v4 capability
+and its frontend coefficient MIT notice. It still defaults to the legacy v3 INT8
+RNNT profile. No MKL libraries or new model weights are embedded in the application
+binary, offline legacy installer or Debian binary package; the qualified external
+runtime remains a separate explicit sideload. Other target binaries, embedding
+tarballs and containers do not acquire the v4 capability. The combined release waits
+for application and model publication before existing container publication starts.
+For older legacy releases, registry delivery remains independent of application
+success; its job starts after the application job is terminal. Containers retain
+their existing legacy/default behavior and do not bundle MKL.
 
 ## 3. SLSA build provenance
 

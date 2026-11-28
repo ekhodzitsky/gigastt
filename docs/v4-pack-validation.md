@@ -1,10 +1,15 @@
 # Versioned GigaAM v4 model pack validation
 
-This page describes the **full-context** v4 validation contract. For the
+This page describes the **full-context** v4 RNNT validation contract. For the
 explicit file and native WebSocket profile, see [v4 RNNT delivery](v4-rnnt-delivery.md).
-Existing v3 variants, download behavior, precision defaults, and unversioned
+Validating a pack does not itself create a session; the
+[full-context CPU engine](#explicit-experimental-core-cpu-engine) consumes
+its verified artifacts. Existing v3 variants, download behavior, precision defaults, and unversioned
 manifests are unchanged. Do not replace an installed v3 pack or add v3 files
 to a v4 directory.
+
+The separate [v4 CTC FP32 profile](v4-ctc-pack.md) uses a different ABI and
+checkpoint. Its manifests are not accepted by the RNN-T pack loader.
 
 The first profile covers the bilingual GigaAM v4 RNN-T FP32 split encoder and
 both independent `raw` and `e2e` heads on an explicitly selected CPU, using
@@ -29,7 +34,9 @@ qualified artifacts by role, byte size, and SHA-256, from the official
 and [checkpoint](https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96).
 The [combined bundle installer](v4-rnnt-delivery.md) supports local archives
 and explicit HTTPS URLs; it does not advertise a release URL. Preserve the
-official MIT license and notice when packaging derived artifacts.
+official MIT license and notice when packaging derived artifacts. The separate
+[supplemental profile catalogue](v4-supplemental-delivery.md) pins CTC,
+Multilingual-v2 and the optional VAD without changing RNNT v1.
 
 ```toml
 schema_version = 1

@@ -45,12 +45,38 @@ or machine-specific data are included.
 
 ## Verify and install
 
-There is no built-in v4 release URL. Use a local archive or an explicit HTTPS
-URL supplied by a trusted distributor. Get the archive SHA-256 from trusted
-release metadata; a matching downloaded checksum alone does not authenticate
-the distributor. If the distributor provides a minisign signature, use its
-independently trusted public key, not a key obtained only from the same
-untrusted mirror. See [release verification](verifying-releases.md).
+There is no implicit v4 model download. The first combined application/model
+release is prepared for v2.23.0. After that signed release is actually published,
+the intended RNNT asset is [gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz)
+([detached signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz.minisig)). See the
+[combined release verification guide](verifying-releases.md#combined-fp32-v4-model-and-application-delivery)
+for the application asset, signed catalogue, benchmark receipt, checksum
+manifest and trusted public key. These versioned URLs are not an assertion of
+publication before the workflow completes.
+
+The approved archive SHA-256 is
+`7894659c91616154b253eb066309c9e2a34a6d24f4efdf682b40d748c414c2d3` (1,219,839,612 bytes).
+Verify it against the authenticated signed model checksum manifest and verify
+the detached signature itself. A matching checksum obtained only from an
+untrusted mirror is not distributor authentication. Use an independently
+trusted key, such as the [project release key](../models/gigastt-release-minisign.pub)
+verified by the documented fingerprint.
+
+After publication, set the online installer URL explicitly:
+
+```sh
+ARCHIVE_URL=https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz
+ARCHIVE_SHA256=7894659c91616154b253eb066309c9e2a34a6d24f4efdf682b40d748c414c2d3
+curl --fail --location "$ARCHIVE_URL.minisig" --output archive.minisig
+minisign -Vm V4-MODEL-SHA256SUMS.txt -p gigastt.pub
+```
+
+The last command assumes the signed checksum manifest, its detached signature
+and the independently trusted key have been obtained as described in the guide.
+For a local archive, download it explicitly, run
+`minisign -Vm gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz -p gigastt.pub`
+with the corresponding signature alongside it, and use the offline installer
+below. The online installer verifies the supplied archive signature itself.
 
 ```sh
 # From an authenticated channel (64 hexadecimal characters):
@@ -62,7 +88,7 @@ python3 scripts/package_v4_rnnt.py --offline install \
 # Online alternative: explicitly opt in to the distributor's HTTPS URL.
 python3 scripts/package_v4_rnnt.py download \
   --url "$ARCHIVE_URL" --sha256 "$ARCHIVE_SHA256" \
-  --signature /path/to/archive.minisig --public-key /path/to/trusted-minisign.pub \
+  --signature ./archive.minisig --public-key ./gigastt.pub \
   --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"
 ```
 

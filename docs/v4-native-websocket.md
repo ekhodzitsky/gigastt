@@ -2,11 +2,14 @@
 
 On GNU/Linux x86-64, build with `--features v4-mkl` and explicitly provision
 both the [full-context file pack](v4-pack-validation.md) and the separate
-[qualified cached-streaming pack](v4-streaming-pack.md). The operator-supplied
+[qualified cached-streaming pack](v4-streaming-pack.md). Use a matching pair of packs: RNNT or [CTC](v4-ctc-pack.md#native-cached-streaming). The operator-supplied
 oneMKL directory is shared. This enables native v4 on the existing `/v1/ws`
 route of that v4 server only; the ordinary v3 listener and wire version 1.3
 are unchanged. The full-context file profile without a streaming pack still
-rejects `/v1/ws`.
+rejects `/v1/ws`. The separate [Multilingual-v2 native profile](multilingual-v2.md#native-conditioned-streaming)
+uses the same transport with explicit family selection and a typed language
+hint; only that family advertises version 1.5. This document describes the
+unchanged bilingual native v4 dialect.
 
 ```sh
 gigastt serve --model-family gigaam_v4 --model-head rnnt --model-precision fp32 \
@@ -36,7 +39,7 @@ interpreted as 16 kHz.
 
 The upgrade URL can select the fixed connection style and context, for example
 `/v1/ws?transcript_style=e2e&future_context_ms=640`. Optional selector echoes
-`model_family=gigaam_v4`, `model_head=rnnt`, and `model_precision=fp32` are
+`model_family=gigaam_v4`, `model_head=rnnt` (or `ctc` on a CTC server), and `model_precision=fp32` are
 checked. Unknown or duplicate selectors fail before starting the session.
 `native_v4` reports `model_family`, `model_head`, `model_precision`,
 `transcript_style`, `future_context_ms`, `supported_future_context_ms`,
@@ -92,5 +95,6 @@ change recognition. This native cached model is not equivalent to offline
 full-context, legacy v3 streaming, or any particular word-error rate.
 
 JavaScript and Go clients can opt in using their explicit native v4 options.
+Use JavaScript `nativeV4.head = "ctc"` or Go `WithNativeV4Head("ctc", style, contextMs)` to select CTC explicitly; existing native options still require RNNT.
 Both verify the negotiated subprotocol and exact Ready capability before
 returning a client, including on reconnect.

@@ -1,0 +1,12 @@
+{
+  "failed_requests": 376,
+  "matrix_sha256": "d3028066cd961201a38afef42e4e71aa37e74298545daffc06bb94c7cf134295",
+  "planned_actual_requests": 8435,
+  "precision_scope": "v4_fp32_only_legacy_int8_comparison",
+  "private_report_sha256": "74f128e258ba93c5184f6d1dcf0e073efa2c26b70b51cd00b956598b4b269bd5",
+  "schema": 1,
+  "status": "COMPLETE_FROZEN_MATRIX_REPORT",
+  "successful_requests": 8059,
+  "technical_rows_with_issues": 0,
+  "valid_attempt_records": 8435
+}

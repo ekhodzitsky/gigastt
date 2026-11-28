@@ -7,9 +7,9 @@ info:
     Offline and streaming speech-to-text REST API powered by GigaAM v3 (rnnt head by default).
     On-device Russian speech recognition via ONNX Runtime. The default contract below
     describes the legacy v3 profile. An explicitly selected, optional GNU Linux x86-64
-    v4 RNNT FP32 server serves full-context file transcription with one loaded
+    v4 RNNT or CTC FP32 server serves full-context file transcription with one loaded
     raw or e2e style, one CPU slot, and a 30-second decoded audio limit. A separately
-    verified streaming pack optionally enables native v4 WebSocket sessions; see
+    matching verified RNNT or CTC streaming pack optionally enables native v4 WebSocket sessions; see
     docs/v4-native-websocket.md and docs/asyncapi.yaml. V4 has no hot reload or implicit
     model fallback. See the v4 profile section in docs/api.md for selector details.
 
@@ -586,8 +586,7 @@ paths:
         `model` / `response_format` / `language` / `timestamp_granularities[]`.
         In the legacy v3 profile, `model` is accepted for compatibility and ignored
         (loaded engine always used). In the explicit v4 file profile, `model` is
-        required and must match `gigaam-v4-rnnt-raw-fp32` or
-        `gigaam-v4-rnnt-e2e-fp32` as loaded; only json/text/srt/vtt response formats
+        required and must match the loaded `gigaam-v4-{rnnt|ctc}-{raw|e2e}-fp32` ID; only json/text/srt/vtt response formats
         are supported and language, prompt, sampling, timestamps, verbose metadata
         and stream options are rejected. The v4 file limit is 30 seconds.
         Same audio formats and duration limits as `/v1/transcribe` (no
@@ -1179,7 +1178,7 @@ components:
             download (prequantized INT8 bundle) the bootstrap responder reports `loading`.
         variant:
           type: string
-          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32]
+          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32]
           example: rnnt
           description: Recognition head in use
         family:
@@ -1269,7 +1268,7 @@ components:
           example: GigaAM v3 RNN-T
         variant:
           type: string
-          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32]
+          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32]
           example: rnnt
           description: Recognition head in use
         family:
