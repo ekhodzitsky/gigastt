@@ -8,6 +8,7 @@ use crate::error::GigasttError;
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
 pub(super) const CHANNELS: usize = 768;
+const MULTILINGUAL_CHANNELS: usize = 1024;
 const HIDDEN: usize = 320;
 const BLANK: usize = 1024;
 const CLASSES: usize = BLANK + 1;
@@ -70,17 +71,27 @@ pub(in crate::inference::v4) struct Encoded {
     pub(in crate::inference::v4) data: Vec<f32>,
     pub(in crate::inference::v4) physical: usize,
     pub(in crate::inference::v4) valid: usize,
+    pub(in crate::inference::v4) channels: usize,
 }
 impl Encoded {
+    #[cfg(test)]
     pub(in crate::inference::v4) fn from_outputs(
         outputs: Vec<Tensor>,
         grid: &V4FrameGrid,
+    ) -> AnyResult<Self> {
+        Self::from_profile_outputs(outputs, grid, CHANNELS)
+    }
+
+    fn from_profile_outputs(
+        outputs: Vec<Tensor>,
+        grid: &V4FrameGrid,
+        channels: usize,
     ) -> AnyResult<Self> {
         let [values, length]: [Tensor; 2] = outputs
             .try_into()
             .map_err(|_| anyhow::anyhow!("expected two v4 encoder outputs"))?;
         let physical = grid.encoder_frames();
-        let data = f32_output(values, &[1, CHANNELS, physical], "v4 encoder")?;
+        let data = f32_output(values, &[1, channels, physical], "v4 encoder")?;
         ensure!(
             length.shape().dims() == [1],
             "unexpected v4 encoded length shape"
@@ -97,6 +108,7 @@ impl Encoded {
             data,
             physical,
             valid,
+            channels,
         })
     }
     /// Streaming uses a valid-sliced block before gathering W8.
@@ -115,13 +127,13 @@ impl Encoded {
         // The upstream gather clamps to the physical final frame, not the
         // valid final frame. The
         // valid prefix is applied only when searching the joiner outputs.
-        let mut values = Vec::with_capacity(CHANNELS * WINDOW);
+        let mut values = Vec::with_capacity(self.channels * WINDOW);
         for channel in self.data.as_slice().chunks_exact(self.physical) {
             for offset in 0..WINDOW {
                 values.push(channel[(pos + offset).min(self.physical - 1)]);
             }
         }
-        f32_tensor(&[1, CHANNELS, WINDOW], values)
+        f32_tensor(&[1, self.channels, WINDOW], values)
     }
 }
 
@@ -131,18 +143,44 @@ pub(in crate::inference::v4) fn encode_features(
     grid: &V4FrameGrid,
     cancel: Option<&AtomicBool>,
 ) -> Result<Encoded, GigasttError> {
+    encode(session, values, grid, None, cancel)
+}
+
+pub(super) fn encode_multilingual(
+    session: &dyn RuntimeSession,
+    values: Vec<f32>,
+    grid: &V4FrameGrid,
+    language: super::LanguageHint,
+    cancel: Option<&AtomicBool>,
+) -> Result<Encoded, GigasttError> {
+    encode(session, values, grid, Some(language), cancel)
+}
+
+fn encode(
+    session: &dyn RuntimeSession,
+    values: Vec<f32>,
+    grid: &V4FrameGrid,
+    language: Option<super::LanguageHint>,
+    cancel: Option<&AtomicBool>,
+) -> Result<Encoded, GigasttError> {
     let mel = grid.mel_frames();
     if values.len() != 64 * mel || values.iter().any(|x| !x.is_finite()) {
         return Err(inference_error(anyhow::anyhow!("invalid v4 mel tensor")));
     }
     let length =
         i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
-    let inputs = [
-        f32_tensor(&[1, 64, mel], values)?,
-        i64_tensor(&[1], vec![length])?,
-    ];
-    let outputs = run_session(session, &inputs, cancel)?;
-    Encoded::from_outputs(outputs, grid).map_err(inference_error)
+    let mel = f32_tensor(&[1, 64, mel], values)?;
+    let length = i64_tensor(&[1], vec![length])?;
+    let (outputs, channels) = if let Some(language) = language {
+        let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
+        (
+            run_session(session, &[mel, length, vector], cancel)?,
+            MULTILINGUAL_CHANNELS,
+        )
+    } else {
+        (run_session(session, &[mel, length], cancel)?, CHANNELS)
+    };
+    Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
 }
 
 pub(in crate::inference::v4) struct Prediction {
@@ -216,8 +254,13 @@ impl Default for GreedyState {
     fn default() -> Self {
         // Fresh author prediction uses a zero embedding. The exact qualified
         // ONNX decoder's blank embedding row is zero.
+        Self::new(BLANK)
+    }
+}
+impl GreedyState {
+    pub(in crate::inference::v4) fn new(blank: usize) -> Self {
         Self {
-            label: BLANK,
+            label: blank,
             h: vec![0.0; HIDDEN],
             c: vec![0.0; HIDDEN],
             prediction: None,
@@ -235,6 +278,42 @@ pub(in crate::inference::v4) fn greedy(
     greedy_block(predict, join, encoded, &mut GreedyState::default(), cancel)
 }
 
+pub(super) fn greedy_multilingual(
+    predict: &dyn RuntimeSession,
+    join: &dyn RuntimeSession,
+    encoded: &Encoded,
+    style: crate::model::TranscriptStyle,
+    cancel: Option<&AtomicBool>,
+) -> Result<Trajectory, GigasttError> {
+    use crate::model::TranscriptStyle;
+    match style {
+        TranscriptStyle::Raw => {
+            greedy_profile::<2027, 3>(predict, join, encoded, &mut GreedyState::new(2026), cancel)
+        }
+        TranscriptStyle::E2e => {
+            greedy_profile::<4027, 3>(predict, join, encoded, &mut GreedyState::new(4026), cancel)
+        }
+    }
+}
+
+pub(in crate::inference::v4) fn greedy_multilingual_block(
+    predict: &dyn RuntimeSession,
+    join: &dyn RuntimeSession,
+    encoded: &Encoded,
+    style: crate::model::TranscriptStyle,
+    state: &mut GreedyState,
+    cancel: Option<&AtomicBool>,
+) -> Result<Trajectory, GigasttError> {
+    match style {
+        crate::model::TranscriptStyle::Raw => {
+            greedy_profile::<2027, 3>(predict, join, encoded, state, cancel)
+        }
+        crate::model::TranscriptStyle::E2e => {
+            greedy_profile::<4027, 3>(predict, join, encoded, state, cancel)
+        }
+    }
+}
+
 pub(in crate::inference::v4) fn greedy_block(
     predict: &dyn RuntimeSession,
     join: &dyn RuntimeSession,
@@ -242,11 +321,21 @@ pub(in crate::inference::v4) fn greedy_block(
     state: &mut GreedyState,
     cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
+    greedy_profile::<CLASSES, MAX_SYMBOLS>(predict, join, encoded, state, cancel)
+}
+
+fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
+    predict: &dyn RuntimeSession,
+    join: &dyn RuntimeSession,
+    encoded: &Encoded,
+    state: &mut GreedyState,
+    cancel: Option<&AtomicBool>,
+) -> Result<Trajectory, GigasttError> {
+    let blank = CLASSES - 1;
     let cap = encoded.valid * (MAX_SYMBOLS + 1);
     let mut pos = 0;
     let mut repeat = 0;
-    // These counts are per local block; the predictor/recurrent state and
-    // absolute encoder frame offset remain owned by the stream.
+    // Per-block counters; recurrent state, cached prediction and absolute offset remain session owned.
     let GreedyState {
         label,
         h,
@@ -311,7 +400,7 @@ pub(in crate::inference::v4) fn greedy_block(
             .enumerate()
             .find_map(|(delta, row)| {
                 let token = argmax_first(row);
-                (token != BLANK).then_some((delta, token, row[token]))
+                (token != blank).then_some((delta, token, row[token]))
             });
         let Some((delta, token, selected)) = nonblank else {
             pos += count;

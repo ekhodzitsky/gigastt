@@ -11,7 +11,7 @@ pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .with_context(|| format!("missing string {key}"))
 }
-fn number(value: &Value, key: &str) -> Result<usize> {
+pub(super) fn number(value: &Value, key: &str) -> Result<usize> {
     Ok(usize::try_from(
         value[key]
             .as_u64()
@@ -90,7 +90,7 @@ pub(super) fn feature_numeric(data: &[f32], reference: &[f32]) -> Result<Value> 
         json!({"max_abs":max,"active_max_abs":active_max,"active_mean_abs":mean,"active_count":active,"pass":max<0.001&&active_max<0.001&&mean<0.00001}),
     )
 }
-fn number_array_equal(actual: &[f64], expected: &Value, tolerance: f64) -> bool {
+pub(super) fn number_array_equal(actual: &[f64], expected: &Value, tolerance: f64) -> bool {
     expected.as_array().is_some_and(|arr| {
         arr.len() == actual.len()
             && actual

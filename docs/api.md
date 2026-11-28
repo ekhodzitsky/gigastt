@@ -1106,3 +1106,22 @@ protects the routes. Cancellation/timeout retains the single native request
 slot until the blocking operation actually finishes; no native preemption
 is promised. Graceful drain observes its configured deadline, but the CLI
 runtime may remain alive until already-running native blocking work returns.
+
+
+### Explicit Multilingual-v2 full-context file profile
+
+The [Multilingual-v2 profile](multilingual-v2.md) retains the v4 file response
+shapes but uses family `gigaam_multilingual_v2` and model IDs
+`gigaam-multilingual-v2-rnnt-raw-fp32` or `gigaam-multilingual-v2-rnnt-e2e-fp32`.
+It reports vocabulary sizes 2027/4027, including blank. REST, final-only
+file SSE, and job submissions accept an optional `language_hint` query;
+invalid tags return 400 `invalid_language_hint` before audio decoding.
+Omission uses the server's configured hint, or `auto`. A queued job keeps
+its validated submission hint even while other requests use different ones.
+The OpenAI-compatible route uses the configured server hint and rejects
+per-request language fields. This option does not report detected language.
+
+Without a separate same-family streaming pack, WebSocket remains unsupported.
+No reload, hotwords, beam search, alternate model fallback or automatically
+chunked long files are provided. See [native conditioned streaming](multilingual-v2.md#native-conditioned-streaming)
+for the explicitly selected 1.5 WebSocket dialect and language-hint contract.

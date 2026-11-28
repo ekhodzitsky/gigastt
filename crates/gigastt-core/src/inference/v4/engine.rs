@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use super::{V4FrameGrid, V4Frontend, V4Tokenizer, frontend::validate_pcm};
+use super::{
+    LanguageHint, V4Features, V4FrameGrid, V4Frontend, V4Tokenizer, frontend::validate_pcm,
+};
 use crate::error::GigasttError;
 use crate::model::{ArtifactRole, QualifiedV4Pack, TranscriptStyle};
 use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
@@ -15,6 +17,8 @@ use crate::transcript::{WordInfo, aggregate_confidence};
 mod ctc;
 pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
 pub(super) mod decode;
+mod multilingual;
+pub use multilingual::MultilingualV2Engine;
 #[cfg(feature = "file-decode")]
 mod file;
 
@@ -138,6 +142,29 @@ impl Head {
             encoded,
             cancel,
         )?;
+        self.finish(trajectory, grid, cancel)
+    }
+    fn decode_multilingual(
+        &self,
+        encoded: &decode::Encoded,
+        grid: V4FrameGrid,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4Transcription, GigasttError> {
+        let trajectory = decode::greedy_multilingual(
+            self.predictor.as_ref(),
+            self.joiner.as_ref(),
+            encoded,
+            self.tokenizer.style(),
+            cancel,
+        )?;
+        self.finish(trajectory, grid, cancel)
+    }
+    fn finish(
+        &self,
+        trajectory: decode::Trajectory,
+        grid: V4FrameGrid,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4Transcription, GigasttError> {
         let ids: Vec<usize> = trajectory.tokens.iter().map(|t| t.id).collect();
         let frames: Vec<usize> = trajectory.tokens.iter().map(|t| t.frame).collect();
         let probabilities: Vec<f64> = trajectory.tokens.iter().map(|t| t.confidence).collect();
@@ -220,7 +247,7 @@ impl V4Engine {
         input: V4Pcm<'_>,
         cancel: Option<&AtomicBool>,
     ) -> Result<super::V4Features, GigasttError> {
-        compute_features(&self.frontend, input, cancel)
+        native_features(&self.frontend, input, cancel)
     }
     fn encode(
         &self,
@@ -283,11 +310,20 @@ impl V4Engine {
     }
 }
 
+// Both verified profiles use the identical bounded PCM path.
 fn compute_features(
     frontend: &V4Frontend,
     input: V4Pcm<'_>,
     cancel: Option<&AtomicBool>,
-) -> Result<super::V4Features, GigasttError> {
+) -> Result<V4Features, GigasttError> {
+    native_features(frontend, input, cancel)
+}
+
+fn native_features(
+    frontend: &V4Frontend,
+    input: V4Pcm<'_>,
+    cancel: Option<&AtomicBool>,
+) -> Result<V4Features, GigasttError> {
     decode::check_cancel(cancel)?;
     validate_pcm(input.samples, input.valid_samples).map_err(|e| GigasttError::InvalidAudio {
         reason: format!("{e:#}"),
@@ -310,6 +346,8 @@ pub(super) fn acquire_request_slot<'a>(
     }
 }
 
+#[cfg(all(test, not(miri)))]
+mod multilingual_oracle;
 #[cfg(all(test, not(miri)))]
 mod oracle;
 #[cfg(all(test, not(miri)))]

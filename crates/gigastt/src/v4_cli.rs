@@ -1,15 +1,18 @@
 //! Explicit family selection, isolated from the legacy model variant recipe.
 use anyhow::{Result, ensure};
 use clap::{ArgMatches, Args, parser::ValueSource};
-use gigastt_core::model::{PackHead, TranscriptStyle};
+use gigastt_core::{
+    inference::v4::LanguageHint,
+    model::{PackHead, TranscriptStyle},
+};
 use std::path::PathBuf;
 
 #[derive(Args, Default)]
 pub(crate) struct FamilyArgs {
-    /// Explicit model family: gigaam_v3 (legacy default) or gigaam_v4.
-    #[arg(long, global=true, env="GIGASTT_MODEL_FAMILY", value_parser=["gigaam_v3","gigaam_v4"])]
+    /// Explicit family: gigaam_v3 (default), gigaam_v4, or gigaam_multilingual_v2.
+    #[arg(long, global=true, env="GIGASTT_MODEL_FAMILY", value_parser=["gigaam_v3","gigaam_v4","gigaam_multilingual_v2"])]
     model_family: Option<String>,
-    /// Explicit v4 full-context recognition head (rnnt or ctc).
+    /// Explicit recognition head (RNNT or v4 CTC; Multilingual-v2 is RNNT only).
     #[arg(long, global=true, env="GIGASTT_MODEL_HEAD", value_parser=["rnnt","ctc"])]
     model_head: Option<String>,
     /// Explicit v4 transcript style (raw or e2e).
@@ -18,6 +21,14 @@ pub(crate) struct FamilyArgs {
     /// Explicit v4 model precision (fp32 only).
     #[arg(long, global=true, env="GIGASTT_MODEL_PRECISION", value_parser=["fp32"])]
     model_precision: Option<String>,
+    /// Multilingual-v2 conditioning hint: auto or hyphen-separated language tags.
+    #[arg(
+        long,
+        global = true,
+        env = "GIGASTT_LANGUAGE_HINT",
+        value_name = "TAGS"
+    )]
+    language_hint: Option<LanguageHint>,
     /// Operator-supplied verified v4 MKL runtime directory.
     #[arg(
         long,
@@ -32,11 +43,17 @@ pub(crate) struct V4Selection {
     pub head: PackHead,
     pub style: TranscriptStyle,
     pub mkl_dir: PathBuf,
+    pub multilingual_hint: Option<LanguageHint>,
 }
 
 impl FamilyArgs {
     pub(crate) fn resolve(&self) -> Result<Option<V4Selection>> {
-        if self.model_family.as_deref() != Some("gigaam_v4") {
+        let multilingual = self.model_family.as_deref() == Some("gigaam_multilingual_v2");
+        ensure!(
+            multilingual || self.language_hint.is_none(),
+            "--language-hint requires --model-family gigaam_multilingual_v2"
+        );
+        if !multilingual && self.model_family.as_deref() != Some("gigaam_v4") {
             ensure!(
                 self.model_head.is_none()
                     && self.transcript_style.is_none()
@@ -52,8 +69,10 @@ impl FamilyArgs {
         );
         let head = match self.model_head.as_deref() {
             Some("rnnt") => PackHead::Rnnt,
-            Some("ctc") => PackHead::Ctc,
-            _ => anyhow::bail!("v4 requires explicit --model-head rnnt or ctc"),
+            Some("ctc") if !multilingual => PackHead::Ctc,
+            _ => anyhow::bail!(
+                "v4 requires explicit --model-head rnnt or ctc; Multilingual-v2 requires rnnt"
+            ),
         };
         let style = match self.transcript_style.as_deref() {
             Some("raw") => TranscriptStyle::Raw,
@@ -68,6 +87,7 @@ impl FamilyArgs {
             head,
             style,
             mkl_dir,
+            multilingual_hint: multilingual.then(|| self.language_hint.unwrap_or_default()),
         }))
     }
 }
@@ -86,6 +106,15 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
         matches!(command, "serve" | "transcribe"),
         "v4 currently supports only serve and transcribe; no download, quantize, cache-gc, batch or watch"
     );
+    if args
+        .get_one::<String>("model_family")
+        .is_some_and(|family| family == "gigaam_multilingual_v2")
+    {
+        ensure!(
+            explicit(args, "model_dir"),
+            "Multilingual-v2 requires an explicit --model-dir PATH"
+        );
+    }
     let unsupported = [
         "model_variant",
         "punct_model_dir",
@@ -239,24 +268,40 @@ pub(crate) async fn transcribe(
     {
         use gigastt_core::{
             export::{ExportFormat, RenderOpts},
-            inference::v4::{V4CtcEngine, V4Engine},
+            inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine},
         };
         use std::path::Path;
         use std::str::FromStr;
         let format = ExportFormat::from_str(&format).map_err(|e| anyhow::anyhow!("{e}"))?;
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
-            let dir = Path::new(&model_dir);
-            let input = Path::new(&file);
-            let mkl = &selection.mkl_dir;
-            let style = selection.style;
-            match selection.head {
-                PackHead::Rnnt => Ok(gigastt::server::v4_result(
-                    V4Engine::load(dir, mkl)?.transcribe_file(input, style, None)?,
-                )),
-                PackHead::Ctc => Ok(gigastt::server::v4_ctc_result(
-                    V4CtcEngine::load(dir, mkl)?.transcribe_file(input, style, None)?,
-                )),
-                _ => anyhow::bail!("unsupported v4 head"),
+            let pack = Path::new(&model_dir);
+            let file = Path::new(&file);
+            if let Some(hint) = selection.multilingual_hint {
+                let engine = MultilingualV2Engine::load(pack, &selection.mkl_dir)?;
+                Ok(gigastt::server::v4_result(engine.transcribe_file(
+                    file,
+                    selection.style,
+                    hint,
+                    None,
+                )?))
+            } else {
+                match selection.head {
+                    PackHead::Rnnt => Ok(gigastt::server::v4_result(
+                        V4Engine::load(pack, &selection.mkl_dir)?.transcribe_file(
+                            file,
+                            selection.style,
+                            None,
+                        )?,
+                    )),
+                    PackHead::Ctc => Ok(gigastt::server::v4_ctc_result(
+                        V4CtcEngine::load(pack, &selection.mkl_dir)?.transcribe_file(
+                            file,
+                            selection.style,
+                            None,
+                        )?,
+                    )),
+                    _ => anyhow::bail!("unsupported v4 head"),
+                }
             }
         })
         .await??;
@@ -286,6 +331,7 @@ pub(crate) async fn transcribe(
             selection.head,
             selection.style,
             selection.mkl_dir,
+            selection.multilingual_hint,
             file,
             model_dir,
             format,
@@ -312,55 +358,73 @@ pub(crate) async fn serve(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::{V4CtcEngine, V4Engine};
+        use gigastt_core::inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine};
         use std::path::Path;
         let style = selection.style;
-        match selection.head {
-            PackHead::Rnnt => {
-                let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
-                    let context =
-                        gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
-                    let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
-                    let streaming = streaming_dir
-                        .as_deref()
-                        .map(|dir| {
-                            gigastt::server::NativeV4Streaming::load(
-                                dir,
-                                &selection.mkl_dir,
-                                context,
-                            )
-                        })
-                        .transpose()?;
-                    Ok((engine, streaming))
-                })
-                .await??;
-                gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None)
-                    .await
-            }
-            PackHead::Ctc => {
-                let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
-                    let context =
-                        gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
-                    let engine = V4CtcEngine::load(Path::new(&model_dir), &selection.mkl_dir)?;
-                    let streaming = streaming_dir
-                        .as_deref()
-                        .map(|dir| {
-                            gigastt::server::NativeV4Streaming::load_ctc(
-                                dir,
-                                &selection.mkl_dir,
-                                context,
-                            )
-                        })
-                        .transpose()?;
-                    Ok((engine, streaming))
-                })
-                .await??;
-                gigastt::server::run_v4_ctc_files_with_streaming(
-                    engine, style, config, streaming, None,
-                )
+        if let Some(hint) = selection.multilingual_hint {
+            let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                // Validate both separately typed packs before constructing either model.
+                if let Some(dir) = streaming_dir.as_deref() {
+                    let pack = gigastt_core::model::QualifiedMultilingualStreamingPack::load(dir)?;
+                    let file_pack = gigastt_core::model::QualifiedMultilingualV2Pack::load(
+                        Path::new(&model_dir),
+                    )?;
+                    let streaming = gigastt::server::NativeV4Streaming::from_multilingual_pack(
+                        &pack,
+                        &selection.mkl_dir,
+                        context,
+                        hint,
+                    )?;
+                    let engine = MultilingualV2Engine::from_pack(&file_pack, &selection.mkl_dir)?;
+                    Ok((engine, Some(streaming)))
+                } else {
+                    Ok((
+                        MultilingualV2Engine::load(Path::new(&model_dir), &selection.mkl_dir)?,
+                        None,
+                    ))
+                }
+            })
+            .await??;
+            gigastt::server::run_multilingual_v2_files_with_streaming(
+                engine, style, hint, config, streaming, None,
+            )
+            .await
+        } else if selection.head == PackHead::Ctc {
+            let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                let engine = V4CtcEngine::load(Path::new(&model_dir), &selection.mkl_dir)?;
+                let streaming = streaming_dir
+                    .as_deref()
+                    .map(|dir| {
+                        gigastt::server::NativeV4Streaming::load_ctc(
+                            dir,
+                            &selection.mkl_dir,
+                            context,
+                        )
+                    })
+                    .transpose()?;
+                Ok((engine, streaming))
+            })
+            .await??;
+            gigastt::server::run_v4_ctc_files_with_streaming(engine, style, config, streaming, None)
                 .await
-            }
-            _ => anyhow::bail!("unsupported v4 head"),
+        } else {
+            ensure!(selection.head == PackHead::Rnnt, "unsupported v4 head");
+            let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
+                let streaming = streaming_dir
+                    .as_deref()
+                    .map(|dir| {
+                        gigastt::server::NativeV4Streaming::load(dir, &selection.mkl_dir, context)
+                    })
+                    .transpose()?;
+                Ok((engine, streaming))
+            })
+            .await??;
+            gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None)
+                .await
         }
     }
     #[cfg(not(all(
@@ -374,6 +438,7 @@ pub(crate) async fn serve(
             selection.head,
             selection.style,
             selection.mkl_dir,
+            selection.multilingual_hint,
             model_dir,
             streaming_dir,
             future_context_ms,
@@ -407,6 +472,111 @@ mod tests {
             ])
             .unwrap();
             assert_eq!(cli.family.resolve().unwrap().unwrap().head, expected);
+        }
+    }
+
+    #[test]
+    fn test_multilingual_ctc_is_not_an_available_profile() {
+        let cli = crate::Cli::try_parse_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--model-family",
+            "gigaam_multilingual_v2",
+            "--model-head",
+            "ctc",
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+            "--language-hint",
+            "ru-en",
+        ])
+        .unwrap();
+        assert!(cli.family.resolve().is_err());
+    }
+
+    #[test]
+    fn test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack() {
+        use clap::CommandFactory;
+        let args = crate::Cli::command()
+            .try_get_matches_from([
+                "gigastt",
+                "serve",
+                "--model-family",
+                "gigaam_multilingual_v2",
+                "--model-dir",
+                "multilingual",
+                "--model-head",
+                "rnnt",
+                "--model-precision",
+                "fp32",
+                "--transcript-style",
+                "raw",
+                "--v4-mkl-runtime-dir",
+                "mkl",
+                "--v4-streaming-model-dir",
+                "v4",
+            ])
+            .unwrap();
+        let selection = super::validate_command(&args);
+        if cfg!(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            assert!(selection.is_ok());
+        } else {
+            assert!(
+                selection
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
+            );
+        }
+        let full = include_str!("../../../docs/examples/gigaam-multilingual-v2.toml");
+        assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
+        let streaming =
+            include_str!("../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
+        let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
+        assert!(
+            gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()
+        );
+    }
+
+    #[test]
+    fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {
+        let parse = |family| {
+            crate::Cli::try_parse_from([
+                "gigastt",
+                "transcribe",
+                "audio.wav",
+                "--model-family",
+                family,
+                "--model-head",
+                "rnnt",
+                "--model-precision",
+                "fp32",
+                "--transcript-style",
+                "raw",
+                "--v4-mkl-runtime-dir",
+                "/tmp/mkl",
+                "--language-hint",
+                "ru-en",
+            ])
+            .expect("valid options")
+        };
+        let configured = parse("gigaam_multilingual_v2");
+        let selected = configured.family.resolve().unwrap().unwrap();
+        assert_eq!(
+            selected.multilingual_hint.unwrap().as_vector()[1..3],
+            [0.5, 0.5]
+        );
+        for family in ["gigaam_v3", "gigaam_v4"] {
+            assert!(parse(family).family.resolve().is_err());
         }
     }
 

@@ -28,6 +28,15 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   Existing defaults and model variants are unchanged. See the
   [CTC pack and limits](docs/v4-ctc-pack.md).
 
+- Add optional native cached Multilingual-v2 RNNT streaming for the explicitly
+  selected CPU FP32 profile, with independent language-conditioned sessions,
+  160/320/640 ms context, and the additive native WebSocket 1.5 dialect.
+
+- Add an explicit GigaAM Multilingual-v2 CPU FP32 full-context file profile
+  for the CLI, library, and file server. It uses a separately verified local
+  pack and optional language conditioning; existing v3 defaults are unchanged.
+  See [the profile guide](docs/multilingual-v2.md).
+
 - Add experimental, default-off `serve --jobs-file-zero-context` for native
   mono-routing CPU INT8 RNN-T jobs. It adds bounded zero context to full file
   windows and retries the original window once if a synthetic-tail token is

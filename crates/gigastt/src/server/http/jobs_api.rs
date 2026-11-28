@@ -102,6 +102,20 @@ pub(super) async fn submit_job_for(
     params: ExportParams,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    submit_job_for_using(jobs, limits, params, body, |job| jobs.store.create(job)).await
+}
+
+pub(super) async fn submit_job_for_using<F, Fut>(
+    jobs: &JobServerState,
+    limits: &super::super::config::RuntimeLimits,
+    params: ExportParams,
+    body: Bytes,
+    create: F,
+) -> Result<Response, ApiError>
+where
+    F: FnOnce(super::super::jobs::Job) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<String>>,
+{
     if body.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -133,7 +147,7 @@ pub(super) async fn submit_job_for(
 
     let job = super::super::jobs::Job::queued(body, params);
     let created_at = job.created_at;
-    let id = match jobs.store.create(job).await {
+    let id = match create(job).await {
         Ok(id) => id,
         Err(e) if e.is::<JobStoreFull>() => return Err(queue_full(limits)),
         Err(e) => {

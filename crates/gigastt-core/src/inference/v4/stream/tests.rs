@@ -163,6 +163,7 @@ fn mock_engine(faults: Arc<Faults>) -> Arc<V4StreamingEngine> {
         request: Mutex::new(()),
         active: AtomicUsize::new(0),
         pack_identity: "test".into(),
+        profile: StreamProfile::V4,
     })
 }
 
@@ -503,6 +504,7 @@ fn test_v4_ctc_streaming_state_reset_and_independent_heads() {
         })
     };
     let inner = Arc::get_mut(&mut engine).unwrap();
+    inner.profile = StreamProfile::Ctc;
     inner.raw = new_head("а");
     inner.e2e = new_head("А");
     let mut session = engine
@@ -569,4 +571,183 @@ fn test_v4_ctc_streaming_state_reset_and_independent_heads() {
             .tokens
             .is_empty()
     );
+}
+
+#[test]
+fn test_multilingual_conditioning_reset_and_exact_cache_blank_geometry() {
+    let profile = StreamProfile::Multilingual;
+    let state = State::new(V4StreamingStyles::Both, profile).unwrap();
+    assert_eq!(state.front.len(), 4);
+    assert_eq!(state.layers.len(), 100);
+    assert_eq!(state.raw.as_ref().unwrap().greedy().label, 2026);
+    assert_eq!(state.e2e.as_ref().unwrap().greedy().label, 4026);
+    assert_eq!(
+        state
+            .front
+            .iter()
+            .chain(&state.layers)
+            .map(|t| floats(t).len() * 4)
+            .sum::<usize>(),
+        8_256_768
+    );
+    assert!(
+        state
+            .front
+            .iter()
+            .chain(&state.layers)
+            .all(|t| floats(t).iter().all(|v| v.to_bits() == 0))
+    );
+    let legacy = State::new(V4StreamingStyles::Both, StreamProfile::V4).unwrap();
+    assert_eq!(legacy.layers.len(), 54);
+    assert_eq!(legacy.raw.unwrap().greedy().label, 1024);
+    assert_eq!(legacy.e2e.unwrap().greedy().label, 1024);
+}
+
+#[test]
+fn test_multilingual_real_state_path_keeps_two_hints_and_resets_after_eof_and_fault() {
+    let faults = Arc::new(Faults::default());
+    let mut shared = Arc::try_unwrap(mock_engine(faults.clone()))
+        .unwrap_or_else(|_| panic!("mock no longer unique"));
+    let f = faults.clone();
+    shared.profile = StreamProfile::Multilingual;
+    shared.front = Box::new(Mock(move |inputs: &[Tensor]| {
+        f.at(1)?;
+        assert_eq!(inputs.len(), 6);
+        let physical = inputs[0].shape().dims()[2] / 4;
+        let valid = i64_value(&inputs[1]).div_ceil(4);
+        let mut output = vec![
+            f32_tensor(&[1, physical, 1024], vec![1.; physical * 1024]).unwrap(),
+            scalar(valid).unwrap(),
+        ];
+        add_caches(&mut output, &inputs[2..]);
+        Ok(output)
+    }));
+    let vectors = Arc::new(Mutex::new(Vec::<Vec<f32>>::new()));
+    let seen = vectors.clone();
+    let f = faults.clone();
+    shared.step = Box::new(Mock(move |inputs: &[Tensor]| {
+        f.at(2)?;
+        assert_eq!(inputs.len(), 106);
+        assert_eq!(inputs[5].shape().dims(), [1, 32]);
+        seen.lock().push(floats(&inputs[5]).to_vec());
+        let physical = inputs[0].shape().dims()[1];
+        let valid = i64_value(&inputs[1]);
+        let position = i64_value(&inputs[3]);
+        let cache_valid = i64_value(&inputs[4]);
+        let mut output = vec![
+            f32_tensor(&[1, 1024, physical], vec![0.; 1024 * physical]).unwrap(),
+            scalar(valid).unwrap(),
+            scalar(position + valid).unwrap(),
+            scalar((cache_valid + valid).min(32)).unwrap(),
+        ];
+        add_caches(&mut output, &inputs[6..]);
+        Ok(output)
+    }));
+    // Exercise the nonlinear 3-symbol multilingual head path without real
+    // model/tokenizer data. Blank-only rows cannot expose lexical tokens.
+    for (head, blank) in [(&mut shared.raw, 2026), (&mut shared.e2e, 4026)] {
+        let StreamHead::Rnnt(head) = head else {
+            panic!("expected RNNT mock")
+        };
+        let f = faults.clone();
+        head.predictor = Box::new(Mock(move |inputs: &[Tensor]| {
+            f.at(3)?;
+            assert_eq!(i64_value(&inputs[0]), blank);
+            Ok(vec![
+                f32_tensor(&[1, 1, 320], vec![0.; 320]).unwrap(),
+                f32_tensor(&[1, 1, 320], vec![0.; 320]).unwrap(),
+                f32_tensor(&[1, 1, 320], vec![0.; 320]).unwrap(),
+            ])
+        }));
+        let f = faults.clone();
+        head.joiner = Box::new(Mock(move |inputs: &[Tensor]| {
+            f.at(4)?;
+            assert_eq!(inputs[0].shape().dims(), [1, 1024, 8]);
+            let mut values = vec![-10.; 8 * (blank + 1)];
+            for row in values.chunks_exact_mut(blank + 1) {
+                row[blank] = -0.1;
+            }
+            Ok(vec![f32_tensor(&[1, 8, 1, blank + 1], values).unwrap()])
+        }));
+    }
+    let engine = MultilingualV2StreamingEngine {
+        shared: Arc::new(shared),
+    };
+    let en: LanguageHint = "en".parse().unwrap();
+    let kk: LanguageHint = "kz".parse().unwrap();
+    let mix: LanguageHint = "ru-en".parse().unwrap();
+    let mut a = engine
+        .start_session(V4StreamContext::Ms160, V4StreamingStyles::Raw, en)
+        .unwrap();
+    let mut b = engine
+        .start_session(V4StreamContext::Ms640, V4StreamingStyles::E2e, kk)
+        .unwrap();
+    assert!(
+        engine
+            .start_session(V4StreamContext::Ms320, V4StreamingStyles::Both, mix)
+            .is_err()
+    );
+    assert!(
+        engine
+            .shared
+            .start_session(V4StreamContext::Ms320, V4StreamingStyles::Both)
+            .is_err()
+    );
+    assert_eq!(
+        a.push_pcm(&[0.; 319], false, None).unwrap().encoded_frames,
+        0
+    );
+    assert!(vectors.lock().is_empty());
+    assert_eq!(
+        b.push_pcm(&[0.; 320], true, None).unwrap().encoded_frames,
+        1
+    );
+    assert_eq!(
+        a.push_pcm(&[0.; 2561], false, None).unwrap().encoded_frames,
+        4
+    );
+    assert_eq!(vectors.lock().as_slice(), [kk.as_vector(), en.as_vector()]);
+    assert!(
+        floats(&a.inner.state.as_ref().unwrap().layers[0])
+            .iter()
+            .all(|x| *x == 1.)
+    );
+    assert!(b.flush(None).unwrap().finished);
+    b.set_language(mix).unwrap();
+    assert_eq!(b.language_hint(), mix);
+    assert_eq!(b.inner.state.as_ref().unwrap().samples, 0);
+    assert!(
+        floats(&b.inner.state.as_ref().unwrap().layers[0])
+            .iter()
+            .all(|x| *x == 0.)
+    );
+    assert_eq!(
+        b.push_pcm(&[0.; 320], true, None).unwrap().encoded_frames,
+        1
+    );
+    assert_eq!(vectors.lock().last().unwrap(), &mix.as_vector());
+    assert_eq!(a.language_hint(), en);
+    a.set_language(mix).unwrap();
+    faults.set(2, 1);
+    assert!(a.push_pcm(&[0.; 320], true, Some(&faults.cancel)).is_err());
+    assert!(a.inner.state.is_none());
+    assert!(a.flush(None).is_err());
+    faults.set(0, 0);
+    a.set_language(en).unwrap();
+    assert_eq!(
+        a.push_pcm(&[0.; 320], true, None).unwrap().encoded_frames,
+        1
+    );
+    drop(a);
+    drop(b);
+    assert_eq!(engine.shared.active.load(Ordering::Acquire), 0);
+}
+
+// Reconstructing an archived finished state must not load a real model. The
+// test-delegating counters in the oracle will catch any accidental call.
+pub(super) fn finished_replay_engine() -> V4StreamingEngine {
+    let mut engine = Arc::try_unwrap(mock_engine(Arc::new(Faults::default())))
+        .unwrap_or_else(|_| panic!("mock owner should be unique"));
+    engine.profile = StreamProfile::Multilingual;
+    engine
 }

@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 use super::{
-    V4Frontend, V4Token, V4Tokenizer,
+    LanguageHint, V4Frontend, V4Token, V4Tokenizer,
     engine::{
         acquire_request_slot,
         decode::{self, Encoded, GreedyState, f32_output, f32_tensor, i64_tensor, run_session},
@@ -20,14 +20,18 @@ use super::{
 use crate::{
     error::GigasttError,
     model::{
-        CtcStreamingArtifactRole as CtcRole, PackHead, QualifiedV4CtcStreamingPack,
-        QualifiedV4StreamingPack, StreamingArtifactRole as Role, TranscriptStyle,
-        V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
+        CtcStreamingArtifactRole as CtcRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+        MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, PackHead, QualifiedMultilingualStreamingPack,
+        QualifiedV4CtcStreamingPack, QualifiedV4StreamingPack, StreamingArtifactRole as Role,
+        TranscriptStyle, V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
         V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
     },
     runtime::{
         RuntimeSession, Tensor, TensorData,
-        ort::v4::{load_verified_ctc_streaming_cpu, load_verified_streaming_cpu},
+        ort::v4::{
+            load_multilingual_streaming_cpu, load_verified_ctc_streaming_cpu,
+            load_verified_streaming_cpu,
+        },
     },
     transcript::WordInfo,
 };
@@ -38,6 +42,47 @@ const WINDOW: usize = 320;
 const HOP: usize = 160;
 const SAMPLE_RATE: usize = 16_000;
 const FRAME_SECONDS: f64 = 0.04;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamProfile {
+    V4,
+    Ctc,
+    Multilingual,
+}
+impl StreamProfile {
+    const fn head(self) -> PackHead {
+        match self {
+            Self::Ctc => PackHead::Ctc,
+            _ => PackHead::Rnnt,
+        }
+    }
+    const fn channels(self) -> usize {
+        match self {
+            Self::V4 | Self::Ctc => CHANNELS,
+            Self::Multilingual => 1024,
+        }
+    }
+    const fn front(self) -> &'static [&'static [usize]] {
+        match self {
+            Self::V4 | Self::Ctc => V4_STREAMING_FRONT_CACHE_SHAPES,
+            Self::Multilingual => MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
+        }
+    }
+    const fn layers(self) -> &'static [&'static [usize]] {
+        match self {
+            Self::V4 | Self::Ctc => V4_STREAMING_LAYER_CACHE_SHAPES,
+            Self::Multilingual => MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+        }
+    }
+    const fn blank(self, style: TranscriptStyle) -> usize {
+        match (self, style) {
+            (Self::V4, _) => 1024,
+            (Self::Ctc, style) => crate::model::ctc_classes(style) - 1,
+            (Self::Multilingual, TranscriptStyle::Raw) => 2026,
+            (Self::Multilingual, TranscriptStyle::E2e) => 4026,
+        }
+    }
+}
 
 /// Native streaming accepts at most one second of canonical PCM per call.
 pub const V4_STREAM_MAX_PACKET_SAMPLES: usize = SAMPLE_RATE;
@@ -131,6 +176,20 @@ struct Head {
     joiner: Box<dyn RuntimeSession>,
 }
 impl Head {
+    fn load_multilingual(
+        pack: &QualifiedMultilingualStreamingPack,
+        style: TranscriptStyle,
+    ) -> AnyResult<Self> {
+        let (predictor, joiner) = match style {
+            TranscriptStyle::Raw => (Role::RawDecoder, Role::RawJoint),
+            TranscriptStyle::E2e => (Role::E2eDecoder, Role::E2eJoint),
+        };
+        Ok(Self {
+            tokenizer: V4Tokenizer::from_multilingual_streaming_pack(pack, style)?,
+            predictor: load_multilingual_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
+            joiner: load_multilingual_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
+        })
+    }
     fn load(pack: &QualifiedV4StreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
         let (predictor, joiner) = match style {
             TranscriptStyle::Raw => (Role::RawDecoder, Role::RawJoint),
@@ -259,10 +318,10 @@ struct HeadState {
     published_words: usize,
 }
 impl HeadState {
-    fn new(head: PackHead) -> Self {
+    fn new(profile: StreamProfile, style: TranscriptStyle) -> Self {
         Self {
-            decoder: match head {
-                PackHead::Rnnt => StreamDecoder::Rnnt(GreedyState::default()),
+            decoder: match profile.head() {
+                PackHead::Rnnt => StreamDecoder::Rnnt(GreedyState::new(profile.blank(style))),
                 PackHead::Ctc => StreamDecoder::Ctc(CtcState::default()),
             },
             tokens: Vec::new(),
@@ -286,6 +345,7 @@ impl HeadState {
     fn advance(
         &mut self,
         head: &StreamHead,
+        profile_style: (StreamProfile, TranscriptStyle),
         encoded: Option<&Encoded>,
         samples: usize,
         final_packet: bool,
@@ -295,13 +355,29 @@ impl HeadState {
         if let Some(encoded) = encoded {
             match (&mut self.decoder, head) {
                 (StreamDecoder::Rnnt(state), StreamHead::Rnnt(head)) => {
-                    let trajectory = decode::greedy_block(
-                        head.predictor.as_ref(),
-                        head.joiner.as_ref(),
-                        encoded,
-                        state,
-                        cancel,
-                    )?;
+                    let (profile, style) = profile_style;
+                    let trajectory = match profile {
+                        StreamProfile::V4 => decode::greedy_block(
+                            head.predictor.as_ref(),
+                            head.joiner.as_ref(),
+                            encoded,
+                            state,
+                            cancel,
+                        ),
+                        StreamProfile::Multilingual => decode::greedy_multilingual_block(
+                            head.predictor.as_ref(),
+                            head.joiner.as_ref(),
+                            encoded,
+                            style,
+                            state,
+                            cancel,
+                        ),
+                        StreamProfile::Ctc => {
+                            return Err(inference_error(anyhow::anyhow!(
+                                "streaming decoder profile mismatch"
+                            )));
+                        }
+                    }?;
                     delta.tokens = trajectory.tokens;
                     #[cfg(test)]
                     {
@@ -403,6 +479,7 @@ pub struct V4StreamingEngine {
     request: Mutex<()>,
     active: AtomicUsize,
     pack_identity: String,
+    profile: StreamProfile,
 }
 impl V4StreamingEngine {
     /// Load a side-loaded verified streaming pack and explicit local MKL runtime.
@@ -427,6 +504,7 @@ impl V4StreamingEngine {
                 request: Mutex::new(()),
                 active: AtomicUsize::new(0),
                 pack_identity: pack.identity().to_owned(),
+                profile: StreamProfile::V4,
             })
         };
         load().map_err(|e| {
@@ -458,6 +536,7 @@ impl V4StreamingEngine {
                 request: Mutex::new(()),
                 active: AtomicUsize::new(0),
                 pack_identity: pack.identity().to_owned(),
+                profile: StreamProfile::Ctc,
             })
         };
         load().map_err(|e| {
@@ -469,10 +548,7 @@ impl V4StreamingEngine {
     }
     /// Recognition architecture of this loaded streaming graph group.
     pub fn head(&self) -> PackHead {
-        match &self.raw {
-            StreamHead::Rnnt(_) => PackHead::Rnnt,
-            StreamHead::Ctc(_) => PackHead::Ctc,
-        }
+        self.profile.head()
     }
     /// Content identity of the pinned graph group and metadata.
     pub fn pack_identity(&self) -> &str {
@@ -485,6 +561,19 @@ impl V4StreamingEngine {
         context: V4StreamContext,
         styles: V4StreamingStyles,
     ) -> Result<V4StreamingSession, GigasttError> {
+        self.start_internal(context, styles, None)
+    }
+    fn start_internal(
+        self: &Arc<Self>,
+        context: V4StreamContext,
+        styles: V4StreamingStyles,
+        hint: Option<LanguageHint>,
+    ) -> Result<V4StreamingSession, GigasttError> {
+        if (self.profile == StreamProfile::Multilingual) != hint.is_some() {
+            return Err(GigasttError::InvalidInput {
+                message: "streaming model family and conditioning disagree".into(),
+            });
+        }
         self.active
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
                 (count < V4_STREAM_MAX_SESSIONS).then_some(count + 1)
@@ -497,6 +586,7 @@ impl V4StreamingEngine {
             context,
             styles,
             state: None,
+            hint,
         };
         // On failure Drop rolls back the reserved owner slot.
         session.reset(context)?;
@@ -513,6 +603,7 @@ pub struct V4StreamingSession {
     context: V4StreamContext,
     styles: V4StreamingStyles,
     state: Option<State>,
+    hint: Option<LanguageHint>,
 }
 impl Drop for V4StreamingSession {
     fn drop(&mut self) {
@@ -534,7 +625,7 @@ impl V4StreamingSession {
     pub fn reset(&mut self, context: V4StreamContext) -> Result<(), GigasttError> {
         self.state = None;
         self.context = context;
-        self.state = Some(State::new(self.styles, self.engine.head())?);
+        self.state = Some(State::new(self.styles, self.engine.profile)?);
         Ok(())
     }
     /// Submit one canonical finite 16 kHz mono f32 packet. No hidden padding,
@@ -574,7 +665,7 @@ impl V4StreamingSession {
         let slot = acquire_request_slot(&self.engine.request, cancel)?;
         let result = state.process(
             &self.engine,
-            self.context,
+            (self.context, self.hint),
             pcm,
             samples,
             final_packet,
@@ -592,6 +683,121 @@ impl V4StreamingSession {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4StreamingPacket, GigasttError> {
         self.push_pcm(&[], true, cancel)
+    }
+}
+
+/// Loaded independently verified language-conditioned FP32 cached-streaming pack.
+pub struct MultilingualV2StreamingEngine {
+    shared: Arc<V4StreamingEngine>,
+}
+impl MultilingualV2StreamingEngine {
+    /// Explicitly load a verified conditioned streaming pack and pinned local MKL runtime.
+    pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        let pack = QualifiedMultilingualStreamingPack::load(pack_dir)
+            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
+        Self::from_pack(&pack, mkl_runtime_dir)
+    }
+    /// Construct only from the distinct qualified streaming descriptor, not a full-context pack.
+    pub fn from_pack(
+        pack: &QualifiedMultilingualStreamingPack,
+        mkl_runtime_dir: &Path,
+    ) -> Result<Self, GigasttError> {
+        let load = || -> AnyResult<V4StreamingEngine> {
+            let frontend = V4Frontend::open(mkl_runtime_dir)?;
+            Ok(V4StreamingEngine {
+                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+                front: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
+                step: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
+                raw: StreamHead::Rnnt(Box::new(Head::load_multilingual(
+                    pack,
+                    TranscriptStyle::Raw,
+                )?)),
+                e2e: StreamHead::Rnnt(Box::new(Head::load_multilingual(
+                    pack,
+                    TranscriptStyle::E2e,
+                )?)),
+                request: Mutex::new(()),
+                active: AtomicUsize::new(0),
+                pack_identity: pack.identity().to_owned(),
+                profile: StreamProfile::Multilingual,
+            })
+        };
+        Ok(Self {
+            shared: Arc::new(load().map_err(|e| {
+                model_error(
+                    format!(
+                        "qualified Multilingual-v2 streaming pack {}",
+                        pack.identity()
+                    ),
+                    e,
+                )
+            })?),
+        })
+    }
+    /// Family/mode-specific byte identity of the loaded pack.
+    pub fn pack_identity(&self) -> &str {
+        self.shared.pack_identity()
+    }
+    /// Reserve one independent session with explicit language conditioning (not detection).
+    pub fn start_session(
+        &self,
+        context: V4StreamContext,
+        styles: V4StreamingStyles,
+        hint: LanguageHint,
+    ) -> Result<MultilingualV2StreamingSession, GigasttError> {
+        Ok(MultilingualV2StreamingSession {
+            inner: self.shared.start_internal(context, styles, Some(hint))?,
+            hint,
+        })
+    }
+}
+/// Independent conditioned acoustic/recurrent stream; a hint change resets all history.
+pub struct MultilingualV2StreamingSession {
+    inner: V4StreamingSession,
+    hint: LanguageHint,
+}
+impl MultilingualV2StreamingSession {
+    /// Active conditioning hint, not a detected language.
+    pub fn language_hint(&self) -> LanguageHint {
+        self.hint
+    }
+    /// Active streaming context.
+    pub fn context(&self) -> V4StreamContext {
+        self.inner.context()
+    }
+    /// Fixed raw/e2e head selection.
+    pub fn styles(&self) -> V4StreamingStyles {
+        self.inner.styles()
+    }
+    /// Discard every PCM/mel/cache/head history and explicitly set context and hint.
+    pub fn reset(
+        &mut self,
+        context: V4StreamContext,
+        hint: LanguageHint,
+    ) -> Result<(), GigasttError> {
+        self.hint = hint;
+        self.inner.hint = Some(hint);
+        self.inner.reset(context)
+    }
+    /// Changing the hint is a full reset, including after EOF; no prior transcript is replayed.
+    pub fn set_language(&mut self, hint: LanguageHint) -> Result<(), GigasttError> {
+        self.reset(self.context(), hint)
+    }
+    /// Submit bounded finite canonical mono 16kHz PCM, with the same lifecycle as native v4.
+    pub fn push_pcm(
+        &mut self,
+        pcm: &[f32],
+        final_packet: bool,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4StreamingPacket, GigasttError> {
+        self.inner.push_pcm(pcm, final_packet, cancel)
+    }
+    /// Flush the remaining complete Mel frames without inventing source PCM.
+    pub fn flush(
+        &mut self,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4StreamingPacket, GigasttError> {
+        self.inner.flush(cancel)
     }
 }
 
@@ -616,6 +822,7 @@ struct PacketTrace {
     physical_mel: usize,
     valid_encoded: usize,
     physical_encoded: usize,
+    language_vector: Vec<f32>,
 }
 
 struct State {
@@ -631,7 +838,7 @@ struct State {
     e2e: Option<HeadState>,
 }
 impl State {
-    fn new(styles: V4StreamingStyles, head: PackHead) -> Result<Self, GigasttError> {
+    fn new(styles: V4StreamingStyles, profile: StreamProfile) -> Result<Self, GigasttError> {
         Ok(Self {
             samples: 0,
             finished: false,
@@ -639,10 +846,14 @@ impl State {
             pending: Vec::new(),
             position: 0,
             cache_valid: 0,
-            front: zeros(V4_STREAMING_FRONT_CACHE_SHAPES)?,
-            layers: zeros(V4_STREAMING_LAYER_CACHE_SHAPES)?,
-            raw: styles.raw().then(|| HeadState::new(head)),
-            e2e: styles.e2e().then(|| HeadState::new(head)),
+            front: zeros(profile.front())?,
+            layers: zeros(profile.layers())?,
+            raw: styles
+                .raw()
+                .then(|| HeadState::new(profile, TranscriptStyle::Raw)),
+            e2e: styles
+                .e2e()
+                .then(|| HeadState::new(profile, TranscriptStyle::E2e)),
         })
     }
     fn empty_packet(&self) -> V4StreamingPacket {
@@ -659,7 +870,7 @@ impl State {
     fn process(
         &mut self,
         engine: &V4StreamingEngine,
-        context: V4StreamContext,
+        selection: (V4StreamContext, Option<LanguageHint>),
         pcm: &[f32],
         samples: usize,
         final_packet: bool,
@@ -667,6 +878,7 @@ impl State {
     ) -> Result<V4StreamingPacket, GigasttError> {
         #[cfg(test)]
         let mut trace = PacketTrace::default();
+        let (context, hint) = selection;
         decode::check_cancel(cancel)?;
         self.wave.extend_from_slice(pcm);
         let frames = complete_mel_frames(self.wave.len());
@@ -716,6 +928,7 @@ impl State {
             let encoded = self.encode(
                 engine,
                 context,
+                hint,
                 ready,
                 cancel,
                 #[cfg(test)]
@@ -729,14 +942,28 @@ impl State {
             .e2e
             .as_mut()
             .map(|state| {
-                state.advance(&engine.e2e, encoded.as_ref(), samples, final_packet, cancel)
+                state.advance(
+                    &engine.e2e,
+                    (engine.profile, TranscriptStyle::E2e),
+                    encoded.as_ref(),
+                    samples,
+                    final_packet,
+                    cancel,
+                )
             })
             .transpose()?;
         let raw = self
             .raw
             .as_mut()
             .map(|state| {
-                state.advance(&engine.raw, encoded.as_ref(), samples, final_packet, cancel)
+                state.advance(
+                    &engine.raw,
+                    (engine.profile, TranscriptStyle::Raw),
+                    encoded.as_ref(),
+                    samples,
+                    final_packet,
+                    cancel,
+                )
             })
             .transpose()?;
         decode::check_cancel(cancel)?;
@@ -756,10 +983,12 @@ impl State {
         &mut self,
         engine: &V4StreamingEngine,
         context: V4StreamContext,
+        hint: Option<LanguageHint>,
         ready: ReadyMel,
         cancel: Option<&AtomicBool>,
         #[cfg(test)] trace: &mut PacketTrace,
     ) -> Result<Encoded, GigasttError> {
+        let channels = engine.profile.channels();
         let valid = ready.valid.div_ceil(4);
         let physical = ready.physical / 4;
         let mut front_inputs = vec![
@@ -770,9 +999,9 @@ impl State {
         let outputs = run_session(engine.front.as_ref(), &front_inputs, cancel)?;
         let (pre_encoded, next_front) = acoustic_outputs(
             outputs,
-            &[1, physical, CHANNELS],
+            &[1, physical, channels],
             valid,
-            V4_STREAMING_FRONT_CACHE_SHAPES,
+            engine.profile.front(),
             None,
         )
         .map_err(inference_error)?;
@@ -785,19 +1014,33 @@ impl State {
         let next_position = self.position + valid;
         let next_valid = (self.cache_valid + valid).min(V4_STREAMING_LEFT_CONTEXT_FRAMES);
         let mut step_inputs = vec![
-            f32_tensor(&[1, physical, CHANNELS], pre_encoded)?,
+            f32_tensor(&[1, physical, channels], pre_encoded)?,
             scalar(valid)?,
             scalar(context.context_frames())?,
             scalar(self.position)?,
             scalar(self.cache_valid)?,
         ];
+        if let Some(hint) = hint {
+            let input = f32_tensor(&[1, 32], hint.as_vector().to_vec())?;
+            #[cfg(test)]
+            {
+                trace.language_vector = input
+                    .view()
+                    .data()
+                    .as_f32()
+                    .context("conditioning tensor")
+                    .map_err(inference_error)?
+                    .to_vec();
+            }
+            step_inputs.push(input);
+        }
         step_inputs.append(&mut self.layers);
         let outputs = run_session(engine.step.as_ref(), &step_inputs, cancel)?;
         let (data, next_layers) = acoustic_outputs(
             outputs,
-            &[1, CHANNELS, physical],
+            &[1, channels, physical],
             valid,
-            V4_STREAMING_LAYER_CACHE_SHAPES,
+            engine.profile.layers(),
             Some((next_position, next_valid)),
         )
         .map_err(inference_error)?;
@@ -814,6 +1057,7 @@ impl State {
             data,
             physical,
             valid,
+            channels,
         }
         .valid_prefix();
         #[cfg(test)]

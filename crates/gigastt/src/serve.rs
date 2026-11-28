@@ -48,8 +48,8 @@ pub(crate) struct ServeArgs {
     #[arg(long, default_value_t = model::default_model_dir())]
     pub(crate) model_dir: String,
 
-    /// Verified native v4 streaming pack, separate from the v4 file pack.
-    /// Enables only the explicit native v4 WebSocket protocol; no download.
+    /// Verified native same-family streaming pack, separate from the file pack.
+    /// Enables only the explicit native WebSocket dialect; no download.
     #[arg(long, env = "GIGASTT_V4_STREAMING_MODEL_DIR", value_name = "PATH")]
     pub(crate) v4_streaming_model_dir: Option<std::path::PathBuf>,
 

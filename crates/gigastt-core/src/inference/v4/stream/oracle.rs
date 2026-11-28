@@ -99,9 +99,10 @@ struct Archive {
     arrays: BTreeMap<String, Value>,
     checks: BTreeMap<String, Value>,
     pass: bool,
+    conditioned: bool,
 }
 impl Archive {
-    fn new(path: &Path, index: Value) -> AnyResult<Self> {
+    fn new(path: &Path, index: Value, conditioned: bool) -> AnyResult<Self> {
         Ok(Self {
             raw: File::create_new(path)?,
             offset: 0,
@@ -110,6 +111,7 @@ impl Archive {
             arrays: BTreeMap::new(),
             checks: BTreeMap::new(),
             pass: true,
+            conditioned,
         })
     }
     fn check(&mut self, key: &str, pass: bool) {
@@ -138,6 +140,9 @@ impl Archive {
         );
         self.offset += size;
         for lane in ["pt", "ort"] {
+            if self.conditioned && lane == "pt" && key == "actual_graph_language_vector" {
+                continue;
+            }
             let ref_key = format!("{lane}__{key}");
             let reference = &self.index["arrays"][&ref_key];
             let mut check = if reference.is_null() {
@@ -177,7 +182,7 @@ impl Archive {
             };
             // Author's physical padded encoder tail never reaches decoder and
             // is descriptive only, exactly as the prior helper qualification.
-            let descriptive = key == "encoded_physical";
+            let descriptive = key == "encoded_physical" && (!self.conditioned || lane == "pt");
             if !descriptive {
                 self.pass &= check["pass"] == true;
             } else {
@@ -215,22 +220,22 @@ fn close_list(a: &[f64], b: &Value, tolerance: f64) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(&a, b)| near_number(a, b, tolerance))
     })
 }
-fn expected_label(v: &Value) -> AnyResult<usize> {
-    if v.is_null() { Ok(1024) } else { num(v) }
+fn expected_label(v: &Value, blank: usize) -> AnyResult<usize> {
+    if v.is_null() { Ok(blank) } else { num(v) }
 }
-fn expected_prediction(v: &Value) -> AnyResult<Vec<[usize; 2]>> {
+fn expected_prediction(v: &Value, blank: usize) -> AnyResult<Vec<[usize; 2]>> {
     array(v)?
         .iter()
-        .map(|x| Ok([expected_label(&x["label"])?, num(&x["local_frame"])?]))
+        .map(|x| Ok([expected_label(&x["label"], blank)?, num(&x["local_frame"])?]))
         .collect()
 }
-fn expected_joint(v: &Value) -> AnyResult<Vec<[usize; 4]>> {
+fn expected_joint(v: &Value, blank: usize) -> AnyResult<Vec<[usize; 4]>> {
     array(v)?
         .iter()
         .map(|x| {
             Ok([
                 num(&x["local_frame"])?,
-                expected_label(&x["label"])?,
+                expected_label(&x["label"], blank)?,
                 num(&x["repeat"])?,
                 num(&x["valid_rows"])?,
             ])
@@ -243,16 +248,14 @@ fn check_head(
     delta: &V4StreamingDelta,
     state: &HeadState,
     metadata: &Value,
+    blank: usize,
 ) -> AnyResult<Value> {
-    if let StreamDecoder::Ctc(state_ctc) = &state.decoder {
-        return check_ctc_head(archive, name, delta, state, state_ctc, metadata);
-    }
     let ids = token_ids(&delta.tokens);
     let token_frames = frames(&delta.tokens);
     let probs = confidence(&delta.tokens);
     let words=delta.words.iter().map(|w|json!({"text":w.word,"start":w.start,"end":w.end,"confidence":w.confidence,"speaker":w.speaker})).collect::<Vec<_>>();
     let trace = &delta.trace;
-    let state_metadata = json!({"previous":if state.greedy().label==1024{Value::Null}else{json!(state.greedy().label)},"frame_offset":state.greedy().frame_offset,"tokens":token_ids(&state.tokens),"frames":frames(&state.tokens),"published":state.published,"published_words":state.published_words,"prediction_some":state.greedy().prediction.is_some()});
+    let state_metadata = json!({"previous":if state.greedy().label==blank{Value::Null}else{json!(state.greedy().label)},"frame_offset":state.greedy().frame_offset,"tokens":token_ids(&state.tokens),"frames":frames(&state.tokens),"published":state.published,"published_words":state.published_words,"prediction_some":state.greedy().prediction.is_some()});
     for lane in ["pt", "ort"] {
         let expected = &metadata[lane]["replay"][name];
         let out = &metadata[lane]["result"][name];
@@ -287,8 +290,9 @@ fn check_head(
             expected["tokens"] == json!(ids)
                 && expected["absolute_frames"] == json!(token_frames)
                 && close_list(&probs, &expected["confidence"], 0.001)
-                && trace.predictor_inputs == expected_prediction(&expected["predictor_inputs"])?
-                && trace.joint_inputs == expected_joint(&expected["joint_inputs"])?
+                && trace.predictor_inputs
+                    == expected_prediction(&expected["predictor_inputs"], blank)?
+                && trace.joint_inputs == expected_joint(&expected["joint_inputs"], blank)?
                 && expected["predictor_calls"] == json!(trace.predictor_inputs.len())
                 && expected["joiner_calls"] == json!(trace.joint_inputs.len()),
         );
@@ -327,16 +331,15 @@ fn check_head(
             )?;
         }
     }
-    for (i, logp) in trace
-        .log_probs
-        .as_chunks::<{ 8 * 1025 }>()
-        .0
-        .iter()
-        .enumerate()
-    {
+    let classes = blank + 1;
+    ensure!(
+        trace.log_probs.len() == trace.joint_inputs.len() * 8 * classes,
+        "complete native W8 trace size"
+    );
+    for (i, logp) in trace.log_probs.chunks_exact(8 * classes).enumerate() {
         archive.compare(
             &format!("{name}_j{}_log_probs", i + 1),
-            &[1, 8, 1, 1025],
+            &[1, 8, 1, classes],
             logp,
             "numeric",
             false,
@@ -469,6 +472,7 @@ struct Counts {
     joint: usize,
     noop: usize,
     trace_bytes: u64,
+    conditioned: bool,
 }
 impl Counts {
     fn record(&mut self, p: &V4StreamingPacket, bytes: u64) {
@@ -488,6 +492,18 @@ impl Counts {
         json!({"api":self.api,"preprocessor":self.feature,"frontend":self.front,"step":self.front,"valid_encoded":self.valid,"physical_encoded":self.physical,"head_groups":self.heads,"predictors":self.predict,"joiners":self.joint,"scored_rows":self.joint*8,"noops":self.noop,"trace_bytes":self.trace_bytes})
     }
     fn bound(&self) -> AnyResult<()> {
+        if self.conditioned {
+            ensure!(
+                self.api <= 421
+                    && self.front <= 187
+                    && self.heads <= 374
+                    && self.predict <= 12144
+                    && self.joint <= 12144
+                    && self.trace_bytes <= 3 * 1024 * 1024 * 1024,
+                "frozen conditioned native call/trace cap exceeded"
+            );
+            return Ok(());
+        }
         ensure!(
             self.api <= 1187
                 && self.front <= 557
@@ -527,7 +543,31 @@ fn evaluate_packet(
         .context("missing native state after successful packet")?;
     let row = &metadata["row"];
     let trace = &packet.trace;
-    let mut a = Archive::new(out, index)?;
+    let profile = session.engine.profile;
+    let channels = profile.channels();
+    let mut a = Archive::new(out, index, profile == StreamProfile::Multilingual)?;
+    if let Some(hint) = session.hint {
+        let vector = hint.as_vector();
+        let hash = digest(&bytes(&vector));
+        a.check(
+            "conditioned_session_hint",
+            metadata["ort"]["before"]["language"]["sha256"] == hash
+                && metadata["ort"]["after"]["language"]["sha256"] == hash,
+        );
+        if trace.valid_encoded > 0 {
+            a.check("conditioned_feed", trace.language_vector == vector);
+            a.compare(
+                "actual_graph_language_vector",
+                &[1, 32],
+                &trace.language_vector,
+                "exact",
+                false,
+                false,
+            )?;
+        } else {
+            a.check("conditioned_no_admission", trace.language_vector.is_empty());
+        }
+    }
     a.check(
         "geometry",
         packet.samples == num(&row["utterance_samples_after"])?
@@ -617,7 +657,7 @@ fn evaluate_packet(
         )?;
         a.compare(
             "pre_encoded",
-            &[1, trace.physical_encoded, CHANNELS],
+            &[1, trace.physical_encoded, channels],
             &trace.pre_encoded,
             "numeric",
             false,
@@ -625,7 +665,7 @@ fn evaluate_packet(
         )?;
         a.compare(
             "encoded_physical",
-            &[1, CHANNELS, trace.physical_encoded],
+            &[1, channels, trace.physical_encoded],
             &trace.encoded_physical,
             "numeric",
             false,
@@ -634,7 +674,7 @@ fn evaluate_packet(
     }
     a.compare(
         "encoded_valid",
-        &[1, CHANNELS, trace.valid_encoded],
+        &[1, channels, trace.valid_encoded],
         &trace.encoded_valid,
         "numeric",
         false,
@@ -684,13 +724,33 @@ fn evaluate_packet(
         .raw
         .as_ref()
         .zip(state.raw.as_ref())
-        .map(|(delta, head)| check_head(&mut a, "raw", delta, head, metadata))
+        .map(|(delta, head)| match &head.decoder {
+            StreamDecoder::Rnnt(_) => check_head(
+                &mut a,
+                "raw",
+                delta,
+                head,
+                metadata,
+                profile.blank(TranscriptStyle::Raw),
+            ),
+            StreamDecoder::Ctc(ctc) => check_ctc_head(&mut a, "raw", delta, head, ctc, metadata),
+        })
         .transpose()?;
     let e2e = packet
         .e2e
         .as_ref()
         .zip(state.e2e.as_ref())
-        .map(|(delta, head)| check_head(&mut a, "e2e", delta, head, metadata))
+        .map(|(delta, head)| match &head.decoder {
+            StreamDecoder::Rnnt(_) => check_head(
+                &mut a,
+                "e2e",
+                delta,
+                head,
+                metadata,
+                profile.blank(TranscriptStyle::E2e),
+            ),
+            StreamDecoder::Ctc(ctc) => check_ctc_head(&mut a, "e2e", delta, head, ctc, metadata),
+        })
         .transpose()?;
     a.raw.flush()?;
     counts.record(packet, a.offset);
@@ -713,19 +773,26 @@ fn state_zero(session: &V4StreamingSession) -> bool {
                     .as_f32()
                     .is_some_and(|d| d.iter().all(|v| v.to_bits() == 0))
             })
-            && s.raw.iter().chain(&s.e2e).all(|h| {
-                h.tokens.is_empty()
-                    && h.published.is_empty()
-                    && h.published_words == 0
-                    && match &h.decoder {
-                        StreamDecoder::Rnnt(g) => {
-                            g.label == 1024
-                                && g.frame_offset == 0
-                                && g.h.iter().chain(&g.c).all(|v| v.to_bits() == 0)
-                                && g.prediction.is_none()
+            && [
+                (TranscriptStyle::Raw, &s.raw),
+                (TranscriptStyle::E2e, &s.e2e),
+            ]
+            .into_iter()
+            .all(|(style, h)| {
+                h.as_ref().is_none_or(|h| {
+                    h.tokens.is_empty()
+                        && h.published.is_empty()
+                        && h.published_words == 0
+                        && match &h.decoder {
+                            StreamDecoder::Rnnt(g) => {
+                                g.label == session.engine.profile.blank(style)
+                                    && g.frame_offset == 0
+                                    && g.h.iter().chain(&g.c).all(|v| v.to_bits() == 0)
+                                    && g.prediction.is_none()
+                            }
+                            StreamDecoder::Ctc(c) => c.previous.is_none() && c.frame_offset == 0,
                         }
-                        StreamDecoder::Ctc(c) => c.previous.is_none() && c.frame_offset == 0,
-                    }
+                })
             })
     })
 }
@@ -783,6 +850,51 @@ fn fingerprint_state(state: &State) -> String {
     }
     hex_digest(hash.finalize().as_slice())
 }
+// The independently qualified helper receipts have different explicit schema
+// keys. Never accept the other profile's success flag as a fallback.
+fn reference_noop_pass(profile: StreamProfile, reference: &Value) -> bool {
+    match profile {
+        StreamProfile::V4 | StreamProfile::Ctc => reference["pass"] == true,
+        StreamProfile::Multilingual => reference["pass_noop"] == true,
+    }
+}
+fn noop_response_valid(packet: &V4StreamingPacket, samples: usize) -> bool {
+    packet.finished
+        && packet.samples == samples
+        && [&packet.raw, &packet.e2e].into_iter().flatten().all(|h| {
+            h.text.is_empty()
+                && h.words.is_empty()
+                && h.tokens.is_empty()
+                && h.trace.predictor_inputs.is_empty()
+                && h.trace.joint_inputs.is_empty()
+                && h.ctc_labels.is_empty()
+                && h.ctc_log_probs.is_empty()
+        })
+        && packet.trace.new_mel.is_empty()
+}
+#[test]
+fn test_streaming_finished_noop_reference_uses_exact_profile_schema() {
+    let old = json!({"row":{},"pass":true});
+    let conditioned = json!({"row":{},"lanes":{"pt":{},"ort":{}},"pass_noop":true});
+    assert!(reference_noop_pass(StreamProfile::V4, &old));
+    assert!(reference_noop_pass(StreamProfile::Ctc, &old));
+    assert!(!reference_noop_pass(StreamProfile::Ctc, &conditioned));
+    assert!(!reference_noop_pass(StreamProfile::Multilingual, &old));
+    assert!(!reference_noop_pass(StreamProfile::V4, &conditioned));
+    assert!(reference_noop_pass(
+        StreamProfile::Multilingual,
+        &conditioned
+    ));
+    assert!(!reference_noop_pass(
+        StreamProfile::Multilingual,
+        &json!({"pass":true,"pass_noop":false})
+    ));
+    assert!(!reference_noop_pass(
+        StreamProfile::Multilingual,
+        &json!({"pass_noop":"true"})
+    ));
+}
+
 struct CaseRun {
     case: Value,
     pcm: Vec<f32>,
@@ -807,7 +919,15 @@ impl CaseRun {
         );
         let pcm = case_pcm(case)?;
         let context = case_context(case)?;
-        Self::with_session(case, pcm, engine.start_session(context, styles)?, out)
+        let session = match engine.profile {
+            StreamProfile::V4 | StreamProfile::Ctc => engine.start_session(context, styles)?,
+            StreamProfile::Multilingual => engine.start_internal(
+                context,
+                styles,
+                Some(string(&case["language_hint"])?.parse()?),
+            )?,
+        };
+        Self::with_session(case, pcm, session, out)
     }
     fn with_session(
         case: &Value,
@@ -916,21 +1036,10 @@ impl CaseRun {
             let actual_calls = physical.delta(before_calls);
             let after =
                 fingerprint_state(self.session.state.as_ref().context("post-finished state")?);
-            let pass = reference["pass"] == true
+            let pass = reference_noop_pass(self.session.engine.profile, &reference)
                 && actual_calls == [0; 7]
                 && before == after
-                && packet.finished
-                && packet.samples == self.pcm.len()
-                && [&packet.raw, &packet.e2e].into_iter().flatten().all(|h| {
-                    h.text.is_empty()
-                        && h.words.is_empty()
-                        && h.tokens.is_empty()
-                        && h.trace.predictor_inputs.is_empty()
-                        && h.trace.joint_inputs.is_empty()
-                        && h.ctc_labels.is_empty()
-                        && h.ctc_log_probs.is_empty()
-                })
-                && packet.trace.new_mel.is_empty();
+                && noop_response_valid(&packet, self.pcm.len());
             self.pass &= pass;
             counts.api += 1;
             counts.noop += 1;
@@ -1006,6 +1115,7 @@ fn instrument(engine: V4StreamingEngine, counts: &Arc<PhysicalCounts>) -> V4Stre
         request,
         active,
         pack_identity,
+        profile,
     } = engine;
     let wrap = |session, index| -> Box<dyn RuntimeSession> {
         Box::new(CountedSession {
@@ -1047,6 +1157,7 @@ fn instrument(engine: V4StreamingEngine, counts: &Arc<PhysicalCounts>) -> V4Stre
         request,
         active,
         pack_identity,
+        profile,
     }
 }
 fn exact_counts(
@@ -1256,6 +1367,397 @@ fn test_v4_streaming_native_against_frozen_official_helpers() -> AnyResult<()> {
         pass,
         "one or more frozen native streaming parity checks failed"
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires exact local conditioned streaming pack, qualified MKL runtime and frozen private oracle"]
+fn test_multilingual_streaming_native_against_frozen_official_helpers() -> AnyResult<()> {
+    let manifest = read_json(
+        &json!(std::env::var("GIGASTT_MULTILINGUAL_STREAM_ORACLE")?),
+        &json!(std::env::var("GIGASTT_MULTILINGUAL_STREAM_ORACLE_SHA256")?),
+    )?;
+    let output = PathBuf::from(std::env::var("GIGASTT_MULTILINGUAL_STREAM_OUTPUT")?);
+    let pack = PathBuf::from(std::env::var("GIGASTT_MULTILINGUAL_STREAM_PACK")?);
+    let mkl = PathBuf::from(std::env::var("GIGASTT_V4_STREAM_MKL")?);
+    let cases = array(&manifest["cases"])?;
+    ensure!(
+        cases
+            .iter()
+            .map(|c| string(&c["id"]))
+            .collect::<AnyResult<Vec<_>>>()?
+            == [
+                "ru_auto_160",
+                "en_en_320",
+                "kk_kz_640",
+                "ky_ky_160",
+                "uz_uz_320",
+                "mix_ru_en_640",
+                "mix_auto_640",
+                "en_en_alt_320",
+                "en_ru_interleaved_320",
+                "en_ru_reset_320"
+            ],
+        "exact conditioned oracle inventory required"
+    );
+    fs::create_dir(&output)?;
+    let counts = Arc::new(PhysicalCounts::default());
+    let loaded = match MultilingualV2StreamingEngine::load(&pack, &mkl) {
+        Ok(e) => e,
+        Err(e) => {
+            write_json(
+                &output.join("load-error.json"),
+                &json!({"error":format!("{e:?}"),"actual_calls":counts.snapshot()}),
+            )?;
+            return Err(e.into());
+        }
+    };
+    let shared = Arc::try_unwrap(loaded.shared)
+        .map_err(|_| anyhow::anyhow!("native owner not unique before first state"))?;
+    let engine = Arc::new(instrument(shared, &counts));
+    let mut actual = Counts {
+        conditioned: true,
+        ..Counts::default()
+    };
+    let mut summaries = BTreeMap::<String, Value>::new();
+    let mut pass = true;
+    let result = (|| -> AnyResult<()> {
+        // Finished states still own their reservation. Reset the second owner
+        // immediately, then release it before the true simultaneous pair.
+        // No case or PCM differs from either archived official helper.
+        for (index, case) in cases[..7].iter().enumerate() {
+            let id = case_output_name(case)?;
+            let mut run = CaseRun::new(case, &engine, V4StreamingStyles::Both, &output.join(id))?;
+            while run.has_packet() {
+                run.step(&mut actual, &counts)?;
+            }
+            let summary = run.finish(&mut actual, &counts)?;
+            pass &= summary["pass"] == true;
+            summaries.insert(id.into(), summary);
+            if index == 1 {
+                let reset = &cases[9];
+                let resetid = case_output_name(reset)?;
+                let mut session = MultilingualV2StreamingSession {
+                    hint: string(&case["language_hint"])?.parse()?,
+                    inner: run.session,
+                };
+                let before = counts.snapshot();
+                session.set_language(string(&reset["language_hint"])?.parse()?)?;
+                ensure!(
+                    counts.delta(before) == [0; 7] && state_zero(&session.inner),
+                    "conditioned language reset must clear all state without inference"
+                );
+                let mut replay = CaseRun::with_session(
+                    reset,
+                    case_pcm(reset)?,
+                    session.inner,
+                    &output.join(resetid),
+                )?;
+                while replay.has_packet() {
+                    replay.step(&mut actual, &counts)?;
+                }
+                let summary = replay.finish(&mut actual, &counts)?;
+                pass &= summary["pass"] == true;
+                summaries.insert(resetid.into(), summary);
+            }
+        }
+        let mut a = CaseRun::new(
+            &cases[7],
+            &engine,
+            V4StreamingStyles::Both,
+            &output.join(case_output_name(&cases[7])?),
+        )?;
+        let mut b = CaseRun::new(
+            &cases[8],
+            &engine,
+            V4StreamingStyles::Both,
+            &output.join(case_output_name(&cases[8])?),
+        )?;
+        let before = counts.snapshot();
+        let limit = engine
+            .start_internal(
+                V4StreamContext::Ms320,
+                V4StreamingStyles::Both,
+                Some(LanguageHint::default()),
+            )
+            .is_err()
+            && counts.delta(before) == [0; 7];
+        while a.has_packet() || b.has_packet() {
+            if a.has_packet() {
+                a.step(&mut actual, &counts)?;
+            }
+            if b.has_packet() {
+                b.step(&mut actual, &counts)?;
+            }
+        }
+        for (index, run) in [(7, &mut a), (8, &mut b)] {
+            let summary = run.finish(&mut actual, &counts)?;
+            pass &= summary["pass"] == true;
+            summaries.insert(case_output_name(&cases[index])?.into(), summary);
+        }
+        drop(a);
+        drop(b);
+        let released =
+            engine.active.load(Ordering::Acquire) == 0 && engine.request.try_lock().is_some();
+        pass &= limit && released;
+        write_json(
+            &output.join("slot-release.json"),
+            &json!({"third_state_rejected":limit,"both_released":released,"pass":limit&&released}),
+        )?;
+        let interleaved = &summaries["en_ru_interleaved_320"];
+        let reset = &summaries["en_ru_reset_320"];
+        let identical = interleaved["packets"] == reset["packets"]
+            && interleaved["final_fingerprint"] == reset["final_fingerprint"];
+        pass &= identical;
+        write_json(
+            &output.join("conditioned-reset-replay.json"),
+            &json!({"pass":identical,"comparison":"fresh simultaneous ru versus completed en reset to ru","actual_schedule":"reset immediately after en before other pair"}),
+        )?;
+        // All call counts observed from the real six runtime sessions, not inferred from packet geometry.
+        let physical = counts.snapshot();
+        pass &= exact_counts(&actual, 421, 20, 187, 1518, 374)
+            && actual.feature == 388
+            && actual.physical == 1552
+            && actual.predict == 595
+            && actual.joint == 1001;
+        pass &= (
+            physical[0],
+            physical[1],
+            physical[2],
+            physical[3] + physical[5],
+            physical[4] + physical[6],
+        ) == (
+            actual.feature,
+            actual.front,
+            actual.front,
+            actual.predict,
+            actual.joint,
+        );
+        Ok(())
+    })();
+    let failure = result.as_ref().err().map(|e| format!("{e:#}"));
+    write_json(
+        &output.join("completion.json"),
+        &json!({"pass":pass&&result.is_ok(),"failure":failure,"pack_identity":engine.pack_identity(),"counts":actual.value(),"physical_counts":counts.snapshot(),"cases":summaries}),
+    )?;
+    result?;
+    ensure!(
+        pass,
+        "one or more frozen native conditioned streaming parity checks failed"
+    );
+    Ok(())
+}
+
+// Read only an exact archived range. The full reconstructed state's original
+// fingerprint proves the tensor order, token bits and stored counters agree.
+fn saved_tensor(meta: &Value, path: &Path, key: &str) -> AnyResult<Tensor> {
+    let a = &meta["arrays"][key];
+    let shape = dims(&a["shape"])?;
+    let mut raw = vec![0; num(&a["bytes"])?];
+    ensure!(
+        raw.len() == shape.iter().product::<usize>() * 4,
+        "saved tensor geometry"
+    );
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(
+        a["offset"].as_u64().context("saved offset")?,
+    ))?;
+    file.read_exact(&mut raw)?;
+    ensure!(digest(&raw) == string(&a["sha256"])?, "saved tensor bytes");
+    Ok(f32_tensor(&shape, float_values(&raw)?)?)
+}
+fn saved_values(meta: &Value, path: &Path, key: &str) -> AnyResult<Vec<f32>> {
+    let TensorData::F32(data) = saved_tensor(meta, path, key)?.into_data() else {
+        anyhow::bail!("saved f32 tensor required")
+    };
+    Ok(data)
+}
+fn saved_head(
+    meta: &Value,
+    path: &Path,
+    head: &Value,
+    name: &str,
+    style: TranscriptStyle,
+) -> AnyResult<HeadState> {
+    let blank = StreamProfile::Multilingual.blank(style);
+    let s = &meta[name]["state"];
+    let load = |suffix| saved_values(meta, path, &format!("{name}_state_{suffix}"));
+    let prediction = if s["prediction_some"] == true {
+        Some(decode::Prediction {
+            values: load("prediction")?,
+            h: load("next_h")?,
+            c: load("next_c")?,
+        })
+    } else {
+        None
+    };
+    let tokens = array(&head["tokens"])?
+        .iter()
+        .map(|t| {
+            Ok(V4Token {
+                id: num(&t["id"])?,
+                frame: num(&t["frame"])?,
+                confidence: f64::from_bits(
+                    t["confidence_bits"]
+                        .as_u64()
+                        .context("exact selected probability bits")?,
+                ),
+            })
+        })
+        .collect::<AnyResult<Vec<_>>>()?;
+    ensure!(
+        json!(token_ids(&tokens)) == s["tokens"] && json!(frames(&tokens)) == s["frames"],
+        "saved token ID/time sequence differs"
+    );
+    Ok(HeadState {
+        decoder: StreamDecoder::Rnnt(GreedyState {
+            label: expected_label(&s["previous"], blank)?,
+            h: load("hidden_h")?,
+            c: load("hidden_c")?,
+            prediction,
+            frame_offset: num(&s["frame_offset"])?,
+        }),
+        tokens,
+        published: string(&s["published"])?.into(),
+        published_words: num(&s["published_words"])?,
+    })
+}
+fn saved_state(case: &Value) -> AnyResult<State> {
+    let final_meta = read_json(&case["final_meta"]["path"], &case["final_meta"]["sha256"])?;
+    let acoustic = read_json(
+        &case["acoustic_meta"]["path"],
+        &case["acoustic_meta"]["sha256"],
+    )?;
+    let path = Path::new(string(&case["final_meta"]["raw_path"])?);
+    let cache_path = Path::new(string(&case["acoustic_meta"]["raw_path"])?);
+    ensure!(
+        final_meta["finished"] == true && final_meta["pass"] == true && acoustic["pass"] == true,
+        "saved final/last acoustic packet must be qualified"
+    );
+    let caches = |prefix: &str, shapes: &[&[usize]]| -> AnyResult<Vec<Tensor>> {
+        shapes
+            .iter()
+            .enumerate()
+            .map(|(i, shape)| {
+                let value = saved_tensor(&acoustic, cache_path, &format!("{prefix}_{i}"))?;
+                ensure!(value.shape().dims() == *shape, "saved physical cache shape");
+                Ok(value)
+            })
+            .collect()
+    };
+    Ok(State {
+        samples: num(&final_meta["samples"])?,
+        finished: true,
+        wave: saved_values(&final_meta, path, "wave_after")?,
+        pending: saved_values(&final_meta, path, "pending_after")?,
+        position: num(&final_meta["encoded_frames"])?,
+        cache_valid: num(&final_meta["cache_valid"])?,
+        front: caches("front_state", MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES)?,
+        layers: caches("cache_state", MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES)?,
+        raw: Some(saved_head(
+            &final_meta,
+            path,
+            &case["heads"]["raw"],
+            "raw",
+            TranscriptStyle::Raw,
+        )?),
+        e2e: Some(saved_head(
+            &final_meta,
+            path,
+            &case["heads"]["e2e"],
+            "e2e",
+            TranscriptStyle::E2e,
+        )?),
+    })
+}
+
+#[test]
+#[ignore = "model-free replay of exact archived actual finished states; no model or runtime assets"]
+fn test_multilingual_finished_noops_from_archived_actual_states() -> AnyResult<()> {
+    let manifest = read_json(
+        &json!(std::env::var("GIGASTT_MULTILINGUAL_FINISHED_REPLAY")?),
+        &json!(std::env::var(
+            "GIGASTT_MULTILINGUAL_FINISHED_REPLAY_SHA256"
+        )?),
+    )?;
+    let output = PathBuf::from(std::env::var(
+        "GIGASTT_MULTILINGUAL_FINISHED_REPLAY_OUTPUT",
+    )?);
+    ensure!(
+        array(&manifest["cases"])?.len() == 10,
+        "fixed exact finished-state inventory"
+    );
+    fs::create_dir(&output)?;
+    let counts = Arc::new(PhysicalCounts::default());
+    let engine = Arc::new(instrument(super::tests::finished_replay_engine(), &counts));
+    let mut receipts = Vec::new();
+    for case in array(&manifest["cases"])? {
+        let mut session = engine.start_internal(
+            V4StreamContext::from_millis(num(&case["future_context_ms"])?.try_into()?)?,
+            V4StreamingStyles::Both,
+            Some(string(&case["language_hint"])?.parse()?),
+        )?;
+        let state = saved_state(case)?;
+        let original = fingerprint_state(&state);
+        ensure!(
+            original == string(&case["actual_final_fingerprint"])?,
+            "exact archived state fingerprint differs"
+        );
+        session.state = Some(state);
+        let pcm = case_pcm(case)?;
+        for (i, reference) in array(&case["finished_noops"])?.iter().enumerate() {
+            let old = read_json(&reference["actual_path"], &reference["actual_sha256"])?;
+            let expected = read_json(&reference["path"], &reference["sha256"])?;
+            ensure!(
+                old["pass"] == false
+                    && old["before"] == original
+                    && old["after"] == original
+                    && old["actual_calls"] == json!([0, 0, 0, 0, 0, 0, 0]),
+                "original actual no-op evidence preserved"
+            );
+            let row = &expected["row"];
+            let before = counts.snapshot();
+            let packet = if i == 0 {
+                session.flush(None)?
+            } else {
+                let slice =
+                    &pcm[num(&row["source_start_sample"])?..num(&row["source_end_sample"])?];
+                ensure!(
+                    digest(&bytes(slice)) == string(&row["pcm_sha256"])?,
+                    "same archived no-op packet PCM"
+                );
+                session.push_pcm(slice, false, None)?
+            };
+            let after = fingerprint_state(session.state.as_ref().context("finished no-op state")?);
+            let pass = reference_noop_pass(StreamProfile::Multilingual, &expected)
+                && counts.delta(before) == [0; 7]
+                && after == original
+                && noop_response_valid(&packet, pcm.len());
+            let receipt = json!({"case":case["id"],"index":i+1,"pass":pass,"reference_pass_noop":expected["pass_noop"],"original_actual_pass":old["pass"],"reconstructed_before":original,"after":after,"actual_calls":counts.delta(before),"finished":packet.finished,"samples":packet.samples,"encoded_frames":packet.encoded_frames,"raw_present":packet.raw.is_some(),"e2e_present":packet.e2e.is_some(),"raw_empty":packet.raw.as_ref().is_some_and(|d|d.text.is_empty()&&d.words.is_empty()&&d.tokens.is_empty()),"e2e_empty":packet.e2e.as_ref().is_some_and(|d|d.text.is_empty()&&d.words.is_empty()&&d.tokens.is_empty()),"new_mel_empty":packet.trace.new_mel.is_empty()});
+            write_json(
+                &output.join(format!("{}-noop-{}.json", case_output_name(case)?, i + 1)),
+                &receipt,
+            )?;
+            receipts.push(receipt);
+            ensure!(
+                pass && packet.encoded_frames
+                    == session.state.as_ref().context("finished state")?.position
+                    && packet.raw.is_some()
+                    && packet.e2e.is_some(),
+                "exact reconstructed finished response differs"
+            );
+        }
+    }
+    ensure!(
+        receipts.len() == 20
+            && counts.snapshot() == [0; 7]
+            && engine.active.load(Ordering::Acquire) == 0,
+        "fixed zero-call replay totals"
+    );
+    write_json(
+        &output.join("completion.json"),
+        &json!({"pass":true,"scope":"model-free exact reconstructed state and response only; original frozen neural run remains failed","actual_noop_calls":receipts.len(),"inference_calls":counts.snapshot(),"receipts":receipts}),
+    )?;
     Ok(())
 }
 
