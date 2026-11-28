@@ -10,7 +10,7 @@ use crate::model::{
     ArtifactRole, CtcArtifactRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
     MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, SplitAbi, StreamingTensorSpec, TensorAxis,
     TensorElement, TensorSpec, TranscriptStyle, V4_RNNT_SPLIT_ABI, V4_STREAMING_FRONT_CACHE_SHAPES,
-    V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedMultilingualStreamingGraph,
+    V4_STREAMING_LAYER_CACHE_SHAPES, VerifiedGigaamVadGraph, VerifiedMultilingualStreamingGraph,
     VerifiedMultilingualV2Graph, VerifiedV4CtcGraph, VerifiedV4CtcStreamingGraph, VerifiedV4Graph,
     VerifiedV4StreamingGraph, multilingual_streaming_graph_specs, multilingual_v2_abi,
 };
@@ -192,6 +192,40 @@ fn build_verified_cpu(
         .commit_from_memory(bytes)
         .map_err(|e| error(e.to_string()))?;
     Ok(session)
+}
+
+/// Load the exact separately authenticated author GigaAM VAD graph.
+pub(crate) fn load_verified_vad_cpu(
+    graph: VerifiedGigaamVadGraph,
+) -> Result<Box<dyn RuntimeSession>, RuntimeError> {
+    const INPUTS: &[StreamingTensorSpec] = &[
+        StreamingTensorSpec {
+            name: "features",
+            element: TensorElement::F32,
+            shape: &[-1, 64, -1],
+        },
+        StreamingTensorSpec {
+            name: "lengths",
+            element: TensorElement::I64,
+            shape: &[-1],
+        },
+    ];
+    const OUTPUTS: &[StreamingTensorSpec] = &[StreamingTensorSpec {
+        name: "logits",
+        element: TensorElement::F32,
+        shape: &[-1, -1],
+    }];
+    let error = |message: String| RuntimeError::LoadFailed {
+        path: "gigaam_vad".into(),
+        message,
+    };
+    let session = build_verified_cpu(graph.bytes(), [], error)?;
+    for (actual, expected) in [(session.inputs(), INPUTS), (session.outputs(), OUTPUTS)] {
+        // VAD has no streaming-cache dimensions or symbolic output exceptions.
+        validate_streaming_outlets(actual, expected, false, (0, &[], &[]))
+            .map_err(|message| error(format!("GigaAM VAD ABI: {message}")))?;
+    }
+    Ok(Box::new(OrtSession::from_session(session)))
 }
 
 /// Load only exact role-pinned streaming graphs, not arbitrary ONNX bytes.

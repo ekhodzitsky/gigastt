@@ -284,6 +284,9 @@ gigastt transcribe [OPTIONS] <FILE>
                               (recommended for pause-rich long files; RTF up to ~×2.6
                               on silence-rich audio). Downloads the Silero VAD model
                               on first use. Env: GIGASTT_VAD.
+  --v4-gigaam-vad-model <PATH>  Optional exact local GigaAM VAD ONNX for explicit
+                              v4 raw RNNT FP32 transcription; default off.
+                              Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
   --vad-threshold <N>         VAD speech-probability threshold [default: 0.5].
                               Env: GIGASTT_VAD_THRESHOLD.
   --vad-min-silence-ms <N>    Minimum trailing silence (ms) to close a speech region
@@ -461,7 +464,6 @@ Asynchronous file jobs have no automatic retries. See the
 the exact server route subset and errors. To enable the separate cached v4
 WebSocket profile, see [native v4 WebSocket](v4-native-websocket.md).
 
-
 ## Explicit Multilingual-v2 full-context file profile
 
 Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](multilingual-v2.md),
@@ -474,3 +476,24 @@ provide the exact same-family `--v4-streaming-model-dir` and optional
 `--v4-streaming-future-context-ms` (160/320/640). The file and streaming packs
 are distinct; incompatible families and full-context graphs are rejected.
 See [the native conditioned streaming profile](multilingual-v2.md#native-conditioned-streaming).
+
+## Optional GigaAM VAD for v4 raw file transcription
+
+On a GNU Linux x86-64 `v4-mkl` build, `transcribe` can use the separate
+[GigaAM VAD](v4-gigaam-vad.md) sidecar with an explicit raw v4 RNNT FP32 pack:
+
+```sh
+gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
+  --model-family gigaam_v4 --model-head rnnt --model-precision fp32 \
+  --transcript-style raw --v4-mkl-runtime-dir /path/to/runtime \
+  --v4-gigaam-vad-model /path/to/vad.onnx --format json
+```
+
+The option is off when neither the flag nor `GIGASTT_V4_GIGAAM_VAD_MODEL`
+is supplied. The sidecar profile allows up to 120 seconds of decoded audio;
+each detected speech region is recognized independently and is at most 30
+seconds. Word and subtitle times remain on the original audio timeline, and
+JSON duration includes silence. Regions can omit speech. The 30-second limit
+for ordinary v4 files and the behavior of legacy Silero `--vad` are unchanged.
+E2E, other families or heads, legacy VAD controls and server use are not
+supported by this flag. No model is downloaded and there is no fallback.

@@ -37,6 +37,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   pack and optional language conditioning; existing v3 defaults are unchanged.
   See [the profile guide](docs/multilingual-v2.md).
 
+- Add default-off `transcribe --v4-gigaam-vad-model` for the explicit raw GigaAM
+  v4 RNNT FP32 file profile. The verified local sidecar segments up to 120
+  seconds of audio without changing default file or server behavior. See
+  [GigaAM VAD](docs/v4-gigaam-vad.md) for limits and qualification scope.
+
 - Add experimental, default-off `serve --jobs-file-zero-context` for native
   mono-routing CPU INT8 RNN-T jobs. It adds bounded zero context to full file
   windows and retries the original window once if a synthetic-tail token is

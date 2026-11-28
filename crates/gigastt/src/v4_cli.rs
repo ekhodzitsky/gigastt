@@ -98,6 +98,27 @@ fn explicit(args: &ArgMatches, id: &str) -> bool {
         Some(ValueSource::CommandLine | ValueSource::EnvVariable)
     )
 }
+pub(crate) fn validate_requested_profile(
+    matches: &ArgMatches,
+    selection: Option<&V4Selection>,
+) -> Result<()> {
+    if let Some(args) = matches.subcommand_matches("transcribe")
+        && args.get_one::<PathBuf>("v4_gigaam_vad_model").is_some()
+    {
+        ensure!(
+            selection.is_some_and(|s| s.style == TranscriptStyle::Raw
+                && s.head == PackHead::Rnnt
+                && s.multilingual_hint.is_none()),
+            "GigaAM VAD requires explicit --model-family gigaam_v4, --model-head rnnt, \
+             --model-precision fp32 and --transcript-style raw"
+        );
+    }
+    if selection.is_some() {
+        validate_command(matches)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
     let (command, args) = matches
         .subcommand()
@@ -253,6 +274,7 @@ pub(crate) async fn transcribe(
     selection: V4Selection,
     file: String,
     model_dir: String,
+    gigaam_vad_model: Option<PathBuf>,
     format: String,
     output: Option<String>,
     max_chars_per_line: Option<usize>,
@@ -268,7 +290,7 @@ pub(crate) async fn transcribe(
     {
         use gigastt_core::{
             export::{ExportFormat, RenderOpts},
-            inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine},
+            inference::v4::{GigaamVad, MultilingualV2Engine, V4CtcEngine, V4Engine},
         };
         use std::path::Path;
         use std::str::FromStr;
@@ -276,7 +298,19 @@ pub(crate) async fn transcribe(
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
             let pack = Path::new(&model_dir);
             let file = Path::new(&file);
-            if let Some(hint) = selection.multilingual_hint {
+            if let Some(vad_path) = gigaam_vad_model.as_deref() {
+                ensure!(
+                    selection.style == TranscriptStyle::Raw
+                        && selection.head == PackHead::Rnnt
+                        && selection.multilingual_hint.is_none(),
+                    "GigaAM VAD requires explicit raw v4 RNNT"
+                );
+                let vad = GigaamVad::load(vad_path, &selection.mkl_dir)?;
+                let engine = V4Engine::load(pack, &selection.mkl_dir)?;
+                Ok(engine
+                    .transcribe_file_with_gigaam_vad(file, selection.style, &vad, None)?
+                    .transcript)
+            } else if let Some(hint) = selection.multilingual_hint {
                 let engine = MultilingualV2Engine::load(pack, &selection.mkl_dir)?;
                 Ok(gigastt::server::v4_result(engine.transcribe_file(
                     file,
@@ -334,6 +368,7 @@ pub(crate) async fn transcribe(
             selection.multilingual_hint,
             file,
             model_dir,
+            gigaam_vad_model,
             format,
             output,
             max_chars_per_line,
@@ -451,6 +486,115 @@ pub(crate) async fn serve(
 mod tests {
     use super::PackHead;
     use clap::Parser;
+
+    #[test]
+    fn test_gigaam_vad_flag_is_transcribe_only() {
+        use clap::CommandFactory;
+        use std::path::PathBuf;
+
+        let m = crate::Cli::command()
+            .try_get_matches_from([
+                "gigastt",
+                "transcribe",
+                "audio.wav",
+                "--v4-gigaam-vad-model",
+                "vad.onnx",
+            ])
+            .expect("optional GigaAM VAD flag belongs to file transcription");
+        assert_eq!(
+            m.subcommand_matches("transcribe")
+                .unwrap()
+                .get_one::<PathBuf>("v4_gigaam_vad_model"),
+            Some(&PathBuf::from("vad.onnx"))
+        );
+        assert!(
+            crate::Cli::command()
+                .try_get_matches_from(["gigastt", "serve", "--v4-gigaam-vad-model", "vad.onnx"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn test_gigaam_vad_only_accepts_explicit_raw_fp32_profile() {
+        use clap::{CommandFactory, FromArgMatches};
+
+        fn parsed(args: &[&str]) -> anyhow::Result<()> {
+            let m = crate::Cli::command().try_get_matches_from(args)?;
+            let cli = crate::Cli::from_arg_matches(&m)?;
+            let found = cli.family.resolve()?;
+            super::validate_requested_profile(&m, found.as_ref())
+        }
+
+        let base = ["gigastt", "transcribe", "audio.wav"];
+        assert!(parsed(&base).is_ok());
+        let opt = ["--v4-gigaam-vad-model", "vad.onnx"];
+        let legacy = [&base[..], &opt[..]].concat();
+        assert!(
+            parsed(&legacy)
+                .unwrap_err()
+                .to_string()
+                .contains("GigaAM VAD requires explicit")
+        );
+        let explicit = [
+            "--model-family",
+            "gigaam_v4",
+            "--model-head",
+            "rnnt",
+            "--model-precision",
+            "fp32",
+            "--v4-mkl-runtime-dir",
+            "mkl",
+        ];
+        let formatted = [&legacy[..], &explicit[..], &["--transcript-style", "e2e"]].concat();
+        assert!(
+            parsed(&formatted)
+                .unwrap_err()
+                .to_string()
+                .contains("--transcript-style raw")
+        );
+        let raw = [&legacy[..], &explicit[..], &["--transcript-style", "raw"]].concat();
+        assert_eq!(
+            parsed(&raw).is_ok(),
+            cfg!(all(
+                feature = "v4-mkl",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_env = "gnu"
+            ))
+        );
+        for (flag, wrong) in [("gigaam_v4", "ctc"), ("gigaam_multilingual_v2", "rnnt")] {
+            let mut bad = raw.clone();
+            let family = bad.iter().position(|v| *v == "--model-family").unwrap();
+            bad[family + 1] = flag;
+            let head = bad.iter().position(|v| *v == "--model-head").unwrap();
+            bad[head + 1] = wrong;
+            assert!(
+                parsed(&bad)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("GigaAM VAD requires explicit")
+            );
+        }
+        let conflict = [&raw[..], &["--vad"]].concat();
+        assert!(
+            parsed(&conflict)
+                .unwrap_err()
+                .to_string()
+                .contains("hotwords or VAD")
+        );
+
+        let command = crate::Cli::command();
+        let option = command
+            .find_subcommand("transcribe")
+            .unwrap()
+            .get_arguments()
+            .find(|a| a.get_id() == "v4_gigaam_vad_model")
+            .unwrap();
+        assert_eq!(
+            option.get_env(),
+            Some(std::ffi::OsStr::new("GIGASTT_V4_GIGAAM_VAD_MODEL"))
+        );
+    }
 
     #[test]
     fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {

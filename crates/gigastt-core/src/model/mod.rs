@@ -14,6 +14,20 @@
 
 mod cache;
 mod download;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+mod gigaam_vad;
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) use gigaam_vad::VerifiedGigaamVadGraph;
 mod manifest;
 mod progress;
 mod variant;

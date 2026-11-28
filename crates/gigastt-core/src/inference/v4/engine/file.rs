@@ -1,6 +1,10 @@
 //! Bounded native mono file decoding for explicit v4 requests.
 
-use super::{LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, decode};
+use super::{
+    LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
+    decode,
+};
+use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, vad::RATE};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
@@ -47,6 +51,14 @@ pub(super) fn decode_file(
 ) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
     let limit = effective_limit(max_audio_secs)?;
+    decode_file_bounded(path, limit, cancel)
+}
+
+pub(super) fn decode_file_bounded(
+    path: &Path,
+    limit: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>, GigasttError> {
     let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
         message: "audio path must be valid UTF-8".into(),
     })?;
@@ -105,6 +117,21 @@ impl V4Engine {
     ) -> Result<V4Transcription, GigasttError> {
         let pcm = decode_file(path, max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
+    }
+
+    /// Decode a bounded file and use the explicit GigaAM VAD profile. This
+    /// does not alter the 30-second ordinary file API or any streaming path.
+    pub fn transcribe_file_with_gigaam_vad(
+        &self,
+        path: &Path,
+        style: TranscriptStyle,
+        vad: &GigaamVad,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<V4VadTranscription, GigasttError> {
+        decode::check_cancel(cancel)?;
+        let limit = GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64;
+        let pcm = decode_file_bounded(path, limit, cancel)?;
+        self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
     }
 
     /// Decode a shared container buffer without cloning encoded bytes, then
