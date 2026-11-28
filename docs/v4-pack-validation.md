@@ -34,7 +34,9 @@ qualified artifacts by role, byte size, and SHA-256, from the official
 and [checkpoint](https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96).
 The [combined bundle installer](v4-rnnt-delivery.md) supports local archives
 and explicit HTTPS URLs; it does not advertise a release URL. Preserve the
-official MIT license and notice when packaging derived artifacts.
+official MIT license and notice when packaging derived artifacts. The separate
+[supplemental profile catalogue](v4-supplemental-delivery.md) pins CTC,
+Multilingual-v2 and the optional VAD without changing RNNT v1.
 
 ```toml
 schema_version = 1

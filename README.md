@@ -120,7 +120,9 @@ Historical M1 figures do not describe the new bundle. Legacy v3 WebSocket recogn
 uses an offline model with buffered incremental decoding, so file WER and speed
 must not be presented as live-stream measurements. The upcoming opt-in v4 FP32 CPU
 profile also supports native stateful streaming; see [v4 delivery](docs/v4-rnnt-delivery.md)
-for the measured scope, model packs and limitations.
+for the measured scope, model packs and limitations. The checked-out supplemental
+[CTC, Multilingual-v2 and optional VAD profiles](docs/v4-supplemental-delivery.md)
+are explicit CPU FP32 options, not changes to default model downloads.
 
 ## Embed the engine
 

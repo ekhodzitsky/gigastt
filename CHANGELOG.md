@@ -15,6 +15,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add separate deterministic bounded-volume installers for the qualified v4
+  CTC, Multilingual-v2 and optional GigaAM VAD FP32 CPU packs. Installation
+  verifies the exact per-profile inventory and publishes only complete packs;
+  the RNNT v1 bundle and legacy downloads are unchanged. See
+  [supplemental FP32 delivery](docs/v4-supplemental-delivery.md).
+
 - Add an explicit, default-off GigaAM v4 RNNT FP32 CPU profile on the qualified
   GNU Linux x86-64 host, including file transcription, separate bindings and
   native WebSocket streaming with 160/320/640 ms encoder context. Models and the

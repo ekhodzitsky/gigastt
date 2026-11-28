@@ -128,7 +128,9 @@ qualified bilingual v4 RNNT or CTC, or Multilingual-v2 RNNT FP32 pack for
 - `--language-hint` / `GIGASTT_LANGUAGE_HINT` (Multilingual-v2 only)
 
 See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile) and
-[docs/multilingual-v2.md](docs/multilingual-v2.md).
+[docs/multilingual-v2.md](docs/multilingual-v2.md). The [supplemental FP32
+delivery guide](docs/v4-supplemental-delivery.md) documents explicit bounded
+volume installations; the default `gigastt download` is unchanged.
 Default and lean v3 behavior is unchanged. Ordinary file inputs are bounded to
 30 seconds and there is no implicit model fallback. Explicit raw v4 RNNT FP32
 `transcribe` can opt in to the separate [GigaAM VAD](docs/v4-gigaam-vad.md)
