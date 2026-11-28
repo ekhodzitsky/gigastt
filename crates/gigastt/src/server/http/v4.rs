@@ -27,9 +27,9 @@ use gigastt_core::{
     error::GigasttError,
     inference::{
         TranscribeResult, TranscriptSegment,
-        v4::{V4Engine, V4Transcription},
+        v4::{V4CtcEngine, V4CtcTranscription, V4Engine, V4Transcription},
     },
-    model::TranscriptStyle,
+    model::{PackHead, TranscriptStyle, ctc_classes},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -56,13 +56,23 @@ pub fn v4_result(result: V4Transcription) -> TranscribeResult {
     }
 }
 
+/// Preserve CTC's literal output while using the existing file response envelope.
+pub fn v4_ctc_result(result: V4CtcTranscription) -> TranscribeResult {
+    TranscribeResult {
+        text: result.text,
+        words: result.words,
+        duration_s: result.duration_s,
+        confidence: result.confidence,
+    }
+}
+
 type NativeRun = Arc<
     dyn Fn(Bytes, Option<f64>, &AtomicBool) -> Result<TranscribeResult, GigasttError> + Send + Sync,
 >;
 #[derive(Clone)]
 struct FileRunner {
     decode: NativeRun,
-    style: TranscriptStyle,
+    profile: FileProfile,
     slot: Arc<Semaphore>,
     limits: Arc<RuntimeLimits>,
     shutdown: CancellationToken,
@@ -74,11 +84,34 @@ struct FileState {
     native_ws: Option<Arc<NativeState>>,
 }
 
-fn model_id(style: TranscriptStyle) -> String {
-    format!("gigaam-v4-rnnt-{}-fp32", style.as_str())
+#[derive(Clone, Copy)]
+struct FileProfile {
+    head: PackHead,
+    style: TranscriptStyle,
 }
-fn style_name(style: TranscriptStyle) -> &'static str {
-    style.as_str()
+
+impl FileProfile {
+    fn model_id(self) -> String {
+        format!(
+            "gigaam-v4-{}-{}-fp32",
+            self.head.as_str(),
+            self.style.as_str()
+        )
+    }
+    fn vocab_size(self) -> usize {
+        if self.head == PackHead::Ctc {
+            ctc_classes(self.style)
+        } else {
+            1025
+        }
+    }
+    fn display_name(self) -> &'static str {
+        if self.head == PackHead::Ctc {
+            "GigaAM v4 CTC FP32"
+        } else {
+            "GigaAM v4 RNNT FP32"
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -146,7 +179,7 @@ impl FileParams {
 fn unsupported(message: &str) -> ApiError {
     api_error(StatusCode::BAD_REQUEST, message, "unsupported_v4_option")
 }
-fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), ApiError> {
+fn validate_params(params: &FileParams, profile: FileProfile) -> Result<(), ApiError> {
     let e = &params.export;
     if params
         .selector
@@ -157,18 +190,20 @@ fn validate_params(params: &FileParams, style: TranscriptStyle) -> Result<(), Ap
             .selector
             .model_head
             .as_deref()
-            .is_some_and(|x| x != "rnnt")
+            .is_some_and(|x| x != profile.head.as_str())
         || params
             .selector
             .transcript_style
             .as_deref()
-            .is_some_and(|x| x != style_name(style))
+            .is_some_and(|x| x != profile.style.as_str())
         || params
             .selector
             .model_precision
             .as_deref()
             .is_some_and(|x| x != "fp32")
-        || e.variant.as_deref().is_some_and(|x| x != model_id(style))
+        || e.variant
+            .as_deref()
+            .is_some_and(|x| x != profile.model_id())
     {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -349,7 +384,7 @@ async fn transcribe(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
+    validate_params(&params, state.runner.profile)?;
     validate_body(&state.runner.limits, &body)?;
     let result = state
         .runner
@@ -365,7 +400,7 @@ async fn stream(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
+    validate_params(&params, state.runner.profile)?;
     validate_body(&state.runner.limits, &body)?;
     if params.export.format.is_some()
         || params.export.download.is_some()
@@ -417,7 +452,7 @@ async fn openai(
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
     let req = crate::server::openai::parse_v4_openai_multipart(multipart).await?;
-    if req.options.model.as_deref() != Some(model_id(state.runner.style).as_str()) {
+    if req.options.model.as_deref() != Some(state.runner.profile.model_id().as_str()) {
         return Err(api_error(
             StatusCode::CONFLICT,
             "Requested model is not loaded",
@@ -472,7 +507,7 @@ impl JobExecution for FileRunner {
                 export: params,
                 ..Default::default()
             },
-            self.style,
+            self.profile,
         )
         .map_err(|_| GigasttError::InvalidInput {
             message: "Unsupported v4 file job options".into(),
@@ -510,7 +545,7 @@ async fn submit_job(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let params = FileParams::parse(&uri)?;
-    validate_params(&params, state.runner.style)?;
+    validate_params(&params, state.runner.profile)?;
     super::jobs_api::submit_job_for(
         require_jobs(&state)?,
         &state.runner.limits,
@@ -547,14 +582,14 @@ async fn job_events(
 }
 
 async fn health(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> {
-    let mut body = json!({"status":"ok","model":model_id(state.runner.style),"variant":model_id(state.runner.style),"family":"gigaam_v4","head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","version":env!("CARGO_PKG_VERSION"),"punctuation":false,"itn":false,"streaming":state.native_ws.is_some()});
+    let mut body = json!({"status":"ok","model":state.runner.profile.model_id(),"variant":state.runner.profile.model_id(),"family":"gigaam_v4","head":state.runner.profile.head.as_str(),"style":state.runner.profile.style.as_str(),"precision":"fp32","version":env!("CARGO_PKG_VERSION"),"punctuation":false,"itn":false,"streaming":state.native_ws.is_some()});
     if let Some(ws) = &state.native_ws {
         body["native_v4"] = json!(ws.capability());
     }
     Json(body)
 }
 async fn models(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> {
-    let mut body = json!({"id":model_id(state.runner.style),"name":"GigaAM v4 RNNT FP32","variant":model_id(state.runner.style),"family":"gigaam_v4","head":"rnnt","style":style_name(state.runner.style),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":1025,"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.limits.max_audio_secs_opt().unwrap_or(30.0).min(30.0),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":state.native_ws.is_some()});
+    let mut body = json!({"id":state.runner.profile.model_id(),"name":state.runner.profile.display_name(),"variant":state.runner.profile.model_id(),"family":"gigaam_v4","head":state.runner.profile.head.as_str(),"style":state.runner.profile.style.as_str(),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":state.runner.profile.vocab_size(),"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.limits.max_audio_secs_opt().unwrap_or(30.0).min(30.0),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":state.native_ws.is_some()});
     if let Some(ws) = &state.native_ws {
         body["native_v4"] = json!(ws.capability());
     }
@@ -638,6 +673,71 @@ pub async fn run_v4_files_with_streaming(
     streaming: Option<NativeV4Streaming>,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    run_files(
+        FileProfile {
+            head: PackHead::Rnnt,
+            style,
+        },
+        Arc::new(move |body, limit, flag| {
+            engine
+                .transcribe_bytes_with_limit(body, style, Some(flag), limit)
+                .map(v4_result)
+        }),
+        config,
+        streaming,
+        shutdown,
+    )
+    .await
+}
+
+/// Start an explicit full-context v4 CTC file server. No legacy or RNNT fallback.
+pub async fn run_v4_ctc_files(
+    engine: V4CtcEngine,
+    style: TranscriptStyle,
+    config: ServerConfig,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
+    run_v4_ctc_files_with_streaming(engine, style, config, None, shutdown).await
+}
+
+/// Start the explicit CTC file server with its own independently verified native pack.
+pub async fn run_v4_ctc_files_with_streaming(
+    engine: V4CtcEngine,
+    style: TranscriptStyle,
+    config: ServerConfig,
+    streaming: Option<NativeV4Streaming>,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
+    run_files(
+        FileProfile {
+            head: PackHead::Ctc,
+            style,
+        },
+        Arc::new(move |body, limit, flag| {
+            engine
+                .transcribe_bytes_with_limit(body, style, Some(flag), limit)
+                .map(v4_ctc_result)
+        }),
+        config,
+        streaming,
+        shutdown,
+    )
+    .await
+}
+
+async fn run_files(
+    profile: FileProfile,
+    decode: NativeRun,
+    config: ServerConfig,
+    streaming: Option<NativeV4Streaming>,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        streaming
+            .as_ref()
+            .is_none_or(|native| native.head() == profile.head),
+        "file and native streaming recognition heads must match"
+    );
     anyhow::ensure!(
         !config.metrics_enabled
             && config.config_path.is_none()
@@ -650,12 +750,8 @@ pub async fn run_v4_files_with_streaming(
     let shutdown_root = CancellationToken::new();
     let tracker = TaskTracker::new();
     let runner = FileRunner {
-        decode: Arc::new(move |body, limit, flag| {
-            engine
-                .transcribe_bytes_with_limit(body, style, Some(flag), limit)
-                .map(v4_result)
-        }),
-        style,
+        decode,
+        profile,
         slot: Arc::new(Semaphore::new(1)),
         limits: Arc::new(config.limits.clone()),
         shutdown: shutdown_root.clone(),
@@ -672,7 +768,7 @@ pub async fn run_v4_files_with_streaming(
     let native_ws = streaming.map(|pack| {
         Arc::new(NativeState::new(
             pack,
-            style,
+            profile.style,
             runner.limits.clone(),
             shutdown_root.clone(),
             tracker.clone(),
@@ -770,7 +866,7 @@ pub async fn run_v4_files_with_streaming(
         .with_state(state.clone());
     tracing::info!(
         "gigastt v4 server listening on http://{addr}, file style {}, native WebSocket {stream_enabled}",
-        style_name(style)
+        profile.style.as_str()
     );
     let stop = shutdown_root.clone();
     let slot = state.runner.slot.clone();
@@ -806,13 +902,44 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn test_ctc_selectors_reject_rnnt_and_unsupported_decoding() {
+        let parse =
+            |q: &str| FileParams::parse(&format!("/v1/transcribe?{q}").parse().unwrap()).unwrap();
+        let profile = FileProfile {
+            head: PackHead::Ctc,
+            style: TranscriptStyle::E2e,
+        };
+        assert_eq!(profile.model_id(), "gigaam-v4-ctc-e2e-fp32");
+        assert_eq!(profile.vocab_size(), 146);
+        assert!(
+            validate_params(
+                &parse("model_head=ctc&transcript_style=e2e&variant=gigaam-v4-ctc-e2e-fp32"),
+                profile
+            )
+            .is_ok()
+        );
+        for q in [
+            "model_head=rnnt",
+            "variant=gigaam-v4-rnnt-e2e-fp32",
+            "beam_size=8",
+            "hotwords=foo",
+        ] {
+            assert!(validate_params(&parse(q), profile).is_err(), "{q}");
+        }
+    }
+
+    #[test]
     fn test_v4_query_profile_and_unsupported_options() {
         let parse =
             |q: &str| FileParams::parse(&format!("/v1/transcribe?{q}").parse().unwrap()).unwrap();
         let p = parse(
             "model_family=gigaam_v4&model_head=rnnt&transcript_style=raw&model_precision=fp32&format=json&segments=true&punctuation=false",
         );
-        assert!(validate_params(&p, TranscriptStyle::Raw).is_ok());
+        let profile = FileProfile {
+            head: PackHead::Rnnt,
+            style: TranscriptStyle::Raw,
+        };
+        assert!(validate_params(&p, profile).is_ok());
         assert_eq!(p.export.segments, Some(true));
         assert_eq!(p.export.punctuation, Some(false));
         for query in [
@@ -828,10 +955,7 @@ mod tests {
             "transcript_style=e2e",
             "variant=rnnt",
         ] {
-            assert!(
-                validate_params(&parse(query), TranscriptStyle::Raw).is_err(),
-                "{query}"
-            );
+            assert!(validate_params(&parse(query), profile).is_err(), "{query}");
         }
     }
 
@@ -844,7 +968,10 @@ mod tests {
     fn fake_runner(decode: NativeRun) -> FileRunner {
         FileRunner {
             decode,
-            style: TranscriptStyle::Raw,
+            profile: FileProfile {
+                head: PackHead::Rnnt,
+                style: TranscriptStyle::Raw,
+            },
             slot: Arc::new(Semaphore::new(1)),
             limits: Arc::new(RuntimeLimits::default()),
             shutdown: CancellationToken::new(),

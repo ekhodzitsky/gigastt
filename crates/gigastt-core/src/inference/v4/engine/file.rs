@@ -40,7 +40,7 @@ fn finish_decoded(
     Ok(pcm)
 }
 
-fn decode_file(
+pub(super) fn decode_file(
     path: &Path,
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
@@ -62,7 +62,7 @@ fn decode_file(
     finish_decoded(pcm, limit, cancel)
 }
 
-fn decode_bytes(
+pub(super) fn decode_bytes(
     bytes: Bytes,
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,

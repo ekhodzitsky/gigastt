@@ -71,3 +71,20 @@ func TestNativeV4RejectsLegacySubprotocolWithoutSendingPCM(t *testing.T) {
 		t.Fatalf("error=%v", err)
 	}
 }
+
+func TestNativeV4HeadCTCRequiresMatchingReady(t *testing.T) {
+	cfg := defaultConfig()
+	WithNativeV4Head("ctc", "raw", 320)(&cfg)
+	target, err := nativeV4URL("ws://localhost/v1/ws", cfg)
+	if err != nil || !strings.Contains(target, "model_head=ctc") {
+		t.Fatalf("CTC query: %s %v", target, err)
+	}
+	r := Ready{Version: "1.4", SampleRate: 16000, SupportedRates: []uint32{16000}, NativeV4: &NativeV4Capability{ModelFamily: "gigaam_v4", ModelHead: "ctc", ModelPrecision: "fp32", TranscriptStyle: "raw", FutureContextMS: 320, SupportedFutureContextMS: []uint16{160, 320, 640}, MaxPacketBytes: 32000, EndpointMode: "manual"}}
+	if !matchesNativeV4(r, *cfg.nativeV4) {
+		t.Fatal("CTC Ready should match")
+	}
+	r.NativeV4.ModelHead = "rnnt"
+	if matchesNativeV4(r, *cfg.nativeV4) {
+		t.Fatal("mismatched RNNT Ready accepted")
+	}
+}

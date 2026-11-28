@@ -11,7 +11,7 @@ Load a [qualified cached-streaming pack](v4-streaming-pack.md) and the explicit
 role-specific artifacts, loads the exact bytes into CPU-only, single-threaded
 ONNX sessions, and does not download, reuse legacy optimized graph caches, or
 fall back to older models. The current profile supports one stream per graph
-invocation, FP32 acoustic computation, and the `raw` and `e2e` RNNT heads.
+invocation, FP32 acoustic computation, and the `raw` and `e2e` heads in either the RNNT or the separate [CTC](v4-ctc-pack.md#native-cached-streaming) profile.
 
 ```rust,ignore
 use std::{path::Path, sync::Arc};
@@ -39,9 +39,14 @@ waveform window is not padded. The head sees only the valid acoustic prefix.
 Repeated flushes and later audio on a finished session return empty deltas;
 call `reset(context)` to start from a fresh state.
 
+For CTC use `V4StreamingEngine::load_ctc` with the distinct verified streaming pack.
+CTC carries its previous valid argmax (including blank) across blocks and
+collapses repeated labels only when no blank separates them; the literal
+character vocabulary has no SentencePiece or predictor state.
+
 Each stream owns its waveform carry, pending mel, four frontend caches, 54
 encoder caches, position, and selected head histories, including recurrent
-state and cached predictions. The loaded engine allows two live state owners
+state and cached predictions for RNNT, or the previous CTC label. The loaded engine allows two live state owners
 and serializes their graph calls through one execution slot. Sessions can be
 interleaved, but their states never share caches. Drop a session to release its
 owner reservation. A packet is limited to 16,000 samples and a session to
@@ -49,7 +54,7 @@ owner reservation. A packet is limited to 16,000 samples and a session to
 continuous-serving limit. At most 319 waveform samples and fewer than one
 context block of mel frames are retained between calls. Graph caches total
 3,866,496 bytes per state; token history is also bounded by the session limit
-and the maximum of ten labels per valid encoder frame. Returned deltas are
+and the maximum of ten RNNT labels or one CTC label per valid encoder frame. Returned deltas are
 owned by the caller.
 
 Raw tokens are newly emitted nonblank IDs with absolute encoder frames; text

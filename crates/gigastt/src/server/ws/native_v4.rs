@@ -24,7 +24,7 @@ use gigastt_core::{
         V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingEngine, V4StreamingPacket,
         V4StreamingSession,
     },
-    model::{TranscriptStyle, V4_STREAMING_CONTEXTS_MS, V4StreamContext},
+    model::{PackHead, TranscriptStyle, V4_STREAMING_CONTEXTS_MS, V4StreamContext},
     protocol::{ServerMessage, native_v4 as wire},
     transcript::WordInfo,
 };
@@ -51,16 +51,16 @@ struct Selectors {
     model_head: Option<String>,
     model_precision: Option<String>,
 }
-fn parse_selection(uri: &Uri, default: Selection) -> Result<Selection, Problem> {
+fn parse_selection(uri: &Uri, default: Selection, head: PackHead) -> Result<Selection, Problem> {
     let Query(q) = Query::<Selectors>::try_from_uri(uri)
         .map_err(|_| Problem::new("invalid_query", "Invalid native v4 WebSocket query"))?;
     if q.model_family.as_deref().is_some_and(|x| x != "gigaam_v4")
-        || q.model_head.as_deref().is_some_and(|x| x != "rnnt")
+        || q.model_head.as_deref().is_some_and(|x| x != head.as_str())
         || q.model_precision.as_deref().is_some_and(|x| x != "fp32")
     {
         return Err(Problem::new(
             "unsupported_model",
-            "Native v4 streaming requires the GigaAM v4 RNNT FP32 profile",
+            "Native v4 streaming selectors must match the explicitly loaded GigaAM v4 FP32 profile",
         ));
     }
     let context = q
@@ -237,6 +237,21 @@ impl NativeV4Streaming {
             default_context,
         })
     }
+    /// Verify and load the distinct cached CTC model pack.
+    pub fn load_ctc(
+        pack: &Path,
+        runtime: &Path,
+        default_context: V4StreamContext,
+    ) -> Result<Self, GigasttError> {
+        Ok(Self {
+            engine: Arc::new(V4StreamingEngine::load_ctc(pack, runtime)?),
+            default_context,
+        })
+    }
+    /// Loaded native graph head.
+    pub fn head(&self) -> PackHead {
+        self.engine.head()
+    }
 }
 
 pub(crate) struct NativeState {
@@ -278,7 +293,7 @@ impl NativeState {
     fn capability_for(&self, selection: Selection) -> wire::ReadyCapability {
         wire::ReadyCapability {
             model_family: "gigaam_v4",
-            model_head: "rnnt",
+            model_head: self.engine.head().as_str(),
             model_precision: "fp32",
             transcript_style: selection.style.as_str(),
             future_context_ms: selection.context.future_context_ms(),
@@ -303,7 +318,7 @@ impl NativeState {
         if !native_protocol_requested(headers) {
             return (StatusCode::BAD_REQUEST,Json(json!({"error":"Select the gigastt-native-v4 WebSocket subprotocol explicitly","code":"native_protocol_required"}))).into_response();
         }
-        let selection = match parse_selection(&uri, self.default) {
+        let selection = match parse_selection(&uri, self.default, self.engine.head()) {
             Ok(selection) => selection,
             Err(e) => {
                 return (
@@ -358,7 +373,7 @@ impl NativeState {
             session,
             _permit: permit,
         };
-        let ready = json!({"type":"ready","model":format!("gigaam-v4-rnnt-{}-fp32-streaming",selection.style.as_str()),"sample_rate":16000,"version":wire::PROTOCOL_VERSION,"min_protocol_version":"1.0","supported_rates":[16000],"max_session_secs":self.limits.max_session_secs,"idle_timeout_secs":self.limits.idle_timeout_secs,"native_v4":self.capability_for(selection)});
+        let ready = json!({"type":"ready","model":format!("gigaam-v4-{}-{}-fp32-streaming",self.engine.head().as_str(),selection.style.as_str()),"sample_rate":16000,"version":wire::PROTOCOL_VERSION,"min_protocol_version":"1.0","supported_rates":[16000],"max_session_secs":self.limits.max_session_secs,"idle_timeout_secs":self.limits.idle_timeout_secs,"native_v4":self.capability_for(selection)});
         send(&mut sink, Message::Text(json_text(&ready).into())).await?;
         let deadline = session_deadline(self.limits.max_session_secs);
         let idle = Duration::from_secs(self.limits.idle_timeout_secs);

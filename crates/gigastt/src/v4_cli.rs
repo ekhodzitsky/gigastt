@@ -1,7 +1,7 @@
 //! Explicit family selection, isolated from the legacy model variant recipe.
 use anyhow::{Result, ensure};
 use clap::{ArgMatches, Args, parser::ValueSource};
-use gigastt_core::model::TranscriptStyle;
+use gigastt_core::model::{PackHead, TranscriptStyle};
 use std::path::PathBuf;
 
 #[derive(Args, Default)]
@@ -9,8 +9,8 @@ pub(crate) struct FamilyArgs {
     /// Explicit model family: gigaam_v3 (legacy default) or gigaam_v4.
     #[arg(long, global=true, env="GIGASTT_MODEL_FAMILY", value_parser=["gigaam_v3","gigaam_v4"])]
     model_family: Option<String>,
-    /// Explicit v4 recognition head (rnnt only).
-    #[arg(long, global=true, env="GIGASTT_MODEL_HEAD", value_parser=["rnnt"])]
+    /// Explicit v4 full-context recognition head (rnnt or ctc).
+    #[arg(long, global=true, env="GIGASTT_MODEL_HEAD", value_parser=["rnnt","ctc"])]
     model_head: Option<String>,
     /// Explicit v4 transcript style (raw or e2e).
     #[arg(long, global=true, env="GIGASTT_TRANSCRIPT_STYLE", value_parser=["raw","e2e"])]
@@ -29,6 +29,7 @@ pub(crate) struct FamilyArgs {
 }
 
 pub(crate) struct V4Selection {
+    pub head: PackHead,
     pub style: TranscriptStyle,
     pub mkl_dir: PathBuf,
 }
@@ -46,10 +47,14 @@ impl FamilyArgs {
             return Ok(None);
         }
         ensure!(
-            self.model_head.as_deref() == Some("rnnt")
-                && self.model_precision.as_deref() == Some("fp32"),
-            "v4 requires explicit --model-head rnnt and --model-precision fp32"
+            self.model_precision.as_deref() == Some("fp32"),
+            "v4 requires explicit --model-precision fp32"
         );
+        let head = match self.model_head.as_deref() {
+            Some("rnnt") => PackHead::Rnnt,
+            Some("ctc") => PackHead::Ctc,
+            _ => anyhow::bail!("v4 requires explicit --model-head rnnt or ctc"),
+        };
         let style = match self.transcript_style.as_deref() {
             Some("raw") => TranscriptStyle::Raw,
             Some("e2e") => TranscriptStyle::E2e,
@@ -59,7 +64,11 @@ impl FamilyArgs {
             .v4_mkl_runtime_dir
             .clone()
             .ok_or_else(|| anyhow::anyhow!("v4 requires --v4-mkl-runtime-dir PATH"))?;
-        Ok(Some(V4Selection { style, mkl_dir }))
+        Ok(Some(V4Selection {
+            head,
+            style,
+            mkl_dir,
+        }))
     }
 }
 
@@ -230,17 +239,27 @@ pub(crate) async fn transcribe(
     {
         use gigastt_core::{
             export::{ExportFormat, RenderOpts},
-            inference::v4::V4Engine,
+            inference::v4::{V4CtcEngine, V4Engine},
         };
         use std::path::Path;
         use std::str::FromStr;
         let format = ExportFormat::from_str(&format).map_err(|e| anyhow::anyhow!("{e}"))?;
         let result = tokio::task::spawn_blocking(move || -> Result<_> {
-            let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
-            Ok(engine.transcribe_file(Path::new(&file), selection.style, None)?)
+            let dir = Path::new(&model_dir);
+            let input = Path::new(&file);
+            let mkl = &selection.mkl_dir;
+            let style = selection.style;
+            match selection.head {
+                PackHead::Rnnt => Ok(gigastt::server::v4_result(
+                    V4Engine::load(dir, mkl)?.transcribe_file(input, style, None)?,
+                )),
+                PackHead::Ctc => Ok(gigastt::server::v4_ctc_result(
+                    V4CtcEngine::load(dir, mkl)?.transcribe_file(input, style, None)?,
+                )),
+                _ => anyhow::bail!("unsupported v4 head"),
+            }
         })
         .await??;
-        let result = gigastt::server::v4_result(result);
         let rendered = format.render(
             &result,
             &RenderOpts {
@@ -264,6 +283,7 @@ pub(crate) async fn transcribe(
     )))]
     {
         let _ = (
+            selection.head,
             selection.style,
             selection.mkl_dir,
             file,
@@ -292,22 +312,56 @@ pub(crate) async fn serve(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::V4Engine;
+        use gigastt_core::inference::v4::{V4CtcEngine, V4Engine};
         use std::path::Path;
         let style = selection.style;
-        let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
-            let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
-            let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
-            let streaming = streaming_dir
-                .as_deref()
-                .map(|dir| {
-                    gigastt::server::NativeV4Streaming::load(dir, &selection.mkl_dir, context)
+        match selection.head {
+            PackHead::Rnnt => {
+                let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let context =
+                        gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                    let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
+                    let streaming = streaming_dir
+                        .as_deref()
+                        .map(|dir| {
+                            gigastt::server::NativeV4Streaming::load(
+                                dir,
+                                &selection.mkl_dir,
+                                context,
+                            )
+                        })
+                        .transpose()?;
+                    Ok((engine, streaming))
                 })
-                .transpose()?;
-            Ok((engine, streaming))
-        })
-        .await??;
-        gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None).await
+                .await??;
+                gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None)
+                    .await
+            }
+            PackHead::Ctc => {
+                let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+                    let context =
+                        gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                    let engine = V4CtcEngine::load(Path::new(&model_dir), &selection.mkl_dir)?;
+                    let streaming = streaming_dir
+                        .as_deref()
+                        .map(|dir| {
+                            gigastt::server::NativeV4Streaming::load_ctc(
+                                dir,
+                                &selection.mkl_dir,
+                                context,
+                            )
+                        })
+                        .transpose()?;
+                    Ok((engine, streaming))
+                })
+                .await??;
+                gigastt::server::run_v4_ctc_files_with_streaming(
+                    engine, style, config, streaming, None,
+                )
+                .await
+            }
+            _ => anyhow::bail!("unsupported v4 head"),
+        }
     }
     #[cfg(not(all(
         feature = "v4-mkl",
@@ -317,6 +371,7 @@ pub(crate) async fn serve(
     )))]
     {
         let _ = (
+            selection.head,
             selection.style,
             selection.mkl_dir,
             model_dir,
@@ -329,7 +384,31 @@ pub(crate) async fn serve(
 }
 #[cfg(test)]
 mod tests {
+    use super::PackHead;
     use clap::Parser;
+
+    #[test]
+    fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
+        for (name, expected) in [("ctc", PackHead::Ctc), ("rnnt", PackHead::Rnnt)] {
+            let cli = crate::Cli::try_parse_from([
+                "gigastt",
+                "transcribe",
+                "audio.wav",
+                "--model-family",
+                "gigaam_v4",
+                "--model-head",
+                name,
+                "--model-precision",
+                "fp32",
+                "--transcript-style",
+                "raw",
+                "--v4-mkl-runtime-dir",
+                "/tmp/mkl",
+            ])
+            .unwrap();
+            assert_eq!(cli.family.resolve().unwrap().unwrap().head, expected);
+        }
+    }
 
     #[test]
     fn test_v4_requires_explicit_full_profile_and_rejects_conflicts() {

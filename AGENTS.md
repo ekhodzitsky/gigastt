@@ -117,7 +117,7 @@ same measure. Preserve data licenses and fixtures during cleanup.
 ### Optional v4 full-context file profile
 
 GNU Linux x86-64 builds with the Cargo feature `v4-mkl` can opt in to the
-qualified v4 RNNT FP32 pack for `serve` and `transcribe` with:
+qualified v4 RNNT or CTC FP32 pack for `serve` and `transcribe` with:
 
 - `--model-family` / `GIGASTT_MODEL_FAMILY`
 - `--model-head` / `GIGASTT_MODEL_HEAD`

@@ -4,7 +4,10 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 use super::V4FrameGrid;
-use crate::model::{PackAbi, QualifiedV4Pack, QualifiedV4StreamingPack};
+use crate::model::{
+    PackAbi, QualifiedV4CtcPack, QualifiedV4CtcStreamingPack, QualifiedV4Pack,
+    QualifiedV4StreamingPack,
+};
 
 mod mkl;
 
@@ -122,6 +125,19 @@ impl V4Frontend {
     /// a distinct qualified cached-streaming pack.
     pub fn from_streaming_pack(
         _pack: &QualifiedV4StreamingPack,
+        runtime_dir: &Path,
+    ) -> Result<Self> {
+        Self::open(runtime_dir)
+    }
+
+    /// Use the same qualified acoustic coefficients with the pinned v4 CTC pack.
+    pub fn from_ctc_pack(_pack: &QualifiedV4CtcPack, runtime_dir: &Path) -> Result<Self> {
+        Self::open(runtime_dir)
+    }
+
+    /// Use the qualified shared coefficients with the separate cached CTC pack.
+    pub fn from_ctc_streaming_pack(
+        _pack: &QualifiedV4CtcStreamingPack,
         runtime_dir: &Path,
     ) -> Result<Self> {
         Self::open(runtime_dir)

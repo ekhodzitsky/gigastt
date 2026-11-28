@@ -22,6 +22,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   [v4 delivery](docs/v4-rnnt-delivery.md) for package preparation, measured scope
   and limitations. No INT8 or general v4 quality guarantee.
 
+- Add opt-in GigaAM v4 CTC FP32 file recognition on GNU Linux x86-64.
+  Select `--model-head ctc` and a verified local CTC pack; raw and e2e use
+  literal-character decoding with confidence from the actual model scores.
+  Existing defaults and model variants are unchanged. See the
+  [CTC pack and limits](docs/v4-ctc-pack.md).
+
 - Add experimental, default-off `serve --jobs-file-zero-context` for native
   mono-routing CPU INT8 RNN-T jobs. It adds bounded zero context to full file
   windows and retries the original window once if a synthetic-tail token is
