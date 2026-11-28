@@ -1207,6 +1207,10 @@ jobs:
         run: |
           # Optimized timing/RSS probes run in the mandatory Speaker performance
           # job. Instrumented debug coverage cannot provide valid measurements.
+          # The seven default-build v4 reference and exact-pack tests below
+          # require separately qualified local artifacts, not the legacy
+          # model and sidecars provisioned here. Keep their assertions and
+          # explicit local invocations; see docs/v4-pack-validation.md.
           # The endpoint replay requires an explicit model and a fresh report
           # path. Coverage output is diagnostic, not a latency measurement.
           endpoint_probe_dir="$(mktemp -d "$RUNNER_TEMP/endpoint-coverage.XXXXXX")"
@@ -1214,7 +1218,14 @@ jobs:
           GIGASTT_ENDPOINT_PROBE="$endpoint_probe_dir/report.json" \
           cargo llvm-cov --no-report --workspace --lib --bins -- --ignored --test-threads=1 \
             --skip inference::diarization::model_tests::test_speaker_quality_and_latency_against_cpu_oracle \
-            --skip inference::diarization::model_tests::test_speaker_resource_probe
+            --skip inference::diarization::model_tests::test_speaker_resource_probe \
+            --skip inference::v4::tests::test_multilingual_sentencepiece_and_language_reference \
+            --skip inference::v4::tests::test_v4_pinned_author_tokenizer_parity \
+            --skip model::versioned::ctc_streaming::tests::test_v4_ctc_streaming_pack_exact_and_file_vocabulary \
+            --skip model::versioned::multilingual::tests::test_multilingual_pack_exact_local_artifacts \
+            --skip model::versioned::multilingual_streaming::tests::test_multilingual_streaming_exact_local_pack \
+            --skip model::versioned::streaming::tests::test_v4_streaming_pack_exact_local_bytes \
+            --skip model::versioned::tests::test_qualified_v4_split_pack_local_hash_only
           # gigastt-ffi is a `cdylib`; the `--workspace --lib` pass above does not
           # run its model-gated (#[ignore]) lib tests, so run them explicitly or
           # the FFI streaming/transcribe paths read as uncovered.

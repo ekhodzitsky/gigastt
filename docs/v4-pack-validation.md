@@ -363,3 +363,40 @@ utterance's exclusive-frame-end convention, not a streaming clock.
 The core API is restricted to the pinned FP32 split profile, not arbitrary
 v4 weights, other execution providers or quantization. Numerical qualification
 uses matched PCM/feature inputs, not arbitrary audio quality or a WER claim.
+
+
+## Local qualification tests and hosted coverage
+
+The default-build ignored tests below validate exact independently qualified
+local packs and pinned author reference fixtures. They do not run speech
+inference. The legacy model and sidecars provisioned by hosted E2E coverage are
+not these artifacts; running these tests without the explicit prerequisites
+correctly fails, rather than silently passing or downloading a different pack.
+
+| Exact test name | Required local environment |
+|---|---|
+| `inference::v4::tests::test_multilingual_sentencepiece_and_language_reference` | `GIGASTT_MULTILINGUAL_REFERENCE_DIR` with the frozen tokenizer models, `tokenizer-reference.json` and `parity/language-map.json` |
+| `inference::v4::tests::test_v4_pinned_author_tokenizer_parity` | `GIGASTT_V4_REFERENCE_DIR` with the pinned `reference/tokenizer-fixtures.json`; `GIGASTT_QUALIFIED_V4_PACK_DIR` |
+| `model::versioned::ctc_streaming::tests::test_v4_ctc_streaming_pack_exact_and_file_vocabulary` | `GIGASTT_V4_CTC_STREAMING_PACK`, `GIGASTT_V4_CTC_PACK` |
+| `model::versioned::multilingual::tests::test_multilingual_pack_exact_local_artifacts` | `GIGASTT_MULTILINGUAL_PACK_TEST_DIR` |
+| `model::versioned::multilingual_streaming::tests::test_multilingual_streaming_exact_local_pack` | `GIGASTT_MULTILINGUAL_STREAMING_TEST_PACK` |
+| `model::versioned::streaming::tests::test_v4_streaming_pack_exact_local_bytes` | `GIGASTT_V4_STREAMING_PACK` |
+| `model::versioned::tests::test_qualified_v4_split_pack_local_hash_only` | `GIGASTT_QUALIFIED_V4_PACK_DIR` |
+
+With the appropriate exact local directories set, run each specifically by
+its full name, for example:
+
+```sh
+GIGASTT_QUALIFIED_V4_PACK_DIR=/path/to/qualified/file \
+  cargo test -p gigastt-core --lib \
+  model::versioned::tests::test_qualified_v4_split_pack_local_hash_only \
+  -- --ignored --exact
+```
+
+These seven tests have been exercised separately with their actual pinned
+prerequisites. The hosted default-feature E2E coverage sweep skips only these
+seven named local qualification tests in addition to the two existing
+optimized speaker probes. All other ignored library/binary and explicitly
+listed integration tests retain their hosted coverage selection. The local
+test assertions, explicit invocations, artifact integrity checks and separate
+v4 model-backed qualification remain unchanged.
