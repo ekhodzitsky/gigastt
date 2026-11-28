@@ -26,7 +26,7 @@ package + `SHA256SUMS.txt` + SBOM gets a detached `.minisig` signature. This
 protects against a compromised release (the attacker would also need
 the minisign private key).
 
-Signing is optional when the CI secret is absent. Unsigned releases still require
+For older legacy-only releases, signing is optional when the CI secret is absent. Unsigned legacy releases still require
 all binary, checksum and SBOM asset categories. When signing is enabled, upload
 also requires a signature for every tarball, Debian package, checksum manifest
 and SBOM; an incomplete signature set stops publication.
@@ -47,6 +47,59 @@ gh release download v2.22.0 -R ekhodzitsky/gigastt \
     -p '*.tar.gz' -p '*.tar.gz.minisig'
 minisign -Vm gigastt-2.22.0-aarch64-apple-darwin.tar.gz -p gigastt.pub
 ```
+
+### Combined FP32 v4 model and application delivery
+
+A combined release is prepared only for a reviewed application tag that contains both the
+exact model catalogue and the sanitized, complete benchmark receipt. The manual Release
+workflow requires explicit combined publication authorization. Its existing exact-main-CI
+performance and quality checks still apply. Older tagged source follows the legacy
+release path. A combined-aware tag without the final receipt or a complete draft cannot
+silently take that path.
+
+Before publication, the maintainer stages exactly the RNNT archive and all seven
+supplemental volumes plus their four unique indices in a single **draft** release.
+A read-only-in-operation validation job verifies asset IDs, sizes and hashes,
+installs every bundle one at a time with the checked-in strict installers, and
+rechecks the draft. Its token needs Contents write solely because GitHub lists
+draft releases only to callers with push access; the job makes GET/download
+requests only, disables persisted checkout credentials, and receives no signing
+secret. The combined
+publication step requires the production minisign secret, signs and verifies every model
+archive/index, the catalogue, public benchmark receipt and model checksum manifest under
+the public key above. It uploads the exact signed model and complete application assets
+to that same draft without replacement, rechecks the exact asset inventory, and only
+then publishes. Do not modify or publish the draft from other clients during the workflow;
+the hosting service does not offer an atomic multi-asset transaction. A failure leaves
+the release unpublished by this workflow; an interrupted partial draft must be inspected
+and corrected explicitly before another authorized attempt. There is no unsigned fallback
+for combined releases.
+
+The combined model-side verification files are:
+
+- V4-MODEL-CATALOGUE.json (tag-scoped immutable model bundle pins).
+- V4-BENCHMARK-RECEIPT.json (public aggregate request accounting and exact evidence
+  identities, not raw audio/transcripts or a quality-pass assertion).
+- V4-MODEL-SHA256SUMS.txt (archive/index, catalogue and benchmark receipt digests).
+- Detached minisign signatures for each of the above and every model archive/index.
+
+Verify the chosen release's model checksum manifest and each downloaded asset against
+the already trusted public key, then follow the
+[explicit FP32 sideload instructions](v4-supplemental-delivery.md). Model payload
+signatures bind the prebuilt qualified artifacts; the SLSA build attestation below
+continues to describe binaries built by the application release workflow, not an
+unperformed model export.
+
+The Linux x86-64 GNU CPU application binary contains the optional v4 capability
+and its frontend coefficient MIT notice. It still defaults to the legacy v3 INT8
+RNNT profile. No MKL libraries or new model weights are embedded in the application
+binary, offline legacy installer or Debian binary package; the qualified external
+runtime remains a separate explicit sideload. Other target binaries, embedding
+tarballs and containers do not acquire the v4 capability. The combined release waits
+for application and model publication before existing container publication starts.
+For older legacy releases, registry delivery remains independent of application
+success; its job starts after the application job is terminal. Containers retain
+their existing legacy/default behavior and do not bundle MKL.
 
 ## 3. SLSA build provenance
 

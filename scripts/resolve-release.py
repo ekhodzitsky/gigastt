@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Resolve and validate release source without creating tags or publishing."""
+import hashlib
 import json
 import os
 import re
@@ -32,6 +33,40 @@ def resolve(tag):
     return {'tag': tag, 'commit': commit, 'version': version}
 
 
+def combined_source(commit, tag, requested):
+    """Resolve mode from the tagged source, never from the invoking checkout."""
+    marker = 'scripts/release_v4_models.py'
+    manifest = 'models/v4-release-manifest.json'
+    report = 'models/v4-release-benchmark.json'
+    present = lambda path: git('ls-tree', '--name-only', commit, path) == path
+    combined = present(marker)
+    if not combined:
+        if requested or present(manifest) or present(report):
+            raise ValueError('combined v4 release requested for unsupported tagged source')
+        return {'combined_v4': 'false', 'manifest_sha256': ''}
+    if not requested:
+        raise ValueError('combined-aware tagged source requires explicit combined_v4 authorization')
+    if not present(manifest) or not present(report):
+        raise ValueError('combined v4 release requires final model catalogue and completed benchmark receipt')
+    from release_v4_models import strict_json, validate_benchmark, exact_fields, RNNT, SUPPLEMENTAL
+    raw = subprocess.check_output(['git', 'show', f'{commit}:{manifest}'])
+    benchmark = subprocess.check_output(['git', 'show', f'{commit}:{report}'])
+    if len(raw) > 1024 * 1024 or len(benchmark) > 1024 * 1024:
+        raise ValueError('oversized combined release metadata')
+    config = strict_json(raw)
+    exact_fields(config, ('schema', 'application_tag', 'benchmark', 'bundles'), 'combined release')
+    if type(config['schema']) is not int or config['schema'] != 1 or config['application_tag'] != tag:
+        raise ValueError('combined v4 catalogue is not scoped to this release tag')
+    if (not isinstance(config['bundles'], list) or len(config['bundles']) != 5
+            or [item.get('id') for item in config['bundles'] if isinstance(item, dict)] != [RNNT, *SUPPLEMENTAL]):
+        raise ValueError('combined v4 catalogue omits a qualified bundle')
+    validate_benchmark(benchmark, config)
+    server = tomllib.loads(git('show', f'{commit}:crates/gigastt/Cargo.toml'))
+    if 'v4-mkl' not in server.get('features', {}):
+        raise ValueError('tagged server has no qualified optional v4 build feature')
+    return {'combined_v4': 'true', 'manifest_sha256': hashlib.sha256(raw).hexdigest()}
+
+
 def workspace_version(commit):
     """Check that all built workspace crates share the source version."""
     manifest = tomllib.loads(git('show', f'{commit}:Cargo.toml'))
@@ -59,6 +94,8 @@ def provenance(source, env):
     }}
     if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch':
         external['inputs'] = {'tag': source['tag']}
+        if source.get('combined_v4') == 'true':
+            external['inputs']['combined_v4'] = True
     return {
         'buildDefinition': {
             'buildType': 'https://actions.github.io/buildtypes/workflow/v1',
@@ -87,7 +124,13 @@ def provenance(source, env):
 
 
 def main():
+    requested = os.environ.get('COMBINED_V4', 'false').lower()
+    if requested not in ('true', 'false'):
+        raise ValueError('invalid combined_v4 authorization value')
+    if requested == 'true' and os.environ['GITHUB_EVENT_NAME'] != 'workflow_dispatch':
+        raise ValueError('combined v4 publication requires manual dispatch')
     result = resolve(os.environ['RELEASE_TAG'])
+    result.update(combined_source(result['commit'], result['tag'], requested == 'true'))
     result['prerelease'] = 'true' if '-' in result['version'] else 'false'
     result['predicate'] = json.dumps(provenance(result, os.environ), separators=(',', ':'))
     metadata = {
@@ -96,6 +139,8 @@ def main():
         'run_id': int(os.environ['GITHUB_RUN_ID']),
         'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
     }
+    if result['combined_v4'] == 'true':
+        metadata.update(combined_v4=True, v4_manifest_sha256=result['manifest_sha256'])
     Path(os.environ['RELEASE_METADATA_PATH']).write_text(json.dumps(metadata) + '\n')
     # Publish outputs only after every validation succeeds.
     with Path(os.environ['GITHUB_OUTPUT']).open('a') as output:

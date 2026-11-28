@@ -27,6 +27,7 @@ SUFFIX=""
 BINARY=""
 MODELS=""
 OUTPUT="."
+V4_FRONTEND_LICENSE=false
 
 usage() {
     sed -n '2,22p' "$0"
@@ -40,6 +41,7 @@ while [ "$#" -gt 0 ]; do
         --binary) BINARY="$2"; shift 2 ;;
         --models) MODELS="$2"; shift 2 ;;
         --output) OUTPUT="$2"; shift 2 ;;
+        --include-v4-frontend-license) V4_FRONTEND_LICENSE=true; shift ;;
         -h|--help) usage 0 ;;
         *) echo "error: unknown option '$1'" >&2; usage ;;
     esac
@@ -83,6 +85,9 @@ install -m 0644 "${REPO_ROOT}/packaging/offline/README-OFFLINE.md" "${STAGE}/REA
 for f in LICENSE README.md CHANGELOG.md; do
     [ -f "${REPO_ROOT}/${f}" ] && install -m 0644 "${REPO_ROOT}/${f}" "${STAGE}/${f}"
 done
+if [ "$V4_FRONTEND_LICENSE" = true ]; then
+    install -m 0644 "${REPO_ROOT}/crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE" "${STAGE}/LICENSE-GigaAM-frontend"
+fi
 
 # In-bundle integrity manifest: install.sh verifies this before copying.
 # Covers the executable payload only (bin/ + models/).

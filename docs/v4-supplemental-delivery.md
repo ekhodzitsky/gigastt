@@ -133,3 +133,16 @@ fp32`, `--transcript-style raw|e2e` and `--v4-mkl-runtime-dir` explicitly. For
 VAD use the existing qualified raw RNNT file pack and `--v4-gigaam-vad-model`
 with the separate installed `sidecar/vad.onnx`. Never point these installers at
 legacy v3 model directories or assume an unsupported binding/mode falls back.
+
+
+## Combined release preparation
+
+The combined application release workflow, when explicitly authorized after the
+final benchmark and receipt review, requires production signatures on all exact
+model archives and indices. No verified published asset URL is implied by this
+preparation. The signed tag-scoped catalogue, model checksums and sanitized
+benchmark receipt identify the complete distribution; see
+[release verification](verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
+Use an explicitly selected FP32 profile and independently sideload the qualified
+MKL runtime. No qualified v4 INT8 artifact is available; the legacy INT8 default
+is separate and unchanged.

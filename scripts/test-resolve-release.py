@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local Git fixtures; never contact GitHub or publish release artifacts."""
 import os
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -95,6 +96,60 @@ class ReleaseSourceTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         outputs = dict(line.split('=', 1) for line in self.output.read_text().splitlines())
         self.assertEqual(outputs['prerelease'], 'true')
+
+
+    def combined_fixture(self, *, include_manifest=True, report_complete=True):
+        marker = self.repo / 'scripts/release_v4_models.py'
+        marker.parent.mkdir()
+        marker.write_text('# Combined-aware tagged source fixture\n')
+        server = self.repo / 'crates/gigastt/Cargo.toml'
+        server.parent.mkdir(parents=True)
+        server.write_text('[features]\nv4-mkl=[]\n')
+        if include_manifest:
+            models = self.repo / 'models';models.mkdir()
+            report = {'schema': 1, 'status': 'COMPLETE_FROZEN_MATRIX_REPORT',
+                      'matrix_sha256': 'a' * 64, 'private_report_sha256': 'b' * 64,
+                      'planned_actual_requests': 3, 'valid_attempt_records': 3 if report_complete else 2,
+                      'successful_requests': 2, 'failed_requests': 1, 'technical_rows_with_issues': 0,
+                      'precision_scope': 'v4_fp32_only_legacy_int8_comparison'}
+            raw = json.dumps(report).encode()
+            (models / 'v4-release-benchmark.json').write_bytes(raw)
+            bundles = [{'id': i} for i in ('gigaam-v4-rnnt-fp32-cpu-v1', 'gigaam-v4-ctc-fp32-cpu-v1',
+                                         'gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1',
+                                         'gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1', 'gigaam-v4-vad-fp32-cpu-v1')]
+            manifest = {'schema': 1, 'application_tag': 'v2.23.0',
+                        'benchmark': {'status': 'complete', 'matrix_sha256': 'a' * 64,
+                                      'report_sha256': hashlib.sha256(raw).hexdigest()},
+                        'bundles': bundles}
+            (models / 'v4-release-manifest.json').write_text(json.dumps(manifest) + '\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'Combined source fixture')
+        self.git('tag', 'v2.23.0')
+
+    def test_combined_requires_explicit_source_and_complete_receipt(self):
+        self.combined_fixture()
+        for tag, explicit in [('v2.22.0', 'true'), ('v2.23.0', 'false')]:
+            result = self.run_resolver(tag, COMBINED_V4=explicit)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(self.output.exists())
+        result = self.run_resolver('v2.23.0', COMBINED_V4='true')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('combined_v4=true\n', self.output.read_text())
+        metadata = json.loads((self.root / 'metadata.json').read_text())
+        self.assertTrue(metadata['combined_v4'])
+        self.assertEqual(metadata['v4_manifest_sha256'], hashlib.sha256((self.repo / 'models/v4-release-manifest.json').read_bytes()).hexdigest())
+
+    def test_combined_marker_without_receipts_fails_closed(self):
+        self.combined_fixture(include_manifest=False)
+        result = self.run_resolver('v2.23.0', COMBINED_V4='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_combined_incomplete_benchmark_fails_closed(self):
+        self.combined_fixture(report_complete=False)
+        result = self.run_resolver('v2.23.0', COMBINED_V4='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
 
     def test_workflow_passes_resolved_prerelease_flag_to_publisher(self):
         workflow = (SCRIPT.parent.parent / '.github/workflows/release.yml').read_text()

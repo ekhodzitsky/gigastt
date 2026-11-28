@@ -44,6 +44,7 @@ assets = [
     ["../../packaging/systemd/gigastt.service", "lib/systemd/system/gigastt.service", "644"],
     ["../../packaging/systemd/gigastt.env", "etc/gigastt/gigastt.env", "644"],
     ["../../README.md", "usr/share/doc/gigastt/README.md", "644"],
+    ["../gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE", "usr/share/doc/gigastt/LICENSE-GigaAM-frontend", "644"],
 ]
 conf-files = ["/etc/gigastt/gigastt.env"]
 maintainer-scripts = "../../packaging/debian/"
