@@ -135,6 +135,7 @@ class ReleaseSourceTests(unittest.TestCase):
         result = self.run_resolver('v2.23.0', COMBINED_V4='true')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('combined_v4=true\n', self.output.read_text())
+        self.assertIn('v4_enabled=true\n', self.output.read_text())
         metadata = json.loads((self.root / 'metadata.json').read_text())
         self.assertTrue(metadata['combined_v4'])
         self.assertEqual(metadata['v4_manifest_sha256'], hashlib.sha256((self.repo / 'models/v4-release-manifest.json').read_bytes()).hexdigest())
@@ -148,6 +149,38 @@ class ReleaseSourceTests(unittest.TestCase):
     def test_combined_incomplete_benchmark_fails_closed(self):
         self.combined_fixture(report_complete=False)
         result = self.run_resolver('v2.23.0', COMBINED_V4='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+
+    def test_future_v4_application_release_reuses_prior_model_delivery(self):
+        self.combined_fixture()
+        self.write_version('2.24.0')
+        self.git('tag', 'v2.24.0')
+        # Older v4 manifest/benchmark remains scoped to v2.23.0; a normal
+        # patch release is still allowed and retains optional v4 capability.
+        result = self.run_resolver('v2.24.0', COMBINED_V4='false')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('combined_v4=false\n', self.output.read_text())
+        self.assertIn('v4_enabled=true\n', self.output.read_text())
+        self.output.unlink()
+        # Explicit future combined publication cannot reuse the old-tag receipt.
+        result = self.run_resolver('v2.24.0', COMBINED_V4='true')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_future_v4_ordinary_release_does_not_require_new_model_receipt(self):
+        self.combined_fixture(include_manifest=False)
+        self.write_version('2.24.1')
+        self.git('tag', 'v2.24.1')
+        result = self.run_resolver('v2.24.1', COMBINED_V4='false')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('v4_enabled=true\n', self.output.read_text())
+        self.assertIn('combined_v4=false\n', self.output.read_text())
+
+    def test_first_combined_tag_cannot_bypass_with_unsupported_source(self):
+        self.git('tag', 'v2.23.0')
+        result = self.run_resolver('v2.23.0', COMBINED_V4='false')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(self.output.exists())
 

@@ -41,6 +41,7 @@ jobs:
       prerelease: ${{ steps.source.outputs.prerelease }}
       predicate: ${{ steps.source.outputs.predicate }}
       combined_v4: ${{ steps.source.outputs.combined_v4 }}
+      v4_enabled: ${{ steps.source.outputs.v4_enabled }}
       manifest_sha256: ${{ steps.source.outputs.manifest_sha256 }}
     steps:
       # The validator comes from the invoking workflow revision; artifact
@@ -198,10 +199,10 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
-          COMBINED_V4: ${{ needs.resolve-release.outputs.combined_v4 }}
+          V4_ENABLED: ${{ needs.resolve-release.outputs.v4_enabled }}
           TARGET: ${{ matrix.target }}
         run: |
-          if [ "$COMBINED_V4" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
+          if [ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             test -z "$FEATURES"
             FEATURES=v4-mkl
           fi
@@ -218,7 +219,7 @@ jobs:
           TAG: ${{ needs.resolve-release.outputs.tag }}
           SUFFIX: ${{ matrix.asset_suffix }}
           TARGET: ${{ matrix.target }}
-          COMBINED_V4: ${{ needs.resolve-release.outputs.combined_v4 }}
+          V4_ENABLED: ${{ needs.resolve-release.outputs.v4_enabled }}
         run: |
           VERSION="${TAG#v}"
           ASSET="gigastt-${VERSION}-${SUFFIX}.tar.gz"
@@ -230,7 +231,7 @@ jobs:
             cp "target/${TARGET}/release/gigastt" "$STAGE/gigastt"
           fi
           cp LICENSE NOTICE README.md CHANGELOG.md "$STAGE/" 2>/dev/null || true
-          if [ "$COMBINED_V4" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
+          if [ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             cp crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE "$STAGE/LICENSE-GigaAM-frontend"
           fi
 
@@ -242,7 +243,7 @@ jobs:
           ls -la "$ASSET" "${ASSET}.sha256"
 
       - name: Check exact packaged optional-v4 Linux binary
-        if: needs.resolve-release.outputs.combined_v4 == 'true' && matrix.target == 'x86_64-unknown-linux-gnu'
+        if: needs.resolve-release.outputs.v4_enabled == 'true' && matrix.target == 'x86_64-unknown-linux-gnu'
         shell: bash
         env:
           ASSET: ${{ steps.package.outputs.asset }}
@@ -324,13 +325,13 @@ jobs:
           TAG: ${{ needs.resolve-release.outputs.tag }}
           SUFFIX: ${{ matrix.asset_suffix }}
           TARGET: ${{ matrix.target }}
-          COMBINED_V4: ${{ needs.resolve-release.outputs.combined_v4 }}
+          V4_ENABLED: ${{ needs.resolve-release.outputs.v4_enabled }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
           ASSET="gigastt-${VERSION}-offline-${SUFFIX}.tar.gz"
           EXTRA=()
-          if [ "$COMBINED_V4" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
+          if [ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             EXTRA+=(--include-v4-frontend-license)
           fi
           scripts/build_offline_bundle.sh \

@@ -54,8 +54,13 @@ A combined release is prepared only for a reviewed application tag that contains
 exact model catalogue and the sanitized, complete benchmark receipt. The manual Release
 workflow requires explicit combined publication authorization. Its existing exact-main-CI
 performance and quality checks still apply. Older tagged source follows the legacy
-release path. A combined-aware tag without the final receipt or a complete draft cannot
-silently take that path.
+release path. The first application tag for combined v4 delivery (v2.23.0) requires the
+exact receipt and complete draft; it cannot silently take the ordinary path.
+Subsequent v4-aware application releases retain the optional Linux GNU
+capability and packaged model-free check while reusing the previous immutable
+model release, without requiring another large model upload or benchmark.
+An explicitly requested later combined delivery must have new valid
+current-tag catalogue and benchmark receipts.
 
 Before publication, the maintainer stages exactly the RNNT archive and all seven
 supplemental volumes plus their four unique indices in a single **draft** release.

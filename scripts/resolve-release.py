@@ -33,19 +33,29 @@ def resolve(tag):
     return {'tag': tag, 'commit': commit, 'version': version}
 
 
+FIRST_COMBINED_TAG = 'v2.23.0'
+
+
 def combined_source(commit, tag, requested):
-    """Resolve mode from the tagged source, never from the invoking checkout."""
+    """Scope the first combined release separately from later app-only patches."""
     marker = 'scripts/release_v4_models.py'
     manifest = 'models/v4-release-manifest.json'
     report = 'models/v4-release-benchmark.json'
     present = lambda path: git('ls-tree', '--name-only', commit, path) == path
-    combined = present(marker)
-    if not combined:
-        if requested or present(manifest) or present(report):
-            raise ValueError('combined v4 release requested for unsupported tagged source')
-        return {'combined_v4': 'false', 'manifest_sha256': ''}
+    v4_enabled = present(marker)
+    if not v4_enabled:
+        if requested or tag == FIRST_COMBINED_TAG or present(manifest) or present(report):
+            raise ValueError('combined v4 release requested or required for unsupported tagged source')
+        return {'combined_v4': 'false', 'v4_enabled': 'false', 'manifest_sha256': ''}
+    server = tomllib.loads(git('show', f'{commit}:crates/gigastt/Cargo.toml'))
+    if 'v4-mkl' not in server.get('features', {}):
+        raise ValueError('v4-aware tagged server has no qualified optional v4 build feature')
     if not requested:
-        raise ValueError('combined-aware tagged source requires explicit combined_v4 authorization')
+        if tag == FIRST_COMBINED_TAG:
+            raise ValueError('first v4 release requires explicit combined_v4 authorization')
+        # Ordinary later application releases retain optional v4 support but
+        # can reference the prior immutable model release; no forced repack.
+        return {'combined_v4': 'false', 'v4_enabled': 'true', 'manifest_sha256': ''}
     if not present(manifest) or not present(report):
         raise ValueError('combined v4 release requires final model catalogue and completed benchmark receipt')
     from release_v4_models import strict_json, validate_benchmark, exact_fields, RNNT, SUPPLEMENTAL
@@ -61,10 +71,7 @@ def combined_source(commit, tag, requested):
             or [item.get('id') for item in config['bundles'] if isinstance(item, dict)] != [RNNT, *SUPPLEMENTAL]):
         raise ValueError('combined v4 catalogue omits a qualified bundle')
     validate_benchmark(benchmark, config)
-    server = tomllib.loads(git('show', f'{commit}:crates/gigastt/Cargo.toml'))
-    if 'v4-mkl' not in server.get('features', {}):
-        raise ValueError('tagged server has no qualified optional v4 build feature')
-    return {'combined_v4': 'true', 'manifest_sha256': hashlib.sha256(raw).hexdigest()}
+    return {'combined_v4': 'true', 'v4_enabled': 'true', 'manifest_sha256': hashlib.sha256(raw).hexdigest()}
 
 
 def workspace_version(commit):
@@ -139,6 +146,8 @@ def main():
         'run_id': int(os.environ['GITHUB_RUN_ID']),
         'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
     }
+    if result['v4_enabled'] == 'true':
+        metadata['v4_enabled'] = True
     if result['combined_v4'] == 'true':
         metadata.update(combined_v4=True, v4_manifest_sha256=result['manifest_sha256'])
     Path(os.environ['RELEASE_METADATA_PATH']).write_text(json.dumps(metadata) + '\n')
