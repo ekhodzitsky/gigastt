@@ -30,6 +30,8 @@ mis = "mis"
 unparseable = "unparseable"
 # "ANE" — Apple Neural Engine (CoreML hardware), used in docs/archive/streaming-latency-2026-06-13.md.
 ane = "ane"
+# "ba" — ISO 639-1 language code for Bashkir.
+ba = "ba"
 # "daa" — substring of the git short SHA `8daa9a9` referenced in latency notes.
 daa = "daa"
 # "eazy" — the artist "G-Eazy" appearing verbatim in an ASR hypothesis transcript.
