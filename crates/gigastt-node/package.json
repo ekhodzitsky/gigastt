@@ -23,7 +23,8 @@
   "files": [
     "loader.js",
     "install.js",
-    "gigastt.d.ts"
+    "gigastt.d.ts",
+    "notices/"
   ],
   "engines": {
     "node": ">=18"

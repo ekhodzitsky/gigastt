@@ -1,6 +1,6 @@
 use super::*;
 
-// --- Opus (OGG container, pure-Rust opus-rs fallback decoder) ---
+// --- Opus (OGG container, pure-Rust Opura decoder) ---
 
 /// The whole-buffer Opus pipeline as it stood before the streaming source:
 /// decode every channel of the whole file, mix to mono, then feed the resampler
@@ -58,10 +58,7 @@ fn eager_opus_reference(bytes: &[u8]) -> anyhow::Result<Vec<f32>> {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_opus_streaming_decode_matches_whole_buffer() {
     // Opus used to be the one container that could not stream: the fallback
     // decoder accumulated every channel of the whole file before anything was
@@ -92,10 +89,7 @@ fn test_opus_streaming_decode_matches_whole_buffer() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_opus_streaming_windows_match_slice_over_flat_decode() {
     // The windowed source over an Opus stream must yield exactly what
     // `SliceWindows` yields over the same flat decode — the same guarantee the
@@ -177,10 +171,7 @@ fn test_is_recoverable_packet_eof_matches_unexpected_eof_only() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_bytes_opus_ogg_missing_eos_succeeds() {
     // Telegram Android (and some MediaRecorder paths) write Ogg/Opus without
     // the EOS flag on the final page. Symphonia then ends the demux with
@@ -216,10 +207,7 @@ fn test_decode_audio_bytes_opus_ogg_missing_eos_succeeds() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_file_opus_missing_eos_matches_bytes() {
     let no_eos = include_bytes!("../../../../tests/fixtures/opus/opus_tone_no_eos.ogg");
     let mut tmp = tempfile::NamedTempFile::with_suffix(".ogg").expect("temp file");
@@ -286,15 +274,12 @@ fn test_decode_audio_bytes_random_bytes_still_errors() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_bytes_opus_ogg_matches_ffmpeg_reference() {
     // Independent-reference verification: `opus_tone.ogg` was ENCODED by
     // ffmpeg (libopus) and `opus_tone_ffmpeg.pcm` is ffmpeg's own DECODE
     // of it resampled to 16 kHz mono (see
-    // scripts/generate_opus_fixtures.sh). Our opus-rs decode is compared
+    // scripts/generate_opus_fixtures.sh). Our Opura decode is compared
     // against libopus, so the pure-Rust port is validated against a
     // second implementation rather than against itself. We do not trim
     // the OpusHead pre-skip (ffmpeg does), so the comparison runs at the
@@ -323,10 +308,7 @@ fn test_decode_audio_bytes_opus_ogg_matches_ffmpeg_reference() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_bytes_opus_code3_multiframe_matches_ffmpeg_reference() {
     // `opus_tone_60ms.ogg` carries 60 ms packets — three 20 ms CELT frames per
     // packet, code 3 CBR — which is what Chromium's MediaRecorder emits and no
@@ -355,10 +337,7 @@ fn test_decode_audio_bytes_opus_code3_multiframe_matches_ffmpeg_reference() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_bytes_webm_opus_live_matches_ffmpeg_reference() {
     // A browser's MediaRecorder writes a *live* WebM: the Segment and every
     // Cluster carry an unknown size, because the length is not known while
@@ -389,10 +368,7 @@ fn test_decode_audio_bytes_webm_opus_live_matches_ffmpeg_reference() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_file_webm_extension_matches_bytes() {
     // Uploads arrive as bytes and are sniffed by content; the CLI goes through
     // the path-based probe with a `.webm` hint. Both must reach the same
@@ -410,10 +386,7 @@ fn test_decode_audio_file_webm_extension_matches_bytes() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     // libopus always emits 48 kHz PCM (RFC 7845). These four files are one
     // encode of tone_src.wav; the 16 kHz copies only rewrite OpusHead's input
@@ -482,10 +455,7 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
 }
 
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "opus-rs decode plus resample does not finish under Miri"
-)]
+#[cfg_attr(miri, ignore = "Opus decode plus resample does not finish under Miri")]
 fn test_decode_audio_file_opus_extension_matches_bytes() {
     // The file path probes with an `.opus` extension hint; the bytes path
     // sniffs content only. Both must decode the same OGG/Opus stream
@@ -500,4 +470,64 @@ fn test_decode_audio_file_opus_extension_matches_bytes() {
     for (a, b) in via_file.iter().zip(via_bytes.iter()) {
         assert!((a - b).abs() < f32::EPSILON);
     }
+}
+
+/// Compare the shared packet path against Opura decoding the original, unsplit
+/// three-frame stereo packets. Each output channel must advance by 2880 samples.
+#[test]
+fn test_opura_stereo_multiframe_matches_unsplit_packets() -> anyhow::Result<()> {
+    use crate::inference::audio::opus::OpusStream;
+    use crate::inference::audio::pcm_source::ChannelSelect;
+    use opura::decoder::OpusDecoder;
+    use opura::silk::{decoder::PcmChannels, resampler::OutputRate};
+    use symphonia::core::io::MediaSourceStream;
+
+    let file = include_bytes!("../../../../tests/fixtures/opus/opus_tone_60ms.ogg");
+    let source = std::io::Cursor::new(&file[..]);
+    let mut demux = symphonia::default::get_probe().probe(
+        &Default::default(),
+        MediaSourceStream::new(Box::new(source), Default::default()),
+        Default::default(),
+        Default::default(),
+    )?;
+    let mut reference = OpusDecoder::new(OutputRate::Khz48, PcmChannels::Stereo)?;
+    let mut streams = [
+        OpusStream::new(2, ChannelSelect::One(0))?,
+        OpusStream::new(2, ChannelSelect::One(1))?,
+    ];
+    let first = demux.next_packet()?.expect("first fixture packet");
+    let next = demux.next_packet()?.expect("next fixture packet");
+    // A zero-byte packet is malformed. A single valid TOC with no payload
+    // signals DTX and must advance the decoder by one 20 ms frame.
+    let dtx = [first.data[0] & 0xfc];
+    let mut oversized = vec![0; 1 + 1276];
+    oversized[0] = dtx[0];
+    for (packet, frames) in [
+        (&first.data[..], 2880),
+        (&dtx[..], 960),
+        (&next.data[..], 2880),
+    ] {
+        let expected = reference.decode(packet)?;
+        assert_eq!(expected.samples_per_channel(), frames);
+        for (channel, stream) in streams.iter_mut().enumerate() {
+            if packet == dtx {
+                let mut before = vec![1.0];
+                assert!(stream.decode_packet(&[], &mut before).is_err());
+                let error = stream.decode_packet(&oversized, &mut before).unwrap_err();
+                assert!(error.to_string().contains("1275"), "{error}");
+                assert_eq!(before, [1.0]);
+            }
+            let mut output = Vec::new();
+            assert_eq!(stream.decode_packet(packet, &mut output)?, frames);
+            assert_eq!(output.len(), frames);
+            for (frame, &sample) in output.iter().enumerate() {
+                assert_eq!(
+                    sample,
+                    f32::from(expected.samples()[frame * 2 + channel]) / 32768.0,
+                    "frame {frame}, channel {channel}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

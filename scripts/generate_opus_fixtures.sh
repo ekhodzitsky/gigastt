@@ -5,7 +5,7 @@
 #
 #   crates/gigastt-core/tests/fixtures/opus/
 #     A synthetic two-tone signal encoded to OGG/Opus and ffmpeg's own decode
-#     of it (`opus_tone_ffmpeg.pcm`), used to verify the pure-Rust opus-rs
+#     of it (`opus_tone_ffmpeg.pcm`), used to verify the pure-Rust Opura
 #     decoder against an independent reference implementation (libopus via
 #     ffmpeg). The unit test compares our decode against it at the best lag
 #     (we do not trim the OpusHead pre-skip; ffmpeg does).

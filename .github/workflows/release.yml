@@ -231,6 +231,10 @@ jobs:
             cp "target/${TARGET}/release/gigastt" "$STAGE/gigastt"
           fi
           cp LICENSE NOTICE README.md CHANGELOG.md "$STAGE/" 2>/dev/null || true
+          # Older release checkouts predate the optional decoder and its staging script.
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/stage-opura-notices.py "$STAGE"
+          fi
           if [ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             cp crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE "$STAGE/LICENSE-GigaAM-frontend"
           fi
@@ -289,6 +293,10 @@ jobs:
           # build.rs (cbindgen) regenerates the C header at this path.
           cp crates/gigastt-ffi/include/gigastt.h "$STAGE/include/"
           cp LICENSE NOTICE README.md "$STAGE/" 2>/dev/null || true
+          # Older release checkouts predate the optional decoder and its staging script.
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/stage-opura-notices.py "$STAGE"
+          fi
           tar -C "$STAGE" -czf "$ASSET" .
           sha256sum "$ASSET" > "${ASSET}.sha256" 2>/dev/null || shasum -a 256 "$ASSET" > "${ASSET}.sha256"
           echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
@@ -386,6 +394,9 @@ jobs:
           # cargo-deb remaps target/release asset paths to the --target dir;
           # the binary was already produced by the "Build release" step.
           DEB="gigastt_${VERSION}_amd64.deb"
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/stage-opura-notices.py --verify-only
+          fi
           cargo deb --no-build --target "$TARGET" -p gigastt --output "$DEB"
           sha256sum "$DEB" > "${DEB}.sha256"
           MODEL_DEB="gigastt-model-int8_${VERSION}_all.deb"

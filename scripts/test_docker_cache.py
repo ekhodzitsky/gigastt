@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Parse real Docker dependency-cache workspaces without building an image."""
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -96,6 +97,60 @@ class DockerCacheTests(unittest.TestCase):
                     self.assertIn('future_cache_probe', result.stderr)
                 else:
                     self.assertTrue(any('future_cache_probe' in path for path in missing_targets(directory, result)))
+
+    def test_cpu_and_cuda_runtime_include_verified_opura_notices(self):
+        notice_dir = 'packaging/notices/opura-0.2.14'
+        expected = {
+            'LICENSE': '36a17a657e71cac2a86e46bea3957b3a3fac4ada2e3c918de4d2253b2b52db12',
+            'THIRD_PARTY_NOTICES.md': '7e382e1c7dcc128a693f4b5fb9d82b93828864f05d29fb5db548b5edb2457e57',
+        }
+        context = (ROOT / '.dockerignore').read_text().splitlines()
+        for source in ['scripts/stage-opura-notices.py', *(f'{notice_dir}/{name}' for name in expected)]:
+            self.assertIn(f'!{source}', context)
+        for dockerfile in ('Dockerfile', 'Dockerfile.cuda'):
+            with self.subTest(dockerfile=dockerfile), tempfile.TemporaryDirectory() as temp:
+                build = Path(temp)
+                lines = (ROOT / dockerfile).read_text().replace('\\\n', '').splitlines()
+                # Exercise the exact staging command from the builder, without
+                # compiling gigastt or downloading the base image.
+                shutil.copy2(ROOT / 'Cargo.lock', build)
+                staging = [line for line in lines if line.startswith('RUN python3 scripts/stage-opura-notices.py ')]
+                self.assertEqual(len(staging), 1)
+                staging_index = lines.index(staging[0])
+                for line in lines[:staging_index]:
+                    if line.startswith(('COPY scripts/stage-opura-notices.py ', f'COPY {notice_dir}/')):
+                        sources = shlex.split(line)[1:]
+                        destination = build / sources.pop()
+                        destination.mkdir(parents=True, exist_ok=True)
+                        for source in sources:
+                            shutil.copy2(ROOT / source, destination)
+                subprocess.run(shlex.split(staging[0])[1:], cwd=build, check=True)
+                runtime = lines[max(index for index, line in enumerate(lines) if line.startswith('FROM ')):]
+                copies = [line for line in runtime if line.startswith('COPY --from=builder /build/') and 'notices' in line]
+                self.assertEqual(len(copies), 1)
+                _, _, source, destination = shlex.split(copies[0])
+                self.assertEqual(destination, '/usr/local/share/doc/gigastt/notices/')
+                runtime_dir = build / 'runtime' / destination.lstrip('/')
+                shutil.copytree(build / source.removeprefix('/build/'), runtime_dir)
+                copied = runtime_dir / 'opura-0.2.14'
+                self.assertEqual({file.name for file in copied.iterdir()}, set(expected))
+                for name, digest in expected.items():
+                    self.assertEqual(hashlib.sha256((copied / name).read_bytes()).hexdigest(), digest)
+                license_path = build / notice_dir / 'LICENSE'
+                license_path.write_text('corrupted notice')
+                result = subprocess.run(shlex.split(staging[0])[1:], cwd=build, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'notice checksum mismatch', result.stderr)
+                license_path.unlink()
+                result = subprocess.run(shlex.split(staging[0])[1:], cwd=build, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                shutil.copy2(ROOT / notice_dir / 'LICENSE', license_path)
+                lockfile = build / 'Cargo.lock'
+                lockfile.write_text(lockfile.read_text().replace('name = "opura"\nversion = "0.2.14"',
+                                                                 'name = "opura"\nversion = "0.2.15"'))
+                result = subprocess.run(shlex.split(staging[0])[1:], cwd=build, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'Opura package pin differs', result.stderr)
 
 
 if __name__ == '__main__':

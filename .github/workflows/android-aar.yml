@@ -166,9 +166,23 @@ jobs:
             generate --library "$HOST_LIB" --language kotlin \
             --out-dir packaging/android/gigastt/src/main/kotlin
 
+      - name: Stage Opura notices for AAR
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/stage-opura-notices.py packaging/android/gigastt/src/main/assets
+          fi
+
       - name: Assemble AAR
         working-directory: packaging/android
         run: gradle :gigastt:assembleRelease -PVERSION_NAME="$ANDROID_VERSION" --no-daemon
+
+      - name: Verify AAR Opura notices
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            files=(packaging/android/gigastt/build/outputs/aar/*.aar)
+            test "${#files[@]}" -eq 1
+            python3 scripts/check-opura-zip-notices.py "${files[0]}" --prefix assets
+          fi
 
       - name: Upload AAR
         uses: actions/upload-artifact@v4

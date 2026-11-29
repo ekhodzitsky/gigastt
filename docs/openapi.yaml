@@ -36,7 +36,7 @@ info:
     `?codec=pcmu|pcma|g722&sample_rate=N` (see the transcribe parameters).
     WAVE-family containers are decoded via [ryf](https://crates.io/crates/ryf);
     other containers via [symphonia](https://github.com/pdeljanov/Symphonia)
-    (Opus packets via pure-Rust `opus-rs`) and resampled to 16 kHz mono.
+    (Opus packets via pure-Rust `opura`) and resampled to 16 kHz mono.
 
     ## Limits
 

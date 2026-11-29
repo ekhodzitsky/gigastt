@@ -89,12 +89,23 @@ from the dependency graph. Opt features back in as needed.
 |---|---|---|
 | `net` | on | HTTP model download (`reqwest` + async fs); off → side-loaded models only |
 | `async-pool` | on | async `Pool::checkout`; off → synchronous `checkout_blocking` only (no tokio runtime) |
-| `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `symphonia` (MP3/M4A/OGG/FLAC/Opus, WebM/MKV); off → raw-PCM streaming only |
+| `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `symphonia` (MP3/M4A/OGG/FLAC, WebM/MKV) + Opura (Opus packets); off → raw-PCM streaming only |
 | `diarization` | on | speaker identification via polyvoice |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
 | `ort-load-dynamic` | off | link a system/vendored onnxruntime instead of the build-time download |
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |
 | `ane` / `candle` | off | non-ORT backends (Apple Neural Engine `.mlpackage` / Candle+Metal) |
+
+File decoding uses Opura for 48 kHz mono/stereo Opus packets. The shared
+container reader, frame splitter and 16 kHz resampler are unchanged.
+Disabling `file-decode` excludes Opura. The previous decoder remains available
+by rebuilding the previous release from its original lockfile.
+
+CLI release archives and offline bundles include the complete Opura notices in
+`notices/opura-0.2.14/`. The offline installer copies them to
+`<prefix>/share/doc/gigastt/notices/opura-0.2.14/`. To stage the same files
+for a custom distribution, run `python3 scripts/stage-opura-notices.py "$STAGE"`
+from the source checkout.
 
 ## What's included
 

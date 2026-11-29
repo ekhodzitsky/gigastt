@@ -31,7 +31,7 @@ pub(crate) enum ChannelSelect {
 }
 
 /// The decode engine behind [`PcmSource`]: a streaming symphonia loop, a
-/// WAVE-family ryf pull, or Opus via `opus-rs`.
+/// WAVE-family ryf pull, or Opus via `opura`.
 enum Source {
     /// Container decoded packet-by-packet, resampled to 16 kHz as it goes.
     Streaming {
@@ -58,7 +58,7 @@ enum Source {
         interleaved: Vec<f32>,
     },
     /// OGG/Opus: symphonia demuxes it but ships no decoder, so packets go
-    /// through the `opus-rs` fallback ([`OpusStream`]) and are mixed to mono
+    /// through the `opura` fallback ([`OpusStream`]) and are mixed to mono
     /// and resampled as they arrive — same shape as `Streaming`, different
     /// decoder.
     Opus {

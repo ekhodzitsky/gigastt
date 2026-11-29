@@ -208,11 +208,23 @@ jobs:
           swift build --package-path "$SMOKE"
           swift run --package-path "$SMOKE" smoke
 
+      - name: Stage Opura notices for xcframework
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/stage-opura-notices.py GigasttFFI.xcframework
+          fi
+
       - name: Zip xcframework
         run: |
           set -euo pipefail
           ditto -c -k --keepParent GigasttFFI.xcframework GigasttFFI.xcframework.zip
           ls -la GigasttFFI.xcframework.zip
+
+      - name: Verify xcframework Opura notices
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            python3 scripts/check-opura-zip-notices.py GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
+          fi
 
       - name: Compute SwiftPM checksum
         id: checksum

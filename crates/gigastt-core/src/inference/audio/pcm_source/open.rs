@@ -52,7 +52,7 @@ impl PcmSource {
     }
 
     /// Probe a non-WAVE container and set up the streaming decoder (or the
-    /// Opus `opus-rs` fallback). Scalar params are copied out (and the non-Opus
+    /// Opus `opura` fallback). Scalar params are copied out (and the non-Opus
     /// decoder built) inside one borrow scope so the `FormatReader` is free to
     /// move or be driven afterwards — the same shape as the whole-buffer
     /// `decode_audio_inner`.
@@ -91,7 +91,7 @@ impl PcmSource {
                 .map(|c| c.count())
                 .unwrap_or(1);
             // Opus is demuxed by symphonia but has no symphonia decoder; the
-            // `opus-rs` fallback needs the `FormatReader`, so build no decoder
+            // `opura` fallback needs the `FormatReader`, so build no decoder
             // here and take the packet-wise Opus branch below.
             let decoder_opt = if audio_params.codec == CODEC_ID_OPUS {
                 None

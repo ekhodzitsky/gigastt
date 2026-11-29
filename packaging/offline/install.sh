@@ -60,7 +60,7 @@ if [ "$SYSTEMD" = "auto" ]; then
 fi
 
 # 1. Integrity: verify every payload file against the sums generated at
-#    bundle-build time (covers bin/ and models/). This is a corruption check;
+#    bundle-build time (covers bin/, models/ and notices/). This is a corruption check;
 #    for supply-chain verification check the release-page .minisig signature
 #    first (see README-OFFLINE.md).
 echo ">> verifying bundle integrity (SHA256SUMS.txt)"
@@ -69,6 +69,12 @@ if command -v sha256sum >/dev/null 2>&1; then
 else
     (cd "$BUNDLE_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 fi
+
+# Install both complete decoder notices alongside the local documentation.
+NOTICE_DIR="notices/opura-0.2.14"
+install -d "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}"
+install -m 0644 "${BUNDLE_DIR}/${NOTICE_DIR}/LICENSE" \
+    "${BUNDLE_DIR}/${NOTICE_DIR}/THIRD_PARTY_NOTICES.md" "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}/"
 
 # 2. Binary.
 echo ">> installing binary to ${PREFIX}/bin/gigastt"

@@ -15,7 +15,7 @@ FROM rust:1.94-trixie AS builder
 # `prost-build` (via build.rs) requires `protoc` at compile time; without it
 # the build aborts with "prost-build failed to compile gigastt-quantize proto/onnx.proto".
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends protobuf-compiler && \
+    apt-get install -y --no-install-recommends protobuf-compiler python3 && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
@@ -81,6 +81,11 @@ RUN find crates -name '*.rs' -exec touch {} + && \
     cargo build --release -p gigastt --locked && \
     strip target/release/gigastt
 
+# Stage the pinned redistribution notices only after compiling the application.
+COPY scripts/stage-opura-notices.py scripts/
+COPY packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md packaging/notices/opura-0.2.14/
+RUN python3 scripts/stage-opura-notices.py opura-distribution
+
 # --- Model bake stage (runs only when GIGASTT_BAKE_MODEL=1) ---
 # trixie-slim to match the builder's glibc/libstdc++ (the stage runs the binary).
 FROM debian:trixie-slim AS model-fetcher
@@ -108,6 +113,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/target/release/gigastt /usr/local/bin/gigastt
+COPY --from=builder /build/opura-distribution/notices/ /usr/local/share/doc/gigastt/notices/
 
 RUN groupadd -r gigastt && useradd -r -g gigastt gigastt && \
     mkdir -p /home/gigastt/.gigastt/models && chown -R gigastt:gigastt /home/gigastt

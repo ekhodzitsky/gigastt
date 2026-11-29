@@ -1496,7 +1496,7 @@ async fn test_transcribe_codec_query_validation_errors() {
     let _ = shutdown.send(());
 }
 
-// Opus: OGG/Opus and .opus containers via the pure-Rust opus-rs decoder
+// Opus: OGG/Opus and .opus containers via the pure-Rust Opura decoder
 // ---------------------------------------------------------------------------
 
 /// Directory with the Opus transcodes of the golos_00 speech fixture
@@ -1507,7 +1507,7 @@ const OPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/opus
 /// Decode-level smoke test for the Opus fixtures (no model needed, runs on
 /// every PR): every container must decode through the generic bytes path to
 /// ≈4 s of 16 kHz audio. Symphonia demuxes the OGG container; the packets
-/// are decoded by the pure-Rust opus-rs fallback.
+/// are decoded by the pure-Rust Opura fallback.
 #[test]
 fn test_opus_fixtures_decode_without_model() {
     // 4 s fixture at 16 kHz = 64_000 samples; the untrimmed pre-skip and the
@@ -1542,7 +1542,7 @@ async fn test_transcribe_opus_files() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
 
     // OGG/Opus from a 16 kHz source, Telegram-voice-style 48 kHz mono, and a
-    // stereo .opus: all decode via the opus-rs fallback and must produce a
+    // stereo .opus: all decode via the Opura fallback and must produce a
     // sensible transcript.
     for (fixture, case) in [
         ("speech_16k.ogg", "OGG/Opus 16kHz"),

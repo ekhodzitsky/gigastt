@@ -14,7 +14,7 @@ FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS builder
 # The rustup pin tracks the workspace MSRV (`rust-version` in Cargo.toml);
 # bump both together. `--locked` rationale — see Dockerfile.
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends curl build-essential pkg-config libssl-dev protobuf-compiler && \
+    apt-get install -y --no-install-recommends curl build-essential pkg-config libssl-dev protobuf-compiler python3 && \
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.94.0 && \
     rm -rf /var/lib/apt/lists/*
 
@@ -75,6 +75,11 @@ RUN find crates -name '*.rs' -exec touch {} + && \
     cargo build --release -p gigastt --features cuda --locked && \
     strip target/release/gigastt
 
+# Stage the pinned redistribution notices only after compiling the application.
+COPY scripts/stage-opura-notices.py scripts/
+COPY packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md packaging/notices/opura-0.2.14/
+RUN python3 scripts/stage-opura-notices.py opura-distribution
+
 # --- Model bake stage (runs only when GIGASTT_BAKE_MODEL=1) ---
 # trixie-slim: new enough glibc to run the ubuntu24.04-built binary.
 FROM debian:trixie-slim AS model-fetcher
@@ -103,6 +108,7 @@ RUN apt-get update && \
 
 # Copy binary AND ort's dynamic libraries (.so files copied by copy-dylibs)
 COPY --from=builder /build/target/release/gigastt /usr/local/bin/gigastt
+COPY --from=builder /build/opura-distribution/notices/ /usr/local/share/doc/gigastt/notices/
 COPY --from=builder /build/target/release/libonnxruntime*.so* /usr/local/lib/
 RUN ldconfig
 

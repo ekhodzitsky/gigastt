@@ -251,7 +251,7 @@ dependencies = [
  "bytes",
  "libc",
  "memchr",
- "opus-rs",
+ "opura",
  "ort",
  "parking_lot",
  "rubato",
@@ -542,10 +542,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "opus-rs"
-version = "0.1.39"
+name = "opura"
+version = "0.2.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9d1d772e17346cc5d8cf4b2cc088ec26c9708227db4e6f80e1104cd0040052c"
+checksum = "06d03801685d383d92351626f5fa7349547776be1c6ac29a63741a9e60a4fe4c"
 
 [[package]]
 name = "ort"
