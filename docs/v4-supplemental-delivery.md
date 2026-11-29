@@ -167,6 +167,93 @@ with the separate installed `sidecar/vad.onnx`. Never point these installers at
 legacy v3 model directories or assume an unsupported binding/mode falls back.
 
 
+## Default selection and rollback
+
+**Decision for v2.23.0: retain the v3 INT8 default.** The FP32 v4 profiles
+are useful opt-in alternatives, not drop-in replacements for every legacy
+workload. Keep the existing legacy installation and select the new profile
+only for workloads whose quality, resources and API requirements it meets.
+
+The [fixed CPU benchmark](benchmarks/v4-2026-11-28/benchmark.md) provides
+matched Russian FLEURS file comparisons (30 recordings, 425 reference words)
+and separate timing repeats on a fixed Russian recording. The following are
+observations from that one CPU host at one inference thread and one slot:
+
+| File profile | Raw WER | E2E WER | E2E median warm REST RTF | E2E process high-water RSS |
+|---|---:|---:|---:|---:|
+| v3 RNNT INT8 | 7.76% | 6.12% | 0.051 | 1.13 GiB |
+| v4 RNNT FP32 | 6.59% | 4.00% | 0.097 | 2.30 GiB |
+| v4 CTC FP32 | 6.59% | 5.41% | 0.096 | 2.31 GiB |
+| Multilingual-v2 RNNT FP32, auto hint | 6.12% | 3.29% | 0.309 | 7.68 GiB |
+
+RTF is request wall time divided by audio duration; this is not streaming
+latency. High-water RSS is the cumulative process peak, not per-request
+allocation or a portable RAM requirement. All these file requests succeeded.
+The benchmark used the eventual released model weights and a local release
+build before a loader import/re-export correction. The signed application
+archive was built separately; additional fixed regression controls confirmed
+the corrected Multilingual-v2 routes and the signed archive's RNNT file/native
+results. This is not a repeat of the complete benchmark with the exact signed
+executable.
+
+Aggregate WER alone is not a migration gate. All profiles in the table
+recognized the five mandatory critical occurrences in the Russian FLEURS
+file stratum, but matched historical file controls include critical losses:
+v4 RNNT e2e lost four previously mandatory matches on the common 13-case
+first safety cohort; v4 RNNT raw lost four on the 12-case second cohort.
+Those previously exposed recordings are not independent holdouts. The
+native publisher may also delay a lexical word until the next word boundary
+or Stop. The benchmark's 376 legacy paced WebSocket failures retained Final
+text but did not meet the frozen close-code check; the failed-empty primary
+WER is not a valid lexical comparison against native v4. The separate
+Final-only diagnostic excludes a further 23 tapes for timestamp ordering
+and does not replace the primary result. Neither the old phrase-loss
+([#376](https://github.com/ekhodzitsky/gigastt/issues/376)) nor the
+false-word ([#484](https://github.com/ekhodzitsky/gigastt/issues/484))
+case is certified fixed by switching families. Bashkir and Turkmen were
+not evaluated; supported conditioning tags do not establish accuracy.
+
+Plan storage separately: legacy RNNT and e2e model sets are approximately
+324 and 327 MB respectively, before optimized graph caches. The v4 RNNT
+bundle is about 1.22 GB compressed and 1.93 GB unpacked, in addition to the
+separate oneMKL runtime (about 350 MiB on disk). See the
+[pack inventory](#versioned-local-pack-inventory) for CTC and Multilingual-v2
+sizes. The native Multilingual-v2 server needs both 3.12 GB runtime-data
+packs. Allow temporary installation space as well as retained archives.
+Attempted v4 quantizations did not qualify for release; no supported v4
+INT8 model or accelerated provider can substitute for this FP32 CPU profile.
+
+To try a profile without changing your existing installation:
+
+- Keep the legacy model directory, optimized cache and service configuration.
+  Verify and install the optional bundles at fresh, versioned destinations
+  in operator-controlled storage. Use the separate verified MKL directory.
+- Run the optional service on a different local port, explicitly selecting
+  its family, head, style, precision and file/native directories. Adjust
+  client negotiation only for that service. Check the
+  [supported surfaces](#supported-scope), including the 30-second file limit,
+  distinct native PCM16/Stop semantics, and restricted VAD and bindings
+  support; other legacy features and providers do not silently transfer.
+- To roll back, stop the optional service, restore the legacy configuration
+  and client protocol, and point the service at the original legacy cache.
+  Remove v4-only flags and environment settings (including family-specific
+  head, style, precision, language hint, runtime, streaming and GigaAM VAD
+  selectors). For example, with the legacy RNNT models already present:
+
+  ```sh
+  gigastt --offline --model-family gigaam_v3 serve --host 127.0.0.1 \
+    --model-dir "$HOME/.gigastt/models" --model-variant rnnt
+  ```
+
+  Substitute the original cache path and legacy variant/settings if different.
+  No conversion, deletion or overwrite is required; keeping the optional
+  files installed does not select them.
+
+Reconsider the default only after a separate release decision supported by
+comparable quality and critical-word safety, resource and compatibility
+evidence for the proposed replacement. The current optional release is not
+that decision.
+
 ## Combined release verification
 
 The v2.23.0 release includes production signatures on the exact model

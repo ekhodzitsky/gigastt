@@ -64,7 +64,8 @@ The ordinary v3 INT8 default stays in place. To use an explicit FP32 profile:
 Other platforms, containers and registry bindings do not automatically acquire
 this optional runtime or model capability. No v4 INT8 or accelerated profile
 is qualified. See the [supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope)
-for limits on file, native streaming, bindings and VAD.
+for limits on file, native streaming, bindings and VAD, and the
+[default-selection and rollback guide](docs/v4-supplemental-delivery.md#default-selection-and-rollback).
 
 ## Transcribe a file
 
