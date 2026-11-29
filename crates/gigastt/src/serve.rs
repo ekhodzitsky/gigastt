@@ -373,7 +373,7 @@ pub(crate) struct ServeArgs {
     pub(crate) shutdown_drain_secs: Option<u64>,
 
     /// Pool checkout timeout in seconds. Handlers wait this long for a
-    /// free session triplet before returning 503 [default: 30].
+    /// free session triplet before returning 503 [default: 30]. 0 is clamped to 1.
     #[arg(long, env = "GIGASTT_POOL_CHECKOUT_TIMEOUT_SECS")]
     pub(crate) pool_checkout_timeout_secs: Option<u64>,
 

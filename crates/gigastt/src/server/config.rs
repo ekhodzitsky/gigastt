@@ -132,7 +132,8 @@ pub struct RuntimeLimits {
     pub shutdown_drain_secs: u64,
     /// Pool checkout timeout (seconds). REST and WebSocket handlers wait this
     /// long for a free session triplet before returning 503 / `timeout`.
-    /// The `Retry-After` hint echoes the same value. Default: 30.
+    /// The `Retry-After` hint echoes the same value. Server startup clamps
+    /// zero to one second. Default: 30.
     pub pool_checkout_timeout_secs: u64,
     /// Per-request **no-progress** inference watchdog (seconds). The deadline
     /// resets every time a decode window completes, so a file that keeps making
@@ -206,6 +207,16 @@ impl Default for RuntimeLimits {
 }
 
 impl RuntimeLimits {
+    /// Normalize the checkout wait before handlers or admission copy limits.
+    pub(crate) fn normalize_pool_checkout_timeout(&mut self) {
+        if self.pool_checkout_timeout_secs == 0 {
+            tracing::warn!(
+                "pool_checkout_timeout_secs=0 would make the pool unusable; clamping to 1"
+            );
+            self.pool_checkout_timeout_secs = 1;
+        }
+    }
+
     /// The opt-in audio-length limit as the `Option<f64>` seconds the core
     /// request expects: `0` maps to `None` (unlimited), any positive value to
     /// `Some(secs)`.

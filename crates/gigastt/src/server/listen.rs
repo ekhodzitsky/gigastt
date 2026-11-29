@@ -285,10 +285,7 @@ async fn run_with_config_listener_and_job_context(
         tracing::info!("Experimental file zero context enabled for asynchronous jobs");
     }
     let engine_builder = checked_job_context_builder(engine_builder, jobs_file_zero_context);
-    if config.limits.pool_checkout_timeout_secs == 0 {
-        tracing::warn!("pool_checkout_timeout_secs=0 would make the pool unusable; clamping to 1");
-        config.limits.pool_checkout_timeout_secs = 1;
-    }
+    config.limits.normalize_pool_checkout_timeout();
 
     // Warm every pooled session triplet before accepting traffic so
     // the first real request doesn't pay the EP compile / first-allocation

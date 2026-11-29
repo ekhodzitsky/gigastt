@@ -866,7 +866,7 @@ async fn serve_file_profile(
     decode: NativeRun,
     style: TranscriptStyle,
     family: FileFamily,
-    config: ServerConfig,
+    mut config: ServerConfig,
     streaming: Option<NativeV4Streaming>,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
@@ -883,6 +883,7 @@ async fn serve_file_profile(
             .is_none_or(|stream| stream.family() == family.name() && stream.head()==family.head()),
         "native streaming pack family and head must match the file profile"
     );
+    config.limits.normalize_pool_checkout_timeout();
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let shutdown_root = CancellationToken::new();
@@ -1234,6 +1235,159 @@ mod tests {
             limits: Arc::new(RuntimeLimits::default()),
             shutdown: CancellationToken::new(),
             tracker: TaskTracker::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_v4_pool_checkout_timeout_upload_retry_hint() {
+        // Saturate the real file-profile upload route without loading a model.
+        // The fake decoder holds the input permit until explicitly released.
+        for (configured, expected) in [(30, 30), (7, 7), (0, 1)] {
+            let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = probe.local_addr().unwrap();
+            drop(probe);
+            let mut config = ServerConfig::local(addr.port());
+            config.limits.pool_checkout_timeout_secs = configured;
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(AtomicBool::new(false));
+            let _release_on_drop = ReleaseOnDrop(release.clone());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let decode: NativeRun = Arc::new({
+                let entered = entered.clone();
+                let release = release.clone();
+                let calls = calls.clone();
+                move |_, _, _, _| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    entered.notify_one();
+                    while !release.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(GigasttError::Cancelled)
+                }
+            });
+            let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(serve_file_profile(
+                decode,
+                TranscriptStyle::Raw,
+                FileFamily::V4,
+                config,
+                None,
+                Some(shutdown_rx),
+            ));
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if client
+                        .get(format!("http://{addr}/ready"))
+                        .send()
+                        .await
+                        .is_ok_and(|response| response.status().is_success())
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let first = tokio::spawn({
+                let client = client.clone();
+                async move {
+                    client
+                        .post(format!("http://{addr}/v1/transcribe"))
+                        .body("fixture")
+                        .send()
+                        .await
+                        .unwrap()
+                }
+            });
+            tokio::time::timeout(Duration::from_secs(2), entered.notified())
+                .await
+                .unwrap();
+            let busy = client
+                .post(format!("http://{addr}/v1/transcribe"))
+                .body("fixture")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let retry_after = busy.headers()["retry-after"].to_str().unwrap().to_owned();
+            let payload: serde_json::Value = busy.json().await.unwrap();
+            release.store(true, Ordering::Relaxed);
+            first.await.unwrap();
+            shutdown_tx.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(calls.load(Ordering::Relaxed), 1);
+            assert_eq!(payload["code"], "upload_busy");
+            assert_eq!(retry_after, expected.to_string(), "configured={configured}");
+            assert_eq!(payload["retry_after_ms"], expected * 1000);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_v4_pool_checkout_timeout_semaphore_waits() {
+        // Exercise the real FileRunner and the native WS checkout timeout
+        // expression against the same normalized limits and occupied slot.
+        for configured in [0_u64, 7, 30] {
+            let mut runner = fake_runner(Arc::new(|_, _, _, _| panic!("unexpected decode")));
+            let mut limits = RuntimeLimits {
+                pool_checkout_timeout_secs: configured,
+                ..Default::default()
+            };
+            limits.normalize_pool_checkout_timeout();
+            runner.limits = Arc::new(limits);
+            let held = runner.slot.clone().acquire_owned().await.unwrap();
+            let start = tokio::time::Instant::now();
+            let (file, native) = tokio::join!(
+                async {
+                    let outcome = runner
+                        .run(
+                            Bytes::from_static(b"fixture"),
+                            LanguageHint::default(),
+                            Arc::new(AtomicBool::new(false)),
+                        )
+                        .await;
+                    assert!(matches!(outcome, Err(RunError::PoolTimeout)));
+                    start.elapsed()
+                },
+                async {
+                    let outcome = tokio::time::timeout(
+                        Duration::from_secs(runner.limits.pool_checkout_timeout_secs),
+                        runner.slot.clone().acquire_owned(),
+                    )
+                    .await;
+                    assert!(outcome.is_err());
+                    start.elapsed()
+                },
+            );
+            let expected = configured.max(1);
+            assert_eq!(file, Duration::from_secs(expected));
+            assert_eq!(native, Duration::from_secs(expected));
+            assert_eq!(config::pool_retry_after_secs(&runner.limits), expected);
+            assert_eq!(
+                config::pool_retry_after_ms(&runner.limits),
+                (expected * 1000) as u32
+            );
+            let response = api_run_error(RunError::PoolTimeout, &runner.limits).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(response.headers()["retry-after"], expected.to_string());
+            let payload: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(response.into_body(), 4096)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload["retry_after_ms"], expected * 1000);
+            assert_eq!(runner.slot.available_permits(), 0);
+            drop(held);
+            assert_eq!(runner.slot.available_permits(), 1);
         }
     }
 

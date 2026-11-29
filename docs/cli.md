@@ -153,6 +153,7 @@ gigastt serve [OPTIONS]
   --pool-checkout-timeout-secs <S>  Seconds a handler waits for a free session triplet
                             before returning 503 + retry_after_ms [default: 30].
                             Longer = queue under saturation; shorter = fail-fast.
+                            Zero is clamped to one second on legacy and v4 servers.
                             Env: GIGASTT_POOL_CHECKOUT_TIMEOUT_SECS.
   --bind-all                Required to listen on a non-loopback address.
                             Also: GIGASTT_ALLOW_BIND_ANY=1.
