@@ -461,6 +461,16 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # The immutable combined verifier expects canonical text-marker
+      # sidecars. Windows sha256sum emits a binary marker; validate the
+      # original hashes and names before converting only their notation.
+      - name: Validate and normalize combined application checksums
+        if: needs.resolve-release.outputs.combined_v4 == 'true'
+        shell: bash
+        env:
+          TAG: ${{ needs.resolve-release.outputs.tag }}
+        run: python3 .workflow-tools/scripts/release-assets.py dist --normalize-checksums "$TAG"
+
       - name: Aggregate SHA256SUMS.txt
         shell: bash
         working-directory: dist
