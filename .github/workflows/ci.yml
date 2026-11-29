@@ -615,23 +615,14 @@ jobs:
           path: target/asr-revisions/
           if-no-files-found: error
 
-  model-smoke:
-    # All PRs, including forks: indirect inference dependencies cannot skip this gate.
+  recognition-smoke:
+    name: Pinned recognition smoke
+    needs: status-start
     runs-on: ubuntu-latest
-    name: Model smoke
-    needs: [bench, speaker-performance, asr-performance, build-ane]
-    if: always()
     timeout-minutes: 25
     permissions:
       contents: read
     steps:
-      - name: Require performance and bridge checks
-        env:
-          BENCH_RESULT: ${{ needs.bench.result }}
-          SPEAKER_RESULT: ${{ needs.speaker-performance.result }}
-          ASR_RESULT: ${{ needs.asr-performance.result }}
-          OBJC_RESULT: ${{ needs.build-ane.result }}
-        run: test "$BENCH_RESULT" = success && test "$SPEAKER_RESULT" = success && test "$ASR_RESULT" = success && test "$OBJC_RESULT" = success
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -668,6 +659,25 @@ jobs:
         run: |
           cargo test -p gigastt --test e2e_ws test_ws_commit_policies_preserve_legacy_text_through_window_slides -- --ignored --exact --list | grep -Fx 'test_ws_commit_policies_preserve_legacy_text_through_window_slides: test'
           cargo test -p gigastt --test e2e_ws test_ws_commit_policies_preserve_legacy_text_through_window_slides -- --ignored --exact --test-threads=1
+
+  model-smoke:
+    # All PRs, including forks: indirect inference dependencies cannot skip this gate.
+    runs-on: ubuntu-latest
+    name: Model smoke
+    needs: [bench, speaker-performance, asr-performance, build-ane, recognition-smoke]
+    if: always()
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require performance, bridge and recognition checks
+        env:
+          BENCH_RESULT: ${{ needs.bench.result }}
+          SPEAKER_RESULT: ${{ needs.speaker-performance.result }}
+          ASR_RESULT: ${{ needs.asr-performance.result }}
+          OBJC_RESULT: ${{ needs.build-ane.result }}
+          SMOKE_RESULT: ${{ needs.recognition-smoke.result }}
+        run: test "$SMOKE_RESULT" = success && test "$BENCH_RESULT" = success && test "$SPEAKER_RESULT" = success && test "$ASR_RESULT" = success && test "$OBJC_RESULT" = success
 
   e2e-tests:
     # Full manual run; ordinary manual branch checks retain the model smoke.
