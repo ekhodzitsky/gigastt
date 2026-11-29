@@ -1,76 +1,55 @@
 use super::*;
 
-#[test]
-fn test_cli_transcribe_encoder_intra_threads_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_ENCODER_INTRA_THREADS",
-        std::env::var("GIGASTT_ENCODER_INTRA_THREADS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_ENCODER_INTRA_THREADS");
-    }
-    let cli = Cli::parse_from([
-        "gigastt",
-        "transcribe",
-        "audio.wav",
-        "--encoder-intra-threads",
-        "3",
-    ]);
-    match cli.command {
-        Commands::Transcribe {
-            encoder_intra_threads,
-            ..
-        } => assert_eq!(encoder_intra_threads, Some(3)),
-        _ => panic!("expected Transcribe"),
-    }
-}
+isolated_env_test!(test_cli_transcribe_encoder_intra_threads_flag,
+    [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--encoder-intra-threads",
+            "3",
+        ]);
+        match cli.command {
+            Commands::Transcribe {
+                encoder_intra_threads,
+                ..
+            } => assert_eq!(encoder_intra_threads, Some(3)),
+            _ => panic!("expected Transcribe"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_transcribe_file_window_concurrency_default() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_FILE_WINDOW_CONCURRENCY",
-        std::env::var("GIGASTT_FILE_WINDOW_CONCURRENCY").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_FILE_WINDOW_CONCURRENCY");
-    }
-    let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
-    match cli.command {
-        Commands::Transcribe {
-            file_window_concurrency,
-            ..
-        } => assert_eq!(file_window_concurrency, 1),
-        _ => panic!("expected Transcribe"),
-    }
-}
+isolated_env_test!(test_cli_transcribe_file_window_concurrency_default,
+    [("GIGASTT_FILE_WINDOW_CONCURRENCY", None)] => {
+        let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
+        match cli.command {
+            Commands::Transcribe {
+                file_window_concurrency,
+                ..
+            } => assert_eq!(file_window_concurrency, 1),
+            _ => panic!("expected Transcribe"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_transcribe_file_window_concurrency_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_FILE_WINDOW_CONCURRENCY",
-        std::env::var("GIGASTT_FILE_WINDOW_CONCURRENCY").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_FILE_WINDOW_CONCURRENCY");
-    }
-    let cli = Cli::parse_from([
-        "gigastt",
-        "transcribe",
-        "audio.wav",
-        "--file-window-concurrency",
-        "2",
-    ]);
-    match cli.command {
-        Commands::Transcribe {
-            file_window_concurrency,
-            ..
-        } => assert_eq!(file_window_concurrency, 2),
-        _ => panic!("expected Transcribe"),
-    }
-}
+isolated_env_test!(test_cli_transcribe_file_window_concurrency_flag,
+    [("GIGASTT_FILE_WINDOW_CONCURRENCY", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--file-window-concurrency",
+            "2",
+        ]);
+        match cli.command {
+            Commands::Transcribe {
+                file_window_concurrency,
+                ..
+            } => assert_eq!(file_window_concurrency, 2),
+            _ => panic!("expected Transcribe"),
+        }
+    },
+);
 
 #[test]
 fn test_cli_transcribe_parsing() {
@@ -265,41 +244,30 @@ fn test_cli_transcribe_hotwords_flags() {
     }
 }
 
-#[test]
-fn test_cli_transcribe_vad_and_itn_flags() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let restores: Vec<EnvRestore> = ["GIGASTT_VAD", "GIGASTT_ITN", "GIGASTT_VAD_THRESHOLD"]
-        .iter()
-        .map(|k| {
-            let r = EnvRestore(k, std::env::var(k).ok());
-            unsafe {
-                std::env::remove_var(k);
+isolated_env_test!(test_cli_transcribe_vad_and_itn_flags,
+    [("GIGASTT_VAD", None), ("GIGASTT_ITN", None), ("GIGASTT_VAD_THRESHOLD", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "transcribe",
+            "a.wav",
+            "--vad",
+            "--vad-threshold",
+            "0.6",
+            "--itn",
+            "off",
+        ]);
+        match cli.command {
+            Commands::Transcribe {
+                vad,
+                vad_threshold,
+                itn,
+                ..
+            } => {
+                assert!(vad);
+                assert_eq!(vad_threshold, Some(0.6));
+                assert_eq!(itn, ItnMode::Off);
             }
-            r
-        })
-        .collect();
-    let cli = Cli::parse_from([
-        "gigastt",
-        "transcribe",
-        "a.wav",
-        "--vad",
-        "--vad-threshold",
-        "0.6",
-        "--itn",
-        "off",
-    ]);
-    match cli.command {
-        Commands::Transcribe {
-            vad,
-            vad_threshold,
-            itn,
-            ..
-        } => {
-            assert!(vad);
-            assert_eq!(vad_threshold, Some(0.6));
-            assert_eq!(itn, ItnMode::Off);
+            _ => panic!("expected Transcribe"),
         }
-        _ => panic!("expected Transcribe"),
-    }
-    drop(restores);
-}
+    },
+);

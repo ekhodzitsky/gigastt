@@ -56,49 +56,35 @@ fn test_cli_cache_gc_parsing() {
     }
 }
 
-#[test]
-fn test_cli_cache_gc_optimized_cache_dir_defaults_to_none() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_OPTIMIZED_CACHE_DIR",
-        std::env::var("GIGASTT_OPTIMIZED_CACHE_DIR").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_OPTIMIZED_CACHE_DIR");
-    }
-    let cli = Cli::try_parse_from(["gigastt", "cache-gc"]).expect("parse cache-gc");
-    match cli.command {
-        Commands::CacheGc {
-            optimized_cache_dir,
-            ..
-        } => {
-            assert_eq!(optimized_cache_dir, None);
+isolated_env_test!(test_cli_cache_gc_optimized_cache_dir_defaults_to_none,
+    [("GIGASTT_OPTIMIZED_CACHE_DIR", None)] => {
+        let cli = Cli::try_parse_from(["gigastt", "cache-gc"]).expect("parse cache-gc");
+        match cli.command {
+            Commands::CacheGc {
+                optimized_cache_dir,
+                ..
+            } => {
+                assert_eq!(optimized_cache_dir, None);
+            }
+            _ => panic!("expected CacheGc"),
         }
-        _ => panic!("expected CacheGc"),
-    }
-}
+    },
+);
 
-#[test]
-fn test_cli_cache_gc_optimized_cache_dir_env_var() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_OPTIMIZED_CACHE_DIR",
-        std::env::var("GIGASTT_OPTIMIZED_CACHE_DIR").ok(),
-    );
-    unsafe {
-        std::env::set_var("GIGASTT_OPTIMIZED_CACHE_DIR", "/var/cache/gigastt");
-    }
-    let cli = Cli::try_parse_from(["gigastt", "cache-gc"]).expect("parse cache-gc");
-    match cli.command {
-        Commands::CacheGc {
-            optimized_cache_dir,
-            ..
-        } => {
-            assert_eq!(optimized_cache_dir.as_deref(), Some("/var/cache/gigastt"));
+isolated_env_test!(test_cli_cache_gc_optimized_cache_dir_env_var,
+    [("GIGASTT_OPTIMIZED_CACHE_DIR", Some("/var/cache/gigastt"))] => {
+        let cli = Cli::try_parse_from(["gigastt", "cache-gc"]).expect("parse cache-gc");
+        match cli.command {
+            Commands::CacheGc {
+                optimized_cache_dir,
+                ..
+            } => {
+                assert_eq!(optimized_cache_dir.as_deref(), Some("/var/cache/gigastt"));
+            }
+            _ => panic!("expected CacheGc"),
         }
-        _ => panic!("expected CacheGc"),
-    }
-}
+    },
+);
 
 #[cfg(feature = "quantize")]
 #[test]
@@ -177,56 +163,35 @@ fn test_cli_download_rejects_fp32_flag() {
     );
 }
 
-#[test]
-fn test_cli_download_progress_defaults_to_human() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_DOWNLOAD_PROGRESS",
-        std::env::var("GIGASTT_DOWNLOAD_PROGRESS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_DOWNLOAD_PROGRESS");
-    }
-    let cli = Cli::parse_from(["gigastt", "download"]);
-    match cli.command {
-        Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Human),
-        _ => panic!("expected Download"),
-    }
-}
+isolated_env_test!(test_cli_download_progress_defaults_to_human,
+    [("GIGASTT_DOWNLOAD_PROGRESS", None)] => {
+        let cli = Cli::parse_from(["gigastt", "download"]);
+        match cli.command {
+            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Human),
+            _ => panic!("expected Download"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_download_progress_json_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_DOWNLOAD_PROGRESS",
-        std::env::var("GIGASTT_DOWNLOAD_PROGRESS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_DOWNLOAD_PROGRESS");
-    }
-    let cli = Cli::parse_from(["gigastt", "download", "--progress", "json"]);
-    match cli.command {
-        Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
-        _ => panic!("expected Download"),
-    }
-}
+isolated_env_test!(test_cli_download_progress_json_flag,
+    [("GIGASTT_DOWNLOAD_PROGRESS", None)] => {
+        let cli = Cli::parse_from(["gigastt", "download", "--progress", "json"]);
+        match cli.command {
+            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
+            _ => panic!("expected Download"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_download_progress_env_var() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_DOWNLOAD_PROGRESS",
-        std::env::var("GIGASTT_DOWNLOAD_PROGRESS").ok(),
-    );
-    unsafe {
-        std::env::set_var("GIGASTT_DOWNLOAD_PROGRESS", "json");
-    }
-    let cli = Cli::parse_from(["gigastt", "download"]);
-    match cli.command {
-        Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
-        _ => panic!("expected Download"),
-    }
-}
+isolated_env_test!(test_cli_download_progress_env_var,
+    [("GIGASTT_DOWNLOAD_PROGRESS", Some("json"))] => {
+        let cli = Cli::parse_from(["gigastt", "download"]);
+        match cli.command {
+            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
+            _ => panic!("expected Download"),
+        }
+    },
+);
 
 #[cfg(feature = "ane")]
 #[test]
