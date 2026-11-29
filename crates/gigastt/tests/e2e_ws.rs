@@ -310,6 +310,11 @@ async fn test_ws_stop_without_audio() {
         "",
         "Expected empty text for stop-without-audio"
     );
+    let next = tokio::time::timeout(Duration::from_secs(10), stream.next()).await;
+    match next {
+        Ok(Some(Ok(Message::Close(Some(frame))))) => assert_eq!(u16::from(frame.code), 1000),
+        other => panic!("expected normal close after Stop Final, got {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
