@@ -210,3 +210,49 @@ signed little-endian PCM16 within `Ready().NativeV4.MaxPacketBytes`.
 `.NativeDelta` carries only new words, text and tokens. Stop finalizes and
 closes, and reconnect does not resume or replay input. Omitting the option
 leaves legacy connections unchanged.
+
+## Native conditioned Multilingual-v2 opt-in
+
+With a server explicitly provisioned for the
+[Multilingual-v2 native profile](../../docs/multilingual-v2.md#native-conditioned-streaming),
+select protocol 1.5 with the Go source SDK's separate option:
+
+```go
+hint, err := gigastt.ParseLanguageHint("kk-kz-en")
+if err != nil {
+    return err
+}
+client, err := gigastt.Dial(ctx, gigastt.DefaultURL,
+    gigastt.WithMultilingualV2("raw", 320, hint),
+)
+if err != nil {
+    return err
+}
+defer client.Close()
+```
+
+Choose raw or e2e and 160, 320 or 640 ms. Use
+`gigastt.LanguageHintAuto` to request the auto slot explicitly, or
+`gigastt.LanguageHintServerDefault` to omit the hint and use the server's
+selected conditioning. `ParseLanguageHint` validates explicit expressions:
+case-insensitive hyphen-separated supported tags, with `kz` an alias for
+`kk`. Identical lowercased spellings are deduplicated before per-tag trimming
+and alias expansion, so `kk-kz-en` has twice the Kazakh weight of English.
+See the [server language tags](../../docs/multilingual-v2.md) for the supported
+set. Input is conditioning, not language detection.
+
+The SDK validates the negotiated protocol, explicit RNNT FP32 profile,
+16 kHz rate, manual endpoint mode, style/context, packet limit and
+`Ready().NativeV4.LanguageConditioning` metadata before accepting PCM.
+Explicit hints must match the exact float32 conditioning vector; omitted
+hints accept a valid normalized server vector, not necessarily auto.
+Conflicting, malformed or duplicate selectors fail without a legacy
+fallback. Configure only confirms the selection. To change it, close the
+client and Dial a new connection; automatic reconnect keeps the same
+options and does not replay PCM.
+
+As with the bilingual native profile, send nonempty whole 16 kHz mono
+little-endian PCM16 packets within the advertised cap. Stop ends the
+session under the [Stop completion policy](#stop-completion-by-wire-dialect).
+This option does not change legacy or protocol 1.4 selection,
+claim accuracy for particular tags, add models, or change the server.

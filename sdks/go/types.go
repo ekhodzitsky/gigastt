@@ -33,6 +33,8 @@ type NativeV4Capability struct {
 	SupportedFutureContextMS []uint16 `json:"supported_future_context_ms"`
 	MaxPacketBytes           int      `json:"max_packet_bytes"`
 	EndpointMode             string   `json:"endpoint_mode"`
+	// LanguageConditioning is present only on native Multilingual-v2 Ready.
+	LanguageConditioning *LanguageConditioning `json:"language_conditioning,omitempty"`
 }
 
 // NativeV4Token is a newly emitted nonblank token on the absolute frame grid.

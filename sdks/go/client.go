@@ -47,6 +47,8 @@ type nativeV4Selection struct {
 	head            string
 	style           string
 	futureContextMS uint16
+	multilingual    bool
+	languageHint    LanguageHint
 }
 
 type config struct {
@@ -91,6 +93,31 @@ func WithNativeV4Head(head, style string, futureContextMS uint16) Option {
 	return func(c *config) {
 		c.nativeV4 = &nativeV4Selection{head: head, style: style, futureContextMS: futureContextMS}
 	}
+}
+
+// WithMultilingualV2 requires an explicit Multilingual-v2 RNNT FP32 native
+// connection (protocol 1.5), 16 kHz mono PCM16, matching style, context and
+// language conditioning. It never falls back. LanguageHintServerDefault
+// omits the hint; LanguageHintAuto explicitly selects auto. Reconnect with
+// a new selection to change the hint.
+func WithMultilingualV2(style string, futureContextMS uint16, hint LanguageHint) Option {
+	return func(c *config) {
+		c.nativeV4 = &nativeV4Selection{head: "rnnt", style: style, futureContextMS: futureContextMS, multilingual: true, languageHint: hint}
+	}
+}
+
+func (n nativeV4Selection) family() string {
+	if n.multilingual {
+		return "gigaam_multilingual_v2"
+	}
+	return "gigaam_v4"
+}
+
+func (n nativeV4Selection) version() string {
+	if n.multilingual {
+		return MultilingualV2ProtocolVersion
+	}
+	return NativeV4ProtocolVersion
 }
 
 // WithEndpointSilenceMS sets the decoder blank-run duration (40–2000 ms).
@@ -424,9 +451,12 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 		case "ready":
 			var r Ready
 			if err := json.Unmarshal(raw, &r); err != nil {
+				if c.cfg.nativeV4 != nil && c.cfg.nativeV4.multilingual {
+					return fail(fmt.Errorf("%w: %v", nativeV4Mismatch(), err))
+				}
 				return fail(fmt.Errorf("gigastt: decode ready: %w", err))
 			}
-			if native := c.cfg.nativeV4; native != nil && !matchesNativeV4(r, *native) {
+			if native := c.cfg.nativeV4; native != nil && (!matchesNativeV4(r, *native) || (native.multilingual && !validMultilingualReadyWire(raw))) {
 				return fail(nativeV4Mismatch())
 			}
 			// Clear the handshake deadline; the session has no read deadline.
@@ -435,6 +465,12 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 			}
 			return conn, r, nil
 		case "error":
+			if native := c.cfg.nativeV4; native != nil && native.multilingual {
+				if se, ok := decodeMultilingualHandshakeError(raw); ok {
+					return fail(se)
+				}
+				return fail(nativeV4Mismatch())
+			}
 			var se ServerError
 			if err := json.Unmarshal(raw, &se); err != nil {
 				return fail(fmt.Errorf("gigastt: decode error message: %w", err))
@@ -464,10 +500,13 @@ func (c *Client) configureMessage() []byte {
 		msg["diarization"] = *c.cfg.diarization
 	}
 	if native := c.cfg.nativeV4; native != nil {
-		msg["protocol_version"] = NativeV4ProtocolVersion
+		msg["protocol_version"] = native.version()
 		msg["sample_rate"] = uint32(16000)
 		msg["transcript_style"] = native.style
 		msg["future_context_ms"] = native.futureContextMS
+		if native.multilingual && native.languageHint != LanguageHintServerDefault {
+			msg["language_hint"] = string(native.languageHint)
+		}
 	}
 	// The map is fully controlled above; marshaling cannot fail.
 	data, _ := json.Marshal(msg)
@@ -492,11 +531,41 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for key, want := range map[string]string{"model_family": "gigaam_v4", "model_head": native.head, "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
+	for key, want := range map[string]string{"model_family": native.family(), "model_head": native.head, "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
 		if prev := q[key]; len(prev) > 1 || (len(prev) == 1 && prev[0] != want) {
 			return "", fmt.Errorf("gigastt: conflicting native v4 query field %s", key)
 		}
 		q.Set(key, want)
+	}
+	if native.multilingual {
+		for key := range q {
+			switch key {
+			case "model_family", "model_head", "model_precision", "transcript_style", "future_context_ms", "language_hint":
+			default:
+				return "", fmt.Errorf("gigastt: unsupported Multilingual-v2 query field %s", key)
+			}
+		}
+		hints := q["language_hint"]
+		if native.languageHint == LanguageHintServerDefault {
+			if len(hints) != 0 {
+				return "", errors.New("gigastt: conflicting Multilingual-v2 language hint")
+			}
+		} else {
+			expected, err := languageHintVector(string(native.languageHint))
+			if err != nil {
+				return "", err
+			}
+			if len(hints) > 1 {
+				return "", errors.New("gigastt: duplicate Multilingual-v2 language hint")
+			}
+			if len(hints) == 1 {
+				actual, err := languageHintVector(hints[0])
+				if err != nil || actual != expected {
+					return "", errors.New("gigastt: conflicting Multilingual-v2 language hint")
+				}
+			}
+			q.Set("language_hint", string(native.languageHint))
+		}
 	}
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil
@@ -504,10 +573,16 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 
 func matchesNativeV4(r Ready, want nativeV4Selection) bool {
 	got := r.NativeV4
-	return got != nil && r.Version == NativeV4ProtocolVersion && r.SampleRate == 16000 && len(r.SupportedRates) == 1 && r.SupportedRates[0] == 16000 &&
-		got.ModelFamily == "gigaam_v4" && got.ModelHead == want.head && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
+	matched := got != nil && r.Version == want.version() && r.SampleRate == 16000 && len(r.SupportedRates) == 1 && r.SupportedRates[0] == 16000 &&
+		got.ModelFamily == want.family() && got.ModelHead == want.head && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
 		got.FutureContextMS == want.futureContextMS && got.EndpointMode == "manual" && got.MaxPacketBytes >= 2 && got.MaxPacketBytes <= 32000 &&
 		len(got.SupportedFutureContextMS) == 3 && got.SupportedFutureContextMS[0] == 160 && got.SupportedFutureContextMS[1] == 320 && got.SupportedFutureContextMS[2] == 640
+	if !matched || !want.multilingual {
+		return matched
+	}
+	return r.Model == "gigaam-multilingual-v2-rnnt-"+want.style+"-fp32-streaming" &&
+		r.MinProtocolVersion == ProtocolVersion && !r.Diarization &&
+		matchesLanguageConditioning(got.LanguageConditioning, want.languageHint)
 }
 
 func nativeV4Mismatch() *ServerError {
