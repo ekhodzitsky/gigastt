@@ -79,6 +79,12 @@ enum Source {
         /// move. Bounded by one chunk plus one packet.
         pending: Vec<f32>,
     },
+    #[cfg(feature = "unlace")]
+    Unlace {
+        stream: Box<super::unlace::UnlaceSource>,
+        resampler: Box<ResampleTo16k>,
+        pending: Vec<f32>,
+    },
     /// WAVE family (PCM/IEEE, G.711, G.722, ADPCM, RF64/RIFX/Wave64) via ryf.
     Wave(Box<WaveSource>),
 }

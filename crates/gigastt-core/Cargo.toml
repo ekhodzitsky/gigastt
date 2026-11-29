@@ -54,6 +54,7 @@ diarization = ["dep:polyvoice"]
 # side-load models and feed raw PCM).
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
+unlace = ["file-decode", "dep:unlace"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura"] # file transcription; raw-PCM streaming does not need it
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
@@ -97,6 +98,7 @@ ryf = { version = "0.7", optional = true }
 # Pure-Rust Opus packet decoder. Symphonia demuxes the containers but
 # does not provide an Opus decoder.
 opura = { version = "=0.2.14", optional = true }
+unlace = { version = "=0.2.4", optional = true }
 bytes = "1"
 gigastt-quantize = { version = "2.23.0", path = "../gigastt-quantize", optional = true }
 # VAD, fbank and clustering only in production: speaker inference uses our CPU

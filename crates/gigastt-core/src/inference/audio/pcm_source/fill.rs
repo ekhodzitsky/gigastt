@@ -19,6 +19,8 @@ impl PcmSource {
             Source::Streaming { .. } => self.fill_streaming(target, abort),
             Source::Opus { .. } => self.fill_opus(target, abort),
             Source::Wave(_) => self.fill_wave(target, abort),
+            #[cfg(feature = "unlace")]
+            Source::Unlace { .. } => self.fill_unlace(target, abort),
         }
     }
 
@@ -184,6 +186,61 @@ impl PcmSource {
             self.decoded_16k_total += self.buf.len() - before;
         }
 
+        check_decode_abort(abort)?;
+        if self.eof && !self.finished {
+            resampler.stage().extend_from_slice(pending);
+            pending.clear();
+            let before = self.buf.len();
+            resampler.finish_into(&mut self.buf)?;
+            self.decoded_16k_total += self.buf.len() - before;
+            self.finished = true;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "unlace")]
+    fn fill_unlace(
+        &mut self,
+        target: usize,
+        abort: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<()> {
+        let Source::Unlace {
+            stream,
+            resampler,
+            pending,
+        } = &mut self.src
+        else {
+            return Ok(());
+        };
+        let channels = stream.channels();
+        while !self.eof && self.decoded_16k_total < target {
+            let Some(block) = stream.next_block(abort)? else {
+                self.eof = true;
+                break;
+            };
+            match self.channel {
+                ChannelSelect::Mono => super::super::opus::push_mono_mix(
+                    block,
+                    channels,
+                    block.len() / channels,
+                    pending,
+                ),
+                ChannelSelect::One(k) if k < channels => {
+                    pending.extend(block.chunks_exact(channels).map(|frame| frame[k]))
+                }
+                ChannelSelect::One(_) => {}
+            }
+            for chunk in pending.as_chunks::<RESAMPLE_STAGING_FRAMES>().0 {
+                check_decode_abort(abort)?;
+                resampler.stage().extend_from_slice(chunk);
+                resampler.flush_full()?;
+            }
+            let consumed = pending.len() / RESAMPLE_STAGING_FRAMES * RESAMPLE_STAGING_FRAMES;
+            pending.drain(..consumed);
+            let before = self.buf.len();
+            resampler.drain_ready_into(&mut self.buf);
+            self.decoded_16k_total += self.buf.len() - before;
+        }
         check_decode_abort(abort)?;
         if self.eof && !self.finished {
             resampler.stage().extend_from_slice(pending);
