@@ -69,6 +69,11 @@ fn session_deadline(max_session_secs: u64) -> tokio::time::Instant {
     }
 }
 
+/// Borrow a diagnostic preview without exceeding the byte limit.
+fn diagnostic_prefix(text: &str, max_bytes: usize) -> &str {
+    &text[..text.floor_char_boundary(max_bytes)]
+}
+
 fn native_protocol_requested(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get_all(axum::http::header::SEC_WEBSOCKET_PROTOCOL)
@@ -520,7 +525,7 @@ async fn handle_ws_inner(
                         Err(_) => {
                             tracing::debug!(
                                 "Unrecognized text message from {peer}: {}",
-                                &text[..text.len().min(100)]
+                                diagnostic_prefix(&text, 100)
                             );
                             Ok(FrameOutcome::Continue)
                         }
@@ -545,6 +550,33 @@ async fn handle_ws_inner(
 #[cfg(test)]
 mod tests {
     use super::FAR_FUTURE;
+
+    #[test]
+    fn test_diagnostic_prefix_respects_byte_limit() {
+        use super::diagnostic_prefix;
+
+        assert_eq!(diagnostic_prefix("", 100), "");
+        assert_eq!(diagnostic_prefix("short text", 100), "short text");
+        let text = "a".repeat(101);
+        assert_eq!(diagnostic_prefix(&text, 100), "a".repeat(100));
+        assert_eq!(diagnostic_prefix(&text[..100], 100), &text[..100]);
+    }
+
+    #[test]
+    fn test_diagnostic_prefix_preserves_utf8_boundaries() {
+        use super::diagnostic_prefix;
+
+        // Pure string rendering only: include characters of varying byte widths.
+        let text = "café 猫 🌍";
+        for limit in 0..=text.len() + 1 {
+            let prefix = diagnostic_prefix(text, limit);
+            assert!(prefix.len() <= limit);
+            assert!(text.starts_with(prefix));
+            if let Some(next) = text[prefix.len()..].chars().next() {
+                assert!(prefix.len() + next.len_utf8() > limit);
+            }
+        }
+    }
 
     #[test]
     fn test_keepalive_close_threshold_and_reset() {
