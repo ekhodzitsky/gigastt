@@ -54,7 +54,8 @@ cargo fmt --all -- --check
 ```
 
 During development, use [focused package and module tests](../docs/testing.md#focused-development-loop).
-Before committing, run the full model-free workspace unit and binary suite above. The custom
+The normal commit hook runs the full model-free workspace suite. See the
+[local verification procedure](../docs/testing.md#full-model-free-merge-checks) for standalone checks and exact-tree rebases. The custom
 WER benchmark runs model-free checks by default; explicit `--run` enables corpus
 execution, and `--run --required` enables the bundled quality gate.
 
