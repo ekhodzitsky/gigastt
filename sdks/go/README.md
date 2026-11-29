@@ -166,6 +166,8 @@ go test ./...
 
 ### Integration test against a live server
 
+For a real protocol 1.5 session, see the [Multilingual-v2 SDK check](../../docs/multilingual-v2.md#live-go-and-typescript-sdk-check).
+
 Requires a running server with the model (~310 MiB for the current main ASR bundle):
 
 ```sh

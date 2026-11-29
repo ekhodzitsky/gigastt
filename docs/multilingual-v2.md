@@ -157,3 +157,22 @@ aliases, interleaved sessions and reset. The artificial RU/EN concatenation is
 not natural code-switch speech. Context and packet partitions may change
 recognition; neither all-language quality nor full-context equivalence is
 claimed.
+
+### Live Go and TypeScript SDK check
+
+Start the native server above with the raw transcript style and 320 ms of future
+context. Set both variables to run a real protocol 1.5 session in each SDK.
+Use a short Russian speech sample as headerless 16 kHz mono signed PCM16LE.
+For example, from the repository root:
+
+```sh
+export GIGASTT_TEST_MULTILINGUAL_V2_WS_URL=ws://127.0.0.1:9876/v1/ws
+export GIGASTT_TEST_MULTILINGUAL_V2_PCM="$(mktemp)"
+ffmpeg -v error -y -i crates/gigastt/tests/fixtures/golos_00.wav -ac 1 -ar 16000 -f s16le "$GIGASTT_TEST_MULTILINGUAL_V2_PCM"
+(cd sdks/go && go test -count=1 -run '^TestLiveMultilingualV2$' -v)
+(cd sdks/js && npm ci && npm test -- test/live.test.ts -t 'live Multilingual-v2')
+```
+
+Each client requests Russian conditioning, sends the speech, and checks for one
+nonempty final transcript followed by a completed Stop. The transcript is logged
+for comparison. With both variables unset, the normal SDK suites skip this check.
