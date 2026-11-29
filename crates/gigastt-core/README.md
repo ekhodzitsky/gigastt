@@ -6,14 +6,17 @@ The standard ONNX runtime uses **prequantized INT8 bundles** (with floating-poin
 operators where required). Experimental ANE/Candle backends use converted assets;
 see the [model guide](../../docs/models.md). Default `rnnt` / `e2e_rnnt` files come from GitHub Releases; `ml_ctc` / `ml_ctc_large` come from HuggingFace, as do the optional speaker-embedding and punctuation sidecars — the Silero VAD sidecar comes from GitHub (`snakers4/silero-vad`).
 
-The upcoming 2.23 source also supports an explicitly provisioned v4 RNNT FP32
-CPU profile on the qualified GNU Linux x86-64 host. See [v4 delivery](../../docs/v4-rnnt-delivery.md)
+The v2.23.0 source also supports explicitly provisioned v4 RNNT, CTC and
+Multilingual-v2 RNNT FP32 CPU file and native streaming profiles on the
+qualified GNU Linux x86-64 host. The optional `v4-mkl` feature requires the
+exact separately prepared MKL runtime. See [v4 delivery](../../docs/v4-supplemental-delivery.md)
 for requirements and limitations; existing v3 defaults remain unchanged.
 
 ## Usage
 
-The dependency example targets the upcoming 2.23 release. Until that version
-is published, build the checked-out workspace for v4.
+The dependency examples target the v2.23.0 API. Use the registry pin below
+when that crate version is available, or build the matching source workspace.
+Registry package versions are independent of the GitHub application release.
 
 ```toml
 [dependencies]
@@ -64,8 +67,9 @@ if let Some(tail) = engine.try_finish_stream(&mut state, &mut guard)? {
 `try_finish_stream` decodes the pending sub-stride tail and reports failures.
 `flush_state` alone only flushes already recognized state and is not an EOF decode.
 
-Live WebSocket WER is **not** batch-equal — buffered offline RNN-T, not a
-native streaming AM. Numbers and protocol:
+Legacy live WebSocket WER is **not** batch-equal — buffered offline RNN-T,
+not a native streaming AM. The optional v4 native profiles have a separate
+stateful encoder and evaluation protocol. Numbers and protocol:
 [docs/benchmarks.md](https://github.com/ekhodzitsky/gigastt/blob/main/docs/benchmarks.md#streaming-measurement-protocol).
 
 ## Features

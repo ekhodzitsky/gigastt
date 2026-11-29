@@ -32,8 +32,9 @@ compatibility contract. The following example identifies the exact locally
 qualified artifacts by role, byte size, and SHA-256, from the official
 [upstream source](https://github.com/salute-developers/GigaAM/tree/e9bbf2e773eedd217c6f0d3b89b9728c41332b7d)
 and [checkpoint](https://huggingface.co/ai-sage/GigaAM-v4/tree/9fe3ebf50c9e0cce5eed60d546938632238b6a96).
-The [combined bundle installer](v4-rnnt-delivery.md) supports local archives
-and explicit HTTPS URLs; it does not advertise a release URL. Preserve the
+Install the exact signed RNNT bundle from
+[v2.23.0](v4-rnnt-delivery.md#verify-and-install). The installer supports local
+archives and explicit HTTPS URLs without implicit model downloads. Preserve the
 official MIT license and notice when packaging derived artifacts. The separate
 [supplemental profile catalogue](v4-supplemental-delivery.md) pins CTC,
 Multilingual-v2 and the optional VAD without changing RNNT v1.

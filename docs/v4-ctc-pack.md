@@ -6,7 +6,11 @@ with `--transcript-style raw` or `e2e`, `--model-dir PATH`, and
 on GNU Linux x86-64 with the `v4-mkl` Cargo feature. It does not change
 the default v3 model or select a model automatically.
 
-Prepare the exact local split pack using the
+Install the signed [v2.23.0 CTC bundle](v4-supplemental-delivery.md#verify-and-install-including-offline)
+and select its `file/` directory. The same bundle includes the `native/`
+directory for the matching cached streaming profile.
+
+For manual packaging, prepare the exact local split pack using the
 [official GigaAM source revision](https://github.com/salute-developers/GigaAM/tree/e9bbf2e773eedd217c6f0d3b89b9728c41332b7d)
 and the [official CTC checkpoint and configuration](https://huggingface.co/ai-sage/GigaAM-v4/tree/5b81216afa29c8b5a1a3e64c424c8416e18c1e5b)
 (MIT; checkpoint SHA-256
@@ -14,7 +18,7 @@ and the [official CTC checkpoint and configuration](https://huggingface.co/ai-sa
 The qualified graphs are CPU FP32 opset 17 exports of the full-context
 encoder with lengths and each official CTC head with its log-softmax
 output. The fused official CTC export returns argmax labels only and cannot
-replace these graphs or provide confidence. This profile does not download
+replace these graphs or provide confidence. The runtime does not automatically download
 or build a pack. A differently exported graph is not accepted merely
 because it declares the same inputs.
 

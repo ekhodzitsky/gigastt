@@ -80,8 +80,8 @@ the release unpublished by this workflow; an interrupted partial draft must be i
 and corrected explicitly before another authorized attempt. There is no unsigned fallback
 for combined releases.
 
-After the signed v2.23.0 release has actually been published, the combined
-model-side verification files are available at these intended immutable URLs:
+The signed v2.23.0 release provides the combined model-side verification
+files at these versioned release URLs:
 
 - [V4-MODEL-CATALOGUE.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-MODEL-CATALOGUE.json.minisig) (tag-scoped immutable model bundle pins).
 - [V4-BENCHMARK-RECEIPT.json](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json) · [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/V4-BENCHMARK-RECEIPT.json.minisig) (public aggregate request accounting and exact evidence identities, not raw audio/transcripts or a quality-pass assertion).
@@ -92,9 +92,9 @@ model-side verification files are available at these intended immutable URLs:
   [supplemental pack](v4-supplemental-delivery.md#verify-and-install-including-offline)
   guides.
 
-The links specify the prepared asset names, not a claim that the release has
-already been published. Download the desired archives, indices and detached
-signatures from the completed release. Obtain the already trusted key above
+These assets are available in the signed
+[v2.23.0 release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0).
+Download the desired archives, indices and detached signatures from that release. Obtain the already trusted key above
 (or its [identical checked-in file](../models/gigastt-release-minisign.pub))
 independently of the downloaded assets. In the download directory, with the
 signature files alongside their payloads, verify the model metadata first:

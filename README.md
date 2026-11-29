@@ -8,9 +8,11 @@ Local speech recognition for files, live audio and embedded applications.
 
 gigastt is a Rust CLI and HTTP/WebSocket server powered by
 [GigaAM](https://github.com/salute-developers/GigaAM) and ONNX Runtime.
-Russian recognition is the default; multilingual models also support English,
-Kazakh, Kyrgyz and Uzbek. Inference runs on your machine, with no cloud API,
-account or API key. Models are downloaded once and can be provisioned offline.
+Russian recognition is the default. Legacy multilingual models also support
+English, Kazakh, Kyrgyz and Uzbek. The optional GigaAM v4 CPU profiles include
+bilingual RNNT/CTC and Multilingual-v2 RNNT with 21 language-conditioning tags.
+Inference runs on your machine, with no cloud API, account or API key. Models
+can be provisioned offline.
 
 This documentation follows **main**. For an installed release, use the
 [documentation at its tag](https://github.com/ekhodzitsky/gigastt/tags).
@@ -38,6 +40,32 @@ Choose one installation method:
 
 Docker and offline/systemd packages: [deployment](docs/deployment.md).
 
+### Optional GigaAM v4 on GNU/Linux x86-64
+
+The signed [v2.23.0 release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0)
+includes an [application archive with the optional v4 feature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz)
+and its [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz.minisig).
+The ordinary v3 INT8 default stays in place. To use an explicit FP32 profile:
+
+1. Verify the application archive and signed model metadata using the trusted
+   release key in the [verification guide](docs/verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
+2. Obtain the installer scripts from the [v2.23.0 source tree](https://github.com/ekhodzitsky/gigastt/tree/v2.23.0).
+   Verify and install the [RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
+   or [CTC, Multilingual-v2 and optional VAD packs](docs/v4-supplemental-delivery.md#verify-and-install-including-offline)
+   in a separate directory. There is no implicit v4 download.
+3. Prepare the separate, exact [oneMKL runtime](docs/v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend)
+   using its pinned wheel and bridge toolchain. MKL is not bundled, and runtime
+   bytes that do not match the qualified profile are rejected.
+4. Follow the selected pack's explicit file or native WebSocket usage instructions.
+   Native streaming requires matching `file/` and `native/` model directories.
+   RNNT and CTC each ship both in one bundle; Multilingual-v2 uses separate
+   file and native bundles.
+
+Other platforms, containers and registry bindings do not automatically acquire
+this optional runtime or model capability. No v4 INT8 or accelerated profile
+is qualified. See the [supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope)
+for limits on file, native streaming, bindings and VAD.
+
 ## Transcribe a file
 
 ```sh
@@ -45,8 +73,8 @@ gigastt transcribe recording.wav
 gigastt transcribe recording.wav --format srt --output recording.srt
 ```
 
-The first run downloads missing models. `gigastt download` preloads the ASR
-bundle and, in default builds, the speaker model; punctuation is fetched when
+For the legacy default path, the first run downloads missing models.
+`gigastt download` preloads the ASR bundle and, in default builds, the speaker model; punctuation is fetched when
 enabled by `serve` or `transcribe`. See [model setup and sizes](docs/models.md).
 
 Batch processing and directory watching:
@@ -79,6 +107,9 @@ Wait for `/ready` to return HTTP 200 before sending audio. `/health` also
 answers during model loading. The default bind is loopback; remote access needs
 explicit configuration and a proxy for TLS/authentication. See [deployment](docs/deployment.md).
 
+The following table describes the ordinary legacy server; the explicit v4
+profiles have their own [supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope).
+
 | Interface | Purpose |
 |---|---|
 | CLI | Files, batch and watch; text, JSON, SRT, VTT and Markdown exports |
@@ -92,6 +123,8 @@ explicit configuration and a proxy for TLS/authentication. See [deployment](docs
 [Go client](sdks/go/README.md) · [TypeScript client](sdks/js/README.md)
 
 ## Choose a model
+
+### Legacy model variants
 
 | Model | Languages | Text output |
 |---|---|---|
@@ -107,6 +140,19 @@ workload, as well as punctuation.
 An optional [FP32 E2E RNNT pack for CPU](docs/fp32-cpu.md) uses a separate model
 directory. It can recover some omitted phrases, but has known omissions of its
 own and needs more resources. Default downloads remain INT8.
+
+### Explicit v4 profiles
+
+Use separately selected FP32 raw or e2e heads with the qualified MKL runtime:
+RNNT and CTC for Russian/English, or Multilingual-v2 RNNT with language
+conditioning (not language detection). Full-context file recognition is
+limited to 30 seconds. Native WebSocket recognition uses 16 kHz mono PCM16,
+160/320/640 ms future context and explicit Stop. The optional GigaAM VAD is
+a separate raw RNNT CLI/Rust file-segmentation path for sources up to 120
+seconds, not native streaming.
+See [installation](#optional-gigaam-v4-on-gnulinux-x86-64) and the
+[profile matrix](docs/v4-supplemental-delivery.md#supported-scope). Support for
+a conditioning tag is not proof of recognition accuracy in that language.
 
 ## Performance
 
@@ -125,27 +171,18 @@ reports 8,435 attempts, including 376 legacy WebSocket transport failures
 whose failed-empty scores are not lexical recognition WER. Bashkir and Turkmen
 were not evaluated. No v4 INT8 artifact is qualified; the v3 INT8 default remains.
 
-The first combined application/model delivery is prepared for
-[v2.23.0](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0).
-After the signed release has actually been published, Linux x86-64 GNU users
-can download the [optional-v4 application archive](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz)
-and its [signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-2.23.0-x86_64-unknown-linux-gnu.tar.gz.minisig),
-then verify and install the separate [RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
-or [CTC, Multilingual-v2 and optional VAD packs](docs/v4-supplemental-delivery.md#verify-and-install-including-offline).
-These guides list the versioned archives, indices and signatures; follow
-[release verification](docs/verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
-The external MKL runtime is a separate explicit sideload, not part of these archives.
-These links identify intended versioned assets, not a claim of publication before
-the release is complete.
-
 ## Embed the engine
 
-For the upcoming 2.23 release, use `gigastt-core = "2.23"` in Rust (build the
-checked-out workspace until that version is published), `npm install gigastt` for the Node native
-binding, or `pip install gigastt` for Python. These packages load side-provisioned
-models. Swift, Kotlin and C ABI options are covered in
+Use the [v2.23.0 source tree](https://github.com/ekhodzitsky/gigastt/tree/v2.23.0)
+for matching Rust and embedding APIs. Registry packages have independent
+versions and feature sets; verify the installed version and capabilities.
+The matching Rust registry pin is `gigastt-core = "2.23"` once that crate
+version is available. Node (`npm install gigastt`) and Python
+(`pip install gigastt`) packages have separate release cycles. These packages
+load side-provisioned models. Swift, Kotlin and C ABI options are covered in
 [in-process quickstarts](docs/quickstarts.md) and [packaging](docs/embedding-packaging.md).
-Package availability and versions differ across ecosystems.
+The optional v4 RNNT foreign bindings provide full-context file transcription
+only when built with the qualified `v4-mkl` feature.
 
 CPU is the default backend. CUDA, CoreML, NNAPI and experimental ANE/Candle
 builds are described in [architecture](docs/architecture.md).

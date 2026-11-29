@@ -20,9 +20,9 @@ punctuation, number normalization, resampling policy, or diarization option.
 
 Supply the independently qualified `vad.onnx` (8,052,754 bytes, SHA-256
 `d5ac0e5a2382f66ad8a9a104afe17ec3e19312d3e2a3b57596fffef20f699e16`). It is
-not bundled or fetched by the gigastt executable. The separate
-[supplemental packager](v4-supplemental-delivery.md) can deliver those exact
-bytes with explicit local or HTTPS installation. Arbitrary custom, differently exported, or
+not bundled or fetched by the gigastt executable. The signed
+[v2.23.0 VAD bundle](v4-supplemental-delivery.md#verify-and-install-including-offline)
+provides those exact bytes through explicit local or HTTPS installation. Arbitrary custom, differently exported, or
 symlinked graph files are not accepted. The sidecar is distinct from the RNNT
 model directory and has no external ONNX data files or optimized cache.
 

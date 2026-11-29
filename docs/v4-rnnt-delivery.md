@@ -45,14 +45,14 @@ or machine-specific data are included.
 
 ## Verify and install
 
-There is no implicit v4 model download. The first combined application/model
-release is prepared for v2.23.0. After that signed release is actually published,
-the intended RNNT asset is [gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz)
+There is no implicit v4 model download. The signed
+[v2.23.0 combined release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0)
+contains [gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz)
 ([detached signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz.minisig)). See the
 [combined release verification guide](verifying-releases.md#combined-fp32-v4-model-and-application-delivery)
 for the application asset, signed catalogue, benchmark receipt, checksum
-manifest and trusted public key. These versioned URLs are not an assertion of
-publication before the workflow completes.
+manifest and trusted public key. Use the matching v2.23.0 source tree for
+the installer scripts below.
 
 The approved archive SHA-256 is
 `7894659c91616154b253eb066309c9e2a34a6d24f4efdf682b40d748c414c2d3` (1,219,839,612 bytes).
@@ -62,7 +62,7 @@ untrusted mirror is not distributor authentication. Use an independently
 trusted key, such as the [project release key](../models/gigastt-release-minisign.pub)
 verified by the documented fingerprint.
 
-After publication, set the online installer URL explicitly:
+Set the online installer URL explicitly:
 
 ```sh
 ARCHIVE_URL=https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz
@@ -104,9 +104,8 @@ archives or previous installations are removed. `--offline` (or
 `GIGASTT_OFFLINE=1`) rejects `download`; local `build` and `install`
 never access the network.
 
-The existing signature format and release procedure apply to any eventual
-publication. A locally generated test signature or a Git tag is not a
-production-signed published release.
+Use the production release signatures, not locally generated test signatures.
+A Git tag by itself is not evidence that an artifact was published or signed.
 
 ## Run explicitly
 

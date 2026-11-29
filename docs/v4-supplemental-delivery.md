@@ -85,9 +85,10 @@ bytes by SHA-256 and size, not just model-file hashes.
 
 ## Verify and install, including offline
 
-There is no implicit supplemental download. The first combined v2.23.0
-application/model release is prepared with the following exact assets. These
-versioned URLs become available only after the signed release is published.
+There is no implicit supplemental download. The signed
+[v2.23.0 combined application/model release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0)
+contains the following exact assets. Use the matching v2.23.0 source tree for
+the installer scripts below.
 The index SHA-256 values are pinned in the
 [release catalogue](../models/v4-release-manifest.json); each index binds all
 its volume names, sizes and SHA-256 values.
@@ -107,7 +108,7 @@ distributor authentication. To install offline, save the release index and all
 its volumes alongside one another under the exact volume names, verify each
 signature and checksum, and pass the saved index path to the installer below.
 The release index has a unique name; its bytes are those of the generated
-canonical index. For example, after publication:
+canonical index. For example:
 
 ```sh
 INDEX_URL=https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigaam-v4-ctc-fp32-cpu-v1-index.json
@@ -166,13 +167,11 @@ with the separate installed `sidecar/vad.onnx`. Never point these installers at
 legacy v3 model directories or assume an unsupported binding/mode falls back.
 
 
-## Combined release preparation
+## Combined release verification
 
-The combined application release workflow for v2.23.0, after the completed
-benchmark and receipt review, requires production signatures on all exact
-model archives and indices. The versioned asset URLs above identify the
-approved draft inventory; they are not evidence of actual publication. The signed tag-scoped catalogue, model checksums and sanitized
-benchmark receipt identify the complete distribution; see
+The v2.23.0 release includes production signatures on the exact model
+archives and indices above. The signed tag-scoped catalogue, model checksums
+and sanitized benchmark receipt identify the complete distribution; see
 [release verification](verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
 Use an explicitly selected FP32 profile and independently sideload the qualified
 MKL runtime. No qualified v4 INT8 artifact is available; the legacy INT8 default
