@@ -205,3 +205,46 @@ cumulative snapshots; optionally consume `native_delta` once per message.
 Calling Stop finalizes and closes. Reconnect starts a fresh state without
 replaying audio. A custom WebSocket factory must forward the optional
 subprotocol list and expose the resulting negotiated `protocol`.
+
+### Multilingual-v2 native conditioning (protocol 1.5)
+
+Choose the Multilingual-v2 RNNT family explicitly. This option describes the
+source SDK; build and install it from the checkout as shown above, rather than
+assuming a new npm package release. The server must provision its matching
+FP32 native pack; an unconditioned v4 or legacy server is not a fallback.
+
+```ts
+const client = await GigasttClient.connect(DEFAULT_URL, {
+  nativeV4: {
+    modelFamily: "gigaam_multilingual_v2",
+    transcriptStyle: "e2e",
+    futureContextMs: 320,
+    languageHint: "kk-kz-en",
+  },
+});
+const capability = client.ready.native_v4;
+if (capability?.model_family === "gigaam_multilingual_v2") {
+  console.log(capability.language_conditioning.vector);
+}
+```
+
+Use raw or e2e, context 160/320/640 ms and 16 kHz mono PCM16 (manual Stop,
+no more than the negotiated packet cap, at most 32,000 bytes). Omitting
+`languageHint` uses the server's startup default; explicit `"auto"` instead
+requests the auto conditioning slot. Supported tags in vector order are
+`auto, ru, en, kk, ky, uz, be, fr, es, ba, ka, hy, ro, tk, az, tg, de, it, nl, pl, pt, tt`.
+Tags are case-insensitive and hyphen-separated. After trimming the whole
+expression, the server requires ASCII and at most 128 bytes; duplicate
+lowercase spellings collapse before per-tag trimming and the `kz` alias
+maps to `kk`. Thus `ru-ru-en` weights Russian and English equally, whereas
+`kk-kz-en` weights Kazakh twice as much as English. Distinct spellings with
+different internal whitespace can also contribute to one slot.
+
+The SDK sends the explicit hint in both the URL and Configure frame,
+rejects conflicting or duplicate selectors before dialing (a single
+URL hint with the same effective vector is accepted), and validates the
+Ready capability, 32 finite normalized weights, reserved zero slots and tag metadata.
+The returned vector is an input to recognition, **not detected language**.
+Reconnect retains the selected hint; create a fresh connection to change
+it. Omitting the family in the existing `nativeV4` options keeps protocol 1.4;
+without `nativeV4`, the legacy SDK contract is unchanged.

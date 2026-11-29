@@ -131,8 +131,12 @@ vector, supported tags, `alias_kz` and `detected_language: false`. This is an
 input to recognition, not language detection. Unknown or duplicate query
 fields fail before admission. Configure before audio may only confirm the
 same effective hint; reconnect to change context, style or language. Stop
-flushes and closes the socket; it is not a same-socket reset. Existing v4 SDK
-negotiation is not a claim of Multilingual-v2 1.5 SDK compatibility.
+flushes and closes the socket; it is not a same-socket reset. The Go and
+TypeScript source SDKs support explicit Multilingual-v2 1.5 selection and
+typed conditioning metadata; see [Go native conditioning](../sdks/go/README.md#native-conditioned-multilingual-v2-opt-in)
+and [TypeScript native conditioning](../sdks/js/README.md#multilingual-v2-native-conditioning-protocol-15).
+These examples describe the repository source, not a new Go module tag or npm
+package release. Existing unconditioned v4 negotiation remains version 1.4.
 
 For direct Rust sessions use `MultilingualV2StreamingEngine`,
 `MultilingualV2StreamingSession`, typed `LanguageHint`, `V4StreamContext`, and

@@ -1,11 +1,13 @@
 import {
   PROTOCOL_VERSION,
   NATIVE_V4_PROTOCOL_VERSION,
+  MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION,
   NATIVE_V4_SUBPROTOCOL,
   ServerError,
   parseServerMessage,
 } from "./types.js";
 import type { ReadyMessage, Transcript } from "./types.js";
+import { languageHintVector, matchesLanguageConditioning } from "./language-hint.js";
 
 /** Automatic-reconnect policy. Presence of this option enables reconnects. */
 export interface ReconnectOptions {
@@ -63,15 +65,28 @@ export type WebSocketFactory = (url: string, protocols?: string[]) => WebSocketL
 
 /** Explicit native cached v4 session selection. */
 export interface NativeV4Options {
+  /** Omitting the family retains the existing unconditioned v4 dialect. */
+  modelFamily?: "gigaam_v4";
+  languageHint?: never;
   /** Recognition head; defaults to RNNT for existing clients. */
   head?: "rnnt" | "ctc";
   futureContextMs: 160 | 320 | 640;
   transcriptStyle: "raw" | "e2e";
 }
 
+/** Explicit Multilingual-v2 RNNT native protocol 1.5 selection. */
+export interface MultilingualV2NativeOptions extends Omit<
+  NativeV4Options, "modelFamily" | "head" | "languageHint"
+> {
+  modelFamily: "gigaam_multilingual_v2";
+  head?: "rnnt";
+  /** Omit to use the server default, or supply auto or hyphen-separated tags. */
+  languageHint?: string;
+}
+
 export interface ClientOptions {
-  /** Require native cached v4 and exact Ready capability; never fall back to v3. */
-  nativeV4?: NativeV4Options;
+  /** Require the selected native cached profile and exact Ready; never fall back. */
+  nativeV4?: NativeV4Options | MultilingualV2NativeOptions;
   /**
    * Input audio sample rate in Hz; must be one of the server's
    * `supported_rates`. Default: server default (48000).
@@ -171,7 +186,11 @@ export class GigasttClient {
     options: ClientOptions = {},
   ): Promise<GigasttClient> {
     if (options.signal?.aborted === true) throw abortError();
-    const client = new GigasttClient(nativeV4URL(url, options), options);
+    // Keep native selection fixed through reconnects, regardless of later
+    // mutations to the caller's options object.
+    const selected = options.nativeV4 === undefined ? options
+      : { ...options, nativeV4: { ...options.nativeV4 } };
+    const client = new GigasttClient(nativeV4URL(url, selected), selected);
     client.registerAbortHandler();
     try {
       const ready = await client.dialWithRetry();
@@ -400,11 +419,15 @@ export class GigasttClient {
         ws.send(
           JSON.stringify({
             type: "configure",
-            protocol_version: native !== undefined ? NATIVE_V4_PROTOCOL_VERSION
+            protocol_version: native !== undefined
+              ? native.modelFamily === "gigaam_multilingual_v2"
+                ? MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION : NATIVE_V4_PROTOCOL_VERSION
               : this.opts.endpointSilenceMs !== undefined ? "1.3" : PROTOCOL_VERSION,
             ...(native !== undefined ? { sample_rate: 16000, future_context_ms: native.futureContextMs,
               transcript_style: native.transcriptStyle } : this.opts.sampleRate !== undefined
               ? { sample_rate: this.opts.sampleRate } : {}),
+            ...(native?.modelFamily === "gigaam_multilingual_v2" && native.languageHint !== undefined
+              ? { language_hint: native.languageHint } : {}),
             ...(this.opts.endpointSilenceMs !== undefined
               ? { endpoint_silence_ms: this.opts.endpointSilenceMs }
               : {}),
@@ -441,7 +464,15 @@ export class GigasttClient {
           this.attachSessionHandlers(ws);
           resolve(ready);
         } else if (msg.type === "error") {
-          fail(new ServerError(msg));
+          if (native?.modelFamily === "gigaam_multilingual_v2" && (
+            typeof msg.code !== "string" || typeof msg.message !== "string" ||
+            (msg.retry_after_ms !== undefined && (!Number.isInteger(msg.retry_after_ms) ||
+              msg.retry_after_ms < 0 || msg.retry_after_ms > 0xffffffff))
+          )) {
+            fail(nativeV4Mismatch());
+          } else {
+            fail(new ServerError(msg));
+          }
         }
         // Other pre-ready message types: ignore (forward compatibility).
       };
@@ -586,38 +617,72 @@ function normalizeData(data: unknown): unknown {
 function nativeV4URL(input: string, options: ClientOptions): string {
   const native = options.nativeV4;
   if (native === undefined) return input;
-  if (![160, 320, 640].includes(native.futureContextMs) ||
+  const family = native.modelFamily === undefined ? "gigaam_v4" : native.modelFamily;
+  const head = native.head === undefined ? "rnnt" : native.head;
+  if (!["gigaam_v4", "gigaam_multilingual_v2"].includes(family) ||
+      ![160, 320, 640].includes(native.futureContextMs) ||
       !["raw", "e2e"].includes(native.transcriptStyle) ||
-      !["rnnt", "ctc"].includes(native.head ?? "rnnt") ||
+      !["rnnt", "ctc"].includes(head) ||
+      (family === "gigaam_multilingual_v2" && head !== "rnnt") ||
+      (family !== "gigaam_multilingual_v2" && native.languageHint !== undefined) ||
       (options.sampleRate !== undefined && options.sampleRate !== 16000) ||
       options.diarization === true || options.endpointSilenceMs !== undefined) {
     throw new Error("gigastt: incompatible native v4 configuration");
   }
+  const hint = native.languageHint !== undefined ? languageHintVector(native.languageHint) : undefined;
+  if (hint === null) throw new Error("gigastt: invalid Multilingual-v2 language hint");
+
   const url = new URL(input);
-  for (const [key, value] of Object.entries({ model_family: "gigaam_v4", model_head: native.head ?? "rnnt",
+  const selectors = { model_family: family, model_head: head,
     model_precision: "fp32", transcript_style: native.transcriptStyle,
-    future_context_ms: String(native.futureContextMs) })) {
+    future_context_ms: String(native.futureContextMs) };
+  for (const key of url.searchParams.keys()) {
+    if (!Object.hasOwn(selectors, key) && key !== "language_hint") {
+      throw new Error(`gigastt: unknown native v4 query field ${key}`);
+    }
+  }
+  for (const [key, value] of Object.entries(selectors)) {
     const previous = url.searchParams.getAll(key);
     if (previous.length > 1 || (previous.length === 1 && previous[0] !== value)) {
       throw new Error(`gigastt: conflicting native v4 query field ${key}`);
     }
     url.searchParams.set(key, value);
   }
+  const previousHints = url.searchParams.getAll("language_hint");
+  if (previousHints.length > 1 || (previousHints.length === 1 && (
+    hint === undefined || !languageHintVector(previousHints[0])?.every((v, i) => v === hint[i])
+  ))) {
+    throw new Error("gigastt: conflicting native v4 query field language_hint");
+  }
+  if (native.languageHint !== undefined) {
+    url.searchParams.set("language_hint", native.languageHint);
+  }
   return url.toString();
 }
 
-function matchesNativeV4(ready: ReadyMessage, want: NativeV4Options): boolean {
+function matchesNativeV4(
+  ready: ReadyMessage, want: NativeV4Options | MultilingualV2NativeOptions,
+): boolean {
   const got = ready.native_v4;
-  return got !== undefined && got !== null && ready.version === NATIVE_V4_PROTOCOL_VERSION &&
+  const multilingual = want.modelFamily === "gigaam_multilingual_v2";
+  return got !== undefined && got !== null &&
+    ready.version === (multilingual ? MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION : NATIVE_V4_PROTOCOL_VERSION) &&
     ready.sample_rate === 16000 && Array.isArray(ready.supported_rates) &&
     ready.supported_rates.length === 1 && ready.supported_rates[0] === 16000 &&
-    got.model_family === "gigaam_v4" && got.model_head === (want.head ?? "rnnt") && got.model_precision === "fp32" &&
+    got.model_family === (multilingual ? "gigaam_multilingual_v2" : "gigaam_v4") &&
+    got.model_head === (want.head ?? "rnnt") && got.model_precision === "fp32" &&
     got.transcript_style === want.transcriptStyle && got.future_context_ms === want.futureContextMs &&
     got.endpoint_mode === "manual" && Number.isInteger(got.max_packet_bytes) &&
     got.max_packet_bytes >= 2 && got.max_packet_bytes <= 32000 &&
     Array.isArray(got.supported_future_context_ms) &&
     got.supported_future_context_ms.length === 3 &&
-    [160, 320, 640].every((v, i) => got.supported_future_context_ms[i] === v);
+    [160, 320, 640].every((v, i) => got.supported_future_context_ms[i] === v) &&
+    (!multilingual || (
+      ready.model === `gigaam-multilingual-v2-rnnt-${want.transcriptStyle}-fp32-streaming` &&
+      ready.min_protocol_version === PROTOCOL_VERSION &&
+      (ready.diarization === undefined || ready.diarization === false) &&
+      matchesLanguageConditioning(got.language_conditioning, want.languageHint)
+    ));
 }
 
 function nativeV4Mismatch(): ServerError {

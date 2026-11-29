@@ -19,6 +19,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   validating language conditioning and the selected FP32 profile during
   negotiation without changing legacy or bilingual native streaming.
 
+- Add explicit Multilingual-v2 RNNT native WebSocket protocol 1.5 selection
+  and typed language conditioning to the TypeScript client.
+
 ### Fixed
 
 - Clamp an explicit zero pool checkout timeout to one second consistently on
