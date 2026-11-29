@@ -92,12 +92,21 @@ fn test_source_frame_limit_uses_opus_decode_rate() {
         include_bytes!("../../../../tests/fixtures/opus/opus_sf16.webm").as_slice(),
     ] {
         let limit_secs = 0.05;
-        let mut src = PcmSource::from_bytes(
+        let result = PcmSource::from_bytes(
             Bytes::from_static(data),
             Some(limit_secs),
             ChannelSelect::Mono,
-        )
-        .unwrap();
+        );
+        #[cfg(feature = "unlace")]
+        if data == include_bytes!("../../../../tests/fixtures/opus/opus_sf16.webm") {
+            assert!(
+                result
+                    .err()
+                    .is_some_and(|e| format!("{e:#}").contains("InputRateMismatch"))
+            );
+            continue;
+        }
+        let mut src = result.unwrap();
         let error = src.fill_to(usize::MAX, None).unwrap_err();
         match error.downcast_ref::<GigasttError>() {
             Some(GigasttError::AudioTooLong {

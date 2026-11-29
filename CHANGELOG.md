@@ -13,6 +13,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+### Added
+
+- Optional, default-off `unlace` feature for bounded sequential WebM/Matroska
+  Opus demuxing with block padding and pre-skip; experimental strict admission
+  differs from the default route. See [experimental demuxing](docs/unlace.md).
+
 ### Changed
 
 - Use Opura 0.2.14 for mono/stereo Opus file decoding, retaining the shared

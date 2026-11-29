@@ -11,6 +11,11 @@ decoding in file transcription. The complete published license and third-party
 notices are in `packaging/notices/opura-0.2.14/` in the source tree and accompany
 native binary distributions.
 
+The optional `unlace` feature uses the MIT-licensed unlace 0.2.4
+WebM/Matroska demuxer (https://crates.io/crates/unlace). Custom binary
+distributions that enable it must include
+`packaging/notices/unlace-0.2.4/LICENSE`.
+
 Opus is subject to the royalty-free patent licenses specified at:
 Xiph.Org Foundation (https://datatracker.ietf.org/ipr/1524/), Microsoft
 Corporation (https://datatracker.ietf.org/ipr/1914/), Broadcom Corporation

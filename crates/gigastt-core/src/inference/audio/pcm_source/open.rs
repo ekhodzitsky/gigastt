@@ -24,6 +24,12 @@ impl PcmSource {
         if let Some(wave) = try_open_path(path, channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
         }
+        #[cfg(feature = "unlace")]
+        if let Some(stream) =
+            super::super::unlace::UnlaceSource::probe(std::fs::File::open(path)?, max_audio_secs)?
+        {
+            return Ok(Self::from_unlace(stream, channel));
+        }
         let file = std::fs::File::open(path)
             .with_context(|| format!("Failed to open audio file: {path}"))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -46,9 +52,28 @@ impl PcmSource {
         if let Some(wave) = try_open_bytes(data.clone(), channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
         }
+        #[cfg(feature = "unlace")]
+        if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+            std::io::Cursor::new(data.clone()),
+            max_audio_secs,
+        )? {
+            return Ok(Self::from_unlace(stream, channel));
+        }
         let source = BytesMediaSource::new(data);
         let mss = MediaSourceStream::new(Box::new(source), Default::default());
         Self::from_mss(mss, Hint::new(), max_audio_secs, channel)
+    }
+
+    #[cfg(feature = "unlace")]
+    fn from_unlace(stream: super::super::unlace::UnlaceSource, channel: ChannelSelect) -> Self {
+        Self::new(
+            Source::Unlace {
+                stream: Box::new(stream),
+                resampler: Box::new(ResampleTo16k::new(SampleRate(OPUS_DECODE_RATE), None)),
+                pending: Vec::with_capacity(RESAMPLE_STAGING_FRAMES),
+            },
+            channel,
+        )
     }
 
     /// Probe a non-WAVE container and set up the streaming decoder (or the

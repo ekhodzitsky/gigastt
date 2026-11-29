@@ -35,6 +35,13 @@ pub(crate) fn load_audio_channels_bounded(
     path: &str,
     max_audio_secs: Option<f64>,
 ) -> Result<Vec<Vec<f32>>> {
+    #[cfg(feature = "unlace")]
+    if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+        std::fs::File::open(path)?,
+        Some(whole_buffer_limit_secs(max_audio_secs)),
+    )? {
+        return stream.drain_channels(None);
+    }
     let file =
         std::fs::File::open(path).with_context(|| format!("Failed to open audio file: {path}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -87,6 +94,13 @@ pub fn decode_audio_bytes_shared_channels_bounded_with_abort(
     abort: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<Vec<Vec<f32>>> {
     check_decode_abort(abort)?;
+    #[cfg(feature = "unlace")]
+    if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+        std::io::Cursor::new(data.clone()),
+        Some(whole_buffer_limit_secs(max_audio_secs)),
+    )? {
+        return stream.drain_channels(abort);
+    }
     let source = BytesMediaSource::new(data);
     let mss = MediaSourceStream::new(Box::new(source), Default::default());
     decode_audio_inner_channels(mss, Hint::new(), "bytes", max_audio_secs, abort)

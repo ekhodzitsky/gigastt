@@ -90,6 +90,7 @@ from the dependency graph. Opt features back in as needed.
 | `net` | on | HTTP model download (`reqwest` + async fs); off → side-loaded models only |
 | `async-pool` | on | async `Pool::checkout`; off → synchronous `checkout_blocking` only (no tokio runtime) |
 | `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `symphonia` (MP3/M4A/OGG/FLAC, WebM/MKV) + Opura (Opus packets); off → raw-PCM streaming only |
+| `unlace` | off | strict bounded sequential WebM/Matroska Opus demuxing (different admission and trim behavior), enables `file-decode` |
 | `diarization` | on | speaker identification via polyvoice |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
 | `ort-load-dynamic` | off | link a system/vendored onnxruntime instead of the build-time download |

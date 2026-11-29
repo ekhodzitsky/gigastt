@@ -348,7 +348,12 @@ fn test_decode_audio_bytes_webm_opus_live_matches_ffmpeg_reference() {
     let webm = include_bytes!("../../../../tests/fixtures/opus/opus_tone_webm_live.webm");
     let reference_pcm =
         include_bytes!("../../../../tests/fixtures/opus/opus_tone_webm_live_ffmpeg.pcm");
-    let ours = decode_audio_bytes(webm).expect("live WebM/Opus must decode");
+    let result = decode_audio_bytes(webm);
+    if cfg!(feature = "unlace") {
+        assert!(result.is_err_and(|e| format!("{e:#}").contains("PaddingExceedsDuration")));
+        return;
+    }
+    let ours = result.expect("live WebM/Opus must decode");
     let reference: Vec<f32> = reference_pcm
         .as_chunks::<2>()
         .0
@@ -376,9 +381,16 @@ fn test_decode_audio_file_webm_extension_matches_bytes() {
     let webm = include_bytes!("../../../../tests/fixtures/opus/opus_tone_webm_live.webm");
     let mut tmp = tempfile::NamedTempFile::with_suffix(".webm").expect("temp file");
     std::io::Write::write_all(&mut tmp, webm).expect("write temp file");
-    let via_file =
-        decode_audio_file(tmp.path().to_str().expect("utf-8 path")).expect("WebM file must decode");
-    let via_bytes = decode_audio_bytes(webm).expect("WebM bytes must decode");
+    let via_file = decode_audio_file(tmp.path().to_str().expect("utf-8 path"));
+    let via_bytes = decode_audio_bytes(webm);
+    if cfg!(feature = "unlace") {
+        for result in [via_file, via_bytes] {
+            assert!(result.is_err_and(|e| format!("{e:#}").contains("PaddingExceedsDuration")));
+        }
+        return;
+    }
+    let via_file = via_file.expect("WebM file must decode");
+    let via_bytes = via_bytes.expect("WebM bytes must decode");
     assert_eq!(via_file.len(), via_bytes.len());
     for (a, b) in via_file.iter().zip(via_bytes.iter()) {
         assert!((a - b).abs() < f32::EPSILON);
@@ -414,6 +426,26 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     ];
     let mut flat = Vec::with_capacity(cases.len());
     for (name, bytes) in cases {
+        if cfg!(feature = "unlace") && *name == "webm sampling 16 kHz" {
+            assert!(
+                decode_audio_bytes(bytes)
+                    .is_err_and(|e| format!("{e:#}").contains("InputRateMismatch"))
+            );
+            assert!(
+                FileWindows::from_bytes(
+                    bytes::Bytes::copy_from_slice(bytes),
+                    WindowSpec::new(8000, 8000, 1600),
+                    None
+                )
+                .err()
+                .is_some_and(|e| format!("{e:#}").contains("InputRateMismatch"))
+            );
+            assert!(
+                decode_audio_bytes_shared_channels(bytes::Bytes::copy_from_slice(bytes))
+                    .is_err_and(|e| format!("{e:#}").contains("InputRateMismatch"))
+            );
+            continue;
+        }
         let pcm = decode_audio_bytes(bytes).unwrap_or_else(|e| panic!("{name} flat decode: {e:#}"));
         assert!(
             (46_000..50_000).contains(&pcm.len()),
@@ -451,7 +483,9 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     }
     // Identical packets: a rate tag must not move the samples.
     assert_eq!(flat[0], flat[1], "OpusHead input rate changed the PCM");
-    assert_eq!(flat[2], flat[3], "WebM SamplingFrequency changed the PCM");
+    if !cfg!(feature = "unlace") {
+        assert_eq!(flat[2], flat[3], "WebM SamplingFrequency changed the PCM");
+    }
 }
 
 #[test]
