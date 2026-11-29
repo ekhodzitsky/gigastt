@@ -185,12 +185,15 @@ fn test_origin_policy_null_origin_denied() {
 
 #[test]
 fn test_pool_retry_after_ms_saturation() {
-    let limits = RuntimeLimits {
-        pool_checkout_timeout_secs: u32::MAX as u64,
-        ..Default::default()
-    };
-    let ms = pool_retry_after_ms(&limits);
-    assert_eq!(ms, u32::MAX);
+    for configured in [u64::from(u32::MAX), u64::MAX] {
+        let mut limits = RuntimeLimits {
+            pool_checkout_timeout_secs: configured,
+            ..Default::default()
+        };
+        limits.normalize_pool_checkout_timeout();
+        assert_eq!(pool_retry_after_secs(&limits), configured);
+        assert_eq!(pool_retry_after_ms(&limits), u32::MAX);
+    }
 }
 
 #[test]

@@ -13,6 +13,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+### Fixed
+
+- Clamp an explicit zero pool checkout timeout to one second consistently on
+  v4 file and native WebSocket servers, including backpressure retry hints.
+
 ## [2.23.0] - 2026-11-28
 
 ### Added

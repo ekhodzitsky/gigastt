@@ -65,10 +65,7 @@ fn test_rate_limit_interval_formula() {
 fn test_pool_checkout_timeout_clamping() {
     let mut config = ServerConfig::local(0);
     config.limits.pool_checkout_timeout_secs = 0;
-    // `run_with_config_listener` would clamp this to 1.
-    if config.limits.pool_checkout_timeout_secs == 0 {
-        config.limits.pool_checkout_timeout_secs = 1;
-    }
+    config.limits.normalize_pool_checkout_timeout();
     assert_eq!(config.limits.pool_checkout_timeout_secs, 1);
 }
 
