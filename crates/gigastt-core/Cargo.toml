@@ -55,6 +55,7 @@ diarization = ["dep:polyvoice"]
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opus-rs"] # file transcription; raw-PCM streaming does not need it
+opura-decoder = ["file-decode", "dep:opura"]
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
 # Explicit side-loaded oneMKL frontend for qualified v4 packs (GNU Linux x86-64 only).
@@ -98,6 +99,7 @@ ryf = { version = "0.7", optional = true }
 # OGG/Opus containers but ships no Opus decoder, so packets are decoded with
 # this crate (decoder only — the encoder is not used).
 opus-rs = { version = "0.1", optional = true }
+opura = { version = "=0.2.14", optional = true }
 bytes = "1"
 gigastt-quantize = { version = "2.23.0", path = "../gigastt-quantize", optional = true }
 # VAD, fbank and clustering only in production: speaker inference uses our CPU

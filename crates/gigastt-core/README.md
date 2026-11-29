@@ -90,11 +90,30 @@ from the dependency graph. Opt features back in as needed.
 | `net` | on | HTTP model download (`reqwest` + async fs); off → side-loaded models only |
 | `async-pool` | on | async `Pool::checkout`; off → synchronous `checkout_blocking` only (no tokio runtime) |
 | `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `symphonia` (MP3/M4A/OGG/FLAC/Opus, WebM/MKV); off → raw-PCM streaming only |
+| `opura-decoder` | off | experimental 48 kHz mono/stereo Opus packet decoder for file input, enables `file-decode` |
 | `diarization` | on | speaker identification via polyvoice |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
 | `ort-load-dynamic` | off | link a system/vendored onnxruntime instead of the build-time download |
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |
 | `ane` / `candle` | off | non-ORT backends (Apple Neural Engine `.mlpackage` / Candle+Metal) |
+
+For an experimental server build from this workspace, use
+`cargo build --locked -p gigastt --features gigastt-core/opura-decoder`.
+The stock build uses opus-rs. Both use the same container reader, frame
+splitter and 16 kHz resampler.
+
+When distributing a build that enables Opura, include its complete `LICENSE`
+and `THIRD_PARTY_NOTICES.md` alongside the existing gigastt notices. For a
+staged distribution, run the following from the workspace root, with
+`STAGE` set to the distribution directory:
+
+```sh
+opura_manifest=$(cargo metadata --locked --format-version 1 --features gigastt-core/opura-decoder |
+  jq -er '.packages[] | select(.name == "opura" and .version == "0.2.14") | .manifest_path')
+install -d "${STAGE:?}/notices/opura-0.2.14"
+opura_dir=$(dirname "$opura_manifest")
+install -m 0644 "$opura_dir/LICENSE" "$opura_dir/THIRD_PARTY_NOTICES.md" "$STAGE/notices/opura-0.2.14/"
+```
 
 ## What's included
 

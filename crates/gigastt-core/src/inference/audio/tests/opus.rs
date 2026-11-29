@@ -501,3 +501,64 @@ fn test_decode_audio_file_opus_extension_matches_bytes() {
         assert!((a - b).abs() < f32::EPSILON);
     }
 }
+
+/// Compare the shared packet path against Opura decoding the original, unsplit
+/// three-frame stereo packets. Each output channel must advance by 2880 samples.
+#[cfg(feature = "opura-decoder")]
+#[test]
+fn test_opura_stereo_multiframe_matches_unsplit_packets() -> anyhow::Result<()> {
+    use crate::inference::audio::opus::OpusStream;
+    use crate::inference::audio::pcm_source::ChannelSelect;
+    use opura::decoder::OpusDecoder;
+    use opura::silk::{decoder::PcmChannels, resampler::OutputRate};
+    use symphonia::core::io::MediaSourceStream;
+
+    let file = include_bytes!("../../../../tests/fixtures/opus/opus_tone_60ms.ogg");
+    let source = std::io::Cursor::new(&file[..]);
+    let mut demux = symphonia::default::get_probe().probe(
+        &Default::default(),
+        MediaSourceStream::new(Box::new(source), Default::default()),
+        Default::default(),
+        Default::default(),
+    )?;
+    let mut reference = OpusDecoder::new(OutputRate::Khz48, PcmChannels::Stereo)?;
+    let mut streams = [
+        OpusStream::new(2, ChannelSelect::One(0))?,
+        OpusStream::new(2, ChannelSelect::One(1))?,
+    ];
+    let first = demux.next_packet()?.expect("first fixture packet");
+    let next = demux.next_packet()?.expect("next fixture packet");
+    // A zero-byte packet is malformed. A single valid TOC with no payload
+    // signals DTX and must advance the decoder by one 20 ms frame.
+    let dtx = [first.data[0] & 0xfc];
+    let mut oversized = vec![0; 1 + 1276];
+    oversized[0] = dtx[0];
+    for (packet, frames) in [
+        (&first.data[..], 2880),
+        (&dtx[..], 960),
+        (&next.data[..], 2880),
+    ] {
+        let expected = reference.decode(packet)?;
+        assert_eq!(expected.samples_per_channel(), frames);
+        for (channel, stream) in streams.iter_mut().enumerate() {
+            if packet == dtx {
+                let mut before = vec![1.0];
+                assert!(stream.decode_packet(&[], &mut before).is_err());
+                let error = stream.decode_packet(&oversized, &mut before).unwrap_err();
+                assert!(error.to_string().contains("1275"), "{error}");
+                assert_eq!(before, [1.0]);
+            }
+            let mut output = Vec::new();
+            assert_eq!(stream.decode_packet(packet, &mut output)?, frames);
+            assert_eq!(output.len(), frames);
+            for (frame, &sample) in output.iter().enumerate() {
+                assert_eq!(
+                    sample,
+                    f32::from(expected.samples()[frame * 2 + channel]) / 32768.0,
+                    "frame {frame}, channel {channel}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

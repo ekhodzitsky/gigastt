@@ -64,13 +64,23 @@ fn check_opus_channels(channels: usize) -> Result<()> {
     Ok(())
 }
 
-/// Per RFC 7845 the decode rate is always 48 kHz, whatever the container's
-/// declared input rate.
-#[cfg(feature = "file-decode")]
-fn new_opus_decoder(channels: usize) -> Result<opus_rs::OpusDecoder> {
-    opus_rs::OpusDecoder::new(OPUS_DECODE_RATE as i32, channels)
+#[cfg(all(feature = "file-decode", not(feature = "opura-decoder")))]
+type FrameDecoder = opus_rs::OpusDecoder;
+
+#[cfg(feature = "opura-decoder")]
+mod opura_decoder;
+#[cfg(feature = "opura-decoder")]
+use opura_decoder::FrameDecoder;
+
+/// Per RFC 7845 the decode rate is always 48 kHz.
+#[cfg(all(feature = "file-decode", not(feature = "opura-decoder")))]
+fn new_opus_decoder(channels: usize) -> Result<FrameDecoder> {
+    FrameDecoder::new(OPUS_DECODE_RATE as i32, channels)
         .map_err(|e| anyhow::anyhow!("Opus decoder init failed: {e}"))
 }
+
+#[cfg(feature = "opura-decoder")]
+use opura_decoder::new_opus_decoder;
 
 /// Decode one packet into `pcm` (interleaved, `channels` deep), returning the
 /// per-channel frame count. The single place that knows the packet contract —
@@ -85,7 +95,7 @@ fn new_opus_decoder(channels: usize) -> Result<opus_rs::OpusDecoder> {
 /// the `opus-rs` parser it cannot be trusted with.
 #[cfg(feature = "file-decode")]
 fn decode_packet_interleaved(
-    decoder: &mut opus_rs::OpusDecoder,
+    decoder: &mut FrameDecoder,
     channels: usize,
     data: &[u8],
     pcm: &mut Vec<f32>,
@@ -124,7 +134,7 @@ fn decode_packet_interleaved(
 /// equivalent.
 #[cfg(feature = "file-decode")]
 pub(super) struct OpusStream {
-    decoder: opus_rs::OpusDecoder,
+    decoder: FrameDecoder,
     channels: usize,
     /// Mix down, or keep one channel — `channels=split` needs the latter, and
     /// without it a per-channel read of an `.opus` would silently get the mix.
