@@ -298,6 +298,8 @@ jobs:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --lib --bins
+      - name: Experimental Unlace audio tests
+        run: cargo test --locked -p gigastt-core --lib --features unlace inference::audio::
       - name: Model-free CLI integration tests
         run: cargo test -p gigastt --test e2e_cli
       - name: Lean server CLI and dependency graph
