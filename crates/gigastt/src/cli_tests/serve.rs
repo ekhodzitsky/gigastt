@@ -41,156 +41,110 @@ fn test_cli_serve_profile_edge_defaults_pool_and_vad_flags() {
     }
 }
 
-#[test]
-fn test_cli_serve_optimized_cache_dir_flag_and_env() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_OPTIMIZED_CACHE_DIR",
-        std::env::var("GIGASTT_OPTIMIZED_CACHE_DIR").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_OPTIMIZED_CACHE_DIR");
-    }
-    // Unset → None: the engine keeps `<model-dir>/optimized_cache`.
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            optimized_cache_dir,
-            ..
-        }) => assert_eq!(optimized_cache_dir, None),
-        _ => panic!("expected Serve"),
-    }
-    // Explicit flag wins.
-    let cli = Cli::parse_from([
-        "gigastt",
-        "serve",
-        "--optimized-cache-dir",
-        "/var/cache/gigastt",
-    ]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            optimized_cache_dir,
-            ..
-        }) => assert_eq!(optimized_cache_dir.as_deref(), Some("/var/cache/gigastt")),
-        _ => panic!("expected Serve"),
-    }
-    // Env var fallback.
-    unsafe {
-        std::env::set_var("GIGASTT_OPTIMIZED_CACHE_DIR", "/tmp/gigastt-cache");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            optimized_cache_dir,
-            ..
-        }) => assert_eq!(optimized_cache_dir.as_deref(), Some("/tmp/gigastt-cache")),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_optimized_cache_dir_flag_and_env,
+    [("GIGASTT_OPTIMIZED_CACHE_DIR", None)] => {
+        // Unset → None: the engine keeps `<model-dir>/optimized_cache`.
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                optimized_cache_dir,
+                ..
+            }) => assert_eq!(optimized_cache_dir, None),
+            _ => panic!("expected Serve"),
+        }
+        // Explicit flag wins.
+        let cli = Cli::parse_from([
+            "gigastt",
+            "serve",
+            "--optimized-cache-dir",
+            "/var/cache/gigastt",
+        ]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                optimized_cache_dir,
+                ..
+            }) => assert_eq!(optimized_cache_dir.as_deref(), Some("/var/cache/gigastt")),
+            _ => panic!("expected Serve"),
+        }
+    },
+    [("GIGASTT_OPTIMIZED_CACHE_DIR", Some("/tmp/gigastt-cache"))] => {
+        // Env var fallback.
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                optimized_cache_dir,
+                ..
+            }) => assert_eq!(optimized_cache_dir.as_deref(), Some("/tmp/gigastt-cache")),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_serve_encoder_intra_threads_default() {
-    // Unset → None, so the default resolves from the pool size at load time.
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_ENCODER_INTRA_THREADS",
-        std::env::var("GIGASTT_ENCODER_INTRA_THREADS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_ENCODER_INTRA_THREADS");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            encoder_intra_threads,
-            ..
-        }) => assert_eq!(encoder_intra_threads, None),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_encoder_intra_threads_default,
+    [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        // Unset → None, so the default resolves from the pool size at load time.
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                encoder_intra_threads,
+                ..
+            }) => assert_eq!(encoder_intra_threads, None),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_serve_encoder_intra_threads_flag() {
-    // The explicit flag wins over any inherited env value.
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_ENCODER_INTRA_THREADS",
-        std::env::var("GIGASTT_ENCODER_INTRA_THREADS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_ENCODER_INTRA_THREADS");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve", "--encoder-intra-threads", "4"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            encoder_intra_threads,
-            ..
-        }) => assert_eq!(encoder_intra_threads, Some(4)),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_encoder_intra_threads_flag,
+    [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        let cli = Cli::parse_from(["gigastt", "serve", "--encoder-intra-threads", "4"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                encoder_intra_threads,
+                ..
+            }) => assert_eq!(encoder_intra_threads, Some(4)),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_serve_encoder_intra_threads_env() {
-    // The flag is wired to GIGASTT_ENCODER_INTRA_THREADS; clap reads the
-    // process environment, so serialize against other env-mutating tests.
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_ENCODER_INTRA_THREADS",
-        std::env::var("GIGASTT_ENCODER_INTRA_THREADS").ok(),
-    );
-    unsafe {
-        std::env::set_var("GIGASTT_ENCODER_INTRA_THREADS", "6");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            encoder_intra_threads,
-            ..
-        }) => assert_eq!(encoder_intra_threads, Some(6)),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_encoder_intra_threads_env,
+    [("GIGASTT_ENCODER_INTRA_THREADS", Some("6"))] => {
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                encoder_intra_threads,
+                ..
+            }) => assert_eq!(encoder_intra_threads, Some(6)),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_serve_file_window_concurrency_default() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_FILE_WINDOW_CONCURRENCY",
-        std::env::var("GIGASTT_FILE_WINDOW_CONCURRENCY").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_FILE_WINDOW_CONCURRENCY");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            file_window_concurrency,
-            ..
-        }) => assert_eq!(file_window_concurrency, 1),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_file_window_concurrency_default,
+    [("GIGASTT_FILE_WINDOW_CONCURRENCY", None)] => {
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                file_window_concurrency,
+                ..
+            }) => assert_eq!(file_window_concurrency, 1),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
-#[test]
-fn test_cli_serve_file_window_concurrency_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_FILE_WINDOW_CONCURRENCY",
-        std::env::var("GIGASTT_FILE_WINDOW_CONCURRENCY").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_FILE_WINDOW_CONCURRENCY");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve", "--file-window-concurrency", "2"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            file_window_concurrency,
-            ..
-        }) => assert_eq!(file_window_concurrency, 2),
-        _ => panic!("expected Serve"),
-    }
-}
+isolated_env_test!(test_cli_serve_file_window_concurrency_flag,
+    [("GIGASTT_FILE_WINDOW_CONCURRENCY", None)] => {
+        let cli = Cli::parse_from(["gigastt", "serve", "--file-window-concurrency", "2"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                file_window_concurrency,
+                ..
+            }) => assert_eq!(file_window_concurrency, 2),
+            _ => panic!("expected Serve"),
+        }
+    },
+);
 
 #[test]
 fn test_cli_serve_execution_provider_default_exact_and_env() {
@@ -430,231 +384,152 @@ fn test_cli_serve_jobs_defaults_off() {
     }
 }
 
-#[test]
-fn test_cli_serve_vad_flags() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore_vad = EnvRestore("GIGASTT_VAD", std::env::var("GIGASTT_VAD").ok());
-    let _restore_threshold = EnvRestore(
-        "GIGASTT_VAD_THRESHOLD",
-        std::env::var("GIGASTT_VAD_THRESHOLD").ok(),
-    );
-    let _restore_sil = EnvRestore(
-        "GIGASTT_VAD_MIN_SILENCE_MS",
-        std::env::var("GIGASTT_VAD_MIN_SILENCE_MS").ok(),
-    );
-    let _restore_dir = EnvRestore(
-        "GIGASTT_VAD_MODEL_DIR",
-        std::env::var("GIGASTT_VAD_MODEL_DIR").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_VAD");
-        std::env::remove_var("GIGASTT_VAD_THRESHOLD");
-        std::env::remove_var("GIGASTT_VAD_MIN_SILENCE_MS");
-        std::env::remove_var("GIGASTT_VAD_MODEL_DIR");
-    }
-    let cli = Cli::parse_from([
-        "gigastt",
-        "serve",
-        "--vad",
-        "--vad-threshold",
-        "0.8",
-        "--vad-min-silence-ms",
-        "700",
-        "--vad-model-dir",
-        "/tmp/vad",
-    ]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            vad,
-            vad_threshold,
-            vad_min_silence_ms,
-            vad_model_dir,
-            ..
-        }) => {
-            assert!(vad);
-            assert_eq!(vad_threshold, Some(0.8));
-            assert_eq!(vad_min_silence_ms, Some(700));
-            assert_eq!(vad_model_dir, "/tmp/vad");
+isolated_env_test!(test_cli_serve_vad_flags,
+    [("GIGASTT_VAD", None), ("GIGASTT_VAD_THRESHOLD", None), ("GIGASTT_VAD_MIN_SILENCE_MS", None), ("GIGASTT_VAD_MODEL_DIR", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "serve",
+            "--vad",
+            "--vad-threshold",
+            "0.8",
+            "--vad-min-silence-ms",
+            "700",
+            "--vad-model-dir",
+            "/tmp/vad",
+        ]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                vad,
+                vad_threshold,
+                vad_min_silence_ms,
+                vad_model_dir,
+                ..
+            }) => {
+                assert!(vad);
+                assert_eq!(vad_threshold, Some(0.8));
+                assert_eq!(vad_min_silence_ms, Some(700));
+                assert_eq!(vad_model_dir, "/tmp/vad");
+            }
+            _ => panic!("expected Serve"),
         }
-        _ => panic!("expected Serve"),
-    }
-}
+    },
+);
 
-#[test]
-fn test_cli_serve_vad_defaults_off() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore_vad = EnvRestore("GIGASTT_VAD", std::env::var("GIGASTT_VAD").ok());
-    let _restore_threshold = EnvRestore(
-        "GIGASTT_VAD_THRESHOLD",
-        std::env::var("GIGASTT_VAD_THRESHOLD").ok(),
-    );
-    let _restore_sil = EnvRestore(
-        "GIGASTT_VAD_MIN_SILENCE_MS",
-        std::env::var("GIGASTT_VAD_MIN_SILENCE_MS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_VAD");
-        std::env::remove_var("GIGASTT_VAD_THRESHOLD");
-        std::env::remove_var("GIGASTT_VAD_MIN_SILENCE_MS");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            vad,
-            vad_threshold,
-            vad_min_silence_ms,
-            endpoint_mode,
-            ..
-        }) => {
-            assert!(!vad);
-            assert_eq!(vad_threshold, None);
-            assert_eq!(vad_min_silence_ms, None);
-            assert_eq!(endpoint_mode, "auto");
+isolated_env_test!(test_cli_serve_vad_defaults_off,
+    [("GIGASTT_VAD", None), ("GIGASTT_VAD_THRESHOLD", None), ("GIGASTT_VAD_MIN_SILENCE_MS", None)] => {
+        let cli = Cli::parse_from(["gigastt", "serve"]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                vad,
+                vad_threshold,
+                vad_min_silence_ms,
+                endpoint_mode,
+                ..
+            }) => {
+                assert!(!vad);
+                assert_eq!(vad_threshold, None);
+                assert_eq!(vad_min_silence_ms, None);
+                assert_eq!(endpoint_mode, "auto");
+            }
+            _ => panic!("expected Serve"),
         }
-        _ => panic!("expected Serve"),
-    }
-}
+    },
+);
 
-#[test]
-fn test_cli_serve_endpoint_mode_assistant() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_ENDPOINT_MODE",
-        std::env::var("GIGASTT_ENDPOINT_MODE").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_ENDPOINT_MODE");
-    }
-    let cli = Cli::parse_from(["gigastt", "serve", "--endpoint-mode", "assistant"]);
-    match cli.command {
-        Commands::Serve(ServeArgs { endpoint_mode, .. }) => {
-            assert_eq!(endpoint_mode, "assistant");
+isolated_env_test!(test_cli_serve_endpoint_mode_assistant,
+    [("GIGASTT_ENDPOINT_MODE", None)] => {
+        let cli = Cli::parse_from(["gigastt", "serve", "--endpoint-mode", "assistant"]);
+        match cli.command {
+            Commands::Serve(ServeArgs { endpoint_mode, .. }) => {
+                assert_eq!(endpoint_mode, "assistant");
+            }
+            _ => panic!("expected Serve"),
         }
-        _ => panic!("expected Serve"),
-    }
-}
+    },
+);
 
-#[test]
-fn test_cli_serve_pool_and_thread_flags() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore_min = EnvRestore(
-        "GIGASTT_POOL_MIN_SIZE",
-        std::env::var("GIGASTT_POOL_MIN_SIZE").ok(),
-    );
-    let _restore_batch = EnvRestore(
-        "GIGASTT_BATCH_POOL_SIZE",
-        std::env::var("GIGASTT_BATCH_POOL_SIZE").ok(),
-    );
-    let _restore_threads = EnvRestore(
-        "GIGASTT_ENCODER_INTRA_THREADS",
-        std::env::var("GIGASTT_ENCODER_INTRA_THREADS").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_POOL_MIN_SIZE");
-        std::env::remove_var("GIGASTT_BATCH_POOL_SIZE");
-        std::env::remove_var("GIGASTT_ENCODER_INTRA_THREADS");
-    }
-    let cli = Cli::parse_from([
-        "gigastt",
-        "serve",
-        "--pool-size",
-        "8",
-        "--pool-min-size",
-        "3",
-        "--batch-pool-size",
-        "2",
-    ]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            pool_size,
-            pool_min_size,
-            batch_pool_size,
-            ..
-        }) => {
-            assert_eq!(pool_size, 8);
-            assert_eq!(pool_min_size, 3);
-            assert_eq!(batch_pool_size, 2);
+isolated_env_test!(test_cli_serve_pool_and_thread_flags,
+    [("GIGASTT_POOL_MIN_SIZE", None), ("GIGASTT_BATCH_POOL_SIZE", None), ("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "serve",
+            "--pool-size",
+            "8",
+            "--pool-min-size",
+            "3",
+            "--batch-pool-size",
+            "2",
+        ]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                pool_size,
+                pool_min_size,
+                batch_pool_size,
+                ..
+            }) => {
+                assert_eq!(pool_size, 8);
+                assert_eq!(pool_min_size, 3);
+                assert_eq!(batch_pool_size, 2);
+            }
+            _ => panic!("expected Serve"),
         }
-        _ => panic!("expected Serve"),
-    }
-}
+    },
+);
 
-#[test]
-fn test_cli_serve_runtime_limit_flags() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    // These flags read env vars; clear them so the explicit args win.
-    let restores: Vec<EnvRestore> = [
-        "GIGASTT_IDLE_TIMEOUT_SECS",
-        "GIGASTT_WS_FRAME_MAX_BYTES",
-        "GIGASTT_BODY_LIMIT_BYTES",
-        "GIGASTT_RATE_LIMIT_PER_MINUTE",
-        "GIGASTT_RATE_LIMIT_BURST",
-        "GIGASTT_MAX_SESSION_SECS",
-        "GIGASTT_SHUTDOWN_DRAIN_SECS",
-        "GIGASTT_POOL_CHECKOUT_TIMEOUT_SECS",
-        "GIGASTT_INFERENCE_TIMEOUT_SECS",
-    ]
-    .iter()
-    .map(|k| {
-        let r = EnvRestore(k, std::env::var(k).ok());
-        unsafe {
-            std::env::remove_var(k);
+isolated_env_test!(test_cli_serve_runtime_limit_flags,
+    [("GIGASTT_IDLE_TIMEOUT_SECS", None), ("GIGASTT_WS_FRAME_MAX_BYTES", None), ("GIGASTT_BODY_LIMIT_BYTES", None), ("GIGASTT_RATE_LIMIT_PER_MINUTE", None), ("GIGASTT_RATE_LIMIT_BURST", None), ("GIGASTT_MAX_SESSION_SECS", None), ("GIGASTT_SHUTDOWN_DRAIN_SECS", None), ("GIGASTT_POOL_CHECKOUT_TIMEOUT_SECS", None), ("GIGASTT_INFERENCE_TIMEOUT_SECS", None)] => {
+        let cli = Cli::parse_from([
+            "gigastt",
+            "serve",
+            "--idle-timeout-secs",
+            "120",
+            "--ws-frame-max-bytes",
+            "4096",
+            "--body-limit-bytes",
+            "8192",
+            "--rate-limit-per-minute",
+            "90",
+            "--rate-limit-burst",
+            "15",
+            "--max-session-secs",
+            "777",
+            "--shutdown-drain-secs",
+            "7",
+            "--pool-checkout-timeout-secs",
+            "11",
+            "--inference-timeout-secs",
+            "300",
+            "--trust-proxy",
+        ]);
+        match cli.command {
+            Commands::Serve(ServeArgs {
+                idle_timeout_secs,
+                ws_frame_max_bytes,
+                body_limit_bytes,
+                rate_limit_per_minute,
+                rate_limit_burst,
+                max_session_secs,
+                shutdown_drain_secs,
+                pool_checkout_timeout_secs,
+                inference_timeout_secs,
+                trust_proxy,
+                ..
+            }) => {
+                assert_eq!(idle_timeout_secs, Some(120));
+                assert_eq!(ws_frame_max_bytes, Some(4096));
+                assert_eq!(body_limit_bytes, Some(8192));
+                assert_eq!(rate_limit_per_minute, Some(90));
+                assert_eq!(rate_limit_burst, Some(15));
+                assert_eq!(max_session_secs, Some(777));
+                assert_eq!(shutdown_drain_secs, Some(7));
+                assert_eq!(pool_checkout_timeout_secs, Some(11));
+                assert_eq!(inference_timeout_secs, Some(300));
+                assert!(trust_proxy);
+            }
+            _ => panic!("expected Serve"),
         }
-        r
-    })
-    .collect();
-    let cli = Cli::parse_from([
-        "gigastt",
-        "serve",
-        "--idle-timeout-secs",
-        "120",
-        "--ws-frame-max-bytes",
-        "4096",
-        "--body-limit-bytes",
-        "8192",
-        "--rate-limit-per-minute",
-        "90",
-        "--rate-limit-burst",
-        "15",
-        "--max-session-secs",
-        "777",
-        "--shutdown-drain-secs",
-        "7",
-        "--pool-checkout-timeout-secs",
-        "11",
-        "--inference-timeout-secs",
-        "300",
-        "--trust-proxy",
-    ]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            idle_timeout_secs,
-            ws_frame_max_bytes,
-            body_limit_bytes,
-            rate_limit_per_minute,
-            rate_limit_burst,
-            max_session_secs,
-            shutdown_drain_secs,
-            pool_checkout_timeout_secs,
-            inference_timeout_secs,
-            trust_proxy,
-            ..
-        }) => {
-            assert_eq!(idle_timeout_secs, Some(120));
-            assert_eq!(ws_frame_max_bytes, Some(4096));
-            assert_eq!(body_limit_bytes, Some(8192));
-            assert_eq!(rate_limit_per_minute, Some(90));
-            assert_eq!(rate_limit_burst, Some(15));
-            assert_eq!(max_session_secs, Some(777));
-            assert_eq!(shutdown_drain_secs, Some(7));
-            assert_eq!(pool_checkout_timeout_secs, Some(11));
-            assert_eq!(inference_timeout_secs, Some(300));
-            assert!(trust_proxy);
-        }
-        _ => panic!("expected Serve"),
-    }
-    drop(restores);
-}
+    },
+);
 
 #[test]
 fn test_cli_serve_config_flag() {
@@ -725,61 +600,49 @@ fn test_cli_stream_ctc_explicit_local_path_is_accepted() {
     );
 }
 
-#[test]
-fn test_cli_stream_ctc_default_env_and_override() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_STREAM_CTC_MODEL_DIR",
-        std::env::var("GIGASTT_STREAM_CTC_MODEL_DIR").ok(),
-    );
-    unsafe {
-        std::env::remove_var("GIGASTT_STREAM_CTC_MODEL_DIR");
-    }
-    let Commands::Serve(a) = Cli::parse_from(["gigastt", "serve"]).command else {
-        panic!()
-    };
-    assert!(a.stream_ctc_model_dir.is_none());
-    unsafe {
-        std::env::set_var("GIGASTT_STREAM_CTC_MODEL_DIR", "/cached/env");
-    }
-    let Commands::Serve(a) = Cli::parse_from(["gigastt", "serve"]).command else {
-        panic!()
-    };
-    assert_eq!(a.stream_ctc_model_dir.as_deref(), Some("/cached/env"));
-    let Commands::Serve(a) =
-        Cli::parse_from(["gigastt", "serve", "--stream-ctc-model-dir", "/cached/flag"]).command
-    else {
-        panic!()
-    };
-    assert_eq!(a.stream_ctc_model_dir.as_deref(), Some("/cached/flag"));
-}
+isolated_env_test!(test_cli_stream_ctc_default_env_and_override,
+    [("GIGASTT_STREAM_CTC_MODEL_DIR", None)] => {
+        let Commands::Serve(a) = Cli::parse_from(["gigastt", "serve"]).command else {
+            panic!()
+        };
+        assert!(a.stream_ctc_model_dir.is_none());
+    },
+    [("GIGASTT_STREAM_CTC_MODEL_DIR", Some("/cached/env"))] => {
+        let Commands::Serve(a) = Cli::parse_from(["gigastt", "serve"]).command else {
+            panic!()
+        };
+        assert_eq!(a.stream_ctc_model_dir.as_deref(), Some("/cached/env"));
+        let Commands::Serve(a) =
+            Cli::parse_from(["gigastt", "serve", "--stream-ctc-model-dir", "/cached/flag"]).command
+        else {
+            panic!()
+        };
+        assert_eq!(a.stream_ctc_model_dir.as_deref(), Some("/cached/flag"));
+    },
+);
 
-#[test]
-fn test_cli_serve_jobs_file_zero_context_default_and_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let _restore = EnvRestore(
-        "GIGASTT_JOBS_FILE_ZERO_CONTEXT",
-        std::env::var("GIGASTT_JOBS_FILE_ZERO_CONTEXT").ok(),
-    );
-    unsafe { std::env::remove_var("GIGASTT_JOBS_FILE_ZERO_CONTEXT") };
-    let Commands::Serve(default) = Cli::parse_from(["gigastt", "serve"]).command else {
-        panic!("expected Serve");
-    };
-    assert!(!default.jobs_file_zero_context);
-    let Commands::Serve(enabled) = Cli::parse_from([
-        "gigastt",
-        "serve",
-        "--enable-jobs",
-        "--jobs-file-zero-context",
-    ])
-    .command
-    else {
-        panic!("expected Serve");
-    };
-    assert!(enabled.jobs_file_zero_context);
-    unsafe { std::env::set_var("GIGASTT_JOBS_FILE_ZERO_CONTEXT", "true") };
-    let Commands::Serve(from_env) = Cli::parse_from(["gigastt", "serve"]).command else {
-        panic!("expected Serve");
-    };
-    assert!(from_env.jobs_file_zero_context);
-}
+isolated_env_test!(test_cli_serve_jobs_file_zero_context_default_and_flag,
+    [("GIGASTT_JOBS_FILE_ZERO_CONTEXT", None)] => {
+        let Commands::Serve(default) = Cli::parse_from(["gigastt", "serve"]).command else {
+            panic!("expected Serve");
+        };
+        assert!(!default.jobs_file_zero_context);
+        let Commands::Serve(enabled) = Cli::parse_from([
+            "gigastt",
+            "serve",
+            "--enable-jobs",
+            "--jobs-file-zero-context",
+        ])
+        .command
+        else {
+            panic!("expected Serve");
+        };
+        assert!(enabled.jobs_file_zero_context);
+    },
+    [("GIGASTT_JOBS_FILE_ZERO_CONTEXT", Some("true"))] => {
+        let Commands::Serve(from_env) = Cli::parse_from(["gigastt", "serve"]).command else {
+            panic!("expected Serve");
+        };
+        assert!(from_env.jobs_file_zero_context);
+    },
+);

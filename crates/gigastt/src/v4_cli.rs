@@ -642,54 +642,55 @@ mod tests {
         assert!(cli.family.resolve().is_err());
     }
 
-    #[test]
-    fn test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack() {
-        use clap::CommandFactory;
-        let args = crate::Cli::command()
-            .try_get_matches_from([
-                "gigastt",
-                "serve",
-                "--model-family",
-                "gigaam_multilingual_v2",
-                "--model-dir",
-                "multilingual",
-                "--model-head",
-                "rnnt",
-                "--model-precision",
-                "fp32",
-                "--transcript-style",
-                "raw",
-                "--v4-mkl-runtime-dir",
-                "mkl",
-                "--v4-streaming-model-dir",
-                "v4",
-            ])
-            .unwrap();
-        let selection = super::validate_command(&args);
-        if cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )) {
-            assert!(selection.is_ok());
-        } else {
+    crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack,
+        [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+            use clap::CommandFactory;
+            let args = crate::Cli::command()
+                .try_get_matches_from([
+                    "gigastt",
+                    "serve",
+                    "--model-family",
+                    "gigaam_multilingual_v2",
+                    "--model-dir",
+                    "multilingual",
+                    "--model-head",
+                    "rnnt",
+                    "--model-precision",
+                    "fp32",
+                    "--transcript-style",
+                    "raw",
+                    "--v4-mkl-runtime-dir",
+                    "mkl",
+                    "--v4-streaming-model-dir",
+                    "v4",
+                ])
+                .unwrap();
+            let selection = super::validate_command(&args);
+            if cfg!(all(
+                feature = "v4-mkl",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_env = "gnu"
+            )) {
+                assert!(selection.is_ok());
+            } else {
+                assert!(
+                    selection
+                        .unwrap_err()
+                        .to_string()
+                        .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
+                );
+            }
+            let full = include_str!("../../../docs/examples/gigaam-multilingual-v2.toml");
+            assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
+            let streaming =
+                include_str!("../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
+            let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
             assert!(
-                selection
-                    .unwrap_err()
-                    .to_string()
-                    .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
+                gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()
             );
-        }
-        let full = include_str!("../../../docs/examples/gigaam-multilingual-v2.toml");
-        assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
-        let streaming =
-            include_str!("../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
-        let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
-        assert!(
-            gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()
-        );
-    }
+        },
+    );
 
     #[test]
     fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {

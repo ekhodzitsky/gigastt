@@ -1,5 +1,6 @@
 use super::bind::is_loopback_host;
 use super::{build_limits, build_server_config, ensure_bind_allowed, ensure_metrics_bind_allowed};
+use crate::test_env::isolated_env_test;
 use gigastt::server::RuntimeLimits;
 
 #[test]
@@ -235,83 +236,46 @@ fn test_build_server_config() {
     assert_eq!(cfg.limits.idle_timeout_secs, limits.idle_timeout_secs);
 }
 
-// Serialize tests that mutate process env vars to avoid races under
-// cargo test's default multi-threaded harness (used by tarpaulin).
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[test]
-fn test_ensure_bind_allowed_non_loopback_requires_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let previous = std::env::var("GIGASTT_ALLOW_BIND_ANY").ok();
-    unsafe {
-        std::env::remove_var("GIGASTT_ALLOW_BIND_ANY");
-    }
-    let result = ensure_bind_allowed("0.0.0.0", false);
-    if let Some(v) = previous {
-        unsafe {
-            std::env::set_var("GIGASTT_ALLOW_BIND_ANY", v);
-        }
-    }
-    assert!(
-        result.is_err(),
-        "0.0.0.0 without --bind-all must be rejected"
-    );
-}
+isolated_env_test!(test_ensure_bind_allowed_non_loopback_requires_flag,
+    [("GIGASTT_ALLOW_BIND_ANY", None)] => {
+        let result = ensure_bind_allowed("0.0.0.0", false);
+        assert!(
+            result.is_err(),
+            "0.0.0.0 without --bind-all must be rejected"
+        );
+    },
+);
 
 #[test]
 fn test_ensure_metrics_bind_allowed_loopback_ok() {
-    let _guard = ENV_LOCK.lock().unwrap();
     let addr = "127.0.0.1:9090".parse().unwrap();
     ensure_metrics_bind_allowed(true, &addr, false).expect("loopback metrics bind must be allowed");
 }
 
-#[test]
-fn test_ensure_metrics_bind_allowed_non_loopback_requires_flag() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let previous = std::env::var("GIGASTT_ALLOW_BIND_ANY").ok();
-    unsafe {
-        std::env::remove_var("GIGASTT_ALLOW_BIND_ANY");
-    }
-    let addr = "0.0.0.0:9090".parse().unwrap();
-    let result = ensure_metrics_bind_allowed(true, &addr, false);
-    if let Some(v) = previous {
-        unsafe {
-            std::env::set_var("GIGASTT_ALLOW_BIND_ANY", v);
-        }
-    }
-    assert!(
-        result.is_err(),
-        "0.0.0.0 metrics bind without --bind-all must be rejected"
-    );
-}
+isolated_env_test!(test_ensure_metrics_bind_allowed_non_loopback_requires_flag,
+    [("GIGASTT_ALLOW_BIND_ANY", None)] => {
+        let addr = "0.0.0.0:9090".parse().unwrap();
+        let result = ensure_metrics_bind_allowed(true, &addr, false);
+        assert!(
+            result.is_err(),
+            "0.0.0.0 metrics bind without --bind-all must be rejected"
+        );
+    },
+);
 
 #[test]
 fn test_ensure_metrics_bind_allowed_explicit_flag_ok() {
-    let _guard = ENV_LOCK.lock().unwrap();
     let addr = "0.0.0.0:9090".parse().unwrap();
     ensure_metrics_bind_allowed(true, &addr, true)
         .expect("explicit --bind-all must allow the metrics bind");
 }
 
-#[test]
-fn test_ensure_bind_allowed_env_opt_in() {
-    let _guard = ENV_LOCK.lock().unwrap();
-    let previous = std::env::var("GIGASTT_ALLOW_BIND_ANY").ok();
-    unsafe {
-        std::env::set_var("GIGASTT_ALLOW_BIND_ANY", "1");
-    }
-    let result = ensure_bind_allowed("0.0.0.0", false);
-    if let Some(v) = previous {
-        unsafe {
-            std::env::set_var("GIGASTT_ALLOW_BIND_ANY", v);
-        }
-    } else {
-        unsafe {
-            std::env::remove_var("GIGASTT_ALLOW_BIND_ANY");
-        }
-    }
-    assert!(result.is_ok(), "env opt-in must allow non-loopback bind");
-}
+isolated_env_test!(test_ensure_bind_allowed_env_opt_in,
+    [("GIGASTT_ALLOW_BIND_ANY", Some("1"))] => {
+        let result = ensure_bind_allowed("0.0.0.0", false);
+        assert!(result.is_ok(), "env opt-in must allow non-loopback bind");
+    },
+);
 
 fn ctc_recipe() -> gigastt::boot::EngineRecipe {
     use gigastt::boot::{EngineRecipe, ItnMode, PunctuationMode};

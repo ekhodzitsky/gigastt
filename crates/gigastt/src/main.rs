@@ -530,5 +530,6 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)] // Legacy process environment tests; not production code.
 mod cli_tests;
+#[cfg(test)]
+mod test_env;
