@@ -71,15 +71,20 @@ have identical linking behavior.
 
 ## Optional GigaAM v4 file engine
 
-GigaAM v4 is a separate **side-loaded FP32 CPU file-only** engine. Its optional
-`v4-mkl` Cargo feature is available only on Linux x86-64 GNU, with numerical
+The separate C, Node and UniFFI v4 bindings expose the **side-loaded FP32 CPU
+RNNT full-context file engine**. The optional `v4-mkl` Cargo feature is available only on Linux x86-64 GNU, with numerical
 qualification limited to the measured runtime and host. Build
 with that feature in the desired core or binding crate. The default v3 engine,
 model downloads and existing binding constructors/stream APIs are unchanged.
 Enabling v4 does not itself fetch or distribute its model or MKL libraries;
 provision the exact validated v4 model pack and trusted local MKL runtime as
-separate assets. See [v4 pack validation](v4-pack-validation.md) for the format
-and runtime requirements. No implicit fallback is performed.
+separate assets. The signed [v2.23.0 RNNT bundle](v4-rnnt-delivery.md#verify-and-install)
+provides the file pack; see [v4 pack validation](v4-pack-validation.md) for
+runtime requirements. No implicit fallback is performed.
+
+The Rust core and CLI/server additionally support the explicit native cached
+streaming and CTC/Multilingual-v2 profiles. Those profiles are not exposed by
+these foreign RNNT file bindings. See the [supported surface matrix](v4-supplemental-delivery.md#supported-scope).
 
 The Rust API exposes `gigastt_core::inference::v4::V4Engine::load(pack_dir,
 mkl_runtime_dir)`, `transcribe` for validated native PCM, and with `file-decode`
@@ -87,8 +92,9 @@ mkl_runtime_dir)`, `transcribe` for validated native PCM, and with `file-decode`
 `TranscriptStyle::Raw` or `TranscriptStyle::E2e` explicitly. The `_with_limit`
 file methods can lower but never raise the 30-second whole-context cap. No
 streaming, long-form stitching, hotwords, VAD, diarization or raw codec options
-are implemented by this engine. Rust methods accept a cooperative cancellation
-flag; foreign file-only bindings do not expose cancellation. The literal decoded
+are implemented by this full-context file engine. Native streaming and the
+optional raw RNNT VAD segmentation path use separate Rust APIs. Rust methods
+accept a cooperative cancellation flag; foreign file-only bindings do not expose cancellation. The literal decoded
 text, word timing/groups, exact token IDs/frames/probabilities and duration are
 reported; confidence is an uncalibrated score.
 

@@ -50,11 +50,13 @@ transcript correctness.
 Use the exact qualified split files from the pinned
 [author source](https://github.com/salute-developers/GigaAM/tree/e9bbf2e773eedd217c6f0d3b89b9728c41332b7d)
 and [model checkpoint](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2/tree/c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8).
-This is not a downloadable gigastt model bundle. A different export with
+The signed v2.23.0 release provides a [verified full-context bundle](v4-supplemental-delivery.md#verify-and-install-including-offline).
+Use the installer and select its `file/` directory. A different export with
 the same shapes is not sufficient. Preserve the upstream MIT license and notice
 with derived model artifacts.
 
-Start with the [exact manifest template](examples/gigaam-multilingual-v2.toml)
+For manual packaging from exact local exports, start with the
+[exact manifest template](examples/gigaam-multilingual-v2.toml)
 as `manifest.toml`. The encoder references 501 external, flat regular
 initializer files whose basenames are part of the ONNX graph. Put them in the
 same directory and generate the separate pinned inventory (Python 3.11+):
@@ -95,8 +97,10 @@ gigastt serve --model-family gigaam_multilingual_v2 --model-head rnnt \
   --v4-streaming-future-context-ms 320
 ```
 
-Use the official dynamic streaming export (FP32, maximum context 640 ms,
-left context 32 frames), the qualified split frontend and step graphs, both
+Install the separate signed [native bundle](v4-supplemental-delivery.md#verify-and-install-including-offline)
+and select its `native/` directory in addition to the matching file pack.
+For manual packaging, use the official dynamic streaming export (FP32,
+maximum context 640 ms, left context 32 frames), the qualified split frontend and step graphs, both
 separate decoder and joiner pairs, their respective tokenizers and the three
 official metadata files. The token-only fused or advance graphs are not
 accepted. Use the [separate conditioned streaming manifest](examples/gigaam-multilingual-v2-streaming.toml)
