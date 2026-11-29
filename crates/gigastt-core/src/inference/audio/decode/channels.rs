@@ -158,7 +158,7 @@ fn decode_audio_inner_channels<'s>(
     let mut source_frames: usize = 0;
 
     // Symphonia demuxes OGG/Opus but ships no Opus decoder, so Opus packets
-    // go through the `opus-rs` fallback and rejoin the shared resample tail.
+    // go through the `opura` fallback and rejoin the shared resample tail.
     let acc: Vec<ResampleTo16k> = if is_opus {
         let decoded = decode_opus_channels_with_abort(
             &mut *format,

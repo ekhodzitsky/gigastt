@@ -1,5 +1,8 @@
 # Preserve the archived upstream CSV bytes, including their CRLF endings.
 benchmark/results/multilingual_public_20261001/upstream_scoring/*.csv -text whitespace=cr-at-eol
 
+# Preserve byte-for-byte copies of published third-party notices on Windows.
+packaging/notices/opura-0.2.14/* -text
+
 # Preserve generated aggregate TSV bytes, including empty trailing fields.
 docs/benchmarks/v4-2026-11-28/*.tsv -text whitespace=-blank-at-eol

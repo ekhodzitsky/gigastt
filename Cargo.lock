@@ -1734,7 +1734,7 @@ dependencies = [
  "objc2",
  "objc2-core-ml",
  "objc2-foundation",
- "opus-rs",
+ "opura",
  "ort",
  "parking_lot",
  "polyvoice",
@@ -2926,10 +2926,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "opus-rs"
-version = "0.1.41"
+name = "opura"
+version = "0.2.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3120cb7ce0efa63481ce60e21e96c4726f2053c418cd1582ec1040ecd65d4762"
+checksum = "06d03801685d383d92351626f5fa7349547776be1c6ac29a63741a9e60a4fe4c"
 
 [[package]]
 name = "ort"

@@ -89,11 +89,27 @@ jobs:
       - name: Load check
         run: node -e "require('./loader.js'); console.log('addon loaded OK')"
 
+      - name: Stage Opura notices for prebuilts
+        shell: bash
+        env:
+          TARGET: ${{ matrix.settings.target }}
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python ../../scripts/stage-opura-notices.py .
+            else
+              python3 ../../scripts/stage-opura-notices.py .
+            fi
+            tar -czf "opura-notices-${TARGET}.tar.gz" notices
+          fi
+
       - name: Upload prebuilt
         uses: actions/upload-artifact@v4
         with:
           name: bindings-${{ matrix.settings.target }}
-          path: crates/gigastt-node/*.node
+          path: |
+            crates/gigastt-node/*.node
+            crates/gigastt-node/opura-notices-${{ matrix.settings.target }}.tar.gz
           if-no-files-found: error
 
   publish:
@@ -126,6 +142,14 @@ jobs:
         id: ver
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
+      - name: Stage Opura notices for publication
+        shell: bash
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
+            python3 ../../scripts/stage-opura-notices.py .
+            tar -czf opura-notices.tar.gz notices
+          fi
+
       # Host the per-platform native binaries on a dedicated release; the npm
       # package's postinstall (install.js) downloads exactly one of these.
       - name: Publish native binaries to node-v* release
@@ -137,13 +161,17 @@ jobs:
             Per-platform native addons for the `gigastt` npm package. The package
             is a single JS-only package; its postinstall downloads exactly one of
             these `.node` files (the one matching the install platform).
-          files: crates/gigastt-node/artifacts/*.node
+            Where included, `opura-notices.tar.gz` contains the complete Opura
+            license and third-party notices for the native addons.
+          files: |
+            crates/gigastt-node/artifacts/*.node
+            crates/gigastt-node/opura-notices.tar.gz
 
       - name: Warn on missing npm token
         if: env.HAS_NPM_TOKEN != 'true'
         run: echo "::warning ::NPM_TOKEN not configured — skipping npm publish."
 
-      # Single package: only loader.js + install.js + gigastt.d.ts are published
+      # Single package: JS loader, types, and applicable redistribution notices
       # (no bundled binaries, no per-platform sub-packages). `files` in
       # package.json enforces that; `npm publish` here ships just `gigastt`.
       - name: Publish gigastt to npm

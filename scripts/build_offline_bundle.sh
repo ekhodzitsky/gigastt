@@ -89,9 +89,10 @@ if [ "$V4_FRONTEND_LICENSE" = true ]; then
     install -m 0644 "${REPO_ROOT}/crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE" "${STAGE}/LICENSE-GigaAM-frontend"
 fi
 
-# In-bundle integrity manifest: install.sh verifies this before copying.
-# Covers the executable payload only (bin/ + models/).
-(cd "$STAGE" && find bin models -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt)
+python3 "${REPO_ROOT}/scripts/stage-opura-notices.py" "$STAGE"
+
+# The installer verifies the payload and distribution notices before copying.
+(cd "$STAGE" && find bin models notices -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt)
 
 mkdir -p "$OUTPUT"
 tar -C "$STAGE" -czf "${OUTPUT}/${ASSET}" .

@@ -84,6 +84,9 @@ jobs:
       - run: python3 scripts/test-resolve-release.py
       - run: python3 scripts/test-resolve-android.py
       - run: python3 scripts/test-release-assets.py
+      - run: python3 scripts/test_opura_archive_notices.py
+      - run: python3 scripts/test_opura_node_notices.py
+      - run: python3 scripts/test_opura_binding_notices.py
       - run: python3 scripts/test_v4_rnnt_pack.py
       - run: python3 scripts/test_v4_profiles_pack.py
       - run: python3 scripts/test_release_v4_models.py

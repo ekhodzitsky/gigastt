@@ -74,6 +74,18 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install protoc -y
 
+      - name: Stage Opura notices for wheel
+        shell: bash
+        working-directory: .
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python scripts/stage-opura-notices.py crates/gigastt-uniffi
+            else
+              python3 scripts/stage-opura-notices.py crates/gigastt-uniffi
+            fi
+          fi
+
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:
@@ -106,6 +118,20 @@ jobs:
               "https://github.com/protocolbuffers/protobuf/releases/download/v${PV}/protoc-${PV}-linux-${PA}.zip"
             unzip -o /tmp/protoc.zip -d /usr/local
             protoc --version
+
+      - name: Verify wheel Opura notices
+        shell: bash
+        working-directory: .
+        run: |
+          if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
+            files=(crates/gigastt-uniffi/dist/*.whl)
+            test "${#files[@]}" -eq 1
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              python scripts/check-opura-zip-notices.py "${files[0]}"
+            else
+              python3 scripts/check-opura-zip-notices.py "${files[0]}"
+            fi
+          fi
 
       - name: Upload wheel
         uses: actions/upload-artifact@v4

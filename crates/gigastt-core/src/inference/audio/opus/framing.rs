@@ -98,14 +98,13 @@ fn opus_padding_len(data: &[u8]) -> Result<(usize, usize)> {
 
 /// Slice an Opus packet into its frames per RFC 6716 §3.2.
 ///
-/// Done here rather than left to `opus-rs`, whose own multi-frame parser is
-/// wrong in two ways we hit in the wild: it never reads the code 3 VBR flag
-/// (bit 7 of the frame-count byte), so a CBR code 3 packet — what Chromium's
+/// The original `opus-rs` multi-frame parser had two bugs we hit in the wild:
+/// it never read the code 3 VBR flag (bit 7 of the frame-count byte), so a CBR code 3 packet — what Chromium's
 /// `MediaRecorder` emits at its 60 ms default, three 20 ms frames per packet —
-/// is parsed as though the frame lengths were on the wire and rejected; and it
-/// decodes frame lengths with a 15-bit continuation scheme instead of §3.2.1,
-/// which mis-slices every explicit length of 128 bytes or more. Feeding the
-/// decoder one frame at a time as a code 0 packet routes around both.
+/// was parsed as though the frame lengths were on the wire and rejected; and it
+/// decoded frame lengths with a 15-bit continuation scheme instead of §3.2.1,
+/// which mis-sliced every explicit length of 128 bytes or more. Keep this
+/// validated single-frame path when switching decoder implementations.
 #[cfg(feature = "file-decode")]
 pub(crate) fn split_opus_packet(packet: &[u8]) -> Result<OpusFraming<'_>> {
     let toc = *packet.first().context("Opus packet is empty")?;
@@ -298,8 +297,8 @@ mod tests {
     #[test]
     fn test_split_code2_reads_a_two_byte_length() {
         // RFC 6716 §3.2.1: a first byte of 252 or more means a second byte
-        // follows and the length is `second * 4 + first`. `opus-rs` instead
-        // treats bit 7 as a continuation flag, so it mis-slices here and at
+        // follows and the length is `second * 4 + first`. The original decoder instead
+        // treated bit 7 as a continuation flag, so it mis-sliced here and at
         // every explicit length of 128 bytes or more.
         let first_len = 253 + 4; // 253 + 1 * 4, encoded as [253, 1]
         let mut packet = vec![celt_toc(2), 253, 1];

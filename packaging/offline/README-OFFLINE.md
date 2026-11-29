@@ -16,7 +16,8 @@ models/punct/                        RUPunct punctuation/casing restorer (INT8 +
 systemd/gigastt.service              hardened systemd unit (systemd 241-compatible)
 systemd/gigastt.env                  environment overrides example (all defaults commented)
 install.sh                           offline installer (verifies checksums, installs everything)
-SHA256SUMS.txt                       SHA-256 of every binary/model payload file (checked by install.sh)
+notices/opura-0.2.14/                complete Opura license and third-party notices
+SHA256SUMS.txt                       SHA-256 of the binary, models and decoder notices (checked by install.sh)
 LICENSE / README.md / CHANGELOG.md
 ```
 

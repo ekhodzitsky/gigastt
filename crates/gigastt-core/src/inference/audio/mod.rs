@@ -40,7 +40,7 @@ pub(crate) const MAX_BUFFER_SAMPLES: usize = 16000 * 5; // 5 seconds at 16kHz
 /// file path streams overlapping windows (see `Engine::decode_words_streaming`),
 /// the VAD file path streams through
 /// [`VadWindows`](super::audio::VadWindows), and OGG/Opus streams packet-wise
-/// through the `opus-rs` fallback, so all three have peak audio memory O(one
+/// through the `opura` fallback, so all three have peak audio memory O(one
 /// window) regardless of length and *no* duration limit; the remaining paths
 /// keep this bound so a multi-hour input refuses with a typed
 /// [`AudioTooLong`](crate::error::GigasttError::AudioTooLong) instead of driving

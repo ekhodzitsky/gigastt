@@ -53,7 +53,7 @@ pub(super) fn next_demux_packet(
     }
 }
 
-/// Reject channel layouts the `opus-rs` fallback cannot decode. Mono/stereo
+/// Reject channel layouts the Opura decoder cannot decode. Mono/stereo
 /// covers Telegram voice notes, browser MediaRecorder captures, and `.opus`
 /// files; multistream (>2ch) OGG/Opus is out.
 #[cfg(feature = "file-decode")]
@@ -64,28 +64,24 @@ fn check_opus_channels(channels: usize) -> Result<()> {
     Ok(())
 }
 
-/// Per RFC 7845 the decode rate is always 48 kHz, whatever the container's
-/// declared input rate.
 #[cfg(feature = "file-decode")]
-fn new_opus_decoder(channels: usize) -> Result<opus_rs::OpusDecoder> {
-    opus_rs::OpusDecoder::new(OPUS_DECODE_RATE as i32, channels)
-        .map_err(|e| anyhow::anyhow!("Opus decoder init failed: {e}"))
-}
+mod opura_decoder;
+#[cfg(feature = "file-decode")]
+use opura_decoder::{FrameDecoder, new_opus_decoder};
 
 /// Decode one packet into `pcm` (interleaved, `channels` deep), returning the
 /// per-channel frame count. The single place that knows the packet contract —
-/// the `opus-rs` API takes the exact frame duration rather than a buffer
+/// the decoder adapter takes the exact frame duration rather than a buffer
 /// capacity — shared by the whole-buffer and streaming decoders so they cannot
 /// drift apart.
 ///
 /// Each frame is handed over as its own code 0 packet (`scratch` holds the
 /// rewritten TOC plus the frame). The decoder carries its state across the
 /// calls exactly as it would across the frames of one packet, so this is the
-/// same decode — only with [`split_opus_packet`] doing the framing instead of
-/// the `opus-rs` parser it cannot be trusted with.
+/// same decode with [`split_opus_packet`] handling framing in one shared path.
 #[cfg(feature = "file-decode")]
 fn decode_packet_interleaved(
-    decoder: &mut opus_rs::OpusDecoder,
+    decoder: &mut FrameDecoder,
     channels: usize,
     data: &[u8],
     pcm: &mut Vec<f32>,
@@ -124,7 +120,7 @@ fn decode_packet_interleaved(
 /// equivalent.
 #[cfg(feature = "file-decode")]
 pub(super) struct OpusStream {
-    decoder: opus_rs::OpusDecoder,
+    decoder: FrameDecoder,
     channels: usize,
     /// Mix down, or keep one channel — `channels=split` needs the latter, and
     /// without it a per-channel read of an `.opus` would silently get the mix.
@@ -197,7 +193,7 @@ thread_local! {
 /// samples at 48 kHz.
 ///
 /// Symphonia's OGG demuxer recognizes Opus (`CODEC_ID_OPUS`) but ships no
-/// Opus decoder, so packets are decoded here with the pure-Rust `opus-rs`
+/// Opus decoder, so packets are decoded here with the pure-Rust Opura
 /// libopus port (decoder only). Per RFC 7845 the decode rate is always
 /// 48 kHz — the rate symphonia's mapper reports — and callers resample to
 /// 16 kHz like for every other format. Only mono and stereo are supported,

@@ -711,6 +711,18 @@ fn test_opus_preparation_reuses_one_channel_decode() {
         is_dual_mono(&[expected[0][..8000].to_vec(), expected[1][..8000].to_vec(),]),
         "the opening half second alone would choose mono fallback"
     );
+    // Between 1.25 and 1.75 seconds the source has 440 Hz on the left and
+    // 710 Hz on the right. Count rising zero crossings to verify channel order.
+    for (samples, expected_cycles) in expected.iter().zip([220, 355]) {
+        let cycles = samples[20_000..28_000]
+            .windows(2)
+            .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)
+            .count();
+        assert!(
+            cycles.abs_diff(expected_cycles) <= 1,
+            "expected {expected_cycles} cycles, got {cycles}"
+        );
+    }
     CHANNEL_DECODE_PASSES.with(|count| count.set(0));
     let prepared = prepare_channels_for_vad(bytes, None).unwrap();
     assert_eq!(

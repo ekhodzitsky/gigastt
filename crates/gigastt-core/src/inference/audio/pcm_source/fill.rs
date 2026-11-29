@@ -121,7 +121,7 @@ impl PcmSource {
         Ok(())
     }
 
-    /// [`PcmSource::fill_to`] for OGG/Opus, decoded through the `opus-rs`
+    /// [`PcmSource::fill_to`] for OGG/Opus, decoded through the `opura`
     /// fallback. Same loop as [`PcmSource::fill_streaming`]: one packet at a
     /// time, budget checked incrementally, resampler drained into `buf`.
     fn fill_opus(
