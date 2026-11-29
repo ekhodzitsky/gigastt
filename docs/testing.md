@@ -51,11 +51,48 @@ model-free self-tests; explicit `--run` is needed for corpus execution.
 Unit tests use synthetic inputs;
 model-dependent tests are explicitly ignored until selected below.
 
-Before committing, run the full workspace checks above; the pre-commit hook
-enforces the same Rust suite. Manual CI additionally checks protected statuses,
-risk-specific model smoke and performance gates on the merge candidate.
-A failing required check blocks merging. Enable `.githooks` with `git config core.hooksPath .githooks`. The publication
-check inspects the staged tree; stage intended changes before the final check.
+For an ordinary commit, run the focused regression first. Stage the intended
+files and inspect the staged diff. Check that the worktree matches the index
+with `git diff --exit-code` and that `git ls-files --others --exclude-standard`
+reports no untracked inputs.
+Run the documentation drift check and its tests. With `.githooks` enabled,
+the normal commit runs the full Rust suite above, checks staged public
+content and runs the installed typo checker. Use `make check` when you need
+standalone full verification. Count a full hook only after it exits
+successfully. Manual CI validates the resulting commit on GitHub.
+
+Keep the Cargo target directory owned by one worktree and revision. Record
+its path and allocated size alongside the toolchain, build flags, native
+library identities, commands, exit codes and hashes of the logs and retained
+artifacts in local evidence. A failed or interrupted hook needs a complete
+successful run before its results can be used.
+
+### Reparenting a verified commit
+
+A rebase can change a commit ID while preserving every tracked byte. To map
+existing local verification to the new commit, start with clean worktrees and
+the original successful hook receipt. Compare the old and new parent trees
+and the old and new candidate trees:
+
+```sh
+set -eu
+old_parent_tree=$(git rev-parse --verify "${old_commit}^1^{tree}")
+new_parent_tree=$(git rev-parse --verify "${new_commit}^1^{tree}")
+old_tree=$(git rev-parse --verify "${old_commit}^{tree}")
+new_tree=$(git rev-parse --verify "${new_commit}^{tree}")
+test "$old_parent_tree" = "$new_parent_tree"
+test "$old_tree" = "$new_tree"
+```
+
+Resolve both commits successfully before comparing their trees. Compare the
+intended toolchain, flags and native inputs with the original receipt, then
+rehash its retained artifacts. Retain the original receipt, target owner and artifact
+locations and record the two commits and tree IDs together. If a tree or
+build input differs, the receipt is missing, or an artifact fails identity
+or ownership checks, run the affected checks and full verification in the new
+worktree's own target. The new commit receives its own protected CI results.
+Review process and lock ownership before reclaiming disposable build output.
+Keep evidence binaries, logs and restore instructions together.
 
 ## Model-backed HTTP and WebSocket tests
 
@@ -202,8 +239,9 @@ Pushing a commit or tag does not start a workflow.
 
 Keep local Cargo output in `target/` (or set `CARGO_TARGET_DIR` outside the
 checkout). Python bytecode, test caches, coverage output and virtual environments
-are disposable local files; do not commit them. Stop builds before running
-`cargo clean` to reclaim the current target directory.
+are local files. Before cleaning a target, identify its owner, stop its builds,
+check for other consumers, and retain proof artifacts and restore metadata.
+Reclaim only generated output verified as disposable.
 
 Published files under `benchmark/results*/` are measurement evidence, not build
 artifacts. Preserve them when cleaning a checkout. Completed series may move to
