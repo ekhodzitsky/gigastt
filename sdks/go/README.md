@@ -107,9 +107,14 @@ func avgConfidence(t gigastt.Transcript) float64 {
   `protocol_version` (plus `sample_rate` / `diarization` when set) and waits
   for the server's `ready` before returning. A version mismatch fails loudly
   with an `unsupported_protocol_version` `*ServerError` (use `errors.As`).
-- **Stop finalizes.** `Stop()` asks the server to flush and emit a final
-  transcript; the server then ends the session. This close is treated as a
-  normal end — `OnClose(nil)` fires and no reconnect is attempted.
+- **Stop requests completion.** `Stop()` sends one terminal request; repeating
+  it while that request is outstanding does not send another. A successful
+  write is not proof of finalization. The SDK never reconnects after an active
+  Stop attempt. `OnClose(nil)` means a completed Stop under the policy below,
+  or explicit `Close()` / cancellation of the caller's context. If the Stop
+  write fails, the terminal Final is missing, a server Error arrives after
+  Stop, or the close is incompatible, `OnClose` receives an error. Calling Stop
+  while reconnecting returns `ErrReconnecting`; no new Stop was attempted.
 - **Reconnect.** Transient failures (network drops, abnormal closes) retry with
   exponential backoff from `minBackoff` up to `maxBackoff`, bounded by
   `maxAttempts` (0 = unlimited). Server errors are retried **only** when they
@@ -118,8 +123,30 @@ func avgConfidence(t gigastt.Transcript) float64 {
   (`unsupported_protocol_version`, `invalid_sample_rate`, …) are never retried.
   While a reconnect is in flight, `SendPCM` fails fast with `ErrReconnecting` —
   the SDK does not buffer audio across reconnects.
-- **Callbacks** run on the client's read goroutine: keep them fast and do not
-  call `Stop`/`Close` synchronously from inside one (use a goroutine).
+- **Callbacks** run on the read/connection lifecycle or terminal caller path:
+  keep them fast and do not call `Stop`/`Close` synchronously from inside one.
+  Each valid wire Final is delivered via `OnFinal`; `OnClose` fires once.
+  A late event from a replaced connection cannot complete the current session.
+
+## Stop completion by wire dialect
+
+The server's actual `Ready.Version` determines this policy, not the version
+sent in Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement
+requires a valid Final received on the current connection after Stop with
+`IsFinal == true` and a non-nil `EndpointReason` pointing to `"stop"`
+(the optional field is nil when omitted). Automatic finals, malformed finals,
+and earlier finals do not acknowledge Stop. Close code 1000 completes a
+confirmed Stop; for older legacy servers advertising 1.0–1.3, code 1006
+after the qualifying Final is also accepted for compatibility. Native
+protocol 1.4/1.5 does not accept abnormal closure as success.
+
+For advertised versions 1.0–1.2 only, an otherwise valid Final without an
+endpoint reason received after Stop followed by 1000 or 1006 is accepted as
+legacy-compatible completion. These older messages cannot distinguish an
+in-flight automatic Final from a Stop acknowledgement; this fallback is not
+proof of an explicit server acknowledgement. A known automatic endpoint reason
+is never accepted, and absent-reason fallback is not applied to unknown or
+newer dialects.
 
 ## Compatibility policy
 

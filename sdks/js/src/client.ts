@@ -21,7 +21,8 @@ export interface ReconnectOptions {
 export interface CloseInfo {
   /**
    * True when the session ended intentionally: `close()` was called, the
-   * session was finalized via `stop()`, or the AbortSignal fired.
+   * session completed via `stop()` under the negotiated dialect's completion
+   * policy, or the AbortSignal fired. A requested but unsuccessful Stop is false.
    */
   intentional: boolean;
   /** Underlying error for unintentional closes. */
@@ -103,6 +104,38 @@ export type PcmData = ArrayBufferLike | ArrayBufferView;
 
 const WS_OPEN = 1;
 
+type CloseEvent = { code?: number; reason?: string };
+interface StopAttempt {
+  socket: WebSocketLike;
+  version: string;
+  acknowledged: boolean;
+  serverError?: ServerError;
+  writing: boolean;
+  pendingClose?: CloseEvent;
+}
+
+function legacyStopDialect(version: string): boolean {
+  return version === "1.0" || version === "1.1" || version === "1.2";
+}
+
+function validFinal(final: Transcript): boolean {
+  return final.is_final === true && typeof final.text === "string" &&
+    typeof final.timestamp === "number" && Number.isFinite(final.timestamp) &&
+    (!Object.hasOwn(final, "endpoint_reason") || typeof final.endpoint_reason === "string") &&
+    (final.words === undefined || final.words === null || Array.isArray(final.words));
+}
+
+function stopFinalAcknowledges(version: string, final: Transcript): boolean {
+  if (final.endpoint_reason !== undefined) return final.endpoint_reason === "stop";
+  // Older dialects cannot distinguish an in-flight automatic Final from a
+  // Stop Final. This fallback is legacy compatibility, not a verified ack.
+  return legacyStopDialect(version);
+}
+
+function completedStopClose(version: string, code?: number): boolean {
+  return code === 1000 || (code === 1006 && (legacyStopDialect(version) || version === "1.3"));
+}
+
 /**
  * Typed WebSocket client for one gigastt transcription session.
  *
@@ -113,7 +146,7 @@ export class GigasttClient {
   private ws: WebSocketLike | null = null;
   private readyMessage: ReadyMessage | null = null;
   private closed = false;
-  private stopSent = false;
+  private stopAttempt: StopAttempt | null = null;
   private closeFired = false;
   private abortHandler: (() => void) | null = null;
   private factoryPromise: Promise<WebSocketFactory> | null = null;
@@ -189,19 +222,31 @@ export class GigasttClient {
   }
 
   /**
-   * Asks the server to finalize the session: it flushes buffered audio,
-   * emits a final transcript (delivered via `onFinal`), and ends the session.
-   * The following server-side close is treated as a normal end — no reconnect
-   * is attempted and `onClose` fires with `intentional: true`.
+   * Requests terminal finalization. A successful send is not completion:
+   * onClose reports whether the terminal Final and close qualified.
+   * Reconnect is suppressed after the active Stop attempt.
    */
   stop(): void {
     if (this.closed) throw new Error("gigastt: client is closed");
     const ws = this.ws;
+    if (this.stopAttempt !== null && this.stopAttempt.socket === ws) return;
     if (ws === null || ws.readyState !== WS_OPEN) {
       throw new Error("gigastt: reconnecting, not connected");
     }
-    this.stopSent = true;
-    ws.send(JSON.stringify({ type: "stop" }));
+    const attempt: StopAttempt = {
+      socket: ws, version: this.readyMessage?.version ?? "", acknowledged: false, writing: true,
+    };
+    this.stopAttempt = attempt;
+    try {
+      ws.send(JSON.stringify({ type: "stop" }));
+    } catch (error) {
+      attempt.writing = false;
+      this.endStop(ws, { intentional: false, error }, true);
+      throw error;
+    }
+    attempt.writing = false;
+    // A custom transport may deliver a terminal event synchronously in send().
+    if (attempt.pendingClose !== undefined) this.handleSessionClose(ws, attempt.pendingClose);
   }
 
   /**
@@ -392,6 +437,7 @@ export class GigasttClient {
             return;
           }
           this.ws = ws;
+          this.readyMessage = ready;
           this.attachSessionHandlers(ws);
           resolve(ready);
         } else if (msg.type === "error") {
@@ -415,9 +461,13 @@ export class GigasttClient {
   /** Attaches the steady-state handlers to an established connection. */
   private attachSessionHandlers(ws: WebSocketLike): void {
     ws.onmessage = (ev) => {
+      // Late events from a replaced/closed socket cannot mutate the active
+      // session, acknowledge Stop, or deliver duplicate terminal callbacks.
+      if (this.closed || this.ws !== ws) return;
       const msg = parseServerMessage(normalizeData(ev.data));
       if (msg === null) return;
       const handlers = this.opts.handlers;
+      const attempt = this.stopAttempt?.socket === ws ? this.stopAttempt : null;
       switch (msg.type) {
         case "ready":
           // A second ready within one connection is unexpected; ignore it.
@@ -427,39 +477,68 @@ export class GigasttClient {
           const { type, ...segment } = msg;
           if (type === "partial") {
             handlers?.onPartial?.(segment);
-          } else {
+          } else if (validFinal(segment)) {
+            if (attempt !== null && stopFinalAcknowledges(attempt.version, segment)) {
+              attempt.acknowledged = true;
+            }
             handlers?.onFinal?.(segment);
           }
           break;
         }
-        case "error":
-          handlers?.onError?.(new ServerError(msg));
+        case "error": {
+          const error = new ServerError(msg);
+          if (attempt !== null && attempt.serverError === undefined) {
+            attempt.serverError = error;
+          }
+          handlers?.onError?.(error);
           break;
+        }
       }
     };
     ws.onerror = () => {
       // A close event follows; handled there.
     };
-    ws.onclose = (ev) => {
-      this.handleSessionClose(ev);
-    };
+    ws.onclose = (ev) => this.handleSessionClose(ws, ev);
+  }
+
+  private endStop(ws: WebSocketLike, info: CloseInfo, closeSocket = false): void {
+    if (this.closed || this.ws !== ws) return;
+    this.ws = null;
+    this.closed = true;
+    this.unregisterAbortHandler();
+    if (closeSocket) {
+      try { ws.close(); } catch { /* Already failing; terminate locally. */ }
+    }
+    this.fireClose(info);
   }
 
   /** Decides whether a session-level close ends the client or reconnects. */
-  private handleSessionClose(ev: {
-    code?: number;
-    reason?: string;
-  }): void {
-    this.ws = null;
-    if (this.closed) return;
-    if (this.stopSent) {
-      // Session finalized via stop(): the server closes after the final
-      // transcript. Normal end of a session.
-      this.closed = true;
-      this.unregisterAbortHandler();
-      this.fireClose({ intentional: true });
+  private handleSessionClose(ws: WebSocketLike, ev: CloseEvent): void {
+    if (this.closed || this.ws !== ws) return;
+    const attempt = this.stopAttempt;
+    if (attempt !== null && attempt.socket === ws) {
+      // Defer any synchronous close until send() has succeeded.
+      if (attempt.writing) {
+        attempt.pendingClose ??= ev;
+        return;
+      }
+      const closeError = new Error(
+        `gigastt: connection closed by server (code ${ev.code ?? "unknown"})`,
+      );
+      if (attempt.serverError !== undefined) {
+        this.endStop(ws, { intentional: false, error: attempt.serverError });
+      } else if (!attempt.acknowledged) {
+        this.endStop(ws, { intentional: false, error: new Error(
+          "gigastt: Stop ended without a terminal Final", { cause: closeError },
+        ) });
+      } else if (!completedStopClose(attempt.version, ev.code)) {
+        this.endStop(ws, { intentional: false, error: closeError });
+      } else {
+        this.endStop(ws, { intentional: true });
+      }
       return;
     }
+    this.ws = null;
     if (this.opts.reconnect === undefined) {
       this.closed = true;
       this.unregisterAbortHandler();

@@ -81,6 +81,8 @@ export interface Transcript {
   words?: WordInfo[];
   /** Whether this segment is final. */
   is_final: boolean;
+  /** Finalization cause, e.g. "stop"; older server dialects may omit it. */
+  endpoint_reason?: string;
   /** Unix time (seconds since epoch) when the segment was produced. */
   timestamp: number;
   /** Append this delta once; text/words above are the entire current snapshot. */

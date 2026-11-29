@@ -89,10 +89,16 @@ client.stop(); // ask the server to flush and emit the final transcript
   `protocol_version` (plus `sample_rate` / `diarization` when set) and resolves
   only after the server's `ready`. A version mismatch rejects with a
   `ServerError` whose `code` is `unsupported_protocol_version`.
-- **Stop finalizes.** `stop()` asks the server to flush and emit a final
-  transcript; the server then ends the session. This close is treated as a
-  normal end — `onClose` fires with `intentional: true` and no reconnect is
-  attempted.
+- **Stop requests completion.** `stop()` sends one terminal request; repeating
+  it while that request is outstanding does not send another. Sending Stop
+  successfully is not proof of finalization. The SDK never reconnects after
+  an active Stop attempt. A completed Stop under the policy below fires
+  `onClose({ intentional: true })`; a failed send, missing terminal Final,
+  post-Stop server Error, or incompatible close fires
+  `onClose({ intentional: false, error })`. Calling Stop while reconnecting
+  throws, because no new Stop was attempted. Each valid wire Final is delivered
+  via `onFinal`; `onClose` fires once. Late events from a replaced connection
+  cannot complete the current session.
 - **Reconnect.** Transient failures (network drops, abnormal closes) retry with
   exponential backoff from `minDelayMs` up to `maxDelayMs`, bounded by
   `maxAttempts` (0 = unlimited). Server errors are retried **only** when they
@@ -103,6 +109,30 @@ client.stop(); // ask the server to flush and emit the final transcript
   audio across reconnects; drop or retry frames explicitly.
 - **Abort.** Aborting the signal rejects a pending `connect`, interrupts
   reconnect backoff with an `AbortError`, and closes an established session.
+  Explicit `close()` or signal cancellation is intentional, even when a
+  pending Stop has not completed; it is not a Stop acknowledgement.
+
+## Stop completion by wire dialect
+
+The actual `ready.version` determines this policy, not the version sent in
+Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement requires
+a valid Final received on the current connection after Stop with
+`is_final: true` and `endpoint_reason: "stop"` (the optional
+`Transcript.endpoint_reason` is absent on older servers). Automatic finals,
+malformed finals, and earlier finals do not acknowledge Stop. Close code 1000
+completes a confirmed Stop; for older legacy servers advertising 1.0–1.3,
+code 1006 after the qualifying Final is also accepted for compatibility.
+Native protocol 1.4/1.5 does not accept abnormal closure as success. This
+wire lifecycle policy does not expand the SDK's supported model-selection
+profiles.
+
+For advertised versions 1.0–1.2 only, an otherwise valid Final without an
+endpoint reason received after Stop followed by 1000 or 1006 is accepted as
+legacy-compatible completion. These older messages cannot distinguish an
+in-flight automatic Final from a Stop acknowledgement; this fallback is not
+proof of an explicit server acknowledgement. A known automatic endpoint reason
+is never accepted, and absent-reason fallback is not applied to unknown or
+newer dialects.
 
 ## Compatibility policy
 

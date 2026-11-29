@@ -18,6 +18,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Clamp an explicit zero pool checkout timeout to one second consistently on
   v4 file and native WebSocket servers, including backpressure retry hints.
 
+- Go and TypeScript WebSocket clients no longer report successful Stop on
+  disconnect without a qualifying terminal Final. Failed Stop sends and
+  post-Stop server errors stay failures without reconnect; completed legacy
+  sessions retain the documented compatibility behavior.
+
 ## [2.23.0] - 2026-11-28
 
 ### Added

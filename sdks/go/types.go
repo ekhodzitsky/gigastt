@@ -113,6 +113,9 @@ type Transcript struct {
 	Words []WordInfo `json:"words,omitempty"`
 	// IsFinal reports whether this segment is final.
 	IsFinal bool `json:"is_final"`
+	// EndpointReason identifies a finalization cause (for example "stop").
+	// Older servers may omit it.
+	EndpointReason *string `json:"endpoint_reason,omitempty"`
 	// Timestamp is the Unix time (seconds since epoch) when the segment was produced.
 	Timestamp float64 `json:"timestamp"`
 	// NativeDelta is the incremental output; Text and Words are the snapshot.
