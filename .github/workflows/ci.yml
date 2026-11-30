@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      v4_container:
+        description: 'Qualify explicit offline Linux amd64 v4 CPU container with signed RNNT pack and pinned MKL runtime'
+        required: false
+        default: false
+        type: boolean
       measurement_pilot:
         description: 'Collect experimental paired performance measurements (does not replace gates)'
         required: false
@@ -1335,6 +1340,19 @@ jobs:
         run: |
           docker run --rm gigastt:ci --version | tee version.out
           grep -E '^gigastt [0-9]+\.[0-9]+\.[0-9]+' version.out
+
+  docker-v4-qualification:
+    if: inputs.v4_container
+    runs-on: ubuntu-latest
+    name: Docker Build (v4 CPU qualification)
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Verify explicit offline v4 CPU image and native consumers
+        run: bash scripts/check-v4-container.sh
 
   docker-build-extras:
     # Full manual run only: the CUDA + benchmark images exist to catch packaging

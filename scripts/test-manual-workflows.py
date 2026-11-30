@@ -39,6 +39,20 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('inputs.baseline_sha', workflow)
         self.assertIn('inputs.full', workflow)
 
+    def test_actual_v4_container_check_is_explicit_opt_in(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        option = re.search(r'^      v4_container:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(option)
+        self.assertIn('required: false', option[1])
+        self.assertIn('default: false', option[1])
+        job = re.search(r'^  docker-v4-qualification:\n((?:    .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(job)
+        self.assertIn('if: inputs.v4_container', job[1])
+        self.assertIn('timeout-minutes: 60', job[1])
+        self.assertIn('contents: read', job[1])
+        self.assertNotIn('packages: write', job[1])
+        self.assertIn('run: bash scripts/check-v4-container.sh', job[1])
+
 
 class PublicationSourceTests(unittest.TestCase):
     def run_source_guard(self, head_repo, base_repo, head_sha):

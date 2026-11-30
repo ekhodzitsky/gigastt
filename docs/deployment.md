@@ -274,6 +274,15 @@ docker run --rm -p 127.0.0.1:9876:9876 \
   --v4-streaming-model-dir /models/v4/native --v4-streaming-future-context-ms 320
 ```
 
+The optional manual CI input `v4_container=true` requests a separate bounded
+qualification job. It builds the exact amd64 target, explicitly provisions the
+signed released RNNT pack and pinned MKL runtime outside the product image,
+and exercises REST and native WebSocket against a network-disabled container
+with read-only model/runtime mounts. Missing or wrong pack/runtime and unsupported
+INT8 selectors must fail before recognition. This job does not publish an image
+or run automatically; a successful host binary check alone is not container
+qualification.
+
 Use the existing legacy image to roll back. The ordinary CPU and CUDA image
 tags, model download behavior and default v3 selection are unchanged. No
 GPU, ARM64 or v4 INT8 capability is implied.
