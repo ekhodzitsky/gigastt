@@ -86,6 +86,38 @@ COPY scripts/stage-opura-notices.py scripts/
 COPY packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md packaging/notices/opura-0.2.14/
 RUN python3 scripts/stage-opura-notices.py opura-distribution
 
+# --- Explicit v4 CPU target (select with BuildKit --platform linux/amd64 --target v4-cpu) ---
+# Build from the same pinned toolchain and locked sources. BuildKit skips these
+# stages for the existing final CPU target, including ARM64.
+FROM builder AS v4-builder
+
+RUN test "$(dpkg --print-architecture)" = amd64 && \
+    cargo build --release -p gigastt --locked --features v4-mkl && \
+    strip target/release/gigastt
+
+FROM debian:trixie-slim AS v4-cpu
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=v4-builder /build/target/release/gigastt /usr/local/bin/gigastt
+COPY --from=builder /build/opura-distribution/notices/ /usr/local/share/doc/gigastt/notices/
+COPY --from=v4-builder /build/crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE /usr/local/share/doc/gigastt/LICENSE-GigaAM-frontend
+
+RUN groupadd -r gigastt && useradd -r -g gigastt gigastt && \
+    mkdir -p /home/gigastt/.gigastt/models && chown -R gigastt:gigastt /home/gigastt
+
+USER gigastt
+ENV RUST_LOG=gigastt=info
+EXPOSE 9876
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+    CMD curl -f http://localhost:9876/health || exit 1
+
+# The operator supplies explicit model/runtime mounts and CLI arguments.
+ENTRYPOINT ["gigastt", "--offline"]
+CMD ["--help"]
+
 # --- Model bake stage (runs only when GIGASTT_BAKE_MODEL=1) ---
 # trixie-slim to match the builder's glibc/libstdc++ (the stage runs the binary).
 FROM debian:trixie-slim AS model-fetcher
