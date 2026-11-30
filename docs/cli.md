@@ -434,7 +434,8 @@ Build the server with the optional Cargo feature `v4-mkl` in release mode
 on GNU Linux x86-64 and supply the [qualified v4 pack and MKL runtime](v4-pack-validation.md).
 Global model family/head/style/precision options do not change the legacy
 defaults. Each v4 full-context profile requires all five explicit options together
-and a local model directory. It only supports `serve` and `transcribe`:
+and a local model directory. All qualified heads support `serve` and `transcribe`.
+The bilingual RNNT head also supports [serial batch transcription](#explicit-v4-rnnt-offline-batch).
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
@@ -444,6 +445,7 @@ gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
 gigastt serve --model-dir /path/to/v4-pack --model-family gigaam_v4 \
   --model-head rnnt --model-precision fp32 --transcript-style raw \
   --v4-mkl-runtime-dir /path/to/runtime --enable-jobs
+
 ```
 
 Select `--model-head ctc` and the separate [qualified CTC pack](v4-ctc-pack.md)
@@ -498,3 +500,19 @@ JSON duration includes silence. Regions can omit speech. The 30-second limit
 for ordinary v4 files and the behavior of legacy Silero `--vad` are unchanged.
 E2E, other families or heads, legacy VAD controls and server use are not
 supported by this flag. No model is downloaded and there is no fallback.
+
+## Explicit v4 RNNT offline batch
+
+```sh
+gigastt transcribe-batch recordings/ transcripts/ --offline \
+  --model-dir /path/to/v4-pack --model-family gigaam_v4 --model-head rnnt \
+  --model-precision fp32 --transcript-style e2e \
+  --v4-mkl-runtime-dir /path/to/runtime --format txt,json
+```
+
+The RNNT batch command loads one qualified engine, then processes files serially.
+Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
+Each file retains the 30-second full-context limit. Batch output, retry,
+collision, move/delete and interrupt behavior follow the directory command
+contract above. CTC, Multilingual-v2, VAD and `watch` are not supported by
+this batch route.

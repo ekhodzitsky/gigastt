@@ -331,38 +331,44 @@ pub(crate) async fn run_transcribe_batch(
     output_dir: String,
     eng: OfflineEngineArgs,
     out: BatchOutputArgs,
+    selection: Option<crate::v4_cli::V4Selection>,
 ) -> anyhow::Result<()> {
-    let engine = EngineRecipe::offline(
-        eng.model_dir,
-        eng.model_variant,
-        eng.punctuation,
-        eng.punct_model_dir,
-        eng.itn,
-        eng.hotwords_file,
-        eng.hotwords_default,
-        eng.hotwords_boost,
-        eng.vad,
-        eng.vad_threshold,
-        eng.vad_min_silence_ms,
-        eng.vad_model_dir,
-        eng.encoder_intra_threads,
-        eng.pool_size,
-    )
-    .load_offline_engine()
-    .await?;
+    let pool_size = if selection.is_some() {
+        1
+    } else {
+        eng.pool_size
+    };
+    let transcribe = if let Some(selection) = selection {
+        crate::v4_cli::batch_transcribe_fn(selection, eng.model_dir).await?
+    } else {
+        let engine = EngineRecipe::offline(
+            eng.model_dir,
+            eng.model_variant,
+            eng.punctuation,
+            eng.punct_model_dir,
+            eng.itn,
+            eng.hotwords_file,
+            eng.hotwords_default,
+            eng.hotwords_boost,
+            eng.vad,
+            eng.vad_threshold,
+            eng.vad_min_silence_ms,
+            eng.vad_model_dir,
+            eng.encoder_intra_threads,
+            eng.pool_size,
+        )
+        .load_offline_engine()
+        .await?;
+        make_transcribe_fn(std::sync::Arc::new(engine))
+    };
     let opts = build_batch_options(
         &input_dir,
         &output_dir,
-        eng.pool_size,
+        pool_size,
         out.retries.unwrap_or(0),
         &out,
     )?;
-    let summary = batch::run_batch(
-        &opts,
-        make_transcribe_fn(std::sync::Arc::new(engine)),
-        ctrl_c_token(),
-    )
-    .await?;
+    let summary = batch::run_batch(&opts, transcribe, ctrl_c_token()).await?;
     tracing::info!(
         processed = summary.processed,
         failed = summary.failed,
