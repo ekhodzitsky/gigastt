@@ -43,6 +43,27 @@ class ContainerGuards(unittest.TestCase):
                 self.assertNotEqual(self.shell("require_memory", str(15 * 1024**2 - 1), str(threshold), str(required)), 0)
                 self.assertNotEqual(self.shell("require_memory", "", "invalid", str(required)), 0)
 
+    def test_ctc_wrong_family_rejection(self):
+        # Exact typed loader failure from the first hosted negative control.
+        diagnostic = """Error: invalid Multilingual-v2 streaming manifest
+
+Caused by:
+    TOML parse error at line 36, column 12
+       |
+    36 | [artifacts.e2e_ctc]
+       |            ^^^^^^^
+    unknown variant `e2e_ctc`, expected one of `frontend`, `step`, `raw_decoder`, `raw_joint`, `raw_tokenizer`, `e2e_decoder`, `e2e_joint`, `e2e_tokenizer`, `official_state_manifest`, `official_manifest_alias`, `official_saved_config`
+"""
+        self.assertEqual(self.shell("require_ctc_wrong_family_rejection", "1", diagnostic), 0)
+        for rc, output in [("0", diagnostic), ("124", diagnostic), ("125", diagnostic),
+                           ("1", "Error: model load error"),
+                           ("1", "Error: invalid Multilingual-v2 streaming manifest"),
+                           ("1", diagnostic.replace("[artifacts.e2e_ctc]", "[artifacts.unknown]")),
+                           ("1", diagnostic.replace("unknown variant `e2e_ctc`", "unknown variant `unknown`")),
+                           ("1", diagnostic.replace("Multilingual-v2", "v4 CTC"))]:
+            with self.subTest(rc=rc, output=output):
+                self.assertNotEqual(self.shell("require_ctc_wrong_family_rejection", rc, output), 0)
+
     def test_memory_events_fail_closed(self):
         good = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0"
         self.assertEqual(self.shell("require_memory_events", "1", "2", good), 0)

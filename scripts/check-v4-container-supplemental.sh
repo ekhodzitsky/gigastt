@@ -82,14 +82,27 @@ PY
     find "$work/$destination" -type f -print0 | sort -z | xargs -0 sha256sum
     check_disk 0
 }
+# The CTC-as-Multilingual control rejects the signed CTC-only artifact role
+# before model loading; require both the exact typed context and role error.
+require_ctc_wrong_family_rejection() {
+    local rc="$1" diagnostic="$2"
+    test "$rc" -eq 1 || return 1
+    grep -Fxq 'Error: invalid Multilingual-v2 streaming manifest' <<< "$diagnostic" || return 1
+    grep -Eq '^[[:space:]]+[0-9]+ \| \[artifacts\.e2e_ctc\]$' <<< "$diagnostic" || return 1
+    grep -Fq 'unknown variant `e2e_ctc`, expected one of' <<< "$diagnostic"
+}
 # Startup rejection must be from the application, not Docker or timeout.
 reject_supplemental() {
     local label="$1" rc=0
     shift
     timeout 45s docker run --rm --network none --name "$negative" "$@" > "$work/rejection.log" 2>&1 || rc=$?
     cat "$work/rejection.log"
-    test "$rc" -eq 1
-    grep -Ei 'model load error|model.*manifest|stream.*pack' "$work/rejection.log"
+    if [[ "$label" == ctc-as-multilingual ]]; then
+        require_ctc_wrong_family_rejection "$rc" "$(cat "$work/rejection.log")"
+    else
+        test "$rc" -eq 1
+        grep -Ei 'model load error|model.*manifest|stream.*pack' "$work/rejection.log"
+    fi
     printf '%s: explicit application rejection\n' "$label"
 }
 require_memory_events() {
@@ -118,10 +131,12 @@ run_profile() {
     reject_supplemental mismatched-native "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/file
     check_memory "$available_gib"
     local wrong=(--model-family gigaam_v4 --model-head rnnt)
+    local wrong_label=mismatched-family
     if [[ "$profile_name" == ctc ]]; then
         wrong=(--model-family gigaam_multilingual_v2 --model-head rnnt --language-hint ru)
+        wrong_label=ctc-as-multilingual
     fi
-    reject_supplemental mismatched-family "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "${wrong[@]}" --v4-streaming-model-dir /models/native
+    reject_supplemental "$wrong_label" "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "${wrong[@]}" --v4-streaming-model-dir /models/native
     check_memory "$available_gib"
     docker run -d --network none --name "$server" "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/native
     test "$(docker inspect --format '{{.HostConfig.NetworkMode}} {{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}' "$server")" = "none $limit $limit"
