@@ -69,6 +69,8 @@ audio, and no padding is implicitly appended.
 
 Use the [file CLI and API](cli.md#explicit-v4-full-context-file-profile)
 for supported files of 20 ms to 30 s, or a lower configured server limit.
+The [explicit CTC batch CLI](cli.md#explicit-v4-ctc-offline-batch) loads one
+engine for sequential file requests with the same 30-second per-file limit.
 The server reports `gigaam-v4-ctc-raw-fp32` or
 `gigaam-v4-ctc-e2e-fp32`. The normal REST/JSON and final-only SSE expose words
 and scores, not raw logits or character traces. OpenAI compatibility

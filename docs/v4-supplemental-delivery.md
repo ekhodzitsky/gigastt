@@ -16,7 +16,7 @@ family, precision or protocol fallback. An unsupported combination is rejected.
 | Profile | Full-context file (up to 30 s) | Native cached WebSocket | Language/other limits |
 |---|---|---|---|
 | [GigaAM v4 RNNT](v4-rnnt-delivery.md) | CLI (including serial batch), Rust, REST, SSE, OpenAI, jobs; dedicated C/Node/UniFFI file bindings | 1.4; Go/TypeScript native client option | Raw/e2e, Russian/English |
-| [GigaAM v4 CTC](v4-ctc-pack.md) | CLI, Rust, REST, SSE, OpenAI, jobs | 1.4; Go/TypeScript native CTC head option | Raw/e2e, Russian/English; no new in-process language bindings |
+| [GigaAM v4 CTC](v4-ctc-pack.md) | CLI (including serial batch), Rust, REST, SSE, OpenAI, jobs | 1.4; Go/TypeScript native CTC head option | Raw/e2e, Russian/English; no new in-process language bindings |
 | [GigaAM Multilingual-v2 RNNT](multilingual-v2.md) | CLI, Rust, REST, SSE, OpenAI, jobs | 1.5; explicit raw WebSocket dialect | Raw/e2e; typed language conditioning, not language detection; no new ML binding or typed Go/TypeScript integration |
 | [GigaAM VAD](v4-gigaam-vad.md) | Optional raw v4 RNNT CLI and Rust library only; source up to 120 s, segments up to 30 s | Not supported | Separate sidecar; may omit speech, no universal quality improvement claim |
 
