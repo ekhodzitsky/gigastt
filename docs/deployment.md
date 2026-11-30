@@ -247,6 +247,46 @@ volumes:
   caddy_config:
 ```
 
+### Experimental GigaAM v4 CPU image build
+
+For GNU/Linux amd64 only, an explicit source-build target includes the
+`v4-mkl` feature. The recipe requires BuildKit and deliberately has no
+model-bake or model-download stage. Runtime container qualification is pending;
+this target is not a published or qualified v4 image.
+
+```sh
+docker buildx build --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
+```
+
+The image defaults to offline CLI help. Prepare a separately verified FP32
+[file and native RNNT pack](v4-rnnt-delivery.md#verify-and-install) and
+[exact oneMKL runtime](v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend).
+The mounted directories must be readable by the container's unprivileged
+`gigastt` user. For later runtime qualification, the explicit server invocation is:
+
+```sh
+docker run --rm -p 127.0.0.1:9876:9876 \
+  --mount "type=bind,source=$PACK,target=/models/v4,readonly" \
+  --mount "type=bind,source=$MKL_RUNTIME,target=/runtime/mkl,readonly" \
+  gigastt:v4-cpu-local serve --host 0.0.0.0 --port 9876 --bind-all \
+  --model-dir /models/v4/file --model-family gigaam_v4 --model-head rnnt \
+  --model-precision fp32 --transcript-style raw --v4-mkl-runtime-dir /runtime/mkl \
+  --v4-streaming-model-dir /models/v4/native --v4-streaming-future-context-ms 320
+```
+
+The optional manual CI input `v4_container=true` requests a separate bounded
+qualification job. It builds the exact amd64 target, explicitly provisions the
+signed released RNNT pack and pinned MKL runtime outside the product image,
+and exercises REST and native WebSocket against a network-disabled container
+with read-only model/runtime mounts. Missing or wrong pack/runtime and unsupported
+INT8 selectors must fail before recognition. This job does not publish an image
+or run automatically; a successful host binary check alone is not container
+qualification.
+
+Use the existing legacy image to roll back. The ordinary CPU and CUDA image
+tags, model download behavior and default v3 selection are unchanged. No
+GPU, ARM64 or v4 INT8 capability is implied.
+
 ## Health checks
 
 Both proxies can target `http://127.0.0.1:9876/health` for health checks. The `/health` endpoint is exempted from origin validation, so no CORS headers needed.

@@ -98,6 +98,35 @@ class DockerCacheTests(unittest.TestCase):
                 else:
                     self.assertTrue(any('future_cache_probe' in path for path in missing_targets(directory, result)))
 
+    def test_v4_cpu_target_is_explicit_and_offline(self):
+        stages = {}
+        for line in (ROOT / 'Dockerfile').read_text().replace('\\\n', '').splitlines():
+            if line.startswith('FROM '):
+                parts = shlex.split(line)
+                stage = parts[3] if len(parts) == 4 else 'default'
+                stages[stage] = [line]
+            elif stages and line and not line.startswith('#'):
+                stages[stage].append(line)
+        self.assertEqual(list(stages)[-1], 'default')
+        self.assertIn('FROM builder AS v4-builder', stages['v4-builder'])
+        self.assertTrue(any('dpkg --print-architecture' in line and 'amd64' in line
+                            and 'cargo build --release -p gigastt --locked --features v4-mkl' in line
+                            for line in stages['v4-builder']))
+        runtime = stages['v4-cpu']
+        self.assertIn('ENTRYPOINT ["gigastt", "--offline"]', runtime)
+        self.assertIn('CMD ["--help"]', runtime)
+        self.assertIn('USER gigastt', runtime)
+        self.assertTrue(any(line.startswith('COPY --from=v4-builder /build/target/release/gigastt ')
+                            for line in runtime))
+        self.assertTrue(any('opura-distribution/notices/' in line for line in runtime))
+        self.assertTrue(any('gigaam_v4_frontend.LICENSE' in line for line in runtime))
+        self.assertFalse(any('model-fetcher' in line or 'gigastt download' in line for line in runtime))
+        self.assertFalse(any('model-fetcher' in line or 'gigastt download' in line
+                             for line in stages['v4-builder']))
+        self.assertIn('COPY --from=model-fetcher --chown=gigastt:gigastt /models/. /home/gigastt/.gigastt/models/',
+                      stages['default'])
+        self.assertIn('ENTRYPOINT ["gigastt"]', stages['default'])
+
     def test_cpu_and_cuda_runtime_include_verified_opura_notices(self):
         notice_dir = 'packaging/notices/opura-0.2.14'
         expected = {
