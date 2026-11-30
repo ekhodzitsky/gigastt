@@ -64,6 +64,51 @@ Caused by:
             with self.subTest(rc=rc, output=output):
                 self.assertNotEqual(self.shell("require_ctc_wrong_family_rejection", rc, output), 0)
 
+    def test_multilingual_negative_diagnostics(self):
+        path = "/models/file"
+        missing = """Error: Multilingual-v2 native streaming pack root is unavailable
+
+Caused by:
+    No such file or directory (os error 2)
+"""
+        wrong_native = """Error: invalid Multilingual-v2 streaming manifest
+
+Caused by:
+    TOML parse error at line 39, column 12
+       |
+    39 | [artifacts.encoder]
+       |            ^^^^^^^
+    unknown variant `encoder`, expected one of `frontend`, `step`, `raw_decoder`, `raw_joint`, `raw_tokenizer`, `e2e_decoder`, `e2e_joint`, `e2e_tokenizer`, `official_state_manifest`, `official_manifest_alias`, `official_saved_config`
+"""
+        wrong_family = f"""Error: model load error at {path}
+
+Caused by:
+    0: invalid versioned model pack manifest
+    1: TOML parse error at line 9, column 7
+         |
+       9 | abi = "multilingual_v2_rnnt_split_v1"
+         |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+       unknown variant `multilingual_v2_rnnt_split_v1`, expected `v4_rnnt_split_v1`
+"""
+        for label, diagnostic in [("ml-missing-pack", missing),
+                                  ("ml-mismatched-native", wrong_native),
+                                  ("ml-mismatched-family", wrong_family)]:
+            with self.subTest(label=label):
+                self.assertEqual(self.shell("require_multilingual_rejection", label, "1", path, diagnostic), 0)
+                for rc in ("0", "124", "125"):
+                    self.assertNotEqual(self.shell("require_multilingual_rejection", label, rc, path, diagnostic), 0)
+                self.assertNotEqual(self.shell("require_multilingual_rejection", label, "1", path, "Error: No such file or directory (os error 2)"), 0)
+        for label, diagnostic in [("ml-missing-pack", missing.replace("os error 2", "os error 13")),
+                                  ("ml-missing-pack", missing.replace("native streaming", "file")),
+                                  ("ml-mismatched-native", wrong_native.replace("[artifacts.encoder]", "[artifacts.step]")),
+                                  ("ml-mismatched-native", wrong_native.replace("unknown variant `encoder`", "unknown variant `step`")),
+                                  ("ml-mismatched-family", wrong_family.replace(path, "/other/path")),
+                                  ("ml-mismatched-family", wrong_family.replace("invalid versioned model pack manifest", "invalid other manifest")),
+                                  ("ml-mismatched-family", wrong_family.replace('abi = "multilingual_v2_rnnt_split_v1"', 'abi = "other"')),
+                                  ("ml-mismatched-family", wrong_family.replace("expected `v4_rnnt_split_v1`", "expected `other`"))]:
+            with self.subTest(label=label, diagnostic=diagnostic):
+                self.assertNotEqual(self.shell("require_multilingual_rejection", label, "1", path, diagnostic), 0)
+
     def test_memory_events_fail_closed(self):
         good = "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0"
         self.assertEqual(self.shell("require_memory_events", "1", "2", good), 0)

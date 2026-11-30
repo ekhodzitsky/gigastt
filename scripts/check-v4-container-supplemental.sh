@@ -91,6 +91,30 @@ require_ctc_wrong_family_rejection() {
     grep -Eq '^[[:space:]]+[0-9]+ \| \[artifacts\.e2e_ctc\]$' <<< "$diagnostic" || return 1
     grep -Fq 'unknown variant `e2e_ctc`, expected one of' <<< "$diagnostic"
 }
+# Each ML negative case has a distinct validated loader stage. A generic I/O,
+# registry, or runtime error does not establish rejection of the intended input.
+require_multilingual_rejection() {
+    local label="$1" rc="$2" file_path="$3" diagnostic="$4"
+    test "$rc" -eq 1 || return 1
+    case "$label" in
+        ml-missing-pack)
+            grep -Fxq 'Error: Multilingual-v2 native streaming pack root is unavailable' <<< "$diagnostic" || return 1
+            grep -Eq '^[[:space:]]+No such file or directory \(os error 2\)$' <<< "$diagnostic"
+            ;;
+        ml-mismatched-native)
+            grep -Fxq 'Error: invalid Multilingual-v2 streaming manifest' <<< "$diagnostic" || return 1
+            grep -Eq '^[[:space:]]+[0-9]+ \| \[artifacts\.encoder\]$' <<< "$diagnostic" || return 1
+            grep -Fq 'unknown variant `encoder`, expected one of' <<< "$diagnostic"
+            ;;
+        ml-mismatched-family)
+            grep -Fxq "Error: model load error at $file_path" <<< "$diagnostic" || return 1
+            grep -Eq '^[[:space:]]+0: invalid versioned model pack manifest$' <<< "$diagnostic" || return 1
+            grep -Eq '^[[:space:]]+[0-9]+ \| abi = "multilingual_v2_rnnt_split_v1"$' <<< "$diagnostic" || return 1
+            grep -Fq 'unknown variant `multilingual_v2_rnnt_split_v1`, expected `v4_rnnt_split_v1`' <<< "$diagnostic"
+            ;;
+        *) return 1 ;;
+    esac
+}
 # Startup rejection must be from the application, not Docker or timeout.
 reject_supplemental() {
     local label="$1" rc=0
@@ -99,6 +123,8 @@ reject_supplemental() {
     cat "$work/rejection.log"
     if [[ "$label" == ctc-as-multilingual ]]; then
         require_ctc_wrong_family_rejection "$rc" "$(cat "$work/rejection.log")"
+    elif [[ "$label" == ml-* ]]; then
+        require_multilingual_rejection "$label" "$rc" /models/file "$(cat "$work/rejection.log")"
     else
         test "$rc" -eq 1
         grep -Ei 'model load error|model.*manifest|stream.*pack' "$work/rejection.log"
@@ -124,17 +150,21 @@ run_profile() {
                   --mount "type=bind,source=$work/$native_dir,target=/models/native,readonly"
                   --mount "type=bind,source=$work/runtime,target=/runtime/mkl,readonly")
     local cap=(--memory "$limit" --memory-swap "$limit")
+    local missing_label=missing-pack native_label=mismatched-native wrong_label=ctc-as-multilingual
+    if [[ "$profile_name" == mlv2 ]]; then
+        missing_label=ml-missing-pack
+        native_label=ml-mismatched-native
+        wrong_label=ml-mismatched-family
+    fi
     # No inference until both complete readonly pack mount paths are available.
     check_memory "$available_gib"
-    reject_supplemental missing-pack "${cap[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/native
+    reject_supplemental "$missing_label" "${cap[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/native
     check_memory "$available_gib"
-    reject_supplemental mismatched-native "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/file
+    reject_supplemental "$native_label" "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "$@" --v4-streaming-model-dir /models/file
     check_memory "$available_gib"
     local wrong=(--model-family gigaam_v4 --model-head rnnt)
-    local wrong_label=mismatched-family
     if [[ "$profile_name" == ctc ]]; then
         wrong=(--model-family gigaam_multilingual_v2 --model-head rnnt --language-hint ru)
-        wrong_label=ctc-as-multilingual
     fi
     reject_supplemental "$wrong_label" "${cap[@]}" "${volume[@]}" "$image" "${args[@]}" "${wrong[@]}" --v4-streaming-model-dir /models/native
     check_memory "$available_gib"
