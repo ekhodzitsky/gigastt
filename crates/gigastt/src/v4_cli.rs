@@ -125,17 +125,19 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing subcommand"))?;
     ensure!(
         matches!(command, "serve" | "transcribe" | "transcribe-batch"),
-        "v4 supports serve, transcribe and RNNT/CTC transcribe-batch; no download, quantize, cache-gc or watch"
+        "v4 supports serve, transcribe and offline transcribe-batch; no download, quantize, cache-gc or watch"
     );
     let batch = command == "transcribe-batch";
     if batch {
+        let family = args.get_one::<String>("model_family").map(String::as_str);
+        let head = args.get_one::<String>("model_head").map(String::as_str);
         ensure!(
-            args.get_one::<String>("model_family")
-                .is_some_and(|family| family == "gigaam_v4")
-                && args
-                    .get_one::<String>("model_head")
-                    .is_some_and(|head| matches!(head.as_str(), "rnnt" | "ctc")),
-            "v4 transcribe-batch supports only explicit GigaAM v4 RNNT or CTC"
+            matches!(
+                (family, head),
+                (Some("gigaam_v4"), Some("rnnt" | "ctc"))
+                    | (Some("gigaam_multilingual_v2"), Some("rnnt"))
+            ),
+            "v4 transcribe-batch supports explicit GigaAM v4 RNNT/CTC or Multilingual-v2 RNNT"
         );
         ensure!(
             explicit(args, "model_dir"),
@@ -398,7 +400,7 @@ pub(crate) async fn transcribe(
     }
 }
 
-/// Load one qualified full-context RNNT or CTC engine for the serial offline batch runner.
+/// Load one qualified full-context engine for the serial offline batch runner.
 pub(crate) async fn batch_transcribe_fn(
     selection: V4Selection,
     model_dir: String,
@@ -410,12 +412,20 @@ pub(crate) async fn batch_transcribe_fn(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::{V4CtcEngine, V4Engine};
+        use gigastt_core::inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine};
         use std::{path::Path, sync::Arc};
 
         let style = selection.style;
         tokio::task::spawn_blocking(move || -> Result<gigastt::batch::TranscribeFn> {
             let pack = Path::new(&model_dir);
+            if let Some(hint) = selection.multilingual_hint {
+                let engine = MultilingualV2Engine::load(pack, &selection.mkl_dir)?;
+                return Ok(Arc::new(move |path| {
+                    Ok(gigastt::server::v4_result(
+                        engine.transcribe_file(&path, style, hint, None)?,
+                    ))
+                }));
+            }
             match selection.head {
                 PackHead::Rnnt => {
                     let engine = V4Engine::load(pack, &selection.mkl_dir)?;
@@ -872,9 +882,78 @@ mod tests {
                     assert!(result.unwrap_err().to_string().contains(message), "{head} {extra:?}");
                 }
             }
-            let result = validate_profile("transcribe-batch", "gigaam_multilingual_v2", "rnnt", "raw", &["--model-dir", "pack"]);
-            assert!(result.unwrap_err().to_string().contains("only explicit GigaAM v4 RNNT or CTC"));
+            for style in ["raw", "e2e"] {
+                for extra in [vec!["--model-dir", "pack"], vec!["--model-dir", "pack", "--pool-size", "1"]] {
+                    let result = validate_profile("transcribe-batch", "gigaam_multilingual_v2", "rnnt", style, &extra);
+                    if supported {
+                        assert!(result.is_ok(), "{style}: {result:?}");
+                    } else {
+                        assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                    }
+                }
+            }
+            for (extra, message) in [
+                (vec![], "explicit --model-dir"),
+                (vec!["--model-dir", "pack", "--pool-size", "2"], "one request slot"),
+                (vec!["--model-dir", "pack", "--encoder-intra-threads", "2"], "one CPU thread"),
+                (vec!["--model-dir", "pack", "--vad"], "hotwords or VAD"),
+                (vec!["--model-dir", "pack", "--punctuation", "on"], "punctuation restoration"),
+                (vec!["--model-dir", "pack", "--model-variant", "rnnt"], "model-variant"),
+            ] {
+                let result = validate_profile("transcribe-batch", "gigaam_multilingual_v2", "rnnt", "raw", &extra);
+                assert!(result.unwrap_err().to_string().contains(message), "{extra:?}");
+            }
+            let result = validate_profile("transcribe-batch", "gigaam_multilingual_v2", "ctc", "raw", &["--model-dir", "pack"]);
+            assert!(result.unwrap_err().to_string().contains("Multilingual-v2 requires rnnt"));
+            let result = validate_profile("watch", "gigaam_multilingual_v2", "rnnt", "raw", &["--model-dir", "pack"]);
+            assert!(result.unwrap_err().to_string().contains("watch"));
             assert!(validate("watch", &["--model-dir", "pack"]).unwrap_err().to_string().contains("watch"));
+        }
+    );
+
+    crate::test_env::isolated_env_test!(test_multilingual_batch_typed_hint,
+        [("GIGASTT_ENCODER_INTRA_THREADS", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
+            use clap::{CommandFactory, FromArgMatches};
+            let supported = cfg!(all(
+                feature = "v4-mkl", target_os = "linux",
+                target_arch = "x86_64", target_env = "gnu"
+            ));
+            let argv = [
+                "gigastt", "transcribe-batch", "input", "output",
+                "--model-family", "gigaam_multilingual_v2",
+                "--model-head", "rnnt",
+                "--model-precision", "fp32",
+                "--transcript-style", "raw",
+                "--v4-mkl-runtime-dir", "mkl",
+                "--model-dir", "pack",
+            ];
+            for (hint, canonical) in [
+                (None, "auto"),
+                (Some("auto"), "auto"),
+                (Some("RU-RU-en"), "ru-en"),
+                (Some("KZ"), "kk"),
+                (Some("kk-kz-en"), "kk-kz-en"),
+            ] {
+                let mut args = argv.to_vec();
+                if let Some(hint) = hint {
+                    args.extend_from_slice(&["--language-hint", hint]);
+                }
+                let matches = crate::Cli::command().try_get_matches_from(args).unwrap();
+                let cli = crate::Cli::from_arg_matches(&matches).unwrap();
+                let selection = cli.family.resolve().unwrap().unwrap();
+                assert_eq!(selection.multilingual_hint, Some(canonical.parse().unwrap()));
+                let result = super::validate_requested_profile(&matches, Some(&selection));
+                if supported {
+                    assert!(result.is_ok(), "{hint:?}: {result:?}");
+                } else {
+                    assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                }
+            }
+            for hint in ["", "ru-", "xx", "ru,kk", "ru=0.5"] {
+                let mut args = argv.to_vec();
+                args.extend_from_slice(&["--language-hint", hint]);
+                assert!(crate::Cli::command().try_get_matches_from(args).is_err(), "{hint:?}");
+            }
         }
     );
 

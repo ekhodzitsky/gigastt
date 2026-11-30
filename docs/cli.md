@@ -473,7 +473,7 @@ Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](mul
 `--model-dir`, `--model-head rnnt`, `--model-precision fp32`, explicit
 `--transcript-style raw|e2e`, and the same explicit `--v4-mkl-runtime-dir`.
 `--language-hint` / `GIGASTT_LANGUAGE_HINT` is only available for this family;
-it sets the file hint or the server default. Existing v3 and bilingual v4
+it sets the file hint, fixed batch hint or the server default. Existing v3 and bilingual v4
 selection are unchanged. To enable native conditioned WebSocket, additionally
 provide the exact same-family `--v4-streaming-model-dir` and optional
 `--v4-streaming-future-context-ms` (160/320/640). The file and streaming packs
@@ -514,8 +514,7 @@ The RNNT batch command loads one qualified engine, then processes files serially
 Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
 Each file retains the 30-second full-context limit. Batch output, retry,
 collision, move/delete and interrupt behavior follow the directory command
-contract above. Multilingual-v2, VAD and `watch` are not supported by
-this batch route.
+contract above. Optional VAD and `watch` are not supported by this batch route.
 
 ## Explicit v4 CTC offline batch
 
@@ -530,3 +529,21 @@ Use the separate [qualified CTC pack](v4-ctc-pack.md) in raw or e2e style.
 One CTC engine is loaded for the entire serial batch, with the same file
 limit, request slot and output/source policies as the RNNT batch above.
 CTC uses greedy decoding and has no optional VAD, language hints or hotwords.
+
+## Explicit Multilingual-v2 offline batch
+
+```sh
+gigastt transcribe-batch recordings/ transcripts/ --offline \
+  --model-dir /path/to/multilingual-v2-pack/file \
+  --model-family gigaam_multilingual_v2 --model-head rnnt \
+  --model-precision fp32 --transcript-style e2e \
+  --v4-mkl-runtime-dir /path/to/runtime --language-hint ru-en --format txt,json
+```
+
+Use the [qualified Multilingual-v2 file pack](multilingual-v2.md), raw or e2e,
+with an explicit model directory. One engine and one typed language hint are
+used for the entire serial batch, with the same 30-second per-file limit
+and output/source policies as the bilingual RNNT batch above.
+Omit the hint for `auto`; a hyphen-separated mixture and the `kz` alias use
+exactly the same rules as single-file transcription. Per-file hint overrides,
+CTC for this family, optional VAD and `watch` are unsupported.

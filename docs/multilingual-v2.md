@@ -25,7 +25,11 @@ decoding. Each input must be at least one complete 20 ms frame and at most
 VAD, separate speaker routing, hotwords, extra punctuation, ITN, or beam
 search. The `e2e` head itself emits model-defined formatting. See the
 [HTTP contract](api.md#explicit-multilingual-v2-full-context-file-profile)
-and the [MKL runtime guide](v4-pack-validation.md).
+and the [MKL runtime guide](v4-pack-validation.md). The
+[explicit offline batch CLI](cli.md#explicit-multilingual-v2-offline-batch)
+loads one qualified engine and processes files sequentially with a single
+fixed language hint (`auto` when omitted). The same per-file limit and
+output/source policies apply, without per-file hint overrides.
 
 ## Conditioning, not language detection
 
