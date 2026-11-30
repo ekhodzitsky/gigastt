@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add explicit GigaAM v4 CTC FP32 offline batch transcription for raw and e2e.
+  Reuse one loaded engine with the existing serial batch output and source policies.
+
 - Add explicit GigaAM v4 RNNT FP32 offline batch transcription with a single
   loaded engine and the same 30-second per-file limit as the single-file CLI.
 

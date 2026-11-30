@@ -125,7 +125,7 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("missing subcommand"))?;
     ensure!(
         matches!(command, "serve" | "transcribe" | "transcribe-batch"),
-        "v4 supports serve, transcribe and RNNT transcribe-batch; no download, quantize, cache-gc or watch"
+        "v4 supports serve, transcribe and RNNT/CTC transcribe-batch; no download, quantize, cache-gc or watch"
     );
     let batch = command == "transcribe-batch";
     if batch {
@@ -134,8 +134,8 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
                 .is_some_and(|family| family == "gigaam_v4")
                 && args
                     .get_one::<String>("model_head")
-                    .is_some_and(|head| head == "rnnt"),
-            "v4 transcribe-batch supports only explicit GigaAM v4 RNNT"
+                    .is_some_and(|head| matches!(head.as_str(), "rnnt" | "ctc")),
+            "v4 transcribe-batch supports only explicit GigaAM v4 RNNT or CTC"
         );
         ensure!(
             explicit(args, "model_dir"),
@@ -398,7 +398,7 @@ pub(crate) async fn transcribe(
     }
 }
 
-/// Load one qualified full-context RNNT engine for the serial offline batch runner.
+/// Load one qualified full-context RNNT or CTC engine for the serial offline batch runner.
 pub(crate) async fn batch_transcribe_fn(
     selection: V4Selection,
     model_dir: String,
@@ -410,19 +410,33 @@ pub(crate) async fn batch_transcribe_fn(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::V4Engine;
+        use gigastt_core::inference::v4::{V4CtcEngine, V4Engine};
         use std::{path::Path, sync::Arc};
 
         let style = selection.style;
-        let engine = tokio::task::spawn_blocking(move || {
-            V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)
+        tokio::task::spawn_blocking(move || -> Result<gigastt::batch::TranscribeFn> {
+            let pack = Path::new(&model_dir);
+            match selection.head {
+                PackHead::Rnnt => {
+                    let engine = V4Engine::load(pack, &selection.mkl_dir)?;
+                    Ok(Arc::new(move |path| {
+                        Ok(gigastt::server::v4_result(
+                            engine.transcribe_file(&path, style, None)?,
+                        ))
+                    }))
+                }
+                PackHead::Ctc => {
+                    let engine = V4CtcEngine::load(pack, &selection.mkl_dir)?;
+                    Ok(Arc::new(move |path| {
+                        Ok(gigastt::server::v4_ctc_result(
+                            engine.transcribe_file(&path, style, None)?,
+                        ))
+                    }))
+                }
+                _ => anyhow::bail!("unsupported v4 batch head"),
+            }
         })
-        .await??;
-        Ok(Arc::new(move |path| {
-            Ok(gigastt::server::v4_result(
-                engine.transcribe_file(&path, style, None)?,
-            ))
-        }))
+        .await?
     }
     #[cfg(not(all(
         feature = "v4-mkl",
@@ -834,12 +848,14 @@ mod tests {
                 vec!["--model-dir", "pack"],
                 vec!["--model-dir", "pack", "--pool-size", "1"],
             ] {
-                for style in ["raw", "e2e"] {
-                    let result = validate_profile("transcribe-batch", "gigaam_v4", "rnnt", style, &extra);
-                    if supported {
-                        assert!(result.is_ok(), "{result:?}");
-                    } else {
-                        assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                for head in ["rnnt", "ctc"] {
+                    for style in ["raw", "e2e"] {
+                        let result = validate_profile("transcribe-batch", "gigaam_v4", head, style, &extra);
+                        if supported {
+                            assert!(result.is_ok(), "{head}: {result:?}");
+                        } else {
+                            assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                        }
                     }
                 }
             }
@@ -851,12 +867,13 @@ mod tests {
                 (vec!["--model-dir", "pack", "--punctuation", "on"], "punctuation restoration"),
                 (vec!["--model-dir", "pack", "--model-variant", "rnnt"], "model-variant"),
             ] {
-                assert!(validate("transcribe-batch", &extra).unwrap_err().to_string().contains(message), "{extra:?}");
+                for head in ["rnnt", "ctc"] {
+                    let result = validate_profile("transcribe-batch", "gigaam_v4", head, "raw", &extra);
+                    assert!(result.unwrap_err().to_string().contains(message), "{head} {extra:?}");
+                }
             }
-            for (family, head) in [("gigaam_v4", "ctc"), ("gigaam_multilingual_v2", "rnnt")] {
-                let result = validate_profile("transcribe-batch", family, head, "raw", &["--model-dir", "pack"]);
-                assert!(result.unwrap_err().to_string().contains("only explicit GigaAM v4 RNNT"));
-            }
+            let result = validate_profile("transcribe-batch", "gigaam_multilingual_v2", "rnnt", "raw", &["--model-dir", "pack"]);
+            assert!(result.unwrap_err().to_string().contains("only explicit GigaAM v4 RNNT or CTC"));
             assert!(validate("watch", &["--model-dir", "pack"]).unwrap_err().to_string().contains("watch"));
         }
     );

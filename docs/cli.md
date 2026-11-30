@@ -435,7 +435,7 @@ on GNU Linux x86-64 and supply the [qualified v4 pack and MKL runtime](v4-pack-v
 Global model family/head/style/precision options do not change the legacy
 defaults. Each v4 full-context profile requires all five explicit options together
 and a local model directory. All qualified heads support `serve` and `transcribe`.
-The bilingual RNNT head also supports [serial batch transcription](#explicit-v4-rnnt-offline-batch).
+The bilingual RNNT and CTC heads also support serial batch transcription ([RNNT](#explicit-v4-rnnt-offline-batch), [CTC](#explicit-v4-ctc-offline-batch)).
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
@@ -514,5 +514,19 @@ The RNNT batch command loads one qualified engine, then processes files serially
 Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
 Each file retains the 30-second full-context limit. Batch output, retry,
 collision, move/delete and interrupt behavior follow the directory command
-contract above. CTC, Multilingual-v2, VAD and `watch` are not supported by
+contract above. Multilingual-v2, VAD and `watch` are not supported by
 this batch route.
+
+## Explicit v4 CTC offline batch
+
+```sh
+gigastt transcribe-batch recordings/ transcripts/ --offline \
+  --model-dir /path/to/ctc-pack/file --model-family gigaam_v4 --model-head ctc \
+  --model-precision fp32 --transcript-style e2e \
+  --v4-mkl-runtime-dir /path/to/runtime --format txt,json
+```
+
+Use the separate [qualified CTC pack](v4-ctc-pack.md) in raw or e2e style.
+One CTC engine is loaded for the entire serial batch, with the same file
+limit, request slot and output/source policies as the RNNT batch above.
+CTC uses greedy decoding and has no optional VAD, language hints or hotwords.
