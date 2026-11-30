@@ -504,7 +504,7 @@ async fn main() -> anyhow::Result<()> {
             engine: eng,
             output: out,
         } => {
-            run_transcribe_batch(input_dir, output_dir, eng, out).await?;
+            run_transcribe_batch(input_dir, output_dir, eng, out, v4_selection).await?;
         }
         Commands::Watch {
             input_dir,

@@ -311,7 +311,8 @@ inference transcript quality.
 
 On the same opt-in GNU Linux x86-64 profile, `inference::v4::V4Engine`
 loads the qualified seven-artifact local pack and the explicitly supplied
-MKL runtime. The explicit core API does not implement streaming or batching.
+MKL runtime. The explicit core API does not implement streaming or batched tensor inference.
+The RNNT batch CLI reuses a single engine for sequential full-context file requests.
 The opt-in [file CLI and server profile](cli.md#explicit-v4-full-context-file-profile)
 uses this engine for bounded full-context requests; no automatic v4 routing
 or native WebSocket streaming is enabled by this pack. The default legacy
