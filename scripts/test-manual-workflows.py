@@ -51,7 +51,13 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('timeout-minutes: 60', job[1])
         self.assertIn('contents: read', job[1])
         self.assertNotIn('packages: write', job[1])
-        self.assertIn('run: bash scripts/check-v4-container.sh', job[1])
+        self.assertIn('bash scripts/check-v4-container.sh supplemental', job[1])
+        self.assertRegex(job[1], r'(?m)^            bash scripts/check-v4-container.sh$')
+        self.assertIn('test "${{ inputs.v4_container }}" = false', job[1])
+        supplemental = re.search(r'^      v4_container_supplemental:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(supplemental)
+        self.assertIn('required: false', supplemental[1])
+        self.assertIn('default: false', supplemental[1])
 
 
 class PublicationSourceTests(unittest.TestCase):

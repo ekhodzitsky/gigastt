@@ -17,6 +17,11 @@ on:
         required: false
         default: false
         type: boolean
+      v4_container_supplemental:
+        description: 'Qualify supplemental CTC and Multilingual-v2 offline CPU container profiles'
+        required: false
+        default: false
+        type: boolean
       measurement_pilot:
         description: 'Collect experimental paired performance measurements (does not replace gates)'
         required: false
@@ -81,6 +86,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: python3 scripts/test-manual-workflows.py
+      - run: python3 scripts/test-v4-container-supplemental.py
       - run: python3 scripts/test_manual_statuses.py
       - run: python3 scripts/test-performance-gates.py
       - run: python3 scripts/test_criterion_pilot.py
@@ -1342,7 +1348,7 @@ jobs:
           grep -E '^gigastt [0-9]+\.[0-9]+\.[0-9]+' version.out
 
   docker-v4-qualification:
-    if: inputs.v4_container
+    if: inputs.v4_container || inputs.v4_container_supplemental
     runs-on: ubuntu-latest
     name: Docker Build (v4 CPU qualification)
     timeout-minutes: 60
@@ -1352,7 +1358,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
       - name: Verify explicit offline v4 CPU image and native consumers
-        run: bash scripts/check-v4-container.sh
+        run: |
+          if [ "${{ inputs.v4_container_supplemental }}" = true ]; then
+            test "${{ inputs.v4_container }}" = false
+            bash scripts/check-v4-container.sh supplemental
+          else
+            bash scripts/check-v4-container.sh
+          fi
 
   docker-build-extras:
     # Full manual run only: the CUDA + benchmark images exist to catch packaging

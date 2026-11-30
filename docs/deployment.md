@@ -251,8 +251,13 @@ volumes:
 
 For GNU/Linux amd64 only, an explicit source-build target includes the
 `v4-mkl` feature. The recipe requires BuildKit and deliberately has no
-model-bake or model-download stage. Runtime container qualification is pending;
-this target is not a published or qualified v4 image.
+model-bake or model-download stage. The Linux amd64 source-build target was
+qualified with the signed RNNT FP32 file/native pack using real offline REST
+and native WebSocket recognition (raw, 320 ms future context).
+[Qualification CI](https://github.com/ekhodzitsky/gigastt/actions/runs/46379598200)
+recorded the exact image and runtime identities. No prebuilt v4 image has
+been published, and CTC and Multilingual-v2 container runtime qualification
+remains open.
 
 ```sh
 docker buildx build --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
@@ -262,7 +267,7 @@ The image defaults to offline CLI help. Prepare a separately verified FP32
 [file and native RNNT pack](v4-rnnt-delivery.md#verify-and-install) and
 [exact oneMKL runtime](v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend).
 The mounted directories must be readable by the container's unprivileged
-`gigastt` user. For later runtime qualification, the explicit server invocation is:
+`gigastt` user. Select the server profile explicitly.
 
 ```sh
 docker run --rm -p 127.0.0.1:9876:9876 \
@@ -282,6 +287,12 @@ with read-only model/runtime mounts. Missing or wrong pack/runtime and unsupport
 INT8 selectors must fail before recognition. This job does not publish an image
 or run automatically; a successful host binary check alone is not container
 qualification.
+
+A separate optional manual CI input `v4_container_supplemental=true`
+requests supplemental CTC and Multilingual-v2 raw-profile runtime checks on the
+same image, with serial provisioning and separate read-only file and native
+model mounts. Select this input instead of `v4_container=true`. It requires a
+suitable runner and does not publish an image; this validation remains pending.
 
 Use the existing legacy image to roll back. The ordinary CPU and CUDA image
 tags, model download behavior and default v3 selection are unchanged. No
