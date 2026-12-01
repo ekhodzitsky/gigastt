@@ -32,10 +32,10 @@ def synthetic(revision=900):
 
 class EstimatorTests(unittest.TestCase):
     def test_schedule_counts_and_control_semantics(self):
-        self.assertEqual(p.schedule_budget(),(4608,10255680,10255680))
+        self.assertEqual(p.schedule_budget(),(13824,30767040,30767040))
         counts=collections.Counter((c,d,n,labels) for _,c,d,n,labels in p.planned_blocks(0))
         self.assertEqual(len(counts),48)
-        self.assertTrue(all(v==24 for v in counts.values()))
+        self.assertTrue(all(v==72 for v in counts.values()))
         self.assertTrue(p.decision("revision",(-.2,-.1,-.05)))
         self.assertTrue(p.decision("revision",(0.05,0.06,0.07)))
         self.assertFalse(p.decision("revision",(0.05001,.06,.07)))
@@ -43,12 +43,23 @@ class EstimatorTests(unittest.TestCase):
         self.assertFalse(p.decision("near",(.05,.08,.09)))
         self.assertFalse(p.decision("subthreshold",(.001,.03,.05001)))
     def test_arithmetic_ratio_and_reverse(self):
-        self.assertAlmostEqual(p.ratio_interval([(1,2),(100,101)]*24,1)[1],103/101-1)
-        raw=p.ratio_interval([(1084,1000)]*48,4)
+        self.assertAlmostEqual(p.ratio_interval([(1,2),(100,101)]*72,1)[1],103/101-1)
+        raw=p.ratio_interval([(1084,1000)]*144,4)
         self.assertAlmostEqual(p.canonical_interval(raw,"reverse")[1],.084)
-        self.assertEqual(p.ratio_interval([(i,2*i) for i in range(1,49)],2),(1,1,1))
+        self.assertEqual(p.ratio_interval([(i,2*i) for i in range(1,145)],2),(1,1,1))
         for invalid in (float("nan"),float("inf"),-1):
             with self.assertRaises(ValueError):p.decision("revision",(invalid,0,.05))
+    def test_descriptive_serial_diagnostics(self):
+        flat=p.describe_cycles([(1000,1031)]*144,"forward")
+        self.assertIsNone(flat["lag_one_autocorrelation"])
+        self.assertEqual(flat["quarter_ratios"],[1031/1000-1]*4)
+        self.assertEqual(flat["cycle_ratio_sample_sd"],0)
+        pairs=[(1000,1000+i) for i in range(144)]
+        actual=p.describe_cycles(pairs,"forward")
+        self.assertGreater(actual["lag_one_autocorrelation"],.9)
+        self.assertEqual(actual["quarter_ratios"],sorted(actual["quarter_ratios"]))
+        self.assertEqual(actual,p.describe_cycles([(b,a) for a,b in pairs],"reverse"))
+
     def test_strict_raw_schema_and_expected_counts(self):
         rows=synthetic()
         for invalid in (rows[:-1],rows+[rows[0]],rows[1:]+[rows[0]]):
@@ -75,7 +86,8 @@ class ReportTests(unittest.TestCase):
         self.paths=[self.root/x for x in ("base.so","duplicate.so","candidate.so")]
         for i,path in enumerate(self.paths):path.write_bytes(b"candidate" if i==2 else b"base")
         self.addresses=[1,2,3]
-        self.header={"vm_slot":0,"cpu":1,"allowed_cpus":[1,2],
+        self.header={"protocol":"production-tokenizer-comparison-v2","blocks_per_cell":144,
+            "vm_slot":0,"cpu":1,"allowed_cpus":[1,2],
             "library_addresses":self.addresses,"base_sha":tc.sha(self.paths[0]),
             "candidate_sha":tc.sha(self.paths[2])}
         self.before=[]
@@ -105,6 +117,25 @@ class ReportTests(unittest.TestCase):
         self.write_session(outcome={**self.good_result,"control_pass":False})
         with patch.object(tc.paired,"assess",return_value=self.good_result):
             with self.assertRaises(ValueError):tc.validate_session(self.root,self.paths,self.addresses)
+    def test_live_rejects_legacy_48_and_mutated_diagnostics(self):
+        old={k:v for k,v in self.header.items() if k not in {"protocol","blocks_per_cell"}}
+        old_result={k:v for k,v in self.good_result.items() if k not in {"serial_diagnostics","blocks_per_cell"}}
+        old_result["qualification"]="production-tokenizer-comparison-v1"
+        self.write_session(rows=self.good_rows[:48*24],header=old,outcome=old_result)
+        with self.assertRaisesRegex(ValueError,"incomplete tokenizer raw session"):
+            tc.validate_session(self.root,self.paths,self.addresses)
+        for header in (old,{**self.header,"protocol":"production-tokenizer-comparison-v1"},
+                       {**self.header,"blocks_per_cell":48}):
+            self.write_session(header=header)
+            with self.assertRaises(ValueError):
+                tc.validate_session(self.root,self.paths,self.addresses)
+        altered=copy.deepcopy(self.good_result)
+        altered["serial_diagnostics"]["same_pointer/forward/64/wall_ns"]["quarter_ratios"][0]=.123
+        self.write_session(outcome=altered)
+        with patch.object(tc.paired,"assess",return_value=self.good_result):
+            with self.assertRaisesRegex(ValueError,"raw interval assessment mismatch"):
+                tc.validate_session(self.root,self.paths,self.addresses)
+
     def test_output_receipt_exact_pre_post_oracle_and_module_identity(self):
         self.write_outputs()
         self.assertEqual(tc.validate_outputs(self.root,self.paths),self.addresses)
@@ -262,6 +293,23 @@ class ResourceTests(unittest.TestCase):
             tc.write_json(root/"terminal-resource.json",term)
             (root/"resource-samples.jsonl").write_text(json.dumps({"unexpected":1})+"\n")
             with self.assertRaises(ValueError):tc.validate_resources(root)
+    def test_phase_timings_strict_and_resource_bounded(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            actual={"child_session_seconds":50,"parent_raw_recompute_seconds":25}
+            tc.write_json(root/"phase-timing.json",actual)
+            self.assertEqual(tc.validate_phase_timing(root,100),actual)
+            for invalid in ({**actual,"child_session_seconds":True},
+                            {**actual,"child_session_seconds":0},
+                            {**actual,"child_session_seconds":float("nan")},
+                            {**actual,"child_session_seconds":tc.SESSION_TIMEOUT+1},
+                            {**actual,"parent_raw_recompute_seconds":51},
+                            {**actual,"unexpected":1},{"child_session_seconds":50}):
+                tc.write_json(root/"phase-timing.json",invalid)
+                with self.assertRaises(ValueError):tc.validate_phase_timing(root,100)
+            (root/"phase-timing.json").unlink()
+            with self.assertRaises(OSError):tc.validate_phase_timing(root,100)
+
     def test_partial_du_never_accepted(self):
         with tempfile.TemporaryDirectory() as name:
             root=Path(name);guard=tc.ResourceGuard(root,[root])
