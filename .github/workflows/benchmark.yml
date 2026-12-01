@@ -1,93 +1,50 @@
+# Research branch only. Never merge this workflow replacement.
 name: benchmark
-
 on:
   workflow_dispatch:
     inputs:
       max_samples:
-        description: "Max samples (0 = unlimited)"
+        description: "Unused legacy input; must remain the default"
         required: false
         default: "100"
       runners:
-        description: "Comma-separated runners or 'all'"
+        description: "Unused legacy input; must remain the default"
         required: false
         default: "all"
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  benchmark:
+  tokenizer-qualification:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
+    if: github.ref == 'refs/heads/research/tokenizer-qualification' && inputs.max_samples == '100' && inputs.runners == 'all'
+    strategy:
+      fail-fast: false
+      matrix:
+        vm: [0, 1]
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: benchmark-release
-
-      - name: Cache models
-        uses: actions/cache@v6
-        with:
-          path: ~/.gigastt/models
-          key: gigastt-models-${{ hashFiles('crates/gigastt-core/src/model/**') }}
-
-      - name: Cache competitor models
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cache/whisper.cpp
-            ~/.cache/vosk
-          key: asr-models-2025
-
-      - name: Build gigastt
-        run: cargo build --release -p gigastt
-
-      - name: Download gigastt model
-        run: ./target/release/gigastt download
-
-      - name: Install Python dependencies
+        timeout-minutes: 8
+        run: bash scripts/install-ci-prerequisites.sh
+      - name: Fetch exact public comparison revisions
         run: |
-          pip install --upgrade pip
-          pip install -r benchmark/requirements.lock.txt
-
-      - name: Run benchmark
-        run: |
-          cd benchmark
-          python benchmark.py \
-            --max-samples ${{ github.event.inputs.max_samples || 100 }} \
-            --runners ${{ github.event.inputs.runners || 'all' }} \
-            --output results.json
+          git fetch --no-tags origin 0bc15da229f0ca2d8197195cab12b7f33812e0f2 3d3ea51f35cb5ff77986c0002f090205f95ec8c2
+      - name: Three independent builds and one qualification session
         env:
-          GIGASTT_BENCHMARK_MAX_SAMPLES: ${{ github.event.inputs.max_samples || 100 }}
-
-      - name: Upload results artifact
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          VM_SLOT: ${{ matrix.vm }}
+        run: python3 scripts/research-tokenizer-qualification/hosted_build.py
+      - name: Retain qualification evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: benchmark-results
-          path: benchmark/results.json
-
-      - name: Commit results to benchmark-results-local branch
-        if: github.ref == 'refs/heads/main'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout --orphan benchmark-results-local-tmp
-          cp benchmark/results.json /tmp/results.json
-          git rm -rf .
-          cp /tmp/results.json results.json
-          git add results.json
-          git commit -m "benchmark: update results ($(date -u +%Y-%m-%d))"
-          git branch -M benchmark-results-local
-          git push -f origin benchmark-results-local
+          name: tokenizer-qualification-${{ matrix.vm }}
+          path: crossover-result/
+          if-no-files-found: warn
