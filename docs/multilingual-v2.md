@@ -135,8 +135,12 @@ vector, supported tags, `alias_kz` and `detected_language: false`. This is an
 input to recognition, not language detection. Unknown or duplicate query
 fields fail before admission. Configure before audio may only confirm the
 same effective hint; reconnect to change context, style or language. Stop
-flushes and closes the socket; it is not a same-socket reset. Existing v4 SDK
-negotiation is not a claim of Multilingual-v2 1.5 SDK compatibility.
+flushes and closes the socket; it is not a same-socket reset. The Go and
+TypeScript source SDKs support explicit Multilingual-v2 1.5 selection and
+typed conditioning metadata; see [Go native conditioning](../sdks/go/README.md#native-conditioned-multilingual-v2-opt-in)
+and [TypeScript native conditioning](../sdks/js/README.md#multilingual-v2-native-conditioning-protocol-15).
+These examples describe the repository source, not a new Go module tag or npm
+package release. Existing unconditioned v4 negotiation remains version 1.4.
 
 For direct Rust sessions use `MultilingualV2StreamingEngine`,
 `MultilingualV2StreamingSession`, typed `LanguageHint`, `V4StreamContext`, and
@@ -157,3 +161,22 @@ aliases, interleaved sessions and reset. The artificial RU/EN concatenation is
 not natural code-switch speech. Context and packet partitions may change
 recognition; neither all-language quality nor full-context equivalence is
 claimed.
+
+### Live Go and TypeScript SDK check
+
+Start the native server above with the raw transcript style and 320 ms of future
+context. Set both variables to run a real protocol 1.5 session in each SDK.
+Use a short Russian speech sample as headerless 16 kHz mono signed PCM16LE.
+For example, from the repository root:
+
+```sh
+export GIGASTT_TEST_MULTILINGUAL_V2_WS_URL=ws://127.0.0.1:9876/v1/ws
+export GIGASTT_TEST_MULTILINGUAL_V2_PCM="$(mktemp)"
+ffmpeg -v error -y -i crates/gigastt/tests/fixtures/golos_00.wav -ac 1 -ar 16000 -f s16le "$GIGASTT_TEST_MULTILINGUAL_V2_PCM"
+(cd sdks/go && go test -count=1 -run '^TestLiveMultilingualV2$' -v)
+(cd sdks/js && npm ci && npm test -- test/live.test.ts -t 'live Multilingual-v2')
+```
+
+Each client requests Russian conditioning, sends the speech, and checks for one
+nonempty final transcript followed by a completed Stop. The transcript is logged
+for comparison. With both variables unset, the normal SDK suites skip this check.

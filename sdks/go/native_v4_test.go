@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -14,6 +15,7 @@ import (
 func TestNativeV4ReadyAndDelta(t *testing.T) {
 	configured := make(chan map[string]any, 1)
 	final := make(chan Transcript, 1)
+	closed := make(chan error, 1)
 	up := websocket.Upgrader{Subprotocols: []string{NativeV4Subprotocol}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("future_context_ms") != "640" || r.URL.Query().Get("transcript_style") != "e2e" {
@@ -35,10 +37,11 @@ func TestNativeV4ReadyAndDelta(t *testing.T) {
 			t.Errorf("stop=%v", msg)
 			return
 		}
-		writeJSON(t, ws, map[string]any{"type": "final", "text": "да да", "is_final": true, "native_delta": NativeV4Delta{Text: " да", PacketOneBased: 2}})
+		writeJSON(t, ws, map[string]any{"type": "final", "text": "да да", "is_final": true, "timestamp": 1.0, "endpoint_reason": "stop", "native_delta": NativeV4Delta{Text: " да", PacketOneBased: 2}})
+		_ = ws.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(1000, "finished"), time.Now().Add(time.Second))
 	}))
 	defer server.Close()
-	c, err := Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/ws", WithNativeV4("e2e", 640), WithHandlers(Handlers{OnFinal: func(v Transcript) { final <- v }}))
+	c, err := Dial(context.Background(), "ws"+strings.TrimPrefix(server.URL, "http")+"/v1/ws", WithNativeV4("e2e", 640), WithHandlers(Handlers{OnFinal: func(v Transcript) { final <- v }, OnClose: func(e error) { closed <- e }}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,8 +57,11 @@ func TestNativeV4ReadyAndDelta(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := waitFor(t, final, "native final")
-	if out.Text != "да да" || out.NativeDelta == nil || out.NativeDelta.Text != " да" {
+	if out.Text != "да да" || out.NativeDelta == nil || out.NativeDelta.Text != " да" || out.EndpointReason == nil || *out.EndpointReason != "stop" {
 		t.Errorf("final=%+v", out)
+	}
+	if e := waitFor(t, closed, "native normal close"); e != nil {
+		t.Fatalf("native Stop: %v", e)
 	}
 }
 

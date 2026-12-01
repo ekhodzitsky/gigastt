@@ -30,16 +30,18 @@ it("requires native v4 subprotocol and exact Ready, preserving snapshot and delt
       conn.send(JSON.stringify(ready));
       conn.once("message", () => {
         conn.send(JSON.stringify({ type: "final", text: "да да", is_final: true,
-          timestamp: 1, native_delta: { packet_one_based: 2, samples: 2, encoded_frames: 0,
+          timestamp: 1, endpoint_reason: "stop", native_delta: { packet_one_based: 2, samples: 2, encoded_frames: 0,
             text: " да", words: [], tokens: [] } }));
         conn.close(1000);
       });
     });
   });
   try {
-    let accept!: (event: { text: string; native_delta?: { text: string } }) => void;
-    const final = new Promise<{ text: string; native_delta?: { text: string } }>((resolve) => { accept = resolve; });
-    const c = await GigasttClient.connect(ws.url, { nativeV4: { transcriptStyle: "e2e", futureContextMs: 640 }, handlers: { onFinal: accept } });
+    let accept!: (event: { text: string; endpoint_reason?: string; native_delta?: { text: string } }) => void;
+    const final = new Promise<{ text: string; endpoint_reason?: string; native_delta?: { text: string } }>((resolve) => { accept = resolve; });
+    let acceptClose!: (event: { intentional: boolean; error?: unknown }) => void;
+    const closed = new Promise<{ intentional: boolean; error?: unknown }>((resolve) => { acceptClose = resolve; });
+    const c = await GigasttClient.connect(ws.url, { nativeV4: { transcriptStyle: "e2e", futureContextMs: 640 }, handlers: { onFinal: accept, onClose: acceptClose } });
     expect(seen).toEqual({ type: "configure", protocol_version: "1.4", sample_rate: 16000,
       transcript_style: "e2e", future_context_ms: 640 });
     expect(() => c.sendPCM(new Uint8Array(3))).toThrow("PCM16");
@@ -47,6 +49,8 @@ it("requires native v4 subprotocol and exact Ready, preserving snapshot and delt
     const f = await final;
     expect(f.text).toBe("да да");
     expect(f.native_delta?.text).toBe(" да");
+    expect(f.endpoint_reason).toBe("stop");
+    expect(await closed).toEqual({ intentional: true });
   } finally { ws.close(); }
 });
 
