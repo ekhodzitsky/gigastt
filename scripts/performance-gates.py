@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail closed on missing measurements, regressions, or unverified release commits."""
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -25,6 +26,27 @@ def number(value, positive=False):
 
 CRITERION_REGRESSION_LIMIT = 0.05
 
+# Frozen existing measured cases and executable coverage. New comparable
+# cases may be added, but removing both measurements must not silently pass.
+NON_TOKENIZER_CASES = frozenset({
+    'decode_audio/g711_alaw_wav_8k',
+    'decode_audio/g711_mulaw_wav_8k',
+    'decode_audio/g722_wav_3s',
+    'decode_audio/pcm16_wav_3s',
+    'decode_telephony_raw/raw_g722_3s',
+    'decode_telephony_raw/raw_pcmu_8k',
+    'mel_spectrogram/1s_16khz',
+    'mel_spectrogram/1s_16khz_reused',
+    'mel_spectrogram/5s_16khz',
+    'mel_spectrogram/5s_16khz_reused',
+    'resample/48k_to_16k_1s',
+    'resample/8k_to_16k_1s',
+})
+BENCHMARK_TARGETS = frozenset({
+    'ctc_beam', 'decode', 'file_scheduling', 'mel', 'raw_telephony',
+    'resample', 'tokenizer', 'transcript_snapshot',
+})
+
 
 def criterion_interval(benchmark):
     try:
@@ -42,7 +64,7 @@ def criterion_interval(benchmark):
     return lower, upper
 
 
-def check_criterion(root):
+def criterion_benchmarks(root):
     root = Path(root)
     order_reports = root / 'order-check'
     baseline = {p.parent.parent for p in root.glob('**/main/estimates.json')
@@ -51,6 +73,12 @@ def check_criterion(root):
                if not p.is_relative_to(order_reports)}
     if not baseline or baseline != current:
         raise ValueError(f'missing benchmark measurements: baseline-only={baseline-current}, current-only={current-baseline}')
+    return baseline
+
+
+def check_criterion(root):
+    root = Path(root)
+    baseline = criterion_benchmarks(root)
     regressions = []
     for benchmark in sorted(baseline):
         lower, _ = criterion_interval(benchmark)
@@ -78,6 +106,82 @@ def check_tokenizer_order(root):
         raise ValueError(f'tokenizer regression in reverse run: lower confidence bound '
                          f'{candidate_lower:+.2%} exceeds {limit:.0%}')
 
+
+def benchmark_source_tree(revision):
+    return subprocess.check_output(
+        ['git', 'rev-parse', '--verify', f'{revision}^{{tree}}'],
+        cwd=Path(__file__).resolve().parent.parent, text=True).strip()
+
+
+def validate_benchmark_provenance(root, base, candidate):
+    """Bind the ordinary measurements to both exact independent build sets."""
+    try:
+        records = json.loads((root / 'build-provenance.json').read_text())
+        if set(records) != {'base', 'candidate'}:
+            raise ValueError('invalid comparison provenance sides')
+        targets = []
+        names_by_side = []
+        for side, revision in [('base', base), ('candidate', candidate)]:
+            record = records[side]
+            if (record['source_revision'] != revision
+                    or record['source_tree'] != benchmark_source_tree(revision)
+                    or record['tracked_diff_sha256'] != hashlib.sha256(b'').hexdigest()):
+                raise ValueError(f'invalid {side} benchmark source identity')
+            target = Path(record['target_dir']).resolve(strict=True)
+            expected_target = (root.parent / 'benchmark-builds' / side / revision).resolve()
+            if target != expected_target:
+                raise ValueError(f'{side} benchmark target does not match its revision')
+            targets.append(target)
+            names = set()
+            for artifact in record['executables']:
+                if artifact['kind'] != ['bench']:
+                    continue
+                name = artifact['target']
+                if name in names:
+                    raise ValueError(f'duplicate {side} benchmark target')
+                names.add(name)
+                path = Path(artifact['path']).resolve(strict=True)
+                if not path.is_relative_to(target):
+                    raise ValueError(f'{side} benchmark outside its target')
+                with path.open('rb') as binary:
+                    if hashlib.file_digest(binary, 'sha256').hexdigest() != artifact['sha256']:
+                        raise ValueError(f'{side} benchmark executable changed')
+            if not BENCHMARK_TARGETS <= names:
+                raise ValueError(f'missing {side} benchmark targets: {BENCHMARK_TARGETS-names}')
+            names_by_side.append(names)
+        if (targets[0].is_relative_to(targets[1]) or targets[1].is_relative_to(targets[0])
+                or names_by_side[0] != names_by_side[1]):
+            raise ValueError('benchmark target sets must be independent and comparable')
+    except (OSError, KeyError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f'invalid or missing benchmark provenance: {error}') from error
+
+
+def validate_paired_tokenizer(output, base, candidate):
+    # Historical report verification does not require the new module or its
+    # runner. Only the explicit production mode invokes the paired validator.
+    from tokenizer_comparison import validate
+    return validate(output, base, candidate)
+
+
+def check_paired_criterion(root, paired, base, candidate):
+    root, paired = Path(root).resolve(), Path(paired).resolve()
+    if (not re.fullmatch(r'[0-9a-f]{40}', base)
+            or not re.fullmatch(r'[0-9a-f]{40}', candidate) or base == candidate):
+        raise ValueError('expected distinct full comparison revisions')
+    if root.is_relative_to(paired) or paired.is_relative_to(root):
+        raise ValueError('paired and ordinary measurement directories must be separate')
+    # Legacy tokenizer data is a separate shadow, not an alternative primary
+    # measurement or a way to override a failed paired check.
+    if (root / 'order-check').exists() or any(root.glob('**/tokenizer_decode')):
+        raise ValueError('legacy tokenizer measurements mixed into paired gate')
+    benchmarks = criterion_benchmarks(root)
+    names = {str(b.relative_to(root)) for b in benchmarks}
+    if missing := NON_TOKENIZER_CASES - names:
+        raise ValueError(f'missing required non-tokenizer measurements: {sorted(missing)}')
+    count = check_criterion(root)
+    validate_benchmark_provenance(root, base, candidate)
+    validate_paired_tokenizer(paired, base, candidate)
+    return count + 2
 
 def latest_main_run(runs, commit):
     matches = [run for run in runs if run['head_sha'] == commit and run['event'] in {'push', 'workflow_dispatch'}
@@ -153,7 +257,12 @@ def api_pages(endpoint, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
-    sub.add_parser('criterion').add_argument('directory', type=Path)
+    sub.add_parser('criterion', help='historical Criterion reports').add_argument('directory', type=Path)
+    paired = sub.add_parser('criterion-paired', help='required production comparison')
+    paired.add_argument('directory', type=Path)
+    paired.add_argument('tokenizer_directory', type=Path)
+    paired.add_argument('--base', required=True)
+    paired.add_argument('--candidate', required=True)
     sub.add_parser('speaker-revisions').add_argument('report', type=Path)
     sub.add_parser('release').add_argument('commit')
     args = parser.parse_args()
@@ -161,6 +270,10 @@ def main():
         count = check_criterion(args.directory)
         check_tokenizer_order(args.directory)
         print(f'Validated {count} benchmark comparisons and tokenizer order controls')
+    elif args.command == 'criterion-paired':
+        count = check_paired_criterion(args.directory, args.tokenizer_directory,
+                                        args.base, args.candidate)
+        print(f'Validated {count} benchmark comparisons and paired tokenizer controls')
     elif args.command == 'speaker-revisions':
         print(json.dumps(check_speaker_revisions(json.loads(args.report.read_text())), indent=2))
     else:
@@ -174,5 +287,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+    except (ValueError, KeyError, OSError, RuntimeError, subprocess.CalledProcessError) as error:
         sys.exit(f'performance/release gate failed: {error}')

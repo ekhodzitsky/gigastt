@@ -34,23 +34,87 @@ def measure_pair(first, second, reports, *, short_tokenizer=False):
                        cwd=source, env=env, check=True)
 
 
+def measure_tokenizer_shadow(base, candidate, reports):
+    measure_pair(base, candidate, reports)
+    measure_pair(candidate, base, reports / 'order-check' / 'reverse',
+                 short_tokenizer=True)
+    measure_pair(base, base, reports / 'order-check' / 'control',
+                 short_tokenizer=True)
+
+
+def measure_paired_tokenizer(base, candidate, output, **role_paths):
+    from tokenizer_comparison import measure
+    return measure(base, candidate, output, **role_paths)
+
+
+def measure_benchmarks(records, base_source, candidate_source, reports, *,
+                       paired=None, shadow=None):
+    base_benches = benchmark_executables(records['base'])
+    candidate_benches = benchmark_executables(records['candidate'])
+    if base_benches.keys() != candidate_benches.keys():
+        raise ValueError('benchmark target sets differ between revisions')
+
+    base_tokenizer = (base_benches.pop('tokenizer'), base_source)
+    candidate_tokenizer = (candidate_benches.pop('tokenizer'), candidate_source)
+    if paired is None:
+        # Historical reports remain reproducible. Production explicitly
+        # selects the paired method before any measurements.
+        measure_tokenizer_shadow(base_tokenizer, candidate_tokenizer, reports)
+    elif shadow is not None:
+        measure_tokenizer_shadow(base_tokenizer, candidate_tokenizer, shadow)
+
+    for name in sorted(base_benches):
+        measure_pair((base_benches[name], base_source),
+                     (candidate_benches[name], candidate_source), reports)
+
+    if paired is not None:
+        measure_paired_tokenizer(
+            records['base']['source_revision'], records['candidate']['source_revision'],
+            paired, base_source=base_source, candidate_source=candidate_source,
+            base_target=Path(records['base']['target_dir']),
+            candidate_target=Path(records['candidate']['target_dir']))
+
+
+def separate_empty_directories(*directories):
+    paths = [Path(directory).resolve() for directory in directories if directory is not None]
+    for index, path in enumerate(paths):
+        if path.exists() and (not path.is_dir() or any(path.iterdir())):
+            raise ValueError('benchmark comparison requires empty measurement directories')
+        for other in paths[:index]:
+            if path.is_relative_to(other) or other.is_relative_to(path):
+                raise ValueError('benchmark measurement directories must be separate')
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True)
+    parser.add_argument('--tokenizer-paired-dir', type=Path,
+                        help='select the qualified paired tokenizer measure')
+    parser.add_argument('--tokenizer-shadow-dir', type=Path,
+                        help='optional historical tokenizer diagnostics (not a gate)')
     args = parser.parse_args()
+    if args.tokenizer_shadow_dir is not None and args.tokenizer_paired_dir is None:
+        raise ValueError('tokenizer shadow requires explicit paired measurement')
     base = subprocess.check_output(['git', 'rev-parse', '--verify', f'{args.base}^{{commit}}'],
                                    cwd=ROOT, text=True).strip()
     candidate = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
     reports = Path(os.environ['CRITERION_HOME']).resolve()
-    if reports.exists() and any(reports.iterdir()):
-        raise ValueError('Criterion comparison requires an empty measurement directory')
+    paired = args.tokenizer_paired_dir.resolve() if args.tokenizer_paired_dir else None
+    shadow = args.tokenizer_shadow_dir.resolve() if args.tokenizer_shadow_dir else None
+    separate_empty_directories(reports, paired, shadow)
     reports.mkdir(parents=True, exist_ok=True)
     records = {}
     with tempfile.TemporaryDirectory(prefix='gigastt-benchmark-revisions-') as tmp:
-        tree = Path(tmp) / 'base'
-        subprocess.run(['git', 'worktree', 'add', '--detach', str(tree), base], cwd=ROOT, check=True)
+        base_source, candidate_source = Path(tmp) / 'base', Path(tmp) / 'candidate'
+        sources = [('base', base_source, base), ('candidate', candidate_source, candidate)]
+        created = []
         try:
-            for label, source, revision in [('base', tree, base), ('candidate', ROOT, candidate)]:
+            # The overlay builder must never modify the actual checkout, even
+            # on a failure. Both role sources are disposable detached trees.
+            for _, source, revision in sources:
+                subprocess.run(['git', 'worktree', 'add', '--detach', str(source), revision],
+                               cwd=ROOT, check=True)
+                created.append(source)
+            for label, source, revision in sources:
                 target = target_directory(ROOT / 'target/benchmark-builds', label, revision)
                 records[label] = build(source, target,
                                        ['bench', '-p', 'gigastt-core', '--locked', '--features',
@@ -58,27 +122,17 @@ def main():
                 if records[label]['source_revision'] != revision:
                     raise ValueError('source revision changed during comparison')
             (reports / 'build-provenance.json').write_text(json.dumps(records, indent=2) + '\n')
-            base_benches = benchmark_executables(records['base'])
-            candidate_benches = benchmark_executables(records['candidate'])
-            if base_benches.keys() != candidate_benches.keys():
-                raise ValueError('benchmark target sets differ between revisions')
-
-            base_tokenizer = (base_benches.pop('tokenizer'), tree)
-            candidate_tokenizer = (candidate_benches.pop('tokenizer'), ROOT)
-            measure_pair(base_tokenizer, candidate_tokenizer, reports)
-            measure_pair(candidate_tokenizer, base_tokenizer, reports / 'order-check' / 'reverse',
-                         short_tokenizer=True)
-            measure_pair(base_tokenizer, base_tokenizer, reports / 'order-check' / 'control',
-                         short_tokenizer=True)
-            for name in sorted(base_benches):
-                measure_pair((base_benches[name], tree), (candidate_benches[name], ROOT), reports)
+            measure_benchmarks(records, base_source, candidate_source, reports,
+                               paired=paired, shadow=shadow)
 
             for record in records.values():
                 for artifact in record['executables']:
                     if executable_record(artifact['path'], record['target_dir'])['sha256'] != artifact['sha256']:
                         raise ValueError('benchmark executable changed after provenance capture')
         finally:
-            subprocess.run(['git', 'worktree', 'remove', '--force', str(tree)], cwd=ROOT, check=True)
+            for source in reversed(created):
+                subprocess.run(['git', 'worktree', 'remove', '--force', str(source)],
+                               cwd=ROOT, check=True)
 
 
 if __name__ == '__main__':

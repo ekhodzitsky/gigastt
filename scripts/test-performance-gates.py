@@ -2,10 +2,12 @@
 """Model-free regression tests for fail-closed performance and release checks."""
 import importlib.util
 import copy
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('gates', Path(__file__).with_name('performance-gates.py'))
 gates = importlib.util.module_from_spec(spec)
@@ -101,6 +103,129 @@ class CriterionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'regressions'):
             gates.check_criterion(self.root)
 
+
+class PairedCriterionTests(unittest.TestCase):
+    BASE = 'a' * 40
+    CANDIDATE = 'b' * 40
+    REQUIRED = (
+        'decode_audio/g711_alaw_wav_8k', 'decode_audio/g711_mulaw_wav_8k',
+        'decode_audio/g722_wav_3s', 'decode_audio/pcm16_wav_3s',
+        'decode_telephony_raw/raw_g722_3s', 'decode_telephony_raw/raw_pcmu_8k',
+        'mel_spectrogram/1s_16khz', 'mel_spectrogram/1s_16khz_reused',
+        'mel_spectrogram/5s_16khz', 'mel_spectrogram/5s_16khz_reused',
+        'resample/48k_to_16k_1s', 'resample/8k_to_16k_1s',
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name) / 'criterion'
+        self.paired = Path(self.temp.name) / 'tokenizer-paired'
+        self.paired.mkdir()
+        source_tree = mock.patch.object(gates, 'benchmark_source_tree',
+                                        side_effect=lambda revision: revision, create=True)
+        source_tree.start()
+        self.addCleanup(source_tree.stop)
+        for name in self.REQUIRED:
+            self.write_comparison(name)
+        records = {}
+        for side, revision in [('base', self.BASE), ('candidate', self.CANDIDATE)]:
+            target = self.root.parent / 'benchmark-builds' / side / revision
+            artifacts = []
+            for name in ('tokenizer', 'ctc_beam', 'decode', 'file_scheduling',
+                         'mel', 'raw_telephony', 'resample', 'transcript_snapshot'):
+                binary = target / name
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.write_bytes((side + name).encode())
+                artifacts.append({'path': str(binary), 'target': name, 'kind': ['bench'],
+                                  'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()})
+            records[side] = {'source_revision': revision, 'source_tree': revision, 'target_dir': str(target),
+                             'tracked_diff_sha256': hashlib.sha256(b'').hexdigest(),
+                             'executables': artifacts}
+        self.provenance = self.root / 'build-provenance.json'
+        self.provenance.write_text(json.dumps(records))
+
+    def write_comparison(self, name, lower=0.01):
+        for version in ('main', 'new', 'change'):
+            path = self.root / name / version / 'estimates.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            value = ({'mean': {'confidence_interval': {'lower_bound': lower,
+                                                      'upper_bound': max(lower, 0.03)}}}
+                     if version == 'change' else {'mean': {'point_estimate': 100.0}})
+            path.write_text(json.dumps(value))
+
+    def check(self):
+        return gates.check_paired_criterion(self.root, self.paired,
+                                            self.BASE, self.CANDIDATE)
+
+    def test_paired_gate_requires_all_existing_non_tokenizer_paths(self):
+        with mock.patch.object(gates, 'validate_paired_tokenizer', create=True) as validate:
+            self.assertEqual(self.check(), len(self.REQUIRED) + 2)
+            validate.assert_called_once_with(self.paired, self.BASE, self.CANDIDATE)
+            validate.reset_mock()
+            # Losing the same measurement from both revisions must fail closed.
+            for version in ('main', 'new', 'change'):
+                (self.root / self.REQUIRED[0] / version / 'estimates.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                self.check()
+            validate.assert_not_called()
+
+    def test_non_tokenizer_regression_is_never_overridden(self):
+        self.write_comparison(self.REQUIRED[0], lower=0.050001)
+        with mock.patch.object(gates, 'validate_paired_tokenizer', create=True) as validate:
+            with self.assertRaisesRegex(ValueError, 'regressions'):
+                self.check()
+            validate.assert_not_called()
+
+    def test_invalid_paired_report_never_falls_back(self):
+        with mock.patch.object(gates, 'validate_paired_tokenizer', create=True,
+                               side_effect=ValueError('invalid paired measurement')):
+            with self.assertRaisesRegex(ValueError, 'invalid paired measurement'):
+                self.check()
+
+    def test_legacy_tokenizer_results_cannot_mix_into_new_gate(self):
+        for name in ('tokenizer_decode/decode_64_ids',
+                     'order-check/control/tokenizer_decode/decode_64_ids'):
+            with self.subTest(name=name), mock.patch.object(
+                    gates, 'validate_paired_tokenizer', create=True) as validate:
+                self.write_comparison(name)
+                with self.assertRaisesRegex(ValueError, 'legacy tokenizer'):
+                    self.check()
+                validate.assert_not_called()
+                for version in ('main', 'new', 'change'):
+                    (self.root / name / version / 'estimates.json').unlink()
+
+    def test_missing_or_changed_non_tokenizer_provenance_fails(self):
+        original = self.provenance.read_text()
+        with mock.patch.object(gates, 'validate_paired_tokenizer', create=True) as validate:
+            for changed in ('missing', 'foreign_revision', 'wrong_tree', 'changed_binary', 'missing_target'):
+                with self.subTest(changed=changed):
+                    data = json.loads(original)
+                    if changed == 'missing':
+                        self.provenance.unlink()
+                    else:
+                        if changed == 'foreign_revision':
+                            data['base']['source_revision'] = 'c' * 40
+                        elif changed == 'wrong_tree':
+                            data['base']['source_tree'] = 'c' * 40
+                        elif changed == 'changed_binary':
+                            data['candidate']['executables'][0]['sha256'] = '0' * 64
+                        else:
+                            data['base']['executables'].pop()
+                        self.provenance.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError):
+                        self.check()
+                    validate.assert_not_called()
+                    self.provenance.write_text(original)
+
+    def test_invalid_revision_and_nested_measurement_directories_fail(self):
+        with mock.patch.object(gates, 'validate_paired_tokenizer', create=True) as validate:
+            for base,candidate,paired in [('a'*39, self.CANDIDATE, self.paired),
+                                           (self.BASE, self.BASE, self.paired),
+                                           (self.BASE, self.CANDIDATE, self.root / 'paired')]:
+                with self.subTest(base=base, paired=paired), self.assertRaises(ValueError):
+                    gates.check_paired_criterion(self.root, paired, base, candidate)
+            validate.assert_not_called()
 
 class ReleaseTests(unittest.TestCase):
     def run_record(self, **kw):
