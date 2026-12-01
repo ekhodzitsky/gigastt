@@ -33,6 +33,11 @@ jobs:
         run: |
           git fetch --no-tags origin 0bc15da229f0ca2d8197195cab12b7f33812e0f2 3d3ea51f35cb5ff77986c0002f090205f95ec8c2
       - name: Two independent builds and two same-process diagnostic sessions
+        # The repository's rust-toolchain.toml selects stable; environment
+        # override must pin every rustc and Cargo subprocess, including
+        # the independently checked-out comparison worktrees.
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
         run: python3 scripts/research-tokenizer-crossover/hosted_build.py
       - name: Retain diagnostic report
         if: always()

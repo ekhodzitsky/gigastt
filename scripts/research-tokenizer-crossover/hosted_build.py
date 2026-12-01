@@ -19,6 +19,8 @@ ROOT = Path.cwd()
 MIN_FREE = 3 * 2**30
 MAX_TARGET = 12 * 2**30
 MAX_SECONDS = 35 * 60
+TOOLCHAIN = "1.100.1-x86_64-unknown-linux-gnu"
+RUSTC_PREFIX = "rustc 1.100.1 (20ddd0171 2026-11-25)"
 
 
 def run(args, **kw):
@@ -93,6 +95,20 @@ def record_terminal_resources(error):
     (output/"terminal-resource.json").write_text(json.dumps(final,indent=2)+"\n")
 
 
+def verify_toolchain():
+    if os.environ.get("RUSTUP_TOOLCHAIN") != TOOLCHAIN:
+        raise RuntimeError("missing exact Rustup environment override")
+    active=run(["rustup","show","active-toolchain"])
+    if active.split()[0] != TOOLCHAIN:
+        raise RuntimeError("wrong active Rustup toolchain")
+    if run(["rustc","-V"]) != RUSTC_PREFIX:
+        raise RuntimeError("wrong compiler pin")
+    for tool in ("rustc","cargo"):
+        path=Path(run(["rustup","which",tool]))
+        if path.parent.name != "bin" or path.parent.parent.name != TOOLCHAIN or path.name != tool:
+            raise RuntimeError("wrong Rustup executable path")
+
+
 def main():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         raise RuntimeError("hosted-only build; do not run on interactive workstation")
@@ -105,8 +121,8 @@ def main():
     for cmd, name in ((["rustc", "-vV"],"rustc"),(["cargo","-V"],"cargo"),
                       (["uname","-a"],"uname"),(["lscpu"],"lscpu")):
         (output / (name+".txt")).write_text(run(cmd)+"\n")
-    if not run(["rustc","-V"]).startswith("rustc 1.100.1 "):
-        raise RuntimeError("wrong compiler pin")
+    verify_toolchain()
+    (output/"active-toolchain.txt").write_text(run(["rustup","show","active-toolchain"])+"\n")
     for name, path in (("proc-stat-before","/proc/stat"),
                        ("perf-paranoid","/proc/sys/kernel/perf_event_paranoid")):
         (output/(name+".txt")).write_text(Path(path).read_text())
