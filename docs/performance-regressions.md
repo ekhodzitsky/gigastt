@@ -30,15 +30,16 @@ missing, renamed and removed benchmark results require investigation.
   See [the quantization protocol](rnnt-quantization.md).
 
 - **Benchmarks (regression gate)** runs in every manually dispatched CI.
-  It measures the explicitly selected immutable ancestor
-  and the candidate on the same runner with locked dependencies. It fails if
-  either build/run fails, any comparison is absent or invalid, or the lower
-  confidence bound of a Criterion mean increase exceeds 5%. Both revisions
-  finish building before timed runs start. The short tokenizer case also runs
-  in reverse order and with the same base binary on both sides. Both orders
-  enforce the existing regression limit. A same-binary confidence interval
-  outside ±5% fails the check as an unstable measurement. The artifact retains
-  the ordinary, reverse-order and same-binary Criterion reports.
+  It measures the explicitly selected immutable ancestor and the candidate
+  on the same runner with locked dependencies. All non-tokenizer Criterion
+  targets and measured cases retain their original comparison and 5% lower
+  confidence bound of the mean-increase limit. Missing or invalid comparisons,
+  changed executable identities and failed builds/runs fail the gate.
+  Tokenizer decode (64 and 1024 synthetic IDs) uses an independently qualified
+  same-process arithmetic paired comparison instead. The workflow chooses
+  this method before measurements; there is no fallback after a failed
+  control or comparison. See [the paired tokenizer method](#required-tokenizer-comparison)
+  below.
 - **Speaker performance** downloads and verifies the 26 MB WeSpeaker model.
   Its release-mode test exercises real Golos speech prefixes of 0.5, 1.5 and
   3 seconds, short inputs, silence, concurrent pool users, offline turns and
@@ -72,6 +73,46 @@ npm/PyPI publication use this validator. Manually run full main CI and wait for 
 if CI is still pending, the release fails safely and can be rerun after success.
 Direct manual publication remains an operator responsibility; run the same
 validator before `cargo publish` or any publication outside these workflows.
+
+## Required tokenizer comparison
+
+The two revisions are built from separate detached checkouts in their own
+Cargo target directories. Both complete their ordinary benchmark builds
+before the non-tokenizer Criterion comparisons. The paired tokenizer step
+adds the same test-only C ABI wrapper to each owned revision checkout,
+builds each library using its own existing role target, verifies exactly
+which independently built libraries are mapped in one process and restores
+the temporary source overlay. The wrapper executes the existing deterministic
+synthetic tokenizer workload, checks output bytes and exact decode counts,
+and keeps Rust ownership inside each library.
+
+The benchmark job pins Rust 1.100.1 and explicitly selects that toolchain
+for both role builds. A future compiler change requires requalification of
+the paired method. Other CI jobs keep their existing toolchain selection.
+
+For both 64 and 1024 IDs, both order directions and both wall and thread
+CPU time, the fixed arithmetic ratio-of-means and paired block bootstrap
+produce 95% confidence intervals. An actual candidate lower confidence
+bound above +5% in either direction fails. Reverse ratios are inverted to
+candidate/base coordinates. Both same-pointer and distinct-copy identical
+library controls require the entire interval within ±5%. Known additional
+real decode-work controls at +8.333% and +25% must have lower bounds above
++5%; the +3.125% control must have its whole interval above zero and at or
+below +5%. Missing, malformed, nonfinite, misidentified or incomplete
+measurements, an invalid control or a resource/build failure fail closed.
+
+The production checker is explicitly invoked as
+`performance-gates.py criterion-paired`. It requires the ordinary
+non-tokenizer Criterion results and the separate paired tokenizer report
+for the exact base and candidate. Raw measurements, provenance and
+qualification controls are retained in separate CI artifacts. The historical
+`criterion` checker remains available for replaying old reports; its old
+tokenizer primary/reverse/same-binary results are not an alternative route
+to pass the new gate. The opt-in measurement pilot also retains historical
+tokenizer shadow results in a separate directory, never mixed into or used
+to override the mandatory comparison. A new comparison failure is not by
+itself proof of a source-code regression, and this method makes no claim
+about exclusive physical-host timing or other benchmark workloads.
 
 ## Manual CI operation
 

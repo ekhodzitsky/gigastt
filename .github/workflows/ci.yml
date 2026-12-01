@@ -83,6 +83,7 @@ jobs:
       - run: python3 scripts/test-manual-workflows.py
       - run: python3 scripts/test_manual_statuses.py
       - run: python3 scripts/test-performance-gates.py
+      - run: python3 scripts/test_tokenizer_comparison.py
       - run: python3 scripts/test_criterion_pilot.py
       - run: python3 scripts/test-asr-performance.py
       - run: python3 scripts/test-ci-prerequisites.py
@@ -1118,7 +1119,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # The paired tokenizer comparator was qualified with this exact compiler.
+      # Requalification is required before changing the benchmark toolchain.
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
       - name: Verify revision build isolation
         run: python3 scripts/test-revision-builds.py
       - name: Install protoc
@@ -1133,13 +1138,25 @@ jobs:
         id: compare
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
         run: |
           set -euo pipefail
-          rm -rf target/criterion
-          python3 scripts/compare-benchmark-revisions.py --base "$BASE_SHA" 2>&1 | tee benchmark.log
+          rm -rf target/criterion target/tokenizer-paired target/tokenizer-shadow
+          args=(--base "$BASE_SHA" --tokenizer-paired-dir target/tokenizer-paired)
+          if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
+            args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
+          fi
+          python3 scripts/compare-benchmark-revisions.py "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
-        run: python3 scripts/performance-gates.py criterion target/criterion
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: >-
+          python3 scripts/performance-gates.py criterion-paired
+          target/criterion target/tokenizer-paired
+          --base "$BASE_SHA" --candidate "$GITHUB_SHA"
 
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
@@ -1163,6 +1180,22 @@ jobs:
           name: criterion-report
           path: target/criterion/
           if-no-files-found: ignore
+
+      - name: Upload required paired tokenizer report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenizer-paired-report
+          path: target/tokenizer-paired/
+          if-no-files-found: warn
+
+      - name: Upload historical tokenizer shadow evidence
+        if: always() && inputs.measurement_pilot
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenizer-shadow-report
+          path: target/tokenizer-shadow/
+          if-no-files-found: warn
 
   coverage-e2e:
     # E2E coverage runs in full mode because it needs the model and
