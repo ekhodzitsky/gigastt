@@ -1,0 +1,87 @@
+//! Diagnostic-only C ABI around the actual synthetic tokenizer workload.
+use gigastt_core::inference::tokenizer::Tokenizer;
+use std::hint::black_box;
+use std::sync::OnceLock;
+
+struct Workload {
+    tokenizer: Tokenizer,
+    short: Vec<usize>,
+    long: Vec<usize>,
+}
+
+static WORK: OnceLock<Workload> = OnceLock::new();
+
+fn ids(vocab_size: usize, len: usize) -> Vec<usize> {
+    let mut rng: u32 = 0xDEAD_BEEF;
+    (0..len)
+        .map(|_| {
+            rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (rng as usize) % vocab_size
+        })
+        .collect()
+}
+
+fn workload() -> &'static Workload {
+    WORK.get_or_init(|| {
+        let tokenizer = Tokenizer::synthetic();
+        let vocab_size = tokenizer.vocab_size();
+        Workload {
+            tokenizer,
+            short: ids(vocab_size, 64),
+            long: ids(vocab_size, 1024),
+        }
+    })
+}
+
+fn sequence(work: &Workload, len: u32) -> Option<&[usize]> {
+    match len {
+        64 => Some(&work.short),
+        1024 => Some(&work.long),
+        _ => None,
+    }
+}
+
+// No Rust allocations, pointers or ownership cross the ABI. Symbols are
+// deliberately scoped to the diagnostic loader's individual library handles.
+#[unsafe(no_mangle)]
+pub extern "C" fn crossover_vocab() -> u32 {
+    workload().tokenizer.vocab_size() as u32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crossover_output_len(len: u32) -> i32 {
+    let work = workload();
+    sequence(work, len).map_or(-1, |ids| work.tokenizer.decode(ids).len() as i32)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crossover_output_byte(len: u32, index: u32) -> i32 {
+    let work = workload();
+    sequence(work, len)
+        .and_then(|ids| {
+            work.tokenizer
+                .decode(ids)
+                .as_bytes()
+                .get(index as usize)
+                .copied()
+        })
+        .map_or(-1, i32::from)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn crossover_run(len: u32, batches: u32, extra_every: u32) -> i32 {
+    let work = workload();
+    let Some(ids) = sequence(work, len) else {
+        return -1;
+    };
+    if batches == 0 || batches > 4096 || !matches!(extra_every, 0 | 4) {
+        return -1;
+    }
+    for step in 1..=batches {
+        black_box(work.tokenizer.decode(black_box(ids)));
+        if extra_every != 0 && step % extra_every == 0 {
+            black_box(work.tokenizer.decode(black_box(ids)));
+        }
+    }
+    (batches + if extra_every == 4 { batches / 4 } else { 0 }) as i32
+}
