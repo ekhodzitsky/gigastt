@@ -47,6 +47,14 @@ only — never removed or renamed — so clients must ignore fields they do not
 know. A client may announce its version via `configure.protocol_version`; an
 unsupported value is rejected with `unsupported_protocol_version`.
 
+The Go and TypeScript SDKs distinguish a Stop request from a completed Stop.
+For the current dialect, the terminal Final must carry
+`endpoint_reason: "stop"`; an earlier automatic Final or an Error followed by
+disconnect is not successful completion. The compatibility rules for older
+servers (including completed legacy sessions without a normal close frame)
+are documented in the [Go SDK](../sdks/go/README.md#stop-completion-by-wire-dialect)
+and [TypeScript SDK](../sdks/js/README.md#stop-completion-by-wire-dialect).
+
 ### Server → Client messages
 
 #### `ready`

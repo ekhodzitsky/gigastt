@@ -1,11 +1,13 @@
 import {
   PROTOCOL_VERSION,
   NATIVE_V4_PROTOCOL_VERSION,
+  MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION,
   NATIVE_V4_SUBPROTOCOL,
   ServerError,
   parseServerMessage,
 } from "./types.js";
 import type { ReadyMessage, Transcript } from "./types.js";
+import { languageHintVector, matchesLanguageConditioning } from "./language-hint.js";
 
 /** Automatic-reconnect policy. Presence of this option enables reconnects. */
 export interface ReconnectOptions {
@@ -21,7 +23,8 @@ export interface ReconnectOptions {
 export interface CloseInfo {
   /**
    * True when the session ended intentionally: `close()` was called, the
-   * session was finalized via `stop()`, or the AbortSignal fired.
+   * session completed via `stop()` under the negotiated dialect's completion
+   * policy, or the AbortSignal fired. A requested but unsuccessful Stop is false.
    */
   intentional: boolean;
   /** Underlying error for unintentional closes. */
@@ -62,15 +65,28 @@ export type WebSocketFactory = (url: string, protocols?: string[]) => WebSocketL
 
 /** Explicit native cached v4 session selection. */
 export interface NativeV4Options {
+  /** Omitting the family retains the existing unconditioned v4 dialect. */
+  modelFamily?: "gigaam_v4";
+  languageHint?: never;
   /** Recognition head; defaults to RNNT for existing clients. */
   head?: "rnnt" | "ctc";
   futureContextMs: 160 | 320 | 640;
   transcriptStyle: "raw" | "e2e";
 }
 
+/** Explicit Multilingual-v2 RNNT native protocol 1.5 selection. */
+export interface MultilingualV2NativeOptions extends Omit<
+  NativeV4Options, "modelFamily" | "head" | "languageHint"
+> {
+  modelFamily: "gigaam_multilingual_v2";
+  head?: "rnnt";
+  /** Omit to use the server default, or supply auto or hyphen-separated tags. */
+  languageHint?: string;
+}
+
 export interface ClientOptions {
-  /** Require native cached v4 and exact Ready capability; never fall back to v3. */
-  nativeV4?: NativeV4Options;
+  /** Require the selected native cached profile and exact Ready; never fall back. */
+  nativeV4?: NativeV4Options | MultilingualV2NativeOptions;
   /**
    * Input audio sample rate in Hz; must be one of the server's
    * `supported_rates`. Default: server default (48000).
@@ -103,6 +119,38 @@ export type PcmData = ArrayBufferLike | ArrayBufferView;
 
 const WS_OPEN = 1;
 
+type CloseEvent = { code?: number; reason?: string };
+interface StopAttempt {
+  socket: WebSocketLike;
+  version: string;
+  acknowledged: boolean;
+  serverError?: ServerError;
+  writing: boolean;
+  pendingClose?: CloseEvent;
+}
+
+function legacyStopDialect(version: string): boolean {
+  return version === "1.0" || version === "1.1" || version === "1.2";
+}
+
+function validFinal(final: Transcript): boolean {
+  return final.is_final === true && typeof final.text === "string" &&
+    typeof final.timestamp === "number" && Number.isFinite(final.timestamp) &&
+    (!Object.hasOwn(final, "endpoint_reason") || typeof final.endpoint_reason === "string") &&
+    (final.words === undefined || final.words === null || Array.isArray(final.words));
+}
+
+function stopFinalAcknowledges(version: string, final: Transcript): boolean {
+  if (final.endpoint_reason !== undefined) return final.endpoint_reason === "stop";
+  // Older dialects cannot distinguish an in-flight automatic Final from a
+  // Stop Final. This fallback is legacy compatibility, not a verified ack.
+  return legacyStopDialect(version);
+}
+
+function completedStopClose(version: string, code?: number): boolean {
+  return code === 1000 || (code === 1006 && (legacyStopDialect(version) || version === "1.3"));
+}
+
 /**
  * Typed WebSocket client for one gigastt transcription session.
  *
@@ -113,7 +161,7 @@ export class GigasttClient {
   private ws: WebSocketLike | null = null;
   private readyMessage: ReadyMessage | null = null;
   private closed = false;
-  private stopSent = false;
+  private stopAttempt: StopAttempt | null = null;
   private closeFired = false;
   private abortHandler: (() => void) | null = null;
   private factoryPromise: Promise<WebSocketFactory> | null = null;
@@ -138,7 +186,11 @@ export class GigasttClient {
     options: ClientOptions = {},
   ): Promise<GigasttClient> {
     if (options.signal?.aborted === true) throw abortError();
-    const client = new GigasttClient(nativeV4URL(url, options), options);
+    // Keep native selection fixed through reconnects, regardless of later
+    // mutations to the caller's options object.
+    const selected = options.nativeV4 === undefined ? options
+      : { ...options, nativeV4: { ...options.nativeV4 } };
+    const client = new GigasttClient(nativeV4URL(url, selected), selected);
     client.registerAbortHandler();
     try {
       const ready = await client.dialWithRetry();
@@ -189,19 +241,31 @@ export class GigasttClient {
   }
 
   /**
-   * Asks the server to finalize the session: it flushes buffered audio,
-   * emits a final transcript (delivered via `onFinal`), and ends the session.
-   * The following server-side close is treated as a normal end — no reconnect
-   * is attempted and `onClose` fires with `intentional: true`.
+   * Requests terminal finalization. A successful send is not completion:
+   * onClose reports whether the terminal Final and close qualified.
+   * Reconnect is suppressed after the active Stop attempt.
    */
   stop(): void {
     if (this.closed) throw new Error("gigastt: client is closed");
     const ws = this.ws;
+    if (this.stopAttempt !== null && this.stopAttempt.socket === ws) return;
     if (ws === null || ws.readyState !== WS_OPEN) {
       throw new Error("gigastt: reconnecting, not connected");
     }
-    this.stopSent = true;
-    ws.send(JSON.stringify({ type: "stop" }));
+    const attempt: StopAttempt = {
+      socket: ws, version: this.readyMessage?.version ?? "", acknowledged: false, writing: true,
+    };
+    this.stopAttempt = attempt;
+    try {
+      ws.send(JSON.stringify({ type: "stop" }));
+    } catch (error) {
+      attempt.writing = false;
+      this.endStop(ws, { intentional: false, error }, true);
+      throw error;
+    }
+    attempt.writing = false;
+    // A custom transport may deliver a terminal event synchronously in send().
+    if (attempt.pendingClose !== undefined) this.handleSessionClose(ws, attempt.pendingClose);
   }
 
   /**
@@ -355,11 +419,15 @@ export class GigasttClient {
         ws.send(
           JSON.stringify({
             type: "configure",
-            protocol_version: native !== undefined ? NATIVE_V4_PROTOCOL_VERSION
+            protocol_version: native !== undefined
+              ? native.modelFamily === "gigaam_multilingual_v2"
+                ? MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION : NATIVE_V4_PROTOCOL_VERSION
               : this.opts.endpointSilenceMs !== undefined ? "1.3" : PROTOCOL_VERSION,
             ...(native !== undefined ? { sample_rate: 16000, future_context_ms: native.futureContextMs,
               transcript_style: native.transcriptStyle } : this.opts.sampleRate !== undefined
               ? { sample_rate: this.opts.sampleRate } : {}),
+            ...(native?.modelFamily === "gigaam_multilingual_v2" && native.languageHint !== undefined
+              ? { language_hint: native.languageHint } : {}),
             ...(this.opts.endpointSilenceMs !== undefined
               ? { endpoint_silence_ms: this.opts.endpointSilenceMs }
               : {}),
@@ -392,10 +460,19 @@ export class GigasttClient {
             return;
           }
           this.ws = ws;
+          this.readyMessage = ready;
           this.attachSessionHandlers(ws);
           resolve(ready);
         } else if (msg.type === "error") {
-          fail(new ServerError(msg));
+          if (native?.modelFamily === "gigaam_multilingual_v2" && (
+            typeof msg.code !== "string" || typeof msg.message !== "string" ||
+            (msg.retry_after_ms !== undefined && (!Number.isInteger(msg.retry_after_ms) ||
+              msg.retry_after_ms < 0 || msg.retry_after_ms > 0xffffffff))
+          )) {
+            fail(nativeV4Mismatch());
+          } else {
+            fail(new ServerError(msg));
+          }
         }
         // Other pre-ready message types: ignore (forward compatibility).
       };
@@ -415,9 +492,13 @@ export class GigasttClient {
   /** Attaches the steady-state handlers to an established connection. */
   private attachSessionHandlers(ws: WebSocketLike): void {
     ws.onmessage = (ev) => {
+      // Late events from a replaced/closed socket cannot mutate the active
+      // session, acknowledge Stop, or deliver duplicate terminal callbacks.
+      if (this.closed || this.ws !== ws) return;
       const msg = parseServerMessage(normalizeData(ev.data));
       if (msg === null) return;
       const handlers = this.opts.handlers;
+      const attempt = this.stopAttempt?.socket === ws ? this.stopAttempt : null;
       switch (msg.type) {
         case "ready":
           // A second ready within one connection is unexpected; ignore it.
@@ -427,39 +508,68 @@ export class GigasttClient {
           const { type, ...segment } = msg;
           if (type === "partial") {
             handlers?.onPartial?.(segment);
-          } else {
+          } else if (validFinal(segment)) {
+            if (attempt !== null && stopFinalAcknowledges(attempt.version, segment)) {
+              attempt.acknowledged = true;
+            }
             handlers?.onFinal?.(segment);
           }
           break;
         }
-        case "error":
-          handlers?.onError?.(new ServerError(msg));
+        case "error": {
+          const error = new ServerError(msg);
+          if (attempt !== null && attempt.serverError === undefined) {
+            attempt.serverError = error;
+          }
+          handlers?.onError?.(error);
           break;
+        }
       }
     };
     ws.onerror = () => {
       // A close event follows; handled there.
     };
-    ws.onclose = (ev) => {
-      this.handleSessionClose(ev);
-    };
+    ws.onclose = (ev) => this.handleSessionClose(ws, ev);
+  }
+
+  private endStop(ws: WebSocketLike, info: CloseInfo, closeSocket = false): void {
+    if (this.closed || this.ws !== ws) return;
+    this.ws = null;
+    this.closed = true;
+    this.unregisterAbortHandler();
+    if (closeSocket) {
+      try { ws.close(); } catch { /* Already failing; terminate locally. */ }
+    }
+    this.fireClose(info);
   }
 
   /** Decides whether a session-level close ends the client or reconnects. */
-  private handleSessionClose(ev: {
-    code?: number;
-    reason?: string;
-  }): void {
-    this.ws = null;
-    if (this.closed) return;
-    if (this.stopSent) {
-      // Session finalized via stop(): the server closes after the final
-      // transcript. Normal end of a session.
-      this.closed = true;
-      this.unregisterAbortHandler();
-      this.fireClose({ intentional: true });
+  private handleSessionClose(ws: WebSocketLike, ev: CloseEvent): void {
+    if (this.closed || this.ws !== ws) return;
+    const attempt = this.stopAttempt;
+    if (attempt !== null && attempt.socket === ws) {
+      // Defer any synchronous close until send() has succeeded.
+      if (attempt.writing) {
+        attempt.pendingClose ??= ev;
+        return;
+      }
+      const closeError = new Error(
+        `gigastt: connection closed by server (code ${ev.code ?? "unknown"})`,
+      );
+      if (attempt.serverError !== undefined) {
+        this.endStop(ws, { intentional: false, error: attempt.serverError });
+      } else if (!attempt.acknowledged) {
+        this.endStop(ws, { intentional: false, error: new Error(
+          "gigastt: Stop ended without a terminal Final", { cause: closeError },
+        ) });
+      } else if (!completedStopClose(attempt.version, ev.code)) {
+        this.endStop(ws, { intentional: false, error: closeError });
+      } else {
+        this.endStop(ws, { intentional: true });
+      }
       return;
     }
+    this.ws = null;
     if (this.opts.reconnect === undefined) {
       this.closed = true;
       this.unregisterAbortHandler();
@@ -507,38 +617,72 @@ function normalizeData(data: unknown): unknown {
 function nativeV4URL(input: string, options: ClientOptions): string {
   const native = options.nativeV4;
   if (native === undefined) return input;
-  if (![160, 320, 640].includes(native.futureContextMs) ||
+  const family = native.modelFamily === undefined ? "gigaam_v4" : native.modelFamily;
+  const head = native.head === undefined ? "rnnt" : native.head;
+  if (!["gigaam_v4", "gigaam_multilingual_v2"].includes(family) ||
+      ![160, 320, 640].includes(native.futureContextMs) ||
       !["raw", "e2e"].includes(native.transcriptStyle) ||
-      !["rnnt", "ctc"].includes(native.head ?? "rnnt") ||
+      !["rnnt", "ctc"].includes(head) ||
+      (family === "gigaam_multilingual_v2" && head !== "rnnt") ||
+      (family !== "gigaam_multilingual_v2" && native.languageHint !== undefined) ||
       (options.sampleRate !== undefined && options.sampleRate !== 16000) ||
       options.diarization === true || options.endpointSilenceMs !== undefined) {
     throw new Error("gigastt: incompatible native v4 configuration");
   }
+  const hint = native.languageHint !== undefined ? languageHintVector(native.languageHint) : undefined;
+  if (hint === null) throw new Error("gigastt: invalid Multilingual-v2 language hint");
+
   const url = new URL(input);
-  for (const [key, value] of Object.entries({ model_family: "gigaam_v4", model_head: native.head ?? "rnnt",
+  const selectors = { model_family: family, model_head: head,
     model_precision: "fp32", transcript_style: native.transcriptStyle,
-    future_context_ms: String(native.futureContextMs) })) {
+    future_context_ms: String(native.futureContextMs) };
+  for (const key of url.searchParams.keys()) {
+    if (!Object.hasOwn(selectors, key) && key !== "language_hint") {
+      throw new Error(`gigastt: unknown native v4 query field ${key}`);
+    }
+  }
+  for (const [key, value] of Object.entries(selectors)) {
     const previous = url.searchParams.getAll(key);
     if (previous.length > 1 || (previous.length === 1 && previous[0] !== value)) {
       throw new Error(`gigastt: conflicting native v4 query field ${key}`);
     }
     url.searchParams.set(key, value);
   }
+  const previousHints = url.searchParams.getAll("language_hint");
+  if (previousHints.length > 1 || (previousHints.length === 1 && (
+    hint === undefined || !languageHintVector(previousHints[0])?.every((v, i) => v === hint[i])
+  ))) {
+    throw new Error("gigastt: conflicting native v4 query field language_hint");
+  }
+  if (native.languageHint !== undefined) {
+    url.searchParams.set("language_hint", native.languageHint);
+  }
   return url.toString();
 }
 
-function matchesNativeV4(ready: ReadyMessage, want: NativeV4Options): boolean {
+function matchesNativeV4(
+  ready: ReadyMessage, want: NativeV4Options | MultilingualV2NativeOptions,
+): boolean {
   const got = ready.native_v4;
-  return got !== undefined && got !== null && ready.version === NATIVE_V4_PROTOCOL_VERSION &&
+  const multilingual = want.modelFamily === "gigaam_multilingual_v2";
+  return got !== undefined && got !== null &&
+    ready.version === (multilingual ? MULTILINGUAL_V2_NATIVE_PROTOCOL_VERSION : NATIVE_V4_PROTOCOL_VERSION) &&
     ready.sample_rate === 16000 && Array.isArray(ready.supported_rates) &&
     ready.supported_rates.length === 1 && ready.supported_rates[0] === 16000 &&
-    got.model_family === "gigaam_v4" && got.model_head === (want.head ?? "rnnt") && got.model_precision === "fp32" &&
+    got.model_family === (multilingual ? "gigaam_multilingual_v2" : "gigaam_v4") &&
+    got.model_head === (want.head ?? "rnnt") && got.model_precision === "fp32" &&
     got.transcript_style === want.transcriptStyle && got.future_context_ms === want.futureContextMs &&
     got.endpoint_mode === "manual" && Number.isInteger(got.max_packet_bytes) &&
     got.max_packet_bytes >= 2 && got.max_packet_bytes <= 32000 &&
     Array.isArray(got.supported_future_context_ms) &&
     got.supported_future_context_ms.length === 3 &&
-    [160, 320, 640].every((v, i) => got.supported_future_context_ms[i] === v);
+    [160, 320, 640].every((v, i) => got.supported_future_context_ms[i] === v) &&
+    (!multilingual || (
+      ready.model === `gigaam-multilingual-v2-rnnt-${want.transcriptStyle}-fp32-streaming` &&
+      ready.min_protocol_version === PROTOCOL_VERSION &&
+      (ready.diarization === undefined || ready.diarization === false) &&
+      matchesLanguageConditioning(got.language_conditioning, want.languageHint)
+    ));
 }
 
 function nativeV4Mismatch(): ServerError {

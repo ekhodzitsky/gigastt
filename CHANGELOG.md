@@ -31,6 +31,13 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   Opus demuxing with block padding and pre-skip; experimental strict admission
   differs from the default route. See [experimental demuxing](docs/unlace.md).
 
+- Add an explicit Multilingual-v2 native protocol 1.5 option to the Go SDK,
+  validating language conditioning and the selected FP32 profile during
+  negotiation without changing legacy or bilingual native streaming.
+
+- Add explicit Multilingual-v2 RNNT native WebSocket protocol 1.5 selection
+  and typed language conditioning to the TypeScript client.
+
 ### Changed
 
 - Use Opura 0.2.14 for mono/stereo Opus file decoding, retaining the shared
@@ -41,6 +48,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 - Clamp an explicit zero pool checkout timeout to one second consistently on
   v4 file and native WebSocket servers, including backpressure retry hints.
+
+- Go and TypeScript WebSocket clients no longer report successful Stop on
+  disconnect without a qualifying terminal Final. Failed Stop sends and
+  post-Stop server errors stay failures without reconnect; completed legacy
+  sessions retain the documented compatibility behavior.
 
 ## [2.23.0] - 2026-11-28
 

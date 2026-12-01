@@ -89,10 +89,16 @@ client.stop(); // ask the server to flush and emit the final transcript
   `protocol_version` (plus `sample_rate` / `diarization` when set) and resolves
   only after the server's `ready`. A version mismatch rejects with a
   `ServerError` whose `code` is `unsupported_protocol_version`.
-- **Stop finalizes.** `stop()` asks the server to flush and emit a final
-  transcript; the server then ends the session. This close is treated as a
-  normal end — `onClose` fires with `intentional: true` and no reconnect is
-  attempted.
+- **Stop requests completion.** `stop()` sends one terminal request; repeating
+  it while that request is outstanding does not send another. Sending Stop
+  successfully is not proof of finalization. The SDK never reconnects after
+  an active Stop attempt. A completed Stop under the policy below fires
+  `onClose({ intentional: true })`; a failed send, missing terminal Final,
+  post-Stop server Error, or incompatible close fires
+  `onClose({ intentional: false, error })`. Calling Stop while reconnecting
+  throws, because no new Stop was attempted. Each valid wire Final is delivered
+  via `onFinal`; `onClose` fires once. Late events from a replaced connection
+  cannot complete the current session.
 - **Reconnect.** Transient failures (network drops, abnormal closes) retry with
   exponential backoff from `minDelayMs` up to `maxDelayMs`, bounded by
   `maxAttempts` (0 = unlimited). Server errors are retried **only** when they
@@ -103,6 +109,30 @@ client.stop(); // ask the server to flush and emit the final transcript
   audio across reconnects; drop or retry frames explicitly.
 - **Abort.** Aborting the signal rejects a pending `connect`, interrupts
   reconnect backoff with an `AbortError`, and closes an established session.
+  Explicit `close()` or signal cancellation is intentional, even when a
+  pending Stop has not completed; it is not a Stop acknowledgement.
+
+## Stop completion by wire dialect
+
+The actual `ready.version` determines this policy, not the version sent in
+Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement requires
+a valid Final received on the current connection after Stop with
+`is_final: true` and `endpoint_reason: "stop"` (the optional
+`Transcript.endpoint_reason` is absent on older servers). Automatic finals,
+malformed finals, and earlier finals do not acknowledge Stop. Close code 1000
+completes a confirmed Stop; for older legacy servers advertising 1.0–1.3,
+code 1006 after the qualifying Final is also accepted for compatibility.
+Native protocol 1.4/1.5 does not accept abnormal closure as success. This
+wire lifecycle policy does not expand the SDK's supported model-selection
+profiles.
+
+For advertised versions 1.0–1.2 only, an otherwise valid Final without an
+endpoint reason received after Stop followed by 1000 or 1006 is accepted as
+legacy-compatible completion. These older messages cannot distinguish an
+in-flight automatic Final from a Stop acknowledgement; this fallback is not
+proof of an explicit server acknowledgement. A known automatic endpoint reason
+is never accepted, and absent-reason fallback is not applied to unknown or
+newer dialects.
 
 ## Compatibility policy
 
@@ -124,6 +154,8 @@ npm run build     # emit dist/ (ESM + .d.ts)
 ```
 
 ### Integration test against a live server
+
+For a real protocol 1.5 session, see the [Multilingual-v2 SDK check](../../docs/multilingual-v2.md#live-go-and-typescript-sdk-check).
 
 Requires a running server with the model (~310 MiB for the current main ASR bundle):
 
@@ -175,3 +207,46 @@ cumulative snapshots; optionally consume `native_delta` once per message.
 Calling Stop finalizes and closes. Reconnect starts a fresh state without
 replaying audio. A custom WebSocket factory must forward the optional
 subprotocol list and expose the resulting negotiated `protocol`.
+
+### Multilingual-v2 native conditioning (protocol 1.5)
+
+Choose the Multilingual-v2 RNNT family explicitly. This option describes the
+source SDK; build and install it from the checkout as shown above, rather than
+assuming a new npm package release. The server must provision its matching
+FP32 native pack; an unconditioned v4 or legacy server is not a fallback.
+
+```ts
+const client = await GigasttClient.connect(DEFAULT_URL, {
+  nativeV4: {
+    modelFamily: "gigaam_multilingual_v2",
+    transcriptStyle: "e2e",
+    futureContextMs: 320,
+    languageHint: "kk-kz-en",
+  },
+});
+const capability = client.ready.native_v4;
+if (capability?.model_family === "gigaam_multilingual_v2") {
+  console.log(capability.language_conditioning.vector);
+}
+```
+
+Use raw or e2e, context 160/320/640 ms and 16 kHz mono PCM16 (manual Stop,
+no more than the negotiated packet cap, at most 32,000 bytes). Omitting
+`languageHint` uses the server's startup default; explicit `"auto"` instead
+requests the auto conditioning slot. Supported tags in vector order are
+`auto, ru, en, kk, ky, uz, be, fr, es, ba, ka, hy, ro, tk, az, tg, de, it, nl, pl, pt, tt`.
+Tags are case-insensitive and hyphen-separated. After trimming the whole
+expression, the server requires ASCII and at most 128 bytes; duplicate
+lowercase spellings collapse before per-tag trimming and the `kz` alias
+maps to `kk`. Thus `ru-ru-en` weights Russian and English equally, whereas
+`kk-kz-en` weights Kazakh twice as much as English. Distinct spellings with
+different internal whitespace can also contribute to one slot.
+
+The SDK sends the explicit hint in both the URL and Configure frame,
+rejects conflicting or duplicate selectors before dialing (a single
+URL hint with the same effective vector is accepted), and validates the
+Ready capability, 32 finite normalized weights, reserved zero slots and tag metadata.
+The returned vector is an input to recognition, **not detected language**.
+Reconnect retains the selected hint; create a fresh connection to change
+it. Omitting the family in the existing `nativeV4` options keeps protocol 1.4;
+without `nativeV4`, the legacy SDK contract is unchanged.
