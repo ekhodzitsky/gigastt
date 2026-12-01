@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add explicit GigaAM v4 raw RNNT FP32 offline watch, reusing one engine and
+  the existing directory stability, retry and source-safety policies.
+
 - Add explicit Multilingual-v2 RNNT FP32 offline batch transcription for raw
   and e2e, reusing one engine and one typed language hint for the entire batch.
 

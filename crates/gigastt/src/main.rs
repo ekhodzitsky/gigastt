@@ -521,6 +521,7 @@ async fn main() -> anyhow::Result<()> {
                 out,
                 poll_interval_ms,
                 settle_polls,
+                v4_selection,
             )
             .await?;
         }

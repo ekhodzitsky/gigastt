@@ -326,13 +326,11 @@ pub(crate) async fn run_transcribe(
     Ok(())
 }
 
-pub(crate) async fn run_transcribe_batch(
-    input_dir: String,
-    output_dir: String,
+/// Load the selected directory engine once and return its request-slot count.
+async fn directory_transcribe_fn(
     eng: OfflineEngineArgs,
-    out: BatchOutputArgs,
     selection: Option<crate::v4_cli::V4Selection>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(batch::TranscribeFn, usize)> {
     let pool_size = if selection.is_some() {
         1
     } else {
@@ -361,6 +359,17 @@ pub(crate) async fn run_transcribe_batch(
         .await?;
         make_transcribe_fn(std::sync::Arc::new(engine))
     };
+    Ok((transcribe, pool_size))
+}
+
+pub(crate) async fn run_transcribe_batch(
+    input_dir: String,
+    output_dir: String,
+    eng: OfflineEngineArgs,
+    out: BatchOutputArgs,
+    selection: Option<crate::v4_cli::V4Selection>,
+) -> anyhow::Result<()> {
+    let (transcribe, pool_size) = directory_transcribe_fn(eng, selection).await?;
     let opts = build_batch_options(
         &input_dir,
         &output_dir,
@@ -392,42 +401,21 @@ pub(crate) async fn run_watch(
     out: BatchOutputArgs,
     poll_interval_ms: u64,
     settle_polls: u32,
+    selection: Option<crate::v4_cli::V4Selection>,
 ) -> anyhow::Result<()> {
-    let engine = EngineRecipe::offline(
-        eng.model_dir,
-        eng.model_variant,
-        eng.punctuation,
-        eng.punct_model_dir,
-        eng.itn,
-        eng.hotwords_file,
-        eng.hotwords_default,
-        eng.hotwords_boost,
-        eng.vad,
-        eng.vad_threshold,
-        eng.vad_min_silence_ms,
-        eng.vad_model_dir,
-        eng.encoder_intra_threads,
-        eng.pool_size,
-    )
-    .load_offline_engine()
-    .await?;
+    let (transcribe, pool_size) = directory_transcribe_fn(eng, selection).await?;
     let opts = batch::WatchOptions {
         batch: build_batch_options(
             &input_dir,
             &output_dir,
-            eng.pool_size,
+            pool_size,
             out.retries.unwrap_or(2),
             &out,
         )?,
         poll_interval: std::time::Duration::from_millis(poll_interval_ms),
         settle_polls,
     };
-    let summary = batch::run_watch(
-        &opts,
-        make_transcribe_fn(std::sync::Arc::new(engine)),
-        ctrl_c_token(),
-    )
-    .await?;
+    let summary = batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
     tracing::info!(
         processed = summary.processed,
         failed = summary.failed,
