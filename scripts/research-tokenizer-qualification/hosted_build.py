@@ -354,19 +354,31 @@ def main():
         raise RuntimeError("wrong duplicate control")
     guard(work,targets,start)
     remaining=MAX_SECONDS-(time.monotonic()-start)
-    subprocess.run([sys.executable,str(HELPERS/"qualification_driver.py"),
-         "--vm",vm,"--base",str(base),"--duplicate",str(duplicate),
-         "--candidate",str(candidate),"--changed-core",str(changed),
-         "--base-sha",sha(base),"--candidate-sha",sha(candidate),
-         "--changed-core-sha",sha(changed),"--output",str(output/"session.jsonl"),
-         "--verification-output",str(output/"output-verification.json")],
-         timeout=min(remaining,180),check=True)
+    phase_path=output/"phase-timing.json"
+    phases={}
+    phase_start=time.monotonic()
+    try:
+        subprocess.run([sys.executable,str(HELPERS/"qualification_driver.py"),
+             "--vm",vm,"--base",str(base),"--duplicate",str(duplicate),
+             "--candidate",str(candidate),"--changed-core",str(changed),
+             "--base-sha",sha(base),"--candidate-sha",sha(candidate),
+             "--changed-core-sha",sha(changed),"--output",str(output/"session.jsonl"),
+             "--verification-output",str(output/"output-verification.json")],
+             timeout=min(remaining,540),check=True)
+    finally:
+        phases["child_session_seconds"]=time.monotonic()-phase_start
+        phase_path.write_text(json.dumps(phases,indent=2)+"\n")
     (output/"proc-stat-after.txt").write_text(Path("/proc/stat").read_text())
     guard(work,targets,start)
     hashes={"base_sha":sha(base),"candidate_sha":sha(candidate),"changed_core_sha":sha(changed)}
     addresses=verify_output_receipt(output/"output-verification.json",int(vm),hashes,
                                     (base,duplicate,candidate,changed))
-    outcome=verify_session_report(output/"session.jsonl",int(vm),hashes,addresses)
+    phase_start=time.monotonic()
+    try:
+        outcome=verify_session_report(output/"session.jsonl",int(vm),hashes,addresses)
+    finally:
+        phases["parent_raw_recompute_seconds"]=time.monotonic()-phase_start
+        phase_path.write_text(json.dumps(phases,indent=2)+"\n")
     free,total=guard(work,targets,start)
     (output/"resource.json").write_text(json.dumps({"seconds":time.monotonic()-start,
          "free":free,"target_bytes":total,"model_calls":0},indent=2)+"\n")
