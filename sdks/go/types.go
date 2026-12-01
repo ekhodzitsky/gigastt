@@ -33,6 +33,8 @@ type NativeV4Capability struct {
 	SupportedFutureContextMS []uint16 `json:"supported_future_context_ms"`
 	MaxPacketBytes           int      `json:"max_packet_bytes"`
 	EndpointMode             string   `json:"endpoint_mode"`
+	// LanguageConditioning is present only on native Multilingual-v2 Ready.
+	LanguageConditioning *LanguageConditioning `json:"language_conditioning,omitempty"`
 }
 
 // NativeV4Token is a newly emitted nonblank token on the absolute frame grid.
@@ -113,6 +115,9 @@ type Transcript struct {
 	Words []WordInfo `json:"words,omitempty"`
 	// IsFinal reports whether this segment is final.
 	IsFinal bool `json:"is_final"`
+	// EndpointReason identifies a finalization cause (for example "stop").
+	// Older servers may omit it.
+	EndpointReason *string `json:"endpoint_reason,omitempty"`
 	// Timestamp is the Unix time (seconds since epoch) when the segment was produced.
 	Timestamp float64 `json:"timestamp"`
 	// NativeDelta is the incremental output; Text and Words are the snapshot.

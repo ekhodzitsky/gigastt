@@ -23,9 +23,10 @@ var ErrReconnecting = errors.New("gigastt: reconnecting, not connected")
 
 // Handlers holds the event callbacks invoked by the client.
 //
-// Callbacks run on the client's internal read goroutine. They must return
-// quickly (hand long work off to your own goroutine) and must not call
-// Stop/Close synchronously from within a callback — use a goroutine instead.
+// Transcript/error callbacks run on the client's internal read goroutine.
+// OnReady runs during connection setup and OnClose on the terminal path,
+// which may be a caller's Close or failed Stop write. Callbacks must return
+// quickly and must not call Stop/Close synchronously from within a callback.
 type Handlers struct {
 	// OnReady is called after each successful handshake, including reconnects.
 	OnReady func(Ready)
@@ -37,7 +38,8 @@ type Handlers struct {
 	OnError func(*ServerError)
 	// OnClose is called exactly once when the client is permanently done:
 	// after Close, after a session ended by Stop, or when a connection
-	// failure could not be recovered. err is nil for an intentional shutdown.
+	// failure could not be recovered. err is nil for a completed Stop or an
+	// explicit Close/context cancellation, not merely a requested Stop.
 	OnClose func(err error)
 }
 
@@ -45,6 +47,8 @@ type nativeV4Selection struct {
 	head            string
 	style           string
 	futureContextMS uint16
+	multilingual    bool
+	languageHint    LanguageHint
 }
 
 type config struct {
@@ -89,6 +93,31 @@ func WithNativeV4Head(head, style string, futureContextMS uint16) Option {
 	return func(c *config) {
 		c.nativeV4 = &nativeV4Selection{head: head, style: style, futureContextMS: futureContextMS}
 	}
+}
+
+// WithMultilingualV2 requires an explicit Multilingual-v2 RNNT FP32 native
+// connection (protocol 1.5), 16 kHz mono PCM16, matching style, context and
+// language conditioning. It never falls back. LanguageHintServerDefault
+// omits the hint; LanguageHintAuto explicitly selects auto. Reconnect with
+// a new selection to change the hint.
+func WithMultilingualV2(style string, futureContextMS uint16, hint LanguageHint) Option {
+	return func(c *config) {
+		c.nativeV4 = &nativeV4Selection{head: "rnnt", style: style, futureContextMS: futureContextMS, multilingual: true, languageHint: hint}
+	}
+}
+
+func (n nativeV4Selection) family() string {
+	if n.multilingual {
+		return "gigaam_multilingual_v2"
+	}
+	return "gigaam_v4"
+}
+
+func (n nativeV4Selection) version() string {
+	if n.multilingual {
+		return MultilingualV2ProtocolVersion
+	}
+	return NativeV4ProtocolVersion
 }
 
 // WithEndpointSilenceMS sets the decoder blank-run duration (40–2000 ms).
@@ -142,14 +171,12 @@ type Client struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// stateMu guards conn, ready, stopSent, closed.
+	// stateMu guards conn, ready, stop, closed and the Stop observation.
 	stateMu sync.Mutex
 	conn    *websocket.Conn
 	ready   Ready
-	// stopSent marks a session that was finalized via Stop: the following
-	// server-side close is a normal end, not a reconnect trigger.
-	stopSent bool
-	closed   bool
+	stop    *stopAttempt
+	closed  bool
 
 	// writeMu serializes all frame writes (single writer).
 	writeMu sync.Mutex
@@ -158,6 +185,40 @@ type Client struct {
 	onCloseOnce sync.Once
 	// done is closed when the client is permanently done.
 	done chan struct{}
+}
+
+// A Stop attempt belongs to one connection. The write result is published by
+// closing written, so a rapid Final/close cannot race a failed Stop write.
+type stopAttempt struct {
+	conn         *websocket.Conn
+	version      string
+	written      chan struct{}
+	writeErr     error
+	acknowledged bool
+	serverErr    error
+}
+
+func legacyStopDialect(version string) bool {
+	return version == "1.0" || version == "1.1" || version == "1.2"
+}
+
+func stopFinalAcknowledges(version string, final Transcript) bool {
+	if final.EndpointReason != nil {
+		return *final.EndpointReason == "stop"
+	}
+	// Older dialects cannot distinguish a queued automatic Final from a Stop
+	// Final. Accept this only as documented legacy compatibility.
+	return legacyStopDialect(version)
+}
+
+func completedStopClose(version string, err error) bool {
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) {
+		return false
+	}
+	return closeErr.Code == websocket.CloseNormalClosure ||
+		(closeErr.Code == websocket.CloseAbnormalClosure &&
+			(legacyStopDialect(version) || version == "1.3"))
 }
 
 // Dial connects to url (pass DefaultURL for a default local server), performs
@@ -195,10 +256,21 @@ func Dial(ctx context.Context, endpoint string, opts ...Option) (*Client, error)
 	}
 	c.conn = conn
 	c.ready = ready
-	go c.readLoop(conn)
 	if h := cfg.handlers.OnReady; h != nil {
 		h(ready)
 	}
+	go c.readLoop(conn)
+	go func() {
+		<-c.ctx.Done()
+		// Unblock the owning read loop, which reports intentional cancellation
+		// after Ready. Do not race delivery of OnReady with OnClose.
+		c.stateMu.Lock()
+		conn := c.conn
+		c.stateMu.Unlock()
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
 	return c, nil
 }
 
@@ -229,42 +301,47 @@ func (c *Client) SendPCM(pcm []byte) error {
 	return c.write(websocket.BinaryMessage, pcm)
 }
 
-// Stop asks the server to finalize the session. The server flushes any
-// buffered audio, emits a final transcript (delivered via OnFinal), and ends
-// the session; OnClose then fires with a nil error. The connection is not
-// reused after Stop; call Close to release resources.
+// Stop requests terminal finalization without allowing reconnect. A successful
+// write is not a completion acknowledgement: OnClose reports the outcome.
+// Duplicate requests on the same active connection share the first write.
 func (c *Client) Stop() error {
 	c.stateMu.Lock()
 	if c.closed {
 		c.stateMu.Unlock()
 		return ErrClosed
 	}
-	c.stopSent = true
+	if attempt := c.stop; attempt != nil {
+		c.stateMu.Unlock()
+		<-attempt.written
+		return attempt.writeErr
+	}
+	conn := c.conn
+	if conn == nil {
+		c.stateMu.Unlock()
+		return ErrReconnecting
+	}
+	attempt := &stopAttempt{conn: conn, version: c.ready.Version, written: make(chan struct{})}
+	c.stop = attempt
 	c.stateMu.Unlock()
-	return c.write(websocket.TextMessage, []byte(`{"type":"stop"}`))
+
+	if err := c.writeFrame(conn, websocket.TextMessage, []byte(`{"type":"stop"}`)); err != nil {
+		attempt.writeErr = fmt.Errorf("gigastt: send stop: %w", err)
+	}
+	close(attempt.written)
+	if attempt.writeErr != nil {
+		if c.ctx.Err() != nil {
+			c.finish(nil) // Explicit caller cancellation wins over a failed write.
+		} else {
+			c.finish(attempt.writeErr)
+		}
+	}
+	return attempt.writeErr
 }
 
-// Close terminates the client: it cancels the internal context, sends a
-// WebSocket close frame on a best-effort basis, and closes the connection.
-// It is idempotent and safe to call multiple times.
+// Close terminates the client intentionally, even if an outstanding Stop was
+// not acknowledged. It cancels reconnect and sends a best-effort close frame.
 func (c *Client) Close() error {
-	c.stateMu.Lock()
-	if c.closed {
-		c.stateMu.Unlock()
-		return nil
-	}
-	c.closed = true
-	conn := c.conn
-	c.stateMu.Unlock()
-
-	c.cancel()
-	if conn != nil {
-		// Best-effort close handshake; ignore errors — we are tearing down anyway.
-		_ = c.writeFrame(conn, websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-		_ = conn.Close()
-	}
-	c.finish(nil)
+	c.terminate(nil, true)
 	return nil
 }
 
@@ -374,9 +451,12 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 		case "ready":
 			var r Ready
 			if err := json.Unmarshal(raw, &r); err != nil {
+				if c.cfg.nativeV4 != nil && c.cfg.nativeV4.multilingual {
+					return fail(fmt.Errorf("%w: %v", nativeV4Mismatch(), err))
+				}
 				return fail(fmt.Errorf("gigastt: decode ready: %w", err))
 			}
-			if native := c.cfg.nativeV4; native != nil && !matchesNativeV4(r, *native) {
+			if native := c.cfg.nativeV4; native != nil && (!matchesNativeV4(r, *native) || (native.multilingual && !validMultilingualReadyWire(raw))) {
 				return fail(nativeV4Mismatch())
 			}
 			// Clear the handshake deadline; the session has no read deadline.
@@ -385,6 +465,12 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 			}
 			return conn, r, nil
 		case "error":
+			if native := c.cfg.nativeV4; native != nil && native.multilingual {
+				if se, ok := decodeMultilingualHandshakeError(raw); ok {
+					return fail(se)
+				}
+				return fail(nativeV4Mismatch())
+			}
 			var se ServerError
 			if err := json.Unmarshal(raw, &se); err != nil {
 				return fail(fmt.Errorf("gigastt: decode error message: %w", err))
@@ -414,10 +500,13 @@ func (c *Client) configureMessage() []byte {
 		msg["diarization"] = *c.cfg.diarization
 	}
 	if native := c.cfg.nativeV4; native != nil {
-		msg["protocol_version"] = NativeV4ProtocolVersion
+		msg["protocol_version"] = native.version()
 		msg["sample_rate"] = uint32(16000)
 		msg["transcript_style"] = native.style
 		msg["future_context_ms"] = native.futureContextMS
+		if native.multilingual && native.languageHint != LanguageHintServerDefault {
+			msg["language_hint"] = string(native.languageHint)
+		}
 	}
 	// The map is fully controlled above; marshaling cannot fail.
 	data, _ := json.Marshal(msg)
@@ -442,11 +531,41 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for key, want := range map[string]string{"model_family": "gigaam_v4", "model_head": native.head, "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
+	for key, want := range map[string]string{"model_family": native.family(), "model_head": native.head, "model_precision": "fp32", "transcript_style": native.style, "future_context_ms": strconv.Itoa(int(ctx))} {
 		if prev := q[key]; len(prev) > 1 || (len(prev) == 1 && prev[0] != want) {
 			return "", fmt.Errorf("gigastt: conflicting native v4 query field %s", key)
 		}
 		q.Set(key, want)
+	}
+	if native.multilingual {
+		for key := range q {
+			switch key {
+			case "model_family", "model_head", "model_precision", "transcript_style", "future_context_ms", "language_hint":
+			default:
+				return "", fmt.Errorf("gigastt: unsupported Multilingual-v2 query field %s", key)
+			}
+		}
+		hints := q["language_hint"]
+		if native.languageHint == LanguageHintServerDefault {
+			if len(hints) != 0 {
+				return "", errors.New("gigastt: conflicting Multilingual-v2 language hint")
+			}
+		} else {
+			expected, err := languageHintVector(string(native.languageHint))
+			if err != nil {
+				return "", err
+			}
+			if len(hints) > 1 {
+				return "", errors.New("gigastt: duplicate Multilingual-v2 language hint")
+			}
+			if len(hints) == 1 {
+				actual, err := languageHintVector(hints[0])
+				if err != nil || actual != expected {
+					return "", errors.New("gigastt: conflicting Multilingual-v2 language hint")
+				}
+			}
+			q.Set("language_hint", string(native.languageHint))
+		}
 	}
 	parsed.RawQuery = q.Encode()
 	return parsed.String(), nil
@@ -454,10 +573,16 @@ func nativeV4URL(endpoint string, cfg config) (string, error) {
 
 func matchesNativeV4(r Ready, want nativeV4Selection) bool {
 	got := r.NativeV4
-	return got != nil && r.Version == NativeV4ProtocolVersion && r.SampleRate == 16000 && len(r.SupportedRates) == 1 && r.SupportedRates[0] == 16000 &&
-		got.ModelFamily == "gigaam_v4" && got.ModelHead == want.head && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
+	matched := got != nil && r.Version == want.version() && r.SampleRate == 16000 && len(r.SupportedRates) == 1 && r.SupportedRates[0] == 16000 &&
+		got.ModelFamily == want.family() && got.ModelHead == want.head && got.ModelPrecision == "fp32" && got.TranscriptStyle == want.style &&
 		got.FutureContextMS == want.futureContextMS && got.EndpointMode == "manual" && got.MaxPacketBytes >= 2 && got.MaxPacketBytes <= 32000 &&
 		len(got.SupportedFutureContextMS) == 3 && got.SupportedFutureContextMS[0] == 160 && got.SupportedFutureContextMS[1] == 320 && got.SupportedFutureContextMS[2] == 640
+	if !matched || !want.multilingual {
+		return matched
+	}
+	return r.Model == "gigaam-multilingual-v2-rnnt-"+want.style+"-fp32-streaming" &&
+		r.MinProtocolVersion == ProtocolVersion && !r.Diarization &&
+		matchesLanguageConditioning(got.LanguageConditioning, want.languageHint)
 }
 
 func nativeV4Mismatch() *ServerError {
@@ -477,44 +602,77 @@ func (c *Client) readLoop(conn *websocket.Conn) {
 			c.handleDisconnect(conn, err)
 			return
 		}
-		c.dispatch(raw)
+		c.dispatch(conn, raw)
 	}
 }
 
-// dispatch parses one server message and invokes the matching handler.
-// Unknown message types and unparseable frames are ignored: additive protocol
-// evolution must never break the session.
-func (c *Client) dispatch(raw []byte) {
+// validFinal decodes the required Final envelope and typed transcript. Missing
+// endpoint_reason is accepted only by the legacy Stop policy, never inferred
+// for a newer dialect. A malformed Final is ignored rather than acknowledged.
+func validFinal(raw []byte) (Transcript, bool) {
+	var t Transcript
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &t) != nil || json.Unmarshal(raw, &fields) != nil || !t.IsFinal {
+		return Transcript{}, false
+	}
+	var text *string
+	var timestamp *float64
+	if json.Unmarshal(fields["text"], &text) != nil || text == nil ||
+		json.Unmarshal(fields["timestamp"], &timestamp) != nil || timestamp == nil {
+		return Transcript{}, false
+	}
+	if _, present := fields["endpoint_reason"]; present && t.EndpointReason == nil {
+		return Transcript{}, false
+	}
+	return t, true
+}
+
+// dispatch parses one server message and invokes the matching handler. Only
+// the current connection may observe Stop completion or deliver callbacks.
+func (c *Client) dispatch(conn *websocket.Conn, raw []byte) {
 	var env envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return
 	}
+	c.stateMu.Lock()
+	if c.closed || c.conn != conn {
+		c.stateMu.Unlock()
+		return
+	}
 	switch env.Type {
-	case "ready":
-		// A second ready within one connection is unexpected; ignore it.
-	case "partial":
-		var t Transcript
-		if err := json.Unmarshal(raw, &t); err == nil {
-			if h := c.cfg.handlers.OnPartial; h != nil {
-				h(t)
-			}
-		}
 	case "final":
-		var t Transcript
-		if err := json.Unmarshal(raw, &t); err == nil {
-			if h := c.cfg.handlers.OnFinal; h != nil {
-				h(t)
-			}
+		t, valid := validFinal(raw)
+		if valid && c.stop != nil && c.stop.conn == conn && stopFinalAcknowledges(c.stop.version, t) {
+			c.stop.acknowledged = true
+		}
+		c.stateMu.Unlock()
+		if valid && c.cfg.handlers.OnFinal != nil {
+			c.cfg.handlers.OnFinal(t)
 		}
 	case "error":
 		var se ServerError
-		if err := json.Unmarshal(raw, &se); err == nil {
-			if h := c.cfg.handlers.OnError; h != nil {
-				h(&se)
+		valid := json.Unmarshal(raw, &se) == nil
+		if c.stop != nil && c.stop.conn == conn && c.stop.serverErr == nil {
+			if valid {
+				recorded := se
+				c.stop.serverErr = &recorded
+			} else {
+				c.stop.serverErr = errors.New("gigastt: malformed server error during Stop")
 			}
 		}
+		c.stateMu.Unlock()
+		if valid && c.cfg.handlers.OnError != nil {
+			c.cfg.handlers.OnError(&se)
+		}
+	case "partial":
+		c.stateMu.Unlock()
+		var t Transcript
+		if err := json.Unmarshal(raw, &t); err == nil && c.cfg.handlers.OnPartial != nil {
+			c.cfg.handlers.OnPartial(t)
+		}
 	default:
-		// Unknown type: additive protocol change, ignore.
+		// Duplicate Ready and unknown message types: ignore.
+		c.stateMu.Unlock()
 	}
 }
 
@@ -522,23 +680,47 @@ func (c *Client) dispatch(raw []byte) {
 // a reconnect. conn is the connection whose read loop failed.
 func (c *Client) handleDisconnect(conn *websocket.Conn, readErr error) {
 	c.stateMu.Lock()
-	if c.closed {
+	if c.closed || c.conn != conn {
 		c.stateMu.Unlock()
 		return
 	}
-	if c.conn == conn {
-		c.conn = nil
-	}
-	intentional := c.stopSent
-	reconnect := c.cfg.reconnect && !c.stopSent
-	c.stateMu.Unlock()
-
-	if intentional {
-		// Session finalized via Stop: the server closes after the final
-		// transcript. This is the normal end of a session.
+	if c.ctx.Err() != nil {
+		c.stateMu.Unlock()
 		c.finish(nil)
 		return
 	}
+	if attempt := c.stop; attempt != nil && attempt.conn == conn {
+		acknowledged, serverErr, version := attempt.acknowledged, attempt.serverErr, attempt.version
+		c.stateMu.Unlock()
+		// The terminal wire events can arrive before WriteMessage returns.
+		select {
+		case <-attempt.written:
+		case <-c.ctx.Done():
+			c.finish(nil)
+			return
+		}
+		if c.ctx.Err() != nil {
+			c.finish(nil)
+			return
+		}
+		switch {
+		case attempt.writeErr != nil:
+			c.finish(attempt.writeErr)
+		case serverErr != nil:
+			c.finish(serverErr)
+		case !acknowledged:
+			c.finish(fmt.Errorf("gigastt: Stop ended without a terminal Final: %w", normalizeCloseError(readErr)))
+		case !completedStopClose(version, readErr):
+			c.finish(normalizeCloseError(readErr))
+		default:
+			c.finish(nil)
+		}
+		return
+	}
+	c.conn = nil
+	reconnect := c.cfg.reconnect
+	c.stateMu.Unlock()
+	_ = conn.Close()
 	if !reconnect {
 		c.finish(normalizeCloseError(readErr))
 		return
@@ -546,13 +728,18 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, readErr error) {
 
 	newConn, ready, err := c.connectWithRetry(c.ctx)
 	if err != nil {
-		c.finish(err)
+		if c.ctx.Err() != nil {
+			c.finish(nil)
+		} else {
+			c.finish(err)
+		}
 		return
 	}
 	c.stateMu.Lock()
-	if c.closed {
+	if c.closed || c.ctx.Err() != nil {
 		c.stateMu.Unlock()
 		_ = newConn.Close()
+		c.finish(nil)
 		return
 	}
 	c.conn = newConn
@@ -566,15 +753,30 @@ func (c *Client) handleDisconnect(conn *websocket.Conn, readErr error) {
 
 // finish terminates the client permanently and fires OnClose exactly once.
 func (c *Client) finish(err error) {
+	c.terminate(err, false)
+}
+
+// Claim the terminal outcome before cancelling context or closing the socket,
+// so late read/write failures cannot replace an explicit Close (or vice versa).
+func (c *Client) terminate(err error, graceful bool) {
 	c.stateMu.Lock()
-	alreadyClosed := c.closed
+	if c.closed {
+		c.stateMu.Unlock()
+		return
+	}
 	c.closed = true
 	conn := c.conn
 	c.conn = nil
 	c.stateMu.Unlock()
 
 	c.cancel()
-	if conn != nil && !alreadyClosed {
+	if conn != nil {
+		if graceful {
+			// WriteControl permits concurrent application writes and has a
+			// deadline, so manual Close can interrupt a pending Stop write.
+			_ = conn.WriteControl(websocket.CloseMessage,
+				websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		}
 		_ = conn.Close()
 	}
 	c.onCloseOnce.Do(func() {
