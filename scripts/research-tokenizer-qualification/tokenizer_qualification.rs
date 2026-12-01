@@ -106,16 +106,16 @@ pub extern "C" fn crossover_run(len: u32, batches: u32, extra_every: u32) -> i32
     if batches == 0 || batches > 4096 || !matches!(extra_every, 0 | 4 | 12 | 32) {
         return -1;
     }
-    for step in 1..=batches {
-        black_box(work.tokenizer.decode(black_box(ids)));
-        if extra_every != 0 && step % extra_every == 0 {
-            black_box(work.tokenizer.decode(black_box(ids)));
-        }
-    }
-    (batches
+    // Compute the exact call-count perturbation once, before the hot loop.
+    // Both arms then execute the same loop body; only its bound differs.
+    let total_calls = batches
         + if extra_every == 0 {
             0
         } else {
             batches / extra_every
-        }) as i32
+        };
+    for _ in 0..total_calls {
+        black_box(work.tokenizer.decode(black_box(ids)));
+    }
+    total_calls as i32
 }
