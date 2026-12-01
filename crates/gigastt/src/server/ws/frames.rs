@@ -613,6 +613,18 @@ pub(super) async fn handle_stop_message(
         ServerMessage::Final(gigastt_core::inference::TranscriptSegment::empty_final())
     };
     send_server_message(sink, &final_msg).await?;
+    // The final has been sent and the inference reservation returned.
+    // Close only this successful Stop path, without delaying teardown for an
+    // unresponsive peer or changing the result if an old client closes first.
+    let close = sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+        code: 1000,
+        reason: "finished".into(),
+    })));
+    match tokio::time::timeout(std::time::Duration::from_secs(5), close).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::debug!(%peer, %error, "Stop close frame not delivered"),
+        Err(_) => tracing::debug!(%peer, "Stop close frame timed out"),
+    }
     Ok(FrameOutcome::Break)
 }
 

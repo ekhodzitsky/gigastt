@@ -306,3 +306,90 @@ async fn test_live_ws_endpoint_duration_validation_and_legacy_versions() {
     }
     let _ = shutdown.send(());
 }
+
+async fn assert_successful_stop_closes_normally(with_audio: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    gigastt_core::test_support::write_rnnt_layout(tmp.path()).unwrap();
+    // Unarmed scripted factory emits a nonblank token without real inference.
+    let factory = gigastt_core::test_support::FailingStreamFactory::new(false, false);
+    let engine =
+        gigastt_core::test_support::load_rnnt_engine_with_factory(tmp.path(), 1, Box::new(factory))
+            .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(run_with_config_listener(
+        engine,
+        ServerConfig::local(port),
+        Some(shutdown_rx),
+        listener,
+    ));
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
+            .await
+            .unwrap();
+        let ready = next_json(&mut ws).await;
+        assert_eq!(ready["type"], "ready");
+        assert_eq!(ready["version"], "1.3");
+        assert_eq!(ready["min_protocol_version"], "1.0");
+        if with_audio {
+            ws.send(Message::Text(
+                serde_json::json!({"type":"configure","sample_rate":16000,"endpoint_mode":"manual","punctuation":false,"itn":false,"commit_policy":"on_finalize"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            let pcm: Vec<u8> = (0..3200).flat_map(|_| 1000_i16.to_le_bytes()).collect();
+            ws.send(Message::Binary(pcm.into())).await.unwrap();
+        }
+        ws.send(Message::Text(r#"{"type":"stop"}"#.into())).await.unwrap();
+        let mut final_ = next_json(&mut ws).await;
+        for _ in 0..8 {
+            if final_["type"] != "partial" {
+                break;
+            }
+            final_ = next_json(&mut ws).await;
+        }
+        assert_eq!(final_["type"], "final");
+        assert_eq!(final_["endpoint_reason"], "stop");
+        if with_audio {
+            assert!(final_["text"].as_str().unwrap().contains("hi"));
+            assert!(!final_["words"].as_array().unwrap().is_empty());
+        } else {
+            assert_eq!(final_["text"], "");
+            assert!(final_["words"].as_array().unwrap().is_empty());
+        }
+        // A Final followed by EOF/1006 is not a successful close handshake.
+        // Any extra transcript here also violates the terminal Stop contract.
+        let next = ws.next().await;
+        match next {
+            Some(Ok(Message::Close(Some(frame)))) => assert_eq!(u16::from(frame.code), 1000),
+            other => panic!("expected normal Close after Stop Final, got {other:?}"),
+        }
+        let response = reqwest::get(format!("http://127.0.0.1:{port}/ready")).await.unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let ready: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(ready["pool_available"], 1);
+    })
+    .await
+    .expect("bounded websocket Stop lifecycle");
+
+    shutdown.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("bounded server shutdown")
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_live_ws_successful_stop_empty_sends_normal_close() {
+    assert_successful_stop_closes_normally(false).await;
+}
+
+#[tokio::test]
+async fn test_live_ws_successful_stop_audio_sends_normal_close() {
+    assert_successful_stop_closes_normally(true).await;
+}
