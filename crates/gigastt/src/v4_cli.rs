@@ -124,11 +124,14 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
         .subcommand()
         .ok_or_else(|| anyhow::anyhow!("missing subcommand"))?;
     ensure!(
-        matches!(command, "serve" | "transcribe" | "transcribe-batch"),
-        "v4 supports serve, transcribe and offline transcribe-batch; no download, quantize, cache-gc or watch"
+        matches!(
+            command,
+            "serve" | "transcribe" | "transcribe-batch" | "watch"
+        ),
+        "v4 supports serve, transcribe, offline transcribe-batch and raw RNNT watch; no download, quantize or cache-gc"
     );
-    let batch = command == "transcribe-batch";
-    if batch {
+    let directory = matches!(command, "transcribe-batch" | "watch");
+    if directory {
         let family = args.get_one::<String>("model_family").map(String::as_str);
         let head = args.get_one::<String>("model_head").map(String::as_str);
         ensure!(
@@ -139,9 +142,20 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
             ),
             "v4 transcribe-batch supports explicit GigaAM v4 RNNT/CTC or Multilingual-v2 RNNT"
         );
+        if command == "watch" {
+            ensure!(
+                family == Some("gigaam_v4")
+                    && head == Some("rnnt")
+                    && args
+                        .get_one::<String>("transcript_style")
+                        .map(String::as_str)
+                        == Some("raw"),
+                "v4 watch supports only explicit GigaAM v4 raw RNNT"
+            );
+        }
         ensure!(
             explicit(args, "model_dir"),
-            "v4 transcribe-batch requires an explicit --model-dir PATH"
+            "v4 directory transcription requires an explicit --model-dir PATH"
         );
         ensure!(
             !explicit(args, "pool_size") || args.get_one::<usize>("pool_size") == Some(&1),
@@ -190,7 +204,7 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
     ensure!(
         args.get_one::<usize>("encoder_intra_threads")
             .is_none_or(|&n| n == 1)
-            && (batch || args.get_one::<usize>("file_window_concurrency") == Some(&1)),
+            && (directory || args.get_one::<usize>("file_window_concurrency") == Some(&1)),
         "v4 requires one CPU thread and one file request slot"
     );
     if command == "serve" {
@@ -270,7 +284,7 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
                     == Some(&super::serve::ServeProfile::Default),
             "v4 does not support the legacy edge profile"
         );
-    } else if !batch {
+    } else if !directory {
         ensure!(
             !args.get_flag("stereo_speakers")
                 && !explicit(args, "codec")
@@ -400,7 +414,7 @@ pub(crate) async fn transcribe(
     }
 }
 
-/// Load one qualified full-context engine for the serial offline batch runner.
+/// Load one qualified full-context engine for serial offline directory transcription.
 pub(crate) async fn batch_transcribe_fn(
     selection: V4Selection,
     model_dir: String,
@@ -907,7 +921,29 @@ mod tests {
             assert!(result.unwrap_err().to_string().contains("Multilingual-v2 requires rnnt"));
             let result = validate_profile("watch", "gigaam_multilingual_v2", "rnnt", "raw", &["--model-dir", "pack"]);
             assert!(result.unwrap_err().to_string().contains("watch"));
-            assert!(validate("watch", &["--model-dir", "pack"]).unwrap_err().to_string().contains("watch"));
+            for (head, style) in [("rnnt", "e2e"), ("ctc", "raw"), ("ctc", "e2e")] {
+                let result = validate_profile("watch", "gigaam_v4", head, style, &["--model-dir", "pack"]);
+                assert!(result.unwrap_err().to_string().contains("watch"));
+            }
+            for extra in [vec!["--model-dir", "pack"], vec!["--model-dir", "pack", "--pool-size", "1"]] {
+                let result = validate("watch", &extra);
+                if supported {
+                    assert!(result.is_ok(), "{extra:?}: {result:?}");
+                } else {
+                    assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                }
+            }
+            for (extra, message) in [
+                (vec![], "explicit --model-dir"),
+                (vec!["--model-dir", "pack", "--pool-size", "2"], "one request slot"),
+                (vec!["--model-dir", "pack", "--encoder-intra-threads", "2"], "one CPU thread"),
+                (vec!["--model-dir", "pack", "--vad"], "hotwords or VAD"),
+                (vec!["--model-dir", "pack", "--punctuation", "on"], "punctuation restoration"),
+                (vec!["--model-dir", "pack", "--model-variant", "rnnt"], "model-variant"),
+            ] {
+                let result = validate("watch", &extra);
+                assert!(result.unwrap_err().to_string().contains(message), "{extra:?}");
+            }
         }
     );
 
