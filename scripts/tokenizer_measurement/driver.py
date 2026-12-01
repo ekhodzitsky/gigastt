@@ -163,7 +163,8 @@ def main():
               "near":base,"subthreshold":base,"strong":base}
     rows=[]
     with opt.output.open("x") as output:
-        output.write(json.dumps({"vm_slot":0,"cpu":cpu,"allowed_cpus":sorted(allowed),
+        output.write(json.dumps({"protocol":plan.PROTOCOL,"blocks_per_cell":plan.BLOCKS,
+              "vm_slot":0,"cpu":cpu,"allowed_cpus":sorted(allowed),
               "library_addresses":[x.address for x in libs],"base_sha":opt.base_sha,
               "candidate_sha":opt.candidate_sha})+"\n")
         output.flush()

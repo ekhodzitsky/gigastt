@@ -91,8 +91,9 @@ for both role builds. A future compiler change requires requalification of
 the paired method. Other CI jobs keep their existing toolchain selection.
 
 For both 64 and 1024 IDs, both order directions and both wall and thread
-CPU time, the fixed arithmetic ratio-of-means and paired block bootstrap
-produce 95% confidence intervals. An actual candidate lower confidence
+CPU time, 144 globally interleaved blocks per cell (72 ABBA and 72 BAAB)
+feed the fixed arithmetic ratio-of-means and paired block bootstrap. These
+produce 95% confidence intervals without changing the workload or thresholds. An actual candidate lower confidence
 bound above +5% in either direction fails. Reverse ratios are inverted to
 candidate/base coordinates. Both same-pointer and distinct-copy identical
 library controls require the entire interval within ±5%. Known additional
@@ -105,8 +106,18 @@ The production checker is explicitly invoked as
 `performance-gates.py criterion-paired`. It requires the ordinary
 non-tokenizer Criterion results and the separate paired tokenizer report
 for the exact base and candidate. Raw measurements, provenance and
-qualification controls are retained in separate CI artifacts. The historical
-`criterion` checker remains available for replaying old reports; its old
+qualification controls are retained in separate CI artifacts. Reports retain
+wall durations for the measurement child and the first raw recomputation, plus
+descriptive cycle dispersion, lag-one correlation, and four successive
+quarter ratios per cell. Those diagnostics do not change decisions or exclude
+observations. The paired stage retains its 20-minute cap and the benchmark job
+its 60-minute cap.
+
+The live checker requires the 144-block v2 paired report. To analyze an
+archived 48-block v1 paired artifact, use the raw estimator from the exact
+revision that produced it, offline; this does not supply a current CI gate
+result. The historical `criterion` checker remains available for replaying
+unpaired Criterion reports; its old
 tokenizer primary/reverse/same-binary results are not an alternative route
 to pass the new gate. The opt-in measurement pilot also retains historical
 tokenizer shadow results in a separate directory, never mixed into or used

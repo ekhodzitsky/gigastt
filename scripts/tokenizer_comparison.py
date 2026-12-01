@@ -21,7 +21,7 @@ TOOLCHAIN = "1.100.1-x86_64-unknown-linux-gnu"
 RUSTC_COMMIT = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf"
 RUSTC_VERSION = "rustc 1.100.1 (20ddd0171 2026-11-25)"
 MAX_SECONDS = 20 * 60
-SESSION_TIMEOUT = 180
+SESSION_TIMEOUT = 540
 MAX_BYTES = 12 * 2**30
 MIN_FREE = 3 * 2**30
 MARGIN = 256 * 2**20
@@ -382,15 +382,27 @@ def measure(base, candidate, output, *, base_source, candidate_source, base_targ
         shutil.copyfile(base_lib,duplicate)
         write_json(output/"duplicate.json",file_record(duplicate))
         remaining=MAX_SECONDS-(time.monotonic()-guard.start)
-        subprocess.run([sys.executable,str(HELPERS/"driver.py"),
-            "--base",str(base_lib),"--duplicate",str(duplicate),"--candidate",str(cand_lib),
-            "--base-sha",sha(base_lib),"--candidate-sha",sha(cand_lib),
-            "--output",str(output/"session.jsonl"),"--verification-output",str(output/"output-verification.json")],
-            check=True,timeout=min(remaining,SESSION_TIMEOUT))
+        phase_path=output/"phase-timing.json"
+        phases={}
+        phase_start=time.monotonic()
+        try:
+            subprocess.run([sys.executable,str(HELPERS/"driver.py"),
+                "--base",str(base_lib),"--duplicate",str(duplicate),"--candidate",str(cand_lib),
+                "--base-sha",sha(base_lib),"--candidate-sha",sha(cand_lib),
+                "--output",str(output/"session.jsonl"),"--verification-output",str(output/"output-verification.json")],
+                check=True,timeout=min(remaining,SESSION_TIMEOUT))
+        finally:
+            phases["child_session_seconds"]=time.monotonic()-phase_start
+            write_json(phase_path,phases)
         guard.check()
         paths=validate_provenance(output,base,candidate,runner)
         addresses=validate_outputs(output,paths)
-        result=validate_session(output,paths,addresses)
+        phase_start=time.monotonic()
+        try:
+            result=validate_session(output,paths,addresses)
+        finally:
+            phases["parent_raw_recompute_seconds"]=time.monotonic()-phase_start
+            write_json(phase_path,phases)
         guard.check()
         write_json(output/"assessment.json",result)
     except BaseException as exc:
@@ -496,11 +508,14 @@ def validate_session(output,paths,addresses):
     if len(rows)!=len(list(paired.planned_blocks(0)))+2:
         raise ValueError("incomplete tokenizer raw session")
     header,outcome=rows[0],rows[-1]
-    required={"vm_slot","cpu","allowed_cpus","library_addresses","base_sha","candidate_sha"}
+    required={"protocol","blocks_per_cell","vm_slot","cpu","allowed_cpus",
+              "library_addresses","base_sha","candidate_sha"}
     if type(header) is not dict or set(header)!=required:
         raise ValueError("wrong tokenizer session header")
     allowed=header["allowed_cpus"];cpu=header["cpu"]
-    if (type(header["vm_slot"]) is not int or header["vm_slot"]!=0
+    if (header["protocol"]!=paired.PROTOCOL or type(header["blocks_per_cell"]) is not int
+        or header["blocks_per_cell"]!=paired.BLOCKS
+        or type(header["vm_slot"]) is not int or header["vm_slot"]!=0
         or header["base_sha"]!=sha(paths[0]) or header["candidate_sha"]!=sha(paths[2])
         or header["library_addresses"]!=addresses or type(allowed) is not list or not allowed
         or any(type(x) is not int or x<0 for x in allowed)
@@ -544,6 +559,19 @@ def validate_resources(output):
             (b["seconds"]-a["seconds"] for a,b in zip(measured,measured[1:])),default=None)
         or any(a["seconds"]>b["seconds"] for a,b in zip(measured,measured[1:]))):
         raise ValueError("inconsistent tokenizer resource receipt")
+    return measured[-1]["seconds"]
+
+
+def validate_phase_timing(output,stage_seconds):
+    phases=read_json(output/"phase-timing.json")
+    expected={"child_session_seconds","parent_raw_recompute_seconds"}
+    if (type(phases) is not dict or set(phases)!=expected
+        or any(type(x) not in (int,float) or not 0<x<=MAX_SECONDS
+               for x in phases.values())
+        or phases["child_session_seconds"]>SESSION_TIMEOUT
+        or sum(phases.values())>stage_seconds):
+        raise ValueError("invalid tokenizer phase timing receipt")
+    return phases
 
 
 def validate(output,base,candidate):
@@ -557,7 +585,7 @@ def validate(output,base,candidate):
         raise ValueError("tokenizer compiler receipt mismatch")
     if sha(HELPERS/"tokenizer_wrapper.rs")!=WRAPPER_SHA:
         raise ValueError("tokenizer wrapper qualification identity mismatch")
-    validate_resources(output)
+    validate_phase_timing(output,validate_resources(output))
     paths=validate_provenance(output,base,candidate,runner)
     addresses=validate_outputs(output,paths)
     result=validate_session(output,paths,addresses)

@@ -9,7 +9,8 @@ import statistics
 
 LENGTHS=(64,1024)
 BATCHES={64:4032,1024:288}
-BLOCKS=48
+BLOCKS=144
+PROTOCOL="production-tokenizer-comparison-v2"
 DRAWS=20_000
 LOWER_INDEX=499
 UPPER_INDEX=19_500
@@ -31,8 +32,8 @@ def planned_blocks(vm):
         for contrast in order:
             for direction in dirs:
                 for length in lengths:
-                    # Each independent direction and length has 24 ABBA
-                    # and 24 BAAB blocks; labels identify ordered arms.
+                    # Each independent direction and length has 72 ABBA
+                    # and 72 BAAB blocks; labels identify ordered arms.
                     labels="ABBA" if (block+vm)%2==0 else "BAAB"
                     yield block,contrast,direction,length,labels
 
@@ -101,6 +102,29 @@ def cell_seed(vm,contrast,direction,length,metric):
     return int.from_bytes(hashlib.sha256(text.encode("ascii")).digest()[:8],"big")
 
 
+def describe_cycles(pairs, direction):
+    """Descriptive serial behavior only; never changes sample inclusion or decision."""
+    ratios=[(b/a-1 if direction=="forward" else a/b-1) for a,b in pairs]
+    mean=statistics.mean(ratios)
+    centered=[x-mean for x in ratios]
+    variance=sum(x*x for x in centered)
+    if variance==0:
+        lag_one=None
+    else:
+        lag_one=sum(a*b for a,b in zip(centered,centered[1:]))/variance
+    # Non-overlapping successive quarters of the full fixed schedule.
+    # Aggregate each quarter by the actual estimator, not mean of ratios.
+    quarters=[]
+    width=BLOCKS//4
+    for i in range(4):
+        section=pairs[i*width:(i+1)*width]
+        a=sum(a for a,b in section)
+        b=sum(b for a,b in section)
+        quarters.append(b/a-1 if direction=="forward" else a/b-1)
+    return {"lag_one_autocorrelation":lag_one,"quarter_ratios":quarters,
+            "cycle_ratio_sample_sd":statistics.stdev(ratios)}
+
+
 def assess(vm,rows):
     plan=list(planned_blocks(vm))
     if type(rows) is not list or len(rows)!=len(plan):
@@ -128,7 +152,7 @@ def assess(vm,rows):
         for metric in METRICS:
             grouped.setdefault((kind,direction,length,metric),[]).append(
                 (sums[metric]["A"],sums[metric]["B"]))
-    results={};invalid=[]
+    results={};diagnostics={};invalid=[]
     for kind in CONTRASTS:
         for direction in DIRECTIONS:
             for length in LENGTHS:
@@ -139,12 +163,13 @@ def assess(vm,rows):
                     accepted=decision(kind,canonical)
                     name="/".join(map(str,key))
                     results[name]={"raw_ratio":raw,"canonical_ratio":canonical,"accepted":accepted}
+                    diagnostics[name]=describe_cycles(grouped[key],direction)
                     if not accepted:invalid.append(name)
     if len(results)!=48:
         raise ValueError("incomplete comparison matrix")
     return {"vm_slot":vm,"method":"paired arithmetic ratio of means",
-            "results":results,"invalid_controls":invalid,
-            "control_pass":not invalid,"qualification":"production-tokenizer-comparison-v1"}
+            "results":results,"serial_diagnostics":diagnostics,"invalid_controls":invalid,
+            "control_pass":not invalid,"qualification":PROTOCOL,"blocks_per_cell":BLOCKS}
 
 
 def schedule_budget():
