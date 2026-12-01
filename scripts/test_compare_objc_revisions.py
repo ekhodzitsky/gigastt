@@ -101,7 +101,7 @@ class ProtectedGateTests(unittest.TestCase):
         job = re.split(r'\n  [a-zA-Z0-9_-]+:\n', job, maxsplit=1)[0]
         command = re.search(r'^        run: (.+)$', job, re.MULTILINE).group(1)
         successful = dict(BENCH_RESULT='success', SPEAKER_RESULT='success',
-                          ASR_RESULT='success', OBJC_RESULT='success')
+                          ASR_RESULT='success', OBJC_RESULT='success', SMOKE_RESULT='success')
         for dependency in successful:
             for result in ('failure', 'cancelled', 'skipped', '', 'success', None):
                 with self.subTest(dependency=dependency, result=result):
@@ -112,7 +112,18 @@ class ProtectedGateTests(unittest.TestCase):
                         env[dependency] = result
                     run = subprocess.run(['bash', '-c', command], check=False, env=env)
                     self.assertEqual(run.returncode == 0, result == 'success')
-        self.assertRegex(job, r'needs: \[[^\]]*build-ane[^\]]*\]')
+        dependencies = {'BENCH_RESULT': 'bench', 'SPEAKER_RESULT': 'speaker-performance',
+                        'ASR_RESULT': 'asr-performance', 'OBJC_RESULT': 'build-ane',
+                        'SMOKE_RESULT': 'recognition-smoke'}
+        self.assertEqual(set(re.search(r'needs: \[(.+?)\]', job)[1].split(', ')),
+                         set(dependencies.values()))
+        for variable, upstream in dependencies.items():
+            self.assertIn(variable + ': ${{ needs.' + upstream + '.result }}', job)
+        smoke = workflow.split('  recognition-smoke:\n', 1)[1]
+        smoke = re.split(r'\n  [a-zA-Z0-9_-]+:\n', smoke, maxsplit=1)[0]
+        self.assertRegex(smoke, r'(?m)^    needs: status-start$')
+        self.assertIn('test_golos_00_int8_encoder_near_author_fp32', smoke)
+        self.assertIn('test_ws_commit_policies_preserve_legacy_text_through_window_slides', smoke)
         self.assertIn('    if: always()', job)
         self.assertIn('OBJC_RESULT: ${{ needs.build-ane.result }}', job)
 
