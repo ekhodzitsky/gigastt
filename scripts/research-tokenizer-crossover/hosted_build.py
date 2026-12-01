@@ -21,6 +21,9 @@ MAX_TARGET = 12 * 2**30
 MAX_SECONDS = 35 * 60
 TOOLCHAIN = "1.100.1-x86_64-unknown-linux-gnu"
 RUSTC_PREFIX = "rustc 1.100.1 (20ddd0171 2026-11-25)"
+OVERLAY = b'\n[[example]]\nname = "tokenizer_crossover"\ncrate-type = ["cdylib"]\nrequired-features = ["__internals"]\n'
+EXPECTED_STATUS = (b" M crates/gigastt-core/Cargo.toml",
+                   b"?? crates/gigastt-core/examples/tokenizer_crossover.rs")
 
 
 def run(args, **kw):
@@ -95,6 +98,24 @@ def record_terminal_resources(error):
     (output/"terminal-resource.json").write_text(json.dumps(final,indent=2)+"\n")
 
 
+def verify_source_overlay(source, manifest_before, wrapper, lock_hash, receipt):
+    # Porcelain is structured bytes: the first column is the index status,
+    # including a significant ASCII space for an unstaged modification.
+    raw = subprocess.check_output(
+        ["git","status","--porcelain=v1","-z","--untracked-files=all"],
+        cwd=source)
+    receipt.write_bytes(raw)
+    if not raw.endswith(b"\0") or tuple(raw[:-1].split(b"\0")) != EXPECTED_STATUS:
+        raise RuntimeError("unexpected source overlay diff; raw status retained")
+    core=source/"crates/gigastt-core"
+    if (core/"Cargo.toml").read_bytes() != manifest_before+OVERLAY:
+        raise RuntimeError("manifest overlay bytes changed")
+    if (core/"examples/tokenizer_crossover.rs").read_bytes() != wrapper:
+        raise RuntimeError("diagnostic wrapper bytes changed")
+    if sha(source/"Cargo.lock") != lock_hash:
+        raise RuntimeError("Cargo.lock changed")
+
+
 def verify_toolchain():
     if os.environ.get("RUSTUP_TOOLCHAIN") != TOOLCHAIN:
         raise RuntimeError("missing exact Rustup environment override")
@@ -150,13 +171,17 @@ def main():
         if lock != EXPECTED_LOCK:
             raise RuntimeError("wrong lockfile bytes")
         manifest=core/"Cargo.toml"
+        manifest_before=manifest.read_bytes()
         manifest_base=sha(manifest)
         example=core/"examples/tokenizer_crossover.rs"
         if example.exists():
             raise RuntimeError("diagnostic overlay collision")
-        shutil.copyfile(HELPERS/"tokenizer_crossover.rs",example)
-        with manifest.open("a") as m:
-            m.write('\n[[example]]\nname = "tokenizer_crossover"\ncrate-type = ["cdylib"]\nrequired-features = ["__internals"]\n')
+        wrapper=(HELPERS/"tokenizer_crossover.rs").read_bytes()
+        example.write_bytes(wrapper)
+        with manifest.open("ab") as m:
+            m.write(OVERLAY)
+        verify_source_overlay(source,manifest_before,wrapper,lock,
+                              output/(role+"-status-before.nul"))
         metadata=json.loads(run(["cargo","metadata","--locked","--no-deps","--format-version","1"],cwd=source))
         pkg=next(x for x in metadata["packages"] if x["name"]=="gigastt-core")
         spec=next(x for x in pkg["targets"] if x["name"]=="tokenizer_crossover")
@@ -180,8 +205,11 @@ def main():
                     try:p.wait(10)
                     except subprocess.TimeoutExpired:
                         os.killpg(p.pid,signal.SIGKILL);p.wait()
-        if sha(source/"Cargo.lock")!=lock:
-            raise RuntimeError("Cargo.lock changed")
+                # Preserve source status even if build/guard failed.  A
+                # secondary overlay failure remains fail-closed and its raw
+                # status is retained alongside the original build log.
+                verify_source_overlay(source,manifest_before,wrapper,lock,
+                                      output/(role+"-status-after.nul"))
         binaries=list(target.glob("release/examples/libtokenizer_crossover.so"))
         if len(binaries)!=1:
             raise RuntimeError("expected single example shared-object path")
@@ -198,9 +226,6 @@ def main():
             if path.startswith("/"):
                 dynamic_hashes[path]=sha(Path(path))
         (output/(role+"-elf.txt")).write_text(run(["readelf","-h","-d",str(library)])+"\n")
-        if run(["git","-C",str(source),"status","--porcelain","--untracked-files=all"]).splitlines() != [
-            " M crates/gigastt-core/Cargo.toml","?? crates/gigastt-core/examples/tokenizer_crossover.rs"]:
-            raise RuntimeError("unexpected source overlay diff")
         provenance.append({"role":role,"source_revision":revision,
             "source_tree":run(["git","-C",str(source),"rev-parse","HEAD^{tree}"]),
             "lock_sha256":lock,"core_sha256":EXPECTED_CORE,"bench_sha256":EXPECTED_BENCH,
