@@ -29,7 +29,7 @@ info:
        and/or override the post-processing policy (`punctuation`, `itn`)
     4. Client streams raw PCM16 audio as binary frames (default 48 kHz mono, or the negotiated rate)
     5. Server responds with `partial` and `final` transcript messages
-    6. Client sends `stop` (JSON) or closes connection to end session
+    6. Client sends `stop` (JSON); on successful finalization, the server sends the terminal `final` and attempts a bounded normal close (1000). A client may also close after the terminal final, or disconnect without asking for finalization.
 
     ## Transcript Post-processing
 
@@ -155,7 +155,7 @@ operations:
     action: send
     channel:
       $ref: "#/channels/audio"
-    summary: Client requests server to finalize transcription
+    summary: Client requests server to finalize transcription, then close normally on success
     messages:
       - $ref: "#/channels/audio/messages/stop"
 

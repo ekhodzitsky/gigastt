@@ -211,11 +211,12 @@ All fields are optional. Omitting a field keeps the server default; repeated
 
 Asks the server to **finalize the session**: it decodes any audio still buffered
 since the last partial (trailing words are not lost), emits one last `final`
-message — possibly with empty `text` if nothing was pending — and only then is
-the session over. The correct end-of-stream pattern is: send `stop`, wait for
-the `final`, then close the socket. Do **not** close immediately after the last
-audio frame or insert a fixed drain delay — the `final` after `stop` is the
-explicit, lossless end marker.
+message — possibly with empty `text` if nothing was pending — then attempts a
+normal WebSocket close (1000) with a bounded write. The correct end-of-stream
+pattern is: send `stop`, wait for the terminal `final`, then complete the
+server's close handshake or close the socket yourself. Do **not** close
+immediately after the last audio frame or insert a fixed drain delay — the
+`final` after `stop` is the explicit, lossless end marker.
 
 #### Binary audio frames
 
@@ -262,6 +263,7 @@ frame). The same enum is declared in [`docs/asyncapi.yaml`](asyncapi.yaml).
 
 | Code | When |
 |---|---|
+| 1000 Normal Closure | Successful explicit `stop` after its terminal `final`; the server attempts a bounded close-frame write |
 | 1001 Going Away | Graceful shutdown drain (SIGTERM), `idle_timeout`, or keepalive ping timeout. Shutdown flushes a `final` with `truncated: true` first (committed text kept); idle and ping timeouts do not |
 | 1008 Policy Violation | `max_session_duration_exceeded`, `policy_violation` |
 | 1009 Message Too Big | A frame exceeded `--ws-frame-max-bytes` |
