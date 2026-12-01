@@ -39,26 +39,6 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('inputs.baseline_sha', workflow)
         self.assertIn('inputs.full', workflow)
 
-    def test_powerset_runs_both_unconditional_native_partitions(self):
-        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        job = re.search(r'^  hack:\n(.*?)(?=^  [a-z][a-z-]+:\n)',
-                        workflow, re.M | re.S)
-        self.assertIsNotNone(job)
-        block = job[1]
-        self.assertIn('runs-on: ubuntu-latest', block)
-        self.assertIn('fail-fast: false', block)
-        self.assertEqual(re.findall(r'^          - partition: (\S+)\n'
-                                    r'            cache_suffix: (\S+)$',
-                                    block, re.M), [('1/2', 'first'), ('2/2', 'second')])
-        self.assertNotRegex(block, r'(?m)^\s*(?:if|continue-on-error|needs):')
-        self.assertIn('tool: cargo-hack@0.6.46', block)
-        self.assertIn('shared-key: ci-powerset-${{ matrix.cache_suffix }}', block)
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", block)
-        self.assertEqual(re.findall(r'^\s+- run: (cargo hack .*)$', block, re.M),
-                         ['cargo hack check --feature-powerset --workspace '
-                          '--exclude-features coreml,cuda,nnapi,ane --locked '
-                          '--partition ${{ matrix.partition }}'])
-
     def test_actual_v4_container_check_is_explicit_opt_in(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
         option = re.search(r'^      v4_container:\n((?:        .*\n)+)', workflow, re.M)

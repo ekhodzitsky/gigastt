@@ -989,15 +989,7 @@ jobs:
 
   hack:
     runs-on: ubuntu-latest
-    name: Feature Powerset (${{ matrix.partition }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - partition: 1/2
-            cache_suffix: first
-          - partition: 2/2
-            cache_suffix: second
+    name: Feature Powerset
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -1006,15 +998,15 @@ jobs:
         run: bash scripts/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-hack@0.6.46
+          tool: cargo-hack
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci-powerset-${{ matrix.cache_suffix }}
+          shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # coreml+cuda is a hard compile_error, nnapi is Android-only, and ane is
       # Apple-only (the objc2 base crate hard compile_errors on non-Apple targets),
       # so the platform execution-provider features are excluded from the powerset.
-      - run: cargo hack check --feature-powerset --workspace --exclude-features coreml,cuda,nnapi,ane --locked --partition ${{ matrix.partition }}
+      - run: cargo hack check --feature-powerset --workspace --exclude-features coreml,cuda,nnapi,ane --locked
 
   publish-dry-run:
     runs-on: ubuntu-latest
