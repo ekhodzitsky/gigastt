@@ -514,7 +514,23 @@ The RNNT batch command loads one qualified engine, then processes files serially
 Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
 Each file retains the 30-second full-context limit. Batch output, retry,
 collision, move/delete and interrupt behavior follow the directory command
-contract above. Optional VAD and `watch` are not supported by this batch route.
+contract above. Optional VAD is not supported by this batch route.
+
+## Explicit v4 raw RNNT offline watch
+
+```sh
+gigastt watch inbox/ transcripts/ --offline \
+  --model-dir /path/to/v4-pack --model-family gigaam_v4 --model-head rnnt \
+  --model-precision fp32 --transcript-style raw \
+  --v4-mkl-runtime-dir /path/to/runtime --format txt,json
+```
+
+The watch command supports only the explicit raw RNNT FP32 profile on GNU
+Linux x86-64 with the v4 feature. Like the batch route it loads one engine,
+uses one request slot, and limits each file to 30 seconds. It follows the
+existing watch contract for startup backlog, file stability, retry, collision
+and source policies, and Ctrl-C draining. E2E, CTC, Multilingual-v2, optional
+VAD and INT8 are not supported by this watch route.
 
 ## Explicit v4 CTC offline batch
 
