@@ -251,8 +251,9 @@ volumes:
 
 For GNU/Linux amd64 only, an explicit source-build target includes the
 `v4-mkl` feature. The recipe requires BuildKit and deliberately has no
-model-bake or model-download stage. Runtime container qualification is pending;
-this target is not a published or qualified v4 image.
+model-bake or model-download stage. Build the image locally to use the
+qualified raw FP32 RNNT and CTC configurations. The qualification jobs
+build from source and leave image publication separate.
 
 ```sh
 docker buildx build --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
@@ -262,7 +263,7 @@ The image defaults to offline CLI help. Prepare a separately verified FP32
 [file and native RNNT pack](v4-rnnt-delivery.md#verify-and-install) and
 [exact oneMKL runtime](v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend).
 The mounted directories must be readable by the container's unprivileged
-`gigastt` user. For later runtime qualification, the explicit server invocation is:
+`gigastt` user. To serve raw FP32 RNNT, use the following invocation.
 
 ```sh
 docker run --rm -p 127.0.0.1:9876:9876 \
@@ -279,9 +280,18 @@ qualification job. It builds the exact amd64 target, explicitly provisions the
 signed released RNNT pack and pinned MKL runtime outside the product image,
 and exercises REST and native WebSocket against a network-disabled container
 with read-only model/runtime mounts. Missing or wrong pack/runtime and unsupported
-INT8 selectors must fail before recognition. This job does not publish an image
-or run automatically; a successful host binary check alone is not container
-qualification.
+INT8 selectors must fail before recognition.
+
+The optional manual CI input `v4_container_ctc=true` selects raw FP32 CTC in
+the same job. Select one profile per run. CTC uses the signed file and native
+packs from the production catalogue, the pinned MKL runtime, one encoder intra-op
+thread, and one inference slot. The job checks REST and native WebSocket at 320 ms future
+context, verifies the terminal Stop and close, and checks the memory limit and
+three startup rejections. After the
+[verified offline installation](v4-supplemental-delivery.md#verify-and-install-including-offline),
+set `--model-dir` and `--v4-streaming-model-dir` to the CTC file and native
+directories and pass `--model-head ctc`.
+Both profiles use read-only model and runtime mounts in qualification.
 
 Use the existing legacy image to roll back. The ordinary CPU and CUDA image
 tags, model download behavior and default v3 selection are unchanged. No

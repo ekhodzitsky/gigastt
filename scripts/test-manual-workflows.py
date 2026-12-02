@@ -41,17 +41,23 @@ class WorkflowPolicyTests(unittest.TestCase):
 
     def test_actual_v4_container_check_is_explicit_opt_in(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
-        option = re.search(r'^      v4_container:\n((?:        .*\n)+)', workflow, re.M)
-        self.assertIsNotNone(option)
-        self.assertIn('required: false', option[1])
-        self.assertIn('default: false', option[1])
+        for name in ('v4_container', 'v4_container_ctc'):
+            with self.subTest(name=name):
+                option = re.search(rf'^      {name}:\n((?:        .*\n)+)', workflow, re.M)
+                self.assertIsNotNone(option)
+                self.assertIn('required: false', option[1])
+                self.assertIn('default: false', option[1])
+                self.assertIn('type: boolean', option[1])
         job = re.search(r'^  docker-v4-qualification:\n((?:    .*\n)+)', workflow, re.M)
         self.assertIsNotNone(job)
-        self.assertIn('if: inputs.v4_container', job[1])
+        self.assertIn('if: inputs.v4_container || inputs.v4_container_ctc', job[1])
         self.assertIn('timeout-minutes: 60', job[1])
         self.assertIn('contents: read', job[1])
         self.assertNotIn('packages: write', job[1])
-        self.assertIn('run: bash scripts/check-v4-container.sh', job[1])
+        self.assertIn('bash scripts/check-v4-container.sh --ctc-only', job[1])
+        self.assertRegex(job[1], r'(?m)^            bash scripts/check-v4-container.sh$')
+        self.assertIn('test "${{ inputs.v4_container }}" = false || exit 2', job[1])
+        self.assertIn('if [ "${{ inputs.v4_container_ctc }}" = true ]; then', job[1])
 
 
 class CoreMlSmokeTests(unittest.TestCase):
