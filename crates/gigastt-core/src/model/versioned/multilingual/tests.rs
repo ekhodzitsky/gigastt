@@ -98,3 +98,21 @@ fn test_multilingual_pack_exact_local_artifacts() {
     assert_eq!(pack.descriptor().abi, ABI);
     assert!(QualifiedV4Pack::load(Path::new(&dir)).is_err());
 }
+
+#[test]
+fn test_missing_multilingual_file_pack_root_diagnostic() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let error = QualifiedMultilingualV2Pack::load(&dir.path().join("absent"))
+        .expect_err("missing pack must fail before loading");
+    assert_eq!(
+        error.to_string(),
+        "Multilingual-v2 file pack root is unavailable"
+    );
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .expect("underlying I/O error")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+}

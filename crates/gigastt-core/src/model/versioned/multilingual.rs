@@ -377,7 +377,9 @@ impl QualifiedMultilingualV2Pack {
     /// initializer. No runtime, MKL or ONNX session is opened.
     pub fn load(dir: &Path) -> Result<Self> {
         ensure!(
-            std::fs::symlink_metadata(dir)?.is_dir(),
+            std::fs::symlink_metadata(dir)
+                .context("Multilingual-v2 file pack root is unavailable")?
+                .is_dir(),
             "pack root must be a real directory"
         );
         let dir = dir

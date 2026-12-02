@@ -56,3 +56,21 @@ fn test_multilingual_streaming_exact_local_pack() {
     assert_eq!(pack.external_initializer_count(), 532);
     assert_eq!(pack.descriptor().abi, ABI);
 }
+
+#[test]
+fn test_missing_multilingual_native_pack_root_diagnostic() {
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let error = QualifiedMultilingualStreamingPack::load(&dir.path().join("absent"))
+        .expect_err("missing pack must fail before loading");
+    assert_eq!(
+        error.to_string(),
+        "Multilingual-v2 native streaming pack root is unavailable"
+    );
+    assert_eq!(
+        error
+            .downcast_ref::<std::io::Error>()
+            .expect("underlying I/O error")
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
