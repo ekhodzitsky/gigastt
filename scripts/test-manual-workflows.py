@@ -54,6 +54,37 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('run: bash scripts/check-v4-container.sh', job[1])
 
 
+class CoreMlSmokeTests(unittest.TestCase):
+    def test_coreml_smoke_rejects_cpu_fallback_from_either_stream(self):
+        workflow = (ROOT / '.github/workflows/ci.yml').read_text()
+        step = workflow.split('      - name: CoreML runtime smoke\n', 1)[1]
+        snippet = textwrap.dedent(step.split('        run: |\n', 1)[1].split('\n  build-cuda:', 1)[0])
+        fallback = 'CoreML EP failed at runtime; falling back to CPU execution provider'
+        cases = [
+            ('expected transcript', '60000 тенге', '', '0', 0),
+            ('fallback in stdout', f'{fallback}\n60000 тенге', '', '0', 1),
+            ('fallback in stderr', '60000 тенге', fallback, '0', 1),
+            ('missing reference text', 'other words', '', '0', 1),
+            ('recognition error', '60000 тенге', '', '7', 7),
+        ]
+        for case, stdout, stderr, status, expected in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                binary = Path(directory) / 'target/release/gigastt'
+                binary.parent.mkdir(parents=True)
+                binary.write_text(
+                    '#!/bin/sh\nprintf "%s\\n" "$SMOKE_STDOUT"\n'
+                    'printf "%s\\n" "$SMOKE_STDERR" >&2\nexit "$SMOKE_STATUS"\n'
+                )
+                binary.chmod(0o755)
+                result = subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', snippet], cwd=directory,
+                    env={**os.environ, 'SMOKE_STDOUT': stdout, 'SMOKE_STDERR': stderr,
+                         'SMOKE_STATUS': status},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+
 class PublicationSourceTests(unittest.TestCase):
     def run_source_guard(self, head_repo, base_repo, head_sha):
         workflow = (ROOT / '.github/workflows/publication.yml').read_text()
