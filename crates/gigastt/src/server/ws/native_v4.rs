@@ -525,7 +525,7 @@ impl NativeState {
     async fn run(&self, socket: WebSocket, selection: Selection) -> anyhow::Result<()> {
         let (mut sink, source) = socket.split();
         let abort = Arc::new(AtomicBool::new(false));
-        let _abort = crate::server::file_transcribe::AbortOnDrop(abort.clone());
+        let _abort = crate::server::transcription_control::AbortOnDrop(abort.clone());
         let mut incoming = Incoming::new(source, abort.clone());
         let permits = self.slots.clone();
         let permit = tokio::select! {biased;
