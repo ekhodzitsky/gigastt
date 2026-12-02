@@ -249,7 +249,9 @@ impl QualifiedMultilingualStreamingPack {
     /// Verify every role and all exact external files without creating a session.
     pub fn load(dir: &Path) -> Result<Self> {
         ensure!(
-            std::fs::symlink_metadata(dir)?.is_dir(),
+            std::fs::symlink_metadata(dir)
+                .context("Multilingual-v2 native streaming pack root is unavailable")?
+                .is_dir(),
             "pack root must be a real directory"
         );
         let dir = dir.canonicalize()?;
