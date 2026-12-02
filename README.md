@@ -61,8 +61,11 @@ The ordinary v3 INT8 default stays in place. To use an explicit FP32 profile:
    RNNT and CTC each ship both in one bundle; Multilingual-v2 uses separate
    file and native bundles.
 
-Other platforms, containers and registry bindings do not automatically acquire
-this optional runtime or model capability. No v4 INT8 or accelerated profile
+The explicit [Linux amd64 v4 CPU source-build container](docs/deployment.md#experimental-gigaam-v4-cpu-image-build)
+was qualified for RNNT FP32 with separately mounted verified model and runtime
+files. No prebuilt v4 image has been published. Other platforms, legacy image
+tags and registry bindings do not automatically acquire this optional runtime
+or model capability. No v4 INT8 or accelerated profile
 is qualified. See the [supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope)
 for limits on file, native streaming, bindings and VAD, and the
 [default-selection and rollback guide](docs/v4-supplemental-delivery.md#default-selection-and-rollback).
