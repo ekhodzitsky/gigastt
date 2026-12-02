@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source_root="$PWD"
+[[ $# -eq 0 || ( $# -eq 1 && "$1" == --ctc-only ) ]] || exit 2
+qualification_mode="${1:-}"
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gigastt-v4-container.XXXXXX")"
 # These containers and images belong solely to this invocation.
 suffix="$(basename "$work" | tr '[:upper:]' '[:lower:]')"
@@ -12,6 +14,10 @@ server="$suffix-server"
 negative="$suffix-negative"
 cleanup() {
     docker logs "$server" 2>/dev/null || true
+    if [[ "$qualification_mode" == --ctc-only ]]; then
+        docker inspect --format '{{json .State}}' "$server" 2>/dev/null || true
+        docker exec "$server" cat /sys/fs/cgroup/memory.peak /sys/fs/cgroup/memory.events 2>/dev/null || true
+    fi
     docker rm -f "$server" "$negative" >/dev/null 2>&1 || true
     docker image rm "$image" "$helper" >/dev/null 2>&1 || true
     rm -rf -- "$work"
@@ -52,6 +58,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 DOCKERFILE
 docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$helper"
 docker run --rm --network none "$helper" sh -c 'gcc-15 --version; ld --version; ldd --version; dpkg-query -W gcc-15 binutils libc6-dev python3-websockets minisign'
+if [[ "$qualification_mode" == --ctc-only ]]; then
+    source scripts/check-v4-container-ctc.sh
+    run_ctc
+    exit
+fi
+
 # Model provisioning needs under 6 GiB (archive + extracted pack + MKL wheel/runtime).
 # Refuse to start the download if the selected runner cannot hold the verified inputs.
 free="$(df -B1 --output=avail "$work" | tail -1)"
