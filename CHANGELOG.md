@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Extend GigaAM v4 FP32 offline watch to RNNT e2e, CTC raw and e2e, and
+  Multilingual-v2 RNNT raw and e2e with one typed language hint.
+
 - Add explicit GigaAM v4 raw RNNT FP32 offline watch, reusing one engine and
   the existing directory stability, retry and source-safety policies.
 
@@ -26,6 +29,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 - Add explicit GigaAM v4 RNNT FP32 offline batch transcription with a single
   loaded engine and the same 30-second per-file limit as the single-file CLI.
+
+- Add optional GigaAM VAD for raw v4 RNNT FP32 in offline batch and watch.
+  The sidecar preserves source timing, accepts files up to 120 seconds and
+  requires keeping or archiving the input file.
 
 - Optional, default-off `unlace` feature for bounded sequential WebM/Matroska
   Opus demuxing with block padding and pre-skip; experimental strict admission

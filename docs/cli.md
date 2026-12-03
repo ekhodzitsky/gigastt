@@ -366,6 +366,9 @@ gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
   Also accepts the recognition flags of `transcribe`: --hotwords-file,
   --hotwords-default, --hotwords-boost, --vad, --vad-threshold,
   --vad-min-silence-ms, --vad-model-dir, --encoder-intra-threads.
+  --v4-gigaam-vad-model <PATH>  Optional exact local GigaAM VAD ONNX for explicit
+                              v4 raw RNNT FP32. Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
+                              Keep originals or use --move-to. Rejects --delete-source.
   Exit codes: 0 = all files done · 1 = at least one file failed · 130 = interrupted
   (Ctrl-C finishes in-flight files, skips the rest).
 
@@ -505,8 +508,9 @@ See [the native conditioned streaming profile](multilingual-v2.md#native-conditi
 
 ## Optional GigaAM VAD for v4 raw file transcription
 
-On a GNU Linux x86-64 `v4-mkl` build, `transcribe` can use the separate
-[GigaAM VAD](v4-gigaam-vad.md) sidecar with an explicit raw v4 RNNT FP32 pack:
+On a GNU Linux x86-64 `v4-mkl` build, `transcribe`, `transcribe-batch` and
+`watch` can use the separate [GigaAM VAD](v4-gigaam-vad.md) sidecar with an
+explicit raw v4 RNNT FP32 pack:
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
@@ -525,6 +529,12 @@ E2E, other families or heads and legacy VAD controls are outside this profile.
 For `serve`, see [GigaAM VAD for raw RNNT server files](#gigaam-vad-for-raw-rnnt-server-files).
 No model is downloaded and there is no fallback.
 
+For `transcribe-batch` or `watch`, replace `transcribe audio.wav` with the
+directory subcommand and its input and output directories. Each run loads
+one sidecar and one RNNT engine and processes files serially. The sidecar
+can omit speech or return empty text, so directory commands require keeping
+or archiving the source audio.
+
 ## Explicit v4 RNNT offline batch
 
 ```sh
@@ -536,11 +546,14 @@ gigastt transcribe-batch recordings/ transcripts/ --offline \
 
 The RNNT batch command loads one qualified engine, then processes files serially.
 Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
-Each file retains the 30-second full-context limit. Batch output, retry,
-collision, move/delete and interrupt behavior follow the directory command
-contract above. Optional VAD is not supported by this batch route.
+Without the optional sidecar, each file has a 30-second full-context limit.
+Batch output, retry, collision, source handling and interrupts follow the
+directory command contract above. [Optional GigaAM VAD](#optional-gigaam-vad-for-v4-raw-file-transcription)
+requires `--transcript-style raw`.
 
-## Explicit v4 raw RNNT offline watch
+<a name="explicit-v4-raw-rnnt-offline-watch"></a>
+
+## Explicit v4 offline watch
 
 ```sh
 gigastt watch inbox/ transcripts/ --offline \
@@ -549,12 +562,17 @@ gigastt watch inbox/ transcripts/ --offline \
   --v4-mkl-runtime-dir /path/to/runtime --format txt,json
 ```
 
-The watch command supports only the explicit raw RNNT FP32 profile on GNU
-Linux x86-64 with the v4 feature. Like the batch route it loads one engine,
-uses one request slot, and limits each file to 30 seconds. It follows the
-existing watch contract for startup backlog, file stability, retry, collision
-and source policies, and Ctrl-C draining. E2E, CTC, Multilingual-v2, optional
-VAD and INT8 are not supported by this watch route.
+On GNU Linux x86-64 with the `v4-mkl` feature, watch supports the same FP32
+file profiles as batch. Choose GigaAM v4 with RNNT or CTC, or Multilingual-v2
+with RNNT. Each profile accepts raw and e2e styles. Specify the matching
+`--model-dir` explicitly. For Multilingual-v2, set one `--language-hint`
+for the watcher or omit it for `auto`.
+
+Watch loads one engine and uses one request slot. The full-context limit is
+30 seconds per file. Watch follows the existing contract for startup backlog,
+file stability, retry, collision, source policies, and Ctrl-C draining.
+With a raw v4 RNNT FP32 pack, [optional GigaAM VAD](#optional-gigaam-vad-for-v4-raw-file-transcription)
+allows up to 120 seconds per file and requires keeping or archiving the input.
 
 ## Explicit v4 CTC offline batch
 
@@ -586,4 +604,4 @@ used for the entire serial batch, with the same 30-second per-file limit
 and output/source policies as the bilingual RNNT batch above.
 Omit the hint for `auto`; a hyphen-separated mixture and the `kz` alias use
 exactly the same rules as single-file transcription. Per-file hint overrides,
-CTC for this family, optional VAD and `watch` are unsupported.
+CTC for this family and optional VAD are unsupported.

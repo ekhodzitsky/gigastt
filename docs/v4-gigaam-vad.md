@@ -15,6 +15,12 @@ most 120 seconds and each selected region is at most 30 seconds. Results use
 the original timeline, including pauses between regions. There is no extra
 punctuation, number normalization, resampling policy, or diarization option.
 
+The same opt-in profile works with `transcribe-batch` and `watch`. The sidecar
+and RNNT engine load once per run. Each file is processed independently, and
+the same per-file limit and original timeline apply. Keep source audio or use
+`--move-to` to archive successful inputs. A valid empty transcript is a
+successful result, so these commands reject `--delete-source` with this sidecar.
+
 The [server file profile](api.md#optional-gigaam-vad-for-raw-rnnt-server-files)
 uses the same sidecar for REST, final-only file SSE, OpenAI-compatible file
 transcription and queued jobs. Select it at startup with
