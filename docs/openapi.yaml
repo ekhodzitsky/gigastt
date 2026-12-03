@@ -1197,6 +1197,8 @@ components:
         streaming:
           type: boolean
           description: False for the explicit v4 file profile
+        file_vad:
+          $ref: '#/components/schemas/V4FileVad'
         version:
           type: string
           example: "2.18.0"
@@ -1209,6 +1211,18 @@ components:
           type: boolean
           example: true
           description: Whether inverse text normalization (numbers → digits) is active
+
+    V4FileVad:
+      type: object
+      required: [type, max_audio_seconds]
+      description: Present only on the raw GigaAM v4 RNNT file listener with the startup VAD sidecar enabled.
+      properties:
+        type:
+          type: string
+          enum: [gigaam]
+        max_audio_seconds:
+          type: number
+          description: Effective source duration limit for segmented file transcription.
 
     ReadinessResponse:
       type: object
@@ -1290,9 +1304,12 @@ components:
         mode:
           type: string
           enum: [full_context]
+          description: Recognition uses full context within each segment when file VAD is enabled.
         max_audio_seconds:
           type: number
-          description: Effective full-context v4 maximum decoded duration
+          description: Effective v4 maximum decoded source duration for this file listener.
+        file_vad:
+          $ref: '#/components/schemas/V4FileVad'
         version:
           type: string
           example: "2.18.0"

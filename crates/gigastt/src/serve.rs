@@ -48,6 +48,10 @@ pub(crate) struct ServeArgs {
     #[arg(long, default_value_t = model::default_model_dir())]
     pub(crate) model_dir: String,
 
+    /// Optional verified GigaAM VAD ONNX for raw v4 RNNT FP32 server files.
+    #[arg(long, env = "GIGASTT_V4_FILE_VAD_MODEL", value_name = "PATH")]
+    pub(crate) v4_file_vad_model: Option<std::path::PathBuf>,
+
     /// Verified native same-family streaming pack, separate from the file pack.
     /// Enables only the explicit native WebSocket dialect; no download.
     #[arg(long, env = "GIGASTT_V4_STREAMING_MODEL_DIR", value_name = "PATH")]
@@ -488,6 +492,7 @@ pub(crate) async fn run_serve(
         return crate::v4_cli::serve(
             selection,
             args.model_dir,
+            args.v4_file_vad_model,
             args.v4_streaming_model_dir,
             args.v4_streaming_future_context_ms.unwrap_or(320),
             server_config,

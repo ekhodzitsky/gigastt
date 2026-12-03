@@ -4,7 +4,7 @@ use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
     decode,
 };
-use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, vad::RATE};
+use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
@@ -14,10 +14,10 @@ use std::{
 
 const FULL_CONTEXT_SECONDS: f64 = 30.0;
 
-fn effective_limit(requested: Option<f64>) -> Result<f64, GigasttError> {
+fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f64, GigasttError> {
     match requested {
-        None => Ok(FULL_CONTEXT_SECONDS),
-        Some(limit) if limit.is_finite() && limit > 0.0 => Ok(limit.min(FULL_CONTEXT_SECONDS)),
+        None => Ok(ceiling),
+        Some(limit) if limit.is_finite() && limit > 0.0 => Ok(limit.min(ceiling)),
         Some(_) => Err(GigasttError::InvalidInput {
             message: "v4 audio duration limit must be finite and positive".into(),
         }),
@@ -50,7 +50,7 @@ pub(super) fn decode_file(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
-    let limit = effective_limit(max_audio_secs)?;
+    let limit = effective_limit(max_audio_secs, FULL_CONTEXT_SECONDS)?;
     decode_file_bounded(path, limit, cancel)
 }
 
@@ -79,8 +79,17 @@ pub(super) fn decode_bytes(
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
+    decode_bytes_bounded(bytes, max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
+}
+
+fn decode_bytes_bounded(
+    bytes: Bytes,
+    max_audio_secs: Option<f64>,
+    ceiling: f64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
-    let limit = effective_limit(max_audio_secs)?;
+    let limit = effective_limit(max_audio_secs, ceiling)?;
     let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
     let pcm = audio::decode_audio_bytes_with_abort(
         bytes,
@@ -129,7 +138,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4VadTranscription, GigasttError> {
         decode::check_cancel(cancel)?;
-        let limit = GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64;
+        let limit = GIGAAM_VAD_MAX_INPUT_SECONDS as f64;
         let pcm = decode_file_bounded(path, limit, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
     }
@@ -158,6 +167,26 @@ impl V4Engine {
     ) -> Result<V4Transcription, GigasttError> {
         let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
+    }
+
+    /// Decode a shared container buffer and transcribe the GigaAM VAD regions
+    /// in raw style on the original source timeline. A positive finite
+    /// duration limit may lower the 120-second source cap. Cancellation
+    /// returns no partial result.
+    pub fn transcribe_bytes_with_gigaam_vad(
+        &self,
+        bytes: Bytes,
+        vad: &GigaamVad,
+        cancel: Option<&AtomicBool>,
+        max_audio_secs: Option<f64>,
+    ) -> Result<V4VadTranscription, GigasttError> {
+        let pcm = decode_bytes_bounded(
+            bytes,
+            max_audio_secs,
+            GIGAAM_VAD_MAX_INPUT_SECONDS as f64,
+            cancel,
+        )?;
+        self.transcribe_with_gigaam_vad(&pcm, TranscriptStyle::Raw, vad, cancel)
     }
 }
 
@@ -249,15 +278,47 @@ mod tests {
 
     #[test]
     fn test_v4_file_limit_never_exceeds_full_context() {
-        assert_eq!(effective_limit(None).unwrap(), 30.0);
-        assert_eq!(effective_limit(Some(50.0)).unwrap(), 30.0);
-        assert_eq!(effective_limit(Some(1.25)).unwrap(), 1.25);
+        assert_eq!(effective_limit(None, FULL_CONTEXT_SECONDS).unwrap(), 30.0);
+        assert_eq!(
+            effective_limit(Some(50.0), FULL_CONTEXT_SECONDS).unwrap(),
+            30.0
+        );
+        assert_eq!(
+            effective_limit(Some(1.25), FULL_CONTEXT_SECONDS).unwrap(),
+            1.25
+        );
         for limit in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert!(matches!(
-                effective_limit(Some(limit)),
+                effective_limit(Some(limit), FULL_CONTEXT_SECONDS),
                 Err(GigasttError::InvalidInput { .. })
             ));
         }
+    }
+
+    #[test]
+    fn test_v4_vad_bounded_bytes_and_cancel() {
+        let ceiling = GIGAAM_VAD_MAX_INPUT_SECONDS as f64;
+        let samples = vec![0.25; crate::inference::v4::GIGAAM_VAD_MAX_INPUT_SAMPLES];
+        let wav = Bytes::from(audio::encode_wav_pcm16(&samples, 16_000));
+        let decoded = decode_bytes_bounded(wav.clone(), None, ceiling, None).unwrap();
+        assert_eq!(decoded.len(), samples.len());
+        assert!(decoded.iter().all(|&sample| sample == 0.25));
+        assert!(matches!(
+            decode_bytes_bounded(wav.clone(), Some(60.0), ceiling, None),
+            Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == 60.0
+        ));
+        let over = Bytes::from(audio::encode_wav_pcm16(
+            &vec![0.0; samples.len() + 1],
+            16_000,
+        ));
+        assert!(matches!(
+            decode_bytes_bounded(over, Some(200.0), ceiling, None),
+            Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == ceiling
+        ));
+        assert!(matches!(
+            decode_bytes_bounded(wav, None, ceiling, Some(&AtomicBool::new(true))),
+            Err(GigasttError::Cancelled)
+        ));
     }
 
     #[test]

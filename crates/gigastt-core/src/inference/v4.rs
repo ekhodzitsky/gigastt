@@ -14,6 +14,9 @@ use crate::model::{
 mod multilingual;
 pub use multilingual::{InvalidLanguageHint, LanguageHint};
 
+/// Maximum source duration for the explicit GigaAM VAD profile.
+pub const GIGAAM_VAD_MAX_INPUT_SECONDS: u64 = 120;
+
 #[cfg(all(
     feature = "v4-mkl",
     target_os = "linux",

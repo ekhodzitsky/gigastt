@@ -1,11 +1,10 @@
-# Optional GigaAM VAD for offline v4 files
+# Optional GigaAM VAD for v4 files
 
 The [explicit CLI profile](cli.md#optional-gigaam-vad-for-v4-raw-file-transcription)
 adds a separate local FP32 GigaAM voice activity detector to the existing raw
 GigaAM v4 RNNT FP32 model, on GNU Linux x86-64 with the `v4-mkl` build feature
-and the same verified CPU runtime. It does not change which model is selected,
-the existing no-VAD 30-second limit, or any legacy Silero, REST, job, streaming,
-or binding behavior. There is no implicit fallback if loading or inference fails.
+and the same verified CPU runtime. The full-context route uses a 30-second
+cap without the sidecar. Loading and inference errors propagate.
 
 The sidecar processes bounded blocks on the original 16 kHz mono feature grid.
 It uses the author's fixed hysteresis, pause merging, padding and long-interval
@@ -21,6 +20,13 @@ and RNNT engine load once per run. Each file is processed independently, and
 the same per-file limit and original timeline apply. Keep source audio or use
 `--move-to` to archive successful inputs. A valid empty transcript is a
 successful result, so these commands reject `--delete-source` with this sidecar.
+
+The [server file profile](api.md#optional-gigaam-vad-for-raw-rnnt-server-files)
+uses the same sidecar for REST, final-only file SSE, OpenAI-compatible file
+transcription and queued jobs. Select it at startup with
+`--v4-file-vad-model` / `GIGASTT_V4_FILE_VAD_MODEL`. A positive server duration
+limit may lower the 120-second cap. The separate native WebSocket operates
+with its own streaming pack.
 
 ## Local sidecar bytes
 

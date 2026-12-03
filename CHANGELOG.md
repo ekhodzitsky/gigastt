@@ -45,6 +45,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Add explicit Multilingual-v2 RNNT native WebSocket protocol 1.5 selection
   and typed language conditioning to the TypeScript client.
 
+- Add optional startup GigaAM VAD for raw v4 RNNT FP32 server files, with
+  a 120-second decoded source cap and original-timeline word times.
+
 ### Changed
 
 - Use Opura 0.2.14 for mono/stereo Opus file decoding, retaining the shared

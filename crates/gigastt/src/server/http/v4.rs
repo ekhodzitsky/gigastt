@@ -28,8 +28,8 @@ use gigastt_core::{
     inference::{
         TranscribeResult, TranscriptSegment,
         v4::{
-            LanguageHint, MultilingualV2Engine, V4CtcEngine, V4CtcTranscription, V4Engine,
-            V4Transcription,
+            GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, LanguageHint, MultilingualV2Engine,
+            V4CtcEngine, V4CtcTranscription, V4Engine, V4Transcription,
         },
     },
     model::{PackHead, TranscriptStyle, ctc_classes},
@@ -94,6 +94,7 @@ struct FileState {
 #[derive(Debug, Clone, Copy)]
 enum FileFamily {
     V4,
+    V4Vad,
     V4Ctc,
     MultilingualV2(LanguageHint),
 }
@@ -101,7 +102,7 @@ enum FileFamily {
 impl FileFamily {
     const fn name(self) -> &'static str {
         match self {
-            Self::V4 | Self::V4Ctc => "gigaam_v4",
+            Self::V4 | Self::V4Vad | Self::V4Ctc => "gigaam_v4",
             Self::MultilingualV2(_) => "gigaam_multilingual_v2",
         }
     }
@@ -115,7 +116,7 @@ impl FileFamily {
 
     const fn display_name(self) -> &'static str {
         match self {
-            Self::V4 => "GigaAM v4 RNNT FP32",
+            Self::V4 | Self::V4Vad => "GigaAM v4 RNNT FP32",
             Self::V4Ctc => "GigaAM v4 CTC FP32",
             Self::MultilingualV2(_) => "GigaAM Multilingual-v2 RNNT FP32",
         }
@@ -123,7 +124,7 @@ impl FileFamily {
 
     const fn vocab_size(self, style: TranscriptStyle) -> usize {
         match self {
-            Self::V4 => 1025,
+            Self::V4 | Self::V4Vad => 1025,
             Self::V4Ctc => ctc_classes(style),
             Self::MultilingualV2(_) => {
                 gigastt_core::model::multilingual_v2_abi(style).vocabulary_pieces + 1
@@ -133,8 +134,15 @@ impl FileFamily {
 
     fn default_hint(self) -> LanguageHint {
         match self {
-            Self::V4 | Self::V4Ctc => LanguageHint::default(),
+            Self::V4 | Self::V4Vad | Self::V4Ctc => LanguageHint::default(),
             Self::MultilingualV2(hint) => hint,
+        }
+    }
+
+    const fn audio_ceiling(self) -> u64 {
+        match self {
+            Self::V4Vad => GIGAAM_VAD_MAX_INPUT_SECONDS,
+            _ => 30,
         }
     }
 
@@ -250,6 +258,11 @@ fn validate_params(
             "variant_not_loaded",
         ));
     }
+    if matches!(family, FileFamily::V4Vad) && e.vad.is_some() {
+        return Err(unsupported(
+            "File VAD is configured on the server. Omit per-request VAD options.",
+        ));
+    }
     if e.punctuation == Some(true)
         || e.itn == Some(true)
         || e.vad == Some(true)
@@ -333,9 +346,9 @@ impl From<GigasttError> for RunError {
         Self::Core(e)
     }
 }
-fn api_run_error(error: RunError, limits: &RuntimeLimits) -> ApiError {
+fn api_run_error(error: RunError, runner: &FileRunner) -> ApiError {
     match error {
-        RunError::PoolTimeout => api_timeout_error(limits),
+        RunError::PoolTimeout => api_timeout_error(&runner.limits),
         RunError::Timeout => api_inference_timeout_error(None),
         RunError::Core(GigasttError::Cancelled) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -347,9 +360,16 @@ fn api_run_error(error: RunError, limits: &RuntimeLimits) -> ApiError {
         }
         RunError::Core(e @ GigasttError::InvalidAudio { .. }) => {
             tracing::warn!("v4 audio rejected: {e:#}");
+            let ceiling = if matches!(runner.family, FileFamily::V4Vad) {
+                runner.max_audio_seconds()
+            } else {
+                30.0
+            };
             api_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid audio: provide a supported file containing 20ms to 30s of mono audio",
+                &format!(
+                    "Invalid audio: provide a supported file containing 20ms to {ceiling}s of mono audio"
+                ),
                 e.code(),
             )
         }
@@ -385,6 +405,19 @@ async fn deadline(seconds: u64) {
     }
 }
 impl FileRunner {
+    fn max_audio_seconds(&self) -> f64 {
+        let ceiling = self.family.audio_ceiling() as f64;
+        self.limits
+            .max_audio_secs_opt()
+            .unwrap_or(ceiling)
+            .min(ceiling)
+    }
+
+    fn file_vad_capability(&self) -> Option<serde_json::Value> {
+        matches!(self.family, FileFamily::V4Vad)
+            .then(|| json!({"type": "gigaam", "max_audio_seconds": self.max_audio_seconds()}))
+    }
+
     async fn run(
         &self,
         body: Bytes,
@@ -447,7 +480,7 @@ async fn transcribe(
         .runner
         .run(permit.retain(body), hint, Arc::new(AtomicBool::new(false)))
         .await
-        .map_err(|e| api_run_error(e, &state.runner.limits))?;
+        .map_err(|e| api_run_error(e, &state.runner))?;
     normal_response(result, &params.export)
 }
 async fn stream(
@@ -486,7 +519,7 @@ async fn stream(
                 super::stream::sse_data_payload(&Ok(seg))
             }
             Err(error) => {
-                let response = api_run_error(error, &state.runner.limits).into_response();
+                let response = api_run_error(error, &state.runner).into_response();
                 let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
                     .await
                     .unwrap_or_default();
@@ -522,14 +555,35 @@ fn validate_multilingual_openai_query(uri: &axum::http::Uri) -> Result<(), ApiEr
     Ok(())
 }
 
+fn validate_vad_openai_query(uri: &Uri) -> Result<(), ApiError> {
+    let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid v4 query options",
+            "invalid_query",
+        )
+    })?;
+    if pairs
+        .iter()
+        .any(|(key, _)| matches!(key.as_str(), "vad" | "file_vad"))
+    {
+        return Err(unsupported(
+            "File VAD is configured on the server. Omit per-request VAD options.",
+        ));
+    }
+    Ok(())
+}
+
 async fn openai(
     State(state): State<Arc<FileState>>,
     Extension(permit): Extension<UploadPermit>,
     uri: axum::http::Uri,
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    if matches!(state.runner.family, FileFamily::MultilingualV2(_)) {
-        validate_multilingual_openai_query(&uri)?;
+    match state.runner.family {
+        FileFamily::MultilingualV2(_) => validate_multilingual_openai_query(&uri)?,
+        FileFamily::V4Vad => validate_vad_openai_query(&uri)?,
+        _ => {}
     }
     let req = crate::server::openai::parse_v4_openai_multipart(multipart).await?;
     if req.options.model.as_deref()
@@ -559,7 +613,7 @@ async fn openai(
             Arc::new(AtomicBool::new(false)),
         )
         .await
-        .map_err(|e| api_run_error(e, &state.runner.limits))?;
+        .map_err(|e| api_run_error(e, &state.runner))?;
     Ok(crate::server::openai::render_openai_response(
         &result,
         &req.options,
@@ -600,7 +654,7 @@ impl JobExecution for FileRunner {
             message: "Unsupported v4 file job options".into(),
         })?;
         let hint = match self.family {
-            FileFamily::V4 | FileFamily::V4Ctc => LanguageHint::default(),
+            FileFamily::V4 | FileFamily::V4Vad | FileFamily::V4Ctc => LanguageHint::default(),
             FileFamily::MultilingualV2(_) => self
                 .job_store
                 .as_ref()
@@ -691,12 +745,18 @@ async fn health(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> 
     if let Some(ws) = &state.native_ws {
         body["native_v4"] = json!(ws.capability());
     }
+    if let Some(capability) = state.runner.file_vad_capability() {
+        body["file_vad"] = capability;
+    }
     Json(body)
 }
 async fn models(State(state): State<Arc<FileState>>) -> Json<serde_json::Value> {
-    let mut body = json!({"id":state.runner.family.model_id(state.runner.style),"name":state.runner.family.display_name(),"variant":state.runner.family.model_id(state.runner.style),"family":state.runner.family.name(),"head":state.runner.family.head().as_str(),"style":style_name(state.runner.style),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":state.runner.family.vocab_size(state.runner.style),"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.limits.max_audio_secs_opt().unwrap_or(30.0).min(30.0),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":state.native_ws.is_some()});
+    let mut body = json!({"id":state.runner.family.model_id(state.runner.style),"name":state.runner.family.display_name(),"variant":state.runner.family.model_id(state.runner.style),"family":state.runner.family.name(),"head":state.runner.family.head().as_str(),"style":style_name(state.runner.style),"precision":"fp32","encoder":"fp32","mode":"full_context","version":env!("CARGO_PKG_VERSION"),"sample_rate":16000,"vocab_size":state.runner.family.vocab_size(state.runner.style),"pool_size":1,"pool_available":state.runner.slot.available_permits(),"max_audio_seconds":state.runner.max_audio_seconds(),"supported_formats":["wav","mp3","m4a","ogg","flac","opus","webm"],"supported_rates":[],"punctuation":false,"itn":false,"diarization":false,"execution_provider":"cpu","streaming":state.native_ws.is_some()});
     if let Some(ws) = &state.native_ws {
         body["native_v4"] = json!(ws.capability());
+    }
+    if let Some(capability) = state.runner.file_vad_capability() {
+        body["file_vad"] = capability;
     }
     Json(body)
 }
@@ -793,6 +853,30 @@ pub async fn run_v4_files_with_streaming(
     .await
 }
 
+/// Start raw v4 RNNT server files with the verified GigaAM VAD sidecar.
+/// The optional native WebSocket runs its separately verified streaming pack.
+pub async fn run_v4_files_with_gigaam_vad(
+    engine: V4Engine,
+    vad: GigaamVad,
+    config: ServerConfig,
+    streaming: Option<NativeV4Streaming>,
+    shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> anyhow::Result<()> {
+    serve_file_profile(
+        Arc::new(move |body, limit, _, flag| {
+            engine
+                .transcribe_bytes_with_gigaam_vad(body, &vad, Some(flag), limit)
+                .map(|result| result.transcript)
+        }),
+        TranscriptStyle::Raw,
+        FileFamily::V4Vad,
+        config,
+        streaming,
+        shutdown,
+    )
+    .await
+}
+
 pub async fn run_v4_ctc_files(
     engine: V4CtcEngine,
     style: TranscriptStyle,
@@ -870,12 +954,13 @@ async fn serve_file_profile(
     streaming: Option<NativeV4Streaming>,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> anyhow::Result<()> {
+    let ceiling = family.audio_ceiling();
     anyhow::ensure!(
         !config.metrics_enabled
             && config.config_path.is_none()
             && config.batch_pool_size == 0
-            && config.limits.max_audio_secs <= 30,
-        "v4 requires an audio limit no greater than 30 seconds, without metrics, config reload or a separate batch pool"
+            && config.limits.max_audio_secs <= ceiling,
+        "v4 requires an audio limit no greater than {ceiling} seconds, without metrics, config reload or a separate batch pool"
     );
     anyhow::ensure!(
         streaming
@@ -1239,6 +1324,189 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_v4_file_vad_uses_one_file_runner_for_all_consumers() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = probe.local_addr().unwrap();
+        drop(probe);
+        let mut config = ServerConfig::local(addr.port());
+        config.limits.max_audio_secs = 75;
+        config.limits.jobs_enabled = true;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let decode: NativeRun = Arc::new({
+            let calls = calls.clone();
+            move |body, limit, _, abort| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                assert_eq!(limit, Some(75.0));
+                assert!(!abort.load(Ordering::Relaxed));
+                if body == Bytes::from_static(b"too long") {
+                    return Err(GigasttError::AudioTooLong {
+                        observed_secs: 76.0,
+                        limit_secs: 75.0,
+                    });
+                }
+                assert_eq!(body, Bytes::from_static(b"fixture"));
+                Ok(TranscribeResult {
+                    text: "speech".into(),
+                    words: vec![],
+                    duration_s: 46.0,
+                    confidence: None,
+                })
+            }
+        });
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(serve_file_profile(
+            decode,
+            TranscriptStyle::Raw,
+            FileFamily::V4Vad,
+            config,
+            None,
+            Some(shutdown_rx),
+        ));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let url = |path: &str| format!("http://{addr}{path}");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while client.get(url("/ready")).send().await.is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+
+        for route in ["/health", "/v1/models"] {
+            let metadata: serde_json::Value = client
+                .get(url(route))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(
+                metadata["file_vad"],
+                json!({"type":"gigaam", "max_audio_seconds":75.0})
+            );
+            assert_eq!(metadata["variant"], "gigaam-v4-rnnt-raw-fp32");
+            assert_eq!(metadata["streaming"], false);
+        }
+        for route in ["/v1/transcribe", "/v1/transcribe/stream", "/v1/jobs"] {
+            let response = client
+                .post(url(&format!("{route}?vad=false")))
+                .body("fixture")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap()["code"],
+                "unsupported_v4_option"
+            );
+        }
+        let openai = || {
+            reqwest::multipart::Form::new()
+                .text("model", "gigaam-v4-rnnt-raw-fp32")
+                .part(
+                    "file",
+                    reqwest::multipart::Part::text("fixture").file_name("fixture.wav"),
+                )
+        };
+        let response = client
+            .post(url("/v1/audio/transcriptions?vad=false"))
+            .multipart(openai())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let response = client
+            .post(url("/v1/transcribe"))
+            .body("too long")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            "audio_too_long"
+        );
+        let result: serde_json::Value = client
+            .post(url("/v1/transcribe"))
+            .body("fixture")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["text"], "speech");
+        assert_eq!(result["duration"], 46.0);
+        let events = client
+            .post(url("/v1/transcribe/stream"))
+            .body("fixture")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let payloads: Vec<_> = events
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .collect();
+        assert_eq!(payloads.len(), 1);
+        let event: serde_json::Value = serde_json::from_str(payloads[0]).unwrap();
+        assert_eq!(event["type"], "final");
+        assert_eq!(event["text"], "speech");
+        let result: serde_json::Value = client
+            .post(url("/v1/audio/transcriptions"))
+            .multipart(openai())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["text"], "speech");
+
+        let submitted = client
+            .post(url("/v1/jobs"))
+            .body("fixture")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(submitted.status(), StatusCode::ACCEPTED);
+        let job: serde_json::Value = submitted.json().await.unwrap();
+        let result_url = url(&format!(
+            "/v1/jobs/{}/result",
+            job["job_id"].as_str().unwrap()
+        ));
+        let result: serde_json::Value = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let response = client.get(&result_url).send().await.unwrap();
+                if response.status() == StatusCode::OK {
+                    break response.json().await.unwrap();
+                }
+                assert_eq!(response.status(), StatusCode::CONFLICT);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result["text"], "speech");
+        assert_eq!(result["duration"], 46.0);
+        assert_eq!(calls.load(Ordering::Relaxed), 5);
+        shutdown_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn test_v4_pool_checkout_timeout_upload_retry_hint() {
         // Saturate the real file-profile upload route without loading a model.
         // The fake decoder holds the input permit until explicitly released.
@@ -1375,7 +1643,7 @@ mod tests {
                 config::pool_retry_after_ms(&runner.limits),
                 (expected * 1000) as u32
             );
-            let response = api_run_error(RunError::PoolTimeout, &runner.limits).into_response();
+            let response = api_run_error(RunError::PoolTimeout, &runner).into_response();
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
             assert_eq!(response.headers()["retry-after"], expected.to_string());
             let payload: serde_json::Value = serde_json::from_slice(

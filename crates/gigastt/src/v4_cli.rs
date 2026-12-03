@@ -2,7 +2,7 @@
 use anyhow::{Result, ensure};
 use clap::{ArgMatches, Args, parser::ValueSource};
 use gigastt_core::{
-    inference::v4::LanguageHint,
+    inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, LanguageHint},
     model::{PackHead, TranscriptStyle},
 };
 use std::path::PathBuf;
@@ -122,6 +122,15 @@ pub(crate) fn validate_requested_profile(
         ensure!(
             command == "transcribe" || !args.get_flag("delete_source"),
             "GigaAM VAD requires keeping or archiving the input file. Omit --delete-source."
+        );
+    }
+    if matches
+        .subcommand_matches("serve")
+        .is_some_and(|args| explicit(args, "v4_file_vad_model"))
+    {
+        ensure!(
+            selection.is_some_and(V4Selection::supports_gigaam_vad),
+            "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
         );
     }
     if selection.is_some() {
@@ -248,10 +257,15 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
                 id.replace('_', "-")
             );
         }
+        let ceiling = if explicit(args, "v4_file_vad_model") {
+            GIGAAM_VAD_MAX_INPUT_SECONDS
+        } else {
+            30
+        };
         ensure!(
             args.get_one::<u64>("max_audio_secs")
-                .is_none_or(|&n| n <= 30),
-            "v4 supports at most 30 seconds per full-context file"
+                .is_none_or(|&n| n <= ceiling),
+            "v4 supports at most {ceiling} seconds per file with the selected profile"
         );
         if explicit(args, "v4_streaming_model_dir") {
             gigastt_core::model::V4StreamContext::from_millis(
@@ -489,6 +503,7 @@ pub(crate) async fn batch_transcribe_fn(
 pub(crate) async fn serve(
     selection: V4Selection,
     model_dir: String,
+    file_vad_model: Option<PathBuf>,
     streaming_dir: Option<PathBuf>,
     future_context_ms: u16,
     config: gigastt::server::ServerConfig,
@@ -500,9 +515,13 @@ pub(crate) async fn serve(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine};
+        use gigastt_core::inference::v4::{GigaamVad, MultilingualV2Engine, V4CtcEngine, V4Engine};
         use std::path::Path;
         let style = selection.style;
+        ensure!(
+            file_vad_model.is_none() || selection.supports_gigaam_vad(),
+            "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
+        );
         if let Some(hint) = selection.multilingual_hint {
             let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
@@ -553,8 +572,12 @@ pub(crate) async fn serve(
                 .await
         } else {
             ensure!(selection.head == PackHead::Rnnt, "unsupported v4 head");
-            let (engine, streaming) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let (engine, streaming, vad) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let context = gigastt_core::model::V4StreamContext::from_millis(future_context_ms)?;
+                let vad = file_vad_model
+                    .as_deref()
+                    .map(|path| GigaamVad::load(path, &selection.mkl_dir))
+                    .transpose()?;
                 let engine = V4Engine::load(Path::new(&model_dir), &selection.mkl_dir)?;
                 let streaming = streaming_dir
                     .as_deref()
@@ -562,11 +585,16 @@ pub(crate) async fn serve(
                         gigastt::server::NativeV4Streaming::load(dir, &selection.mkl_dir, context)
                     })
                     .transpose()?;
-                Ok((engine, streaming))
+                Ok((engine, streaming, vad))
             })
             .await??;
-            gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None)
-                .await
+            if let Some(vad) = vad {
+                gigastt::server::run_v4_files_with_gigaam_vad(engine, vad, config, streaming, None)
+                    .await
+            } else {
+                gigastt::server::run_v4_files_with_streaming(engine, style, config, streaming, None)
+                    .await
+            }
         }
     }
     #[cfg(not(all(
@@ -582,6 +610,7 @@ pub(crate) async fn serve(
             selection.mkl_dir,
             selection.multilingual_hint,
             model_dir,
+            file_vad_model,
             streaming_dir,
             future_context_ms,
             config,
@@ -599,6 +628,95 @@ mod tests {
         ("transcribe-batch", &["input", "output"]),
         ("watch", &["input", "output"]),
     ];
+
+    crate::test_env::isolated_env_test!(test_v4_server_file_vad_profile,
+        [
+            ("GIGASTT_V4_FILE_VAD_MODEL", None),
+            ("GIGASTT_MAX_AUDIO_SECS", None),
+            ("GIGASTT_ENCODER_INTRA_THREADS", None),
+        ] => {
+            use clap::{CommandFactory, FromArgMatches};
+
+            fn validate(argv: &[&str]) -> anyhow::Result<()> {
+                let matches = crate::Cli::command().try_get_matches_from(argv)?;
+                let cli = crate::Cli::from_arg_matches(&matches)?;
+                let selection = cli.family.resolve()?;
+                super::validate_requested_profile(&matches, selection.as_ref())
+            }
+
+            let flags = ["--v4-file-vad-model", "vad.onnx"];
+            let mut legacy = vec!["gigastt", "serve"];
+            legacy.extend(flags);
+            assert!(validate(&legacy).unwrap_err().to_string().contains("requires explicit raw"));
+
+            let file = ["gigastt", "transcribe", "audio.wav", "--v4-file-vad-model", "vad.onnx"];
+            assert!(crate::Cli::command().try_get_matches_from(file).is_err());
+
+            for (family, head, style) in [
+                ("gigaam_v4", "rnnt", "raw"),
+                ("gigaam_v4", "rnnt", "e2e"),
+                ("gigaam_v4", "ctc", "raw"),
+                ("gigaam_multilingual_v2", "rnnt", "raw"),
+            ] {
+                let mut argv = vec![
+                    "gigastt", "serve", "--model-dir", "pack", "--model-family", family,
+                    "--model-head", head, "--transcript-style", style, "--model-precision", "fp32",
+                    "--v4-mkl-runtime-dir", "mkl",
+                ];
+                if (family, head, style) == ("gigaam_v4", "rnnt", "raw") {
+                    let plain = [&argv[..], &["--max-audio-secs", "31"]].concat();
+                    assert!(validate(&plain).unwrap_err().to_string().contains("at most 30 seconds"));
+                    argv.extend(flags);
+                    for limit in ["0", "31", "120"] {
+                        let args = [&argv[..], &["--max-audio-secs", limit]].concat();
+                        let result = validate(&args);
+                        if cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu")) {
+                            assert!(result.is_ok(), "{limit}: {result:?}");
+                        } else {
+                            assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                        }
+                    }
+                    let over = [&argv[..], &["--max-audio-secs", "121"]].concat();
+                    assert!(validate(&over).unwrap_err().to_string().contains("at most 120 seconds"));
+                } else {
+                    argv.extend(flags);
+                    assert!(validate(&argv).unwrap_err().to_string().contains("requires explicit raw"));
+                }
+            }
+        },
+    );
+
+    #[cfg(all(
+        feature = "v4-mkl",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    ))]
+    #[tokio::test]
+    async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
+        use gigastt_core::{error::GigasttError, model::TranscriptStyle};
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-vad.onnx");
+        let error = super::serve(
+            super::V4Selection {
+                head: PackHead::Rnnt,
+                style: TranscriptStyle::Raw,
+                mkl_dir: dir.path().to_owned(),
+                multilingual_hint: None,
+            },
+            dir.path().join("file-pack").display().to_string(),
+            Some(missing.clone()),
+            None,
+            320,
+            gigastt::server::ServerConfig::local(0),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<GigasttError>(), Some(GigasttError::ModelLoad { path, .. }) if path == &missing.display().to_string())
+        );
+    }
 
     #[test]
     fn test_gigaam_vad_flag_is_offline_transcription_only() {

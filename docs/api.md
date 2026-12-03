@@ -1106,16 +1106,37 @@ See [CLI selection](cli.md#explicit-v4-full-context-file-profile) and
 - `GET /v1/ws` rejects streaming with 409 `streaming_unsupported`;
   `POST /v1/admin/reload` rejects hot reload.
 
-The maximum is 30 seconds of decoded audio (or the lower operator limit).
-Longer inputs fail with `audio_too_long`, never silent truncation or a legacy
-chunking route. V4 does not support raw headerless telephony, split-speaker
-channels, extra punctuation/ITN, hotwords, VAD, language hints or
+The ordinary full-context maximum is 30 seconds of decoded audio (or the
+lower operator limit). Longer inputs fail with `audio_too_long`. V4 does not
+support raw headerless telephony, split-speaker channels, extra
+punctuation/ITN, hotwords, per-request VAD, language hints or
 diarization. Unsupported options return 400 `unsupported_v4_option`.
 The same origin, rate, body-size, upload-admission and request-ID middleware
 protects the routes. Cancellation/timeout retains the single native request
 slot until the blocking operation actually finishes; no native preemption
 is promised. Graceful drain observes its configured deadline, but the CLI
 runtime may remain alive until already-running native blocking work returns.
+
+### Optional GigaAM VAD for raw RNNT server files
+
+An operator can load the verified local [GigaAM VAD sidecar](v4-gigaam-vad.md)
+with `serve --v4-file-vad-model` on the explicit raw bilingual v4 RNNT FP32
+profile. REST, final-only file SSE, OpenAI-compatible files and enabled jobs
+use the sidecar before recognition. The source cap is 120 seconds or a lower
+positive server limit. `--max-audio-secs 0` selects the 120-second profile
+cap, and values above it are rejected at startup. Each speech region uses
+full-context inference within the existing 30-second segment cap. Word times
+refer to the original source. Duration fields, where present, include pauses.
+A speech-free input can produce an empty transcript.
+
+`GET /health` and `GET /v1/models` include an optional `file_vad` object when
+enabled, with `type` set to `gigaam` and `max_audio_seconds` set to the
+effective source limit. The model ID stays `gigaam-v4-rnnt-raw-fp32`.
+`mode: full_context` refers to recognition within each segment. Omit
+per-request `vad` options, including `vad=false`. The operator selects the
+sidecar for the listener. Upload, queue, cancellation and timeout controls
+apply through all file stages. A separately configured native WebSocket uses
+its own streaming pack.
 
 
 ### Explicit Multilingual-v2 full-context file profile
