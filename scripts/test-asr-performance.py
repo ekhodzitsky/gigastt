@@ -3,7 +3,7 @@
 import copy
 import importlib.util
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import tempfile
 import json
 import subprocess
@@ -28,6 +28,113 @@ def report():
             'binary_sha256': {'base': 'c'*64, 'candidate': 'd'*64},
             'heads': {h: {side: [copy.deepcopy(sample) for _ in range(7)]
                           for side in ['base', 'candidate']} for h in asr.HEADS}}
+
+
+class ProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.cache = Path(temporary.name) / 'models with spaces'
+        assets = copy.deepcopy(asr.ASSETS)
+        self.contents = {}
+        for head, models in assets['models'].items():
+            for name in models:
+                data = f'fixture for {head}/{name}'.encode()
+                models[name] = asr.hashlib.sha256(data).hexdigest()
+                self.contents[head, name] = data
+        self.assertEqual(len(self.contents), 8)
+        self.enterContext(patch.object(asr, 'ASSETS', assets))
+        self.enterContext(patch('builtins.print'))
+        self.expected_downloads = [
+            call('cargo', 'run', '--locked', '-p', 'gigastt', '--', 'download',
+                 '--model-variant', head, '--model-dir', str(self.cache / head), '--skip-diarization')
+            for head in ('rnnt', 'e2e_rnnt')
+        ]
+
+    def fill_missing(self, head=None):
+        for (variant, name), data in self.contents.items():
+            if head is not None and variant != head:
+                continue
+            model = self.cache / variant / name
+            model.parent.mkdir(parents=True, exist_ok=True)
+            if not model.exists():
+                model.write_bytes(data)
+
+    def download(self, *args):
+        self.fill_missing(args[args.index('--model-variant') + 1])
+
+    def test_cli_skips_downloader_on_exact_cache_hit(self):
+        self.fill_missing()
+        with patch.object(asr.sys, 'argv', ['asr-performance.py', '--provision-models', str(self.cache)]), \
+             patch.object(asr, 'command') as download:
+            asr.main()
+        download.assert_not_called()
+
+    def test_cold_cache_and_partial_cache_use_existing_downloader(self):
+        for cached_head in (None, 'rnnt'):
+            with self.subTest(cached_head=cached_head):
+                if self.cache.exists():
+                    shutil.rmtree(self.cache)
+                if cached_head is not None:
+                    self.fill_missing(cached_head)
+                with patch.object(asr, 'command', side_effect=self.download) as download:
+                    asr.provision_models(self.cache)
+                self.assertEqual(download.call_args_list, self.expected_downloads)
+                for (head, name), data in self.contents.items():
+                    self.assertEqual((self.cache / head / name).read_bytes(), data)
+
+    def test_every_corrupt_member_is_rejected_after_downloader_skips_it(self):
+        self.fill_missing()
+        for (head, name), data in self.contents.items():
+            with self.subTest(head=head, name=name):
+                model = self.cache / head / name
+                model.write_bytes(b'corrupt')
+                try:
+                    with patch.object(asr, 'command', side_effect=self.download) as download, \
+                         self.assertRaisesRegex(ValueError, f'unpinned model: {head}/{name}'):
+                        asr.provision_models(self.cache)
+                    self.assertEqual(download.call_args_list, self.expected_downloads)
+                    self.assertEqual(model.read_bytes(), b'corrupt')
+                finally:
+                    model.write_bytes(data)
+
+    def test_successful_download_exit_with_missing_files_fails(self):
+        with patch.object(asr, 'command') as download, self.assertRaisesRegex(ValueError, 'missing model'):
+            asr.provision_models(self.cache)
+        self.assertEqual(download.call_args_list, self.expected_downloads)
+
+    def test_downloader_failure_stops_provisioning(self):
+        with patch.object(asr, 'command', side_effect=subprocess.CalledProcessError(17, 'cargo')) as download, \
+             self.assertRaises(subprocess.CalledProcessError) as failure:
+            asr.provision_models(self.cache)
+        self.assertEqual(failure.exception.returncode, 17)
+        self.assertEqual(download.call_args_list, self.expected_downloads[:1])
+
+    def test_relative_cache_path_reaches_downloader_as_absolute(self):
+        cache = Path(asr.os.path.relpath(self.cache))
+        with patch.object(asr, 'command', side_effect=self.download) as download:
+            asr.provision_models(cache)
+        self.assertEqual(download.call_args_list, self.expected_downloads)
+
+    def test_present_manifest_keeps_legacy_validation(self):
+        self.fill_missing()
+        manifest = self.cache / 'e2e_rnnt' / 'manifest.toml'
+        for dangling in (False, True):
+            if dangling and sys.platform == 'win32':
+                continue
+            with self.subTest(dangling=dangling):
+                if dangling:
+                    manifest.symlink_to('missing.toml')
+                else:
+                    manifest.write_text('schema_version = 1\n')
+                try:
+                    responses = [None, subprocess.CalledProcessError(17, 'cargo')]
+                    with patch.object(asr, 'command', side_effect=responses) as download, \
+                         self.assertRaises(subprocess.CalledProcessError):
+                        asr.provision_models(self.cache)
+                    self.assertEqual(download.call_args_list, self.expected_downloads)
+                finally:
+                    manifest.unlink()
 
 
 class ComparisonTests(unittest.TestCase):
@@ -245,6 +352,9 @@ class ComparisonTests(unittest.TestCase):
     def test_ci_and_release_require_comparison(self):
         root = Path(__file__).resolve().parents[1]
         ci = (root / '.github/workflows/ci.yml').read_text()
+        provisioning = ci.split('      - name: Provision both pinned ASR heads\n', 1)[1].split('\n      - name:', 1)[0]
+        self.assertIn('python3 scripts/asr-performance.py --provision-models "$HOME/.gigastt/asr-performance-models"',
+                      provisioning)
         smoke = ci.split('  model-smoke:', 1)[1].split('\n  e2e-tests:', 1)[0]
         self.assertIn('asr-performance', smoke)
         self.assertIn('ASR_RESULT: ${{ needs.asr-performance.result }}', smoke)

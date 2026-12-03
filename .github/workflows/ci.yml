@@ -617,10 +617,7 @@ jobs:
           path: ~/.gigastt/asr-performance-models
           key: asr-performance-${{ hashFiles('scripts/asr-performance-assets.json') }}
       - name: Provision both pinned ASR heads
-        run: |
-          for head in rnnt e2e_rnnt; do
-            cargo run --locked -p gigastt -- download --model-variant "$head" --model-dir "$HOME/.gigastt/asr-performance-models/$head" --skip-diarization
-          done
+        run: python3 scripts/asr-performance.py --provision-models "$HOME/.gigastt/asr-performance-models"
       - name: Compare full ASR revisions
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
