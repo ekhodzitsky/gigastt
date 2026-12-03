@@ -117,10 +117,8 @@ pub struct GigasttV4Engine {
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) struct V4EngineSlot {
-    pub engine: gigastt_core::inference::v4::V4Engine,
-    pub style: gigastt_core::model::TranscriptStyle,
-}
+pub(crate) type V4EngineSlot =
+    dyn Fn(&std::path::Path) -> Result<String, gigastt_core::error::GigasttError> + Send + Sync;
 
 #[cfg(all(
     feature = "v4-mkl",
@@ -139,12 +137,9 @@ fn v4_engines() -> &'static Mutex<HashMap<u64, Arc<V4EngineSlot>>> {
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-pub(crate) fn insert_v4_engine(
-    engine: gigastt_core::inference::v4::V4Engine,
-    style: gigastt_core::model::TranscriptStyle,
-) -> *mut GigasttV4Engine {
+pub(crate) fn insert_v4_engine(engine: Arc<V4EngineSlot>) -> *mut GigasttV4Engine {
     let id = next_id();
-    lock_map(v4_engines()).insert(id, Arc::new(V4EngineSlot { engine, style }));
+    lock_map(v4_engines()).insert(id, engine);
     as_ptr(id)
 }
 

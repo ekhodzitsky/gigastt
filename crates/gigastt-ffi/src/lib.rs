@@ -37,7 +37,8 @@ pub use stream::{
     gigastt_stream_flush, gigastt_stream_free, gigastt_stream_new, gigastt_stream_process_chunk,
 };
 pub use v4::{
-    GigasttV4EngineResult, gigastt_v4_engine_free, gigastt_v4_engine_new, gigastt_v4_supported,
+    GigasttV4EngineResult, gigastt_v4_ctc_engine_new, gigastt_v4_engine_free,
+    gigastt_v4_engine_new, gigastt_v4_multilingual_v2_engine_new, gigastt_v4_supported,
     gigastt_v4_transcribe_file,
 };
 

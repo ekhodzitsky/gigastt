@@ -82,9 +82,9 @@ separate assets. The signed [v2.23.0 RNNT bundle](v4-rnnt-delivery.md#verify-and
 provides the file pack; see [v4 pack validation](v4-pack-validation.md) for
 runtime requirements. No implicit fallback is performed.
 
-The Rust core and CLI/server additionally support the explicit native cached
-streaming and CTC/Multilingual-v2 profiles. Those profiles are not exposed by
-these foreign RNNT file bindings. See the [supported surface matrix](v4-supplemental-delivery.md#supported-scope).
+The C ABI also exposes the CTC and Multilingual-v2 FP32 file profiles. For
+the full set of file and native streaming routes, see the
+[supported surface matrix](v4-supplemental-delivery.md#supported-scope).
 
 The Rust API exposes `gigastt_core::inference::v4::V4Engine::load(pack_dir,
 mkl_runtime_dir)`, `transcribe` for validated native PCM, and with `file-decode`
@@ -125,8 +125,24 @@ void recognize_v4(void) {
 }
 ```
 
-The constructor returns either a separate opaque v4 engine ID or an owned
-UTF-8 JSON error string. File transcription returns owned JSON containing
+Choose the constructor matching the exact file pack:
+
+| Constructor | Profile |
+|---|---|
+| `gigastt_v4_engine_new(pack_dir, mkl_runtime_dir, style)` | [GigaAM v4 RNNT](v4-rnnt-delivery.md) |
+| `gigastt_v4_ctc_engine_new(pack_dir, mkl_runtime_dir, style)` | [GigaAM v4 CTC](v4-ctc-pack.md) |
+| `gigastt_v4_multilingual_v2_engine_new(pack_dir, mkl_runtime_dir, style, language_hint)` | [GigaAM Multilingual-v2 RNNT](multilingual-v2.md) |
+
+Each constructor accepts `raw` or `e2e`. For Multilingual-v2, pass `NULL`
+or `"auto"` for the default hint, or a supported tag expression such as
+`"ru-en"`. The `kz` alias and other tag rules follow the
+[Multilingual-v2 language-hint contract](multilingual-v2.md#conditioning-not-language-detection).
+The hint is fixed for the life of the handle. An invalid supplied hint returns
+`invalid_language_hint` before pack loading.
+
+Every constructor returns either an opaque v4 engine ID or an owned UTF-8
+JSON error string. Use the same file and free functions shown above for any
+v4 handle. File transcription returns owned JSON containing
 `result` (`style`, `text`, `words`, `tokens`, `duration_s`, `confidence`) or
 `error` (`code`, `message`). Free every returned string with
 `gigastt_string_free`, and every successful v4 handle with

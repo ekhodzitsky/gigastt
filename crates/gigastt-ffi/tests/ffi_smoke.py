@@ -10,9 +10,11 @@ Expects the library at:
 """
 
 import ctypes
+import json
 import os
 import platform
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -20,7 +22,7 @@ def find_library() -> Path:
     """Locate libgigastt shared library relative to project root."""
     profile = os.environ.get("CARGO_PROFILE", "debug")
     root = Path(__file__).parent.parent.parent.parent
-    target_dir = root / "target" / profile
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / profile
 
     system = platform.system()
     if system == "Darwin":
@@ -94,6 +96,48 @@ def test_stream_flush_null():
     print("✓ gigastt_stream_flush(null, null) -> NULL")
 
 
+class V4EngineResult(ctypes.Structure):
+    _fields_ = [("engine", ctypes.c_void_p), ("error", ctypes.c_void_p)]
+
+
+def test_v4_file_profiles():
+    lib = load_lib()
+    lib.gigastt_v4_supported.argtypes = []
+    lib.gigastt_v4_supported.restype = ctypes.c_bool
+    supported = lib.gigastt_v4_supported()
+    lib.gigastt_string_free.argtypes = [ctypes.c_void_p]
+    lib.gigastt_string_free.restype = None
+
+    rnnt = lib.gigastt_v4_engine_new
+    ctc = lib.gigastt_v4_ctc_engine_new
+    multilingual = lib.gigastt_v4_multilingual_v2_engine_new
+    for constructor in (rnnt, ctc, multilingual):
+        constructor.restype = V4EngineResult
+        constructor.argtypes = [ctypes.c_char_p] * (4 if constructor is multilingual else 3)
+
+    def expect_error(result, code):
+        assert not result.engine and result.error, (result.engine, result.error)
+        try:
+            error = json.loads(ctypes.string_at(result.error))["error"]
+            assert error["code"] == (code if supported else "unsupported_capability"), error
+        finally:
+            lib.gigastt_string_free(result.error)
+
+    with tempfile.TemporaryDirectory() as empty:
+        path = os.fsencode(empty)
+        for constructor in (rnnt, ctc):
+            for style in (b"raw", b"e2e"):
+                expect_error(constructor(path, path, style), "model_load_error")
+            expect_error(constructor(path, path, b"unknown"), "invalid_input")
+        for style in (b"raw", b"e2e"):
+            for hint in (None, b"auto", b"KZ", b"ru-en"):
+                expect_error(multilingual(path, path, style, hint), "model_load_error")
+        for hint in (b"", b"unknown", b"\xff"):
+            expect_error(multilingual(path, path, b"raw", hint), "invalid_language_hint")
+
+    print(f"✓ v4 file constructor error ownership and explicit profiles (supported={supported})")
+
+
 def main():
     print("gigastt FFI smoke tests")
     print("-" * 40)
@@ -102,6 +146,7 @@ def main():
     test_string_free_null()
     test_stream_process_chunk_null()
     test_stream_flush_null()
+    test_v4_file_profiles()
     print("-" * 40)
     print("All FFI smoke tests passed.")
     return 0

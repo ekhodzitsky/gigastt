@@ -223,6 +223,34 @@ struct GigasttV4EngineResult gigastt_v4_engine_new(const char *pack_dir,
                                                    const char *style);
 
 /**
+ * Load the explicit local v4 CTC FP32 file pack with a fixed style (`raw`
+ * or `e2e`) and the trusted local MKL runtime. Use the existing v4 file and
+ * free functions for the returned handle.
+ *
+ * # Safety
+ * All input pointers have the same memory contract as
+ * `gigastt_v4_engine_new`.
+ */
+struct GigasttV4EngineResult gigastt_v4_ctc_engine_new(const char *pack_dir,
+                                                       const char *mkl_runtime_dir,
+                                                       const char *style);
+
+/**
+ * Load the explicit local Multilingual-v2 RNNT FP32 file pack, trusted
+ * local MKL runtime and a fixed style (`raw` or `e2e`). A NULL language
+ * hint selects `auto`; otherwise pass a supported tag or hyphen-separated
+ * mixture. The hint applies to every file transcribed with this handle.
+ *
+ * # Safety
+ * All input pointers, including the optional hint, have the same memory
+ * contract as `gigastt_v4_engine_new`.
+ */
+struct GigasttV4EngineResult gigastt_v4_multilingual_v2_engine_new(const char *pack_dir,
+                                                                   const char *mkl_runtime_dir,
+                                                                   const char *style,
+                                                                   const char *language_hint);
+
+/**
  * Transcribe a supported container (at most 30 seconds), returning newly
  * allocated UTF-8 JSON with either a `result` or an `error` member. Free it
  * using `gigastt_string_free`. Audio paths must remain inside the working

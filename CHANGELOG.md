@@ -21,6 +21,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Add explicit Multilingual-v2 RNNT FP32 offline batch transcription for raw
   and e2e, reusing one engine and one typed language hint for the entire batch.
 
+- Expose the raw and e2e GigaAM v4 CTC and Multilingual-v2 RNNT FP32 file
+  profiles through additive C ABI constructors, with a fixed language hint
+  for each Multilingual-v2 engine.
+
 - Add explicit GigaAM v4 CTC FP32 offline batch transcription for raw and e2e.
   Reuse one loaded engine with the existing serial batch output and source policies.
 

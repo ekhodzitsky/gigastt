@@ -13,10 +13,18 @@ use crate::handles::GigasttV4Engine;
 ))]
 use {
     crate::handles::{get_v4_engine, insert_v4_engine, take_v4_engine},
-    gigastt_core::{error::GigasttError, inference::v4::V4Engine, model::TranscriptStyle},
+    gigastt_core::{
+        error::GigasttError,
+        inference::v4::{
+            LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine, V4Token, V4Transcription,
+        },
+        model::TranscriptStyle,
+        transcript::WordInfo,
+    },
     std::{
         ffi::CStr,
         path::{Component, Path, PathBuf},
+        sync::Arc,
     },
 };
 
@@ -140,7 +148,92 @@ pub unsafe extern "C" fn gigastt_v4_engine_new(
     mkl_runtime_dir: *const c_char,
     style: *const c_char,
 ) -> GigasttV4EngineResult {
-    catch_ffi_panic("gigastt_v4_engine_new", || {
+    // SAFETY: caller guarantees the input string memory contracts.
+    unsafe {
+        new_file_engine(
+            "gigastt_v4_engine_new",
+            FileProfile::Rnnt,
+            pack_dir,
+            mkl_runtime_dir,
+            style,
+            ptr::null(),
+        )
+    }
+}
+
+/// Load the explicit local v4 CTC FP32 file pack with a fixed style (`raw`
+/// or `e2e`) and the trusted local MKL runtime. Use the existing v4 file and
+/// free functions for the returned handle.
+///
+/// # Safety
+/// All input pointers have the same memory contract as
+/// `gigastt_v4_engine_new`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gigastt_v4_ctc_engine_new(
+    pack_dir: *const c_char,
+    mkl_runtime_dir: *const c_char,
+    style: *const c_char,
+) -> GigasttV4EngineResult {
+    // SAFETY: caller guarantees the input string memory contracts.
+    unsafe {
+        new_file_engine(
+            "gigastt_v4_ctc_engine_new",
+            FileProfile::Ctc,
+            pack_dir,
+            mkl_runtime_dir,
+            style,
+            ptr::null(),
+        )
+    }
+}
+
+/// Load the explicit local Multilingual-v2 RNNT FP32 file pack, trusted
+/// local MKL runtime and a fixed style (`raw` or `e2e`). A NULL language
+/// hint selects `auto`; otherwise pass a supported tag or hyphen-separated
+/// mixture. The hint applies to every file transcribed with this handle.
+///
+/// # Safety
+/// All input pointers, including the optional hint, have the same memory
+/// contract as `gigastt_v4_engine_new`.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gigastt_v4_multilingual_v2_engine_new(
+    pack_dir: *const c_char,
+    mkl_runtime_dir: *const c_char,
+    style: *const c_char,
+    language_hint: *const c_char,
+) -> GigasttV4EngineResult {
+    // SAFETY: caller guarantees the input string memory contracts.
+    unsafe {
+        new_file_engine(
+            "gigastt_v4_multilingual_v2_engine_new",
+            FileProfile::MultilingualV2,
+            pack_dir,
+            mkl_runtime_dir,
+            style,
+            language_hint,
+        )
+    }
+}
+
+enum FileProfile {
+    Rnnt,
+    Ctc,
+    MultilingualV2,
+}
+
+/// Input pointers obey the string memory contract of the exported constructors.
+#[allow(unsafe_code)]
+unsafe fn new_file_engine(
+    operation: &'static str,
+    profile: FileProfile,
+    pack_dir: *const c_char,
+    mkl_runtime_dir: *const c_char,
+    style: *const c_char,
+    language_hint: *const c_char,
+) -> GigasttV4EngineResult {
+    catch_ffi_panic(operation, || {
         #[cfg(all(
             feature = "v4-mkl",
             target_os = "linux",
@@ -162,9 +255,59 @@ pub unsafe extern "C" fn gigastt_v4_engine_new(
                 Ok(v) => v,
                 Err(e) => return construction_error("invalid_input", e),
             };
-            match V4Engine::load(Path::new(pack), Path::new(mkl)) {
+            let (pack, mkl) = (Path::new(pack), Path::new(mkl));
+            let engine = match profile {
+                FileProfile::Rnnt => V4Engine::load(pack, mkl).map(|engine| {
+                    insert_v4_engine(Arc::new(move |path| {
+                        engine.transcribe_file(path, style, None).map(render_rnnt)
+                    }))
+                }),
+                FileProfile::Ctc => V4CtcEngine::load(pack, mkl).map(|engine| {
+                    insert_v4_engine(Arc::new(move |path| {
+                        let result = engine.transcribe_file(path, style, None)?;
+                        Ok(render_file(
+                            result.style,
+                            &result.text,
+                            &result.words,
+                            &result.tokens,
+                            result.duration_s,
+                            result.confidence,
+                        ))
+                    }))
+                }),
+                FileProfile::MultilingualV2 => {
+                    let hint = if language_hint.is_null() {
+                        LanguageHint::default()
+                    } else {
+                        // SAFETY: caller guarantees readable C string storage.
+                        let value = match unsafe { read_string(language_hint) } {
+                            Ok(value) => value,
+                            Err(error) => {
+                                return construction_error("invalid_language_hint", error);
+                            }
+                        };
+                        match value.parse::<LanguageHint>() {
+                            Ok(hint) => hint,
+                            Err(error) => {
+                                return construction_error(
+                                    "invalid_language_hint",
+                                    &error.to_string(),
+                                );
+                            }
+                        }
+                    };
+                    MultilingualV2Engine::load(pack, mkl).map(|engine| {
+                        insert_v4_engine(Arc::new(move |path| {
+                            engine
+                                .transcribe_file(path, style, hint, None)
+                                .map(render_rnnt)
+                        }))
+                    })
+                }
+            };
+            match engine {
                 Ok(engine) => GigasttV4EngineResult {
-                    engine: insert_v4_engine(engine, style),
+                    engine,
                     error: ptr::null_mut(),
                 },
                 Err(error) => GigasttV4EngineResult {
@@ -180,11 +323,59 @@ pub unsafe extern "C" fn gigastt_v4_engine_new(
             target_env = "gnu"
         )))]
         {
-            let _ = (pack_dir, mkl_runtime_dir, style);
+            let _ = (profile, pack_dir, mkl_runtime_dir, style, language_hint);
             construction_error("unsupported_capability", UNSUPPORTED)
         }
     })
     .unwrap_or_else(|| construction_error("inference_error", "v4 construction failed"))
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn render_rnnt(result: V4Transcription) -> String {
+    render_file(
+        result.style,
+        &result.text,
+        &result.words,
+        &result.tokens,
+        result.duration_s,
+        result.confidence,
+    )
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn render_file(
+    style: TranscriptStyle,
+    text: &str,
+    words: &[WordInfo],
+    tokens: &[V4Token],
+    duration_s: f64,
+    confidence: Option<f32>,
+) -> String {
+    let tokens: Vec<_> = tokens
+        .iter()
+        .map(|token| serde_json::json!({"id": token.id, "frame": token.frame, "confidence": token.confidence}))
+        .collect();
+    serde_json::json!({
+        "result": {
+            "style": style.as_str(),
+            "text": text,
+            "words": words,
+            "tokens": tokens,
+            "duration_s": duration_s,
+            "confidence": confidence,
+        },
+    })
+    .to_string()
 }
 
 /// Transcribe a supported container (at most 30 seconds), returning newly
@@ -203,22 +394,38 @@ pub unsafe extern "C" fn gigastt_v4_transcribe_file(
     audio_path: *const c_char,
 ) -> *mut c_char {
     catch_ffi_panic("gigastt_v4_transcribe_file", || {
-        #[cfg(all(feature="v4-mkl", target_os="linux", target_arch="x86_64", target_env="gnu"))]
+        #[cfg(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
         {
-            let Some(slot) = get_v4_engine(engine) else { return error_json("invalid_handle", "invalid or freed v4 engine"); };
+            let Some(slot) = get_v4_engine(engine) else {
+                return error_json("invalid_handle", "invalid or freed v4 engine");
+            };
             // SAFETY: caller guarantees readable C string storage.
-            let path = match unsafe { read_string(audio_path) }.and_then(validated_audio_path) { Ok(v)=>v, Err(e)=>return error_json("invalid_input", e) };
-            match slot.engine.transcribe_file(&path,slot.style,None) {
-                Ok(r) => {
-                    let tokens: Vec<_> = r.tokens.iter().map(|t| serde_json::json!({"id":t.id,"frame":t.frame,"confidence":t.confidence})).collect();
-                    to_cstring(&serde_json::json!({"result": {"style":r.style.as_str(),"text":r.text,"words":r.words,"tokens":tokens,"duration_s":r.duration_s,"confidence":r.confidence}}).to_string()).into_raw()
-                },
-                Err(e)=>core_error(&e),
+            let path = match unsafe { read_string(audio_path) }.and_then(validated_audio_path) {
+                Ok(v) => v,
+                Err(e) => return error_json("invalid_input", e),
+            };
+            match slot(&path) {
+                Ok(json) => to_cstring(&json).into_raw(),
+                Err(e) => core_error(&e),
             }
         }
-        #[cfg(not(all(feature="v4-mkl", target_os="linux", target_arch="x86_64", target_env="gnu")))]
-        { let _=(engine,audio_path); error_json("unsupported_capability",UNSUPPORTED) }
-    }).unwrap_or_else(|| error_json("inference_error", "v4 transcription failed"))
+        #[cfg(not(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )))]
+        {
+            let _ = (engine, audio_path);
+            error_json("unsupported_capability", UNSUPPORTED)
+        }
+    })
+    .unwrap_or_else(|| error_json("inference_error", "v4 transcription failed"))
 }
 
 /// Free an opaque v4 engine handle. NULL, invalid and already freed IDs are
