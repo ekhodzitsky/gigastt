@@ -40,6 +40,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Changed
 
+- Document measured English RNNT E2E accuracy and native streaming latency
+  by profile in the [native WebSocket guide](docs/v4-native-websocket.md#choosing-an-english-rnnt-e2e-route).
+
 - Use Opura 0.2.14 for mono/stereo Opus file decoding, retaining the shared
   container, framing and resampling paths. Native distributions include its
   license and third-party notices.

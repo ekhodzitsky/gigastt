@@ -94,6 +94,37 @@ word boundaries matter. Different context choices and packet schedules can
 change recognition. This native cached model is not equivalent to offline
 full-context, legacy v3 streaming, or any particular word-error rate.
 
+### Choosing an English RNNT E2E route
+
+A paired check with the signed v2.23.0 Linux x86-64 CPU build used the same
+18 English read-speech recordings and 394 reference words. Nine recordings
+contained an explicit reference negation. The WebSocket runs used 160 ms PCM
+packets at real-time pace and 320 ms future context. The test used one encoder
+thread and one pool slot on a single host. [FLEURS dataset](https://huggingface.co/datasets/google/fleurs)
+
+| Profile | Word errors | WER | Reference negations retained |
+|---|---:|---:|---:|
+| GigaAM v4 RNNT E2E, full-context file | 18/394 | 4.57% | 9/9 |
+| GigaAM v4 RNNT E2E, native WebSocket | 26/394 | 6.60% | 9/9 |
+| Multilingual-v2 RNNT E2E, native WebSocket with `auto` | 33/394 | 8.38% | 8/9 |
+
+For similar recorded English speech, start with the GigaAM v4 full-context
+file route when word accuracy is the priority. It had the lowest WER in this
+check. Compared with GigaAM v4 native streaming, 12 more reference occurrences
+matched on every optimal word alignment, while five others lost that match.
+
+For live partials, GigaAM v4 native streaming had lower WER and latency
+than Multilingual-v2 in the same check. Their median times to the first
+lexical partial were 1.52 s and 1.86 s, and their median Stop-to-Final times
+were 69 ms and 349 ms. Peak memory for the isolated process groups was
+3.73 GiB and 11.30 GiB, respectively.
+
+This small cohort was selected to include negation controls. It was held out
+from earlier v4 and RNNT checks and had been used for legacy multilingual INT8
+CTC evaluation. The broader release benchmark covers additional languages
+and separately reports file and streaming results.
+[V4 release benchmark](benchmarks/v4-2026-11-28/benchmark.md)
+
 JavaScript and Go clients can opt in using their explicit native v4 options.
 Use JavaScript `nativeV4.head = "ctc"` or Go `WithNativeV4Head("ctc", style, contextMs)` to select CTC explicitly; existing native options still require RNNT.
 Both verify the negotiated subprotocol and exact Ready capability before
