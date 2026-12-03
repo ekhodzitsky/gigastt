@@ -1496,10 +1496,10 @@ jobs:
           npx vitest run
           npm run build
 
-  status-finish:
-    name: Report protected statuses
+  status-quick:
+    name: Report quick protected statuses
     if: always()
-    needs: [status-start, fmt, clippy, unit-tests, model-smoke]
+    needs: [status-start, fmt, clippy, unit-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1509,4 +1509,19 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: python3 scripts/manual-statuses.py ci
+        run: python3 scripts/manual-statuses.py ci-quick
+
+  status-finish:
+    name: Report protected statuses
+    if: always()
+    needs: [status-start, model-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/manual-statuses.py ci-model
