@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Extend GigaAM v4 FP32 offline watch to RNNT e2e, CTC raw and e2e, and
+  Multilingual-v2 RNNT raw and e2e with one typed language hint.
+
 - Add explicit GigaAM v4 raw RNNT FP32 offline watch, reusing one engine and
   the existing directory stability, retry and source-safety policies.
 
