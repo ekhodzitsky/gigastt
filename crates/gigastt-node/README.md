@@ -101,30 +101,43 @@ MIT.
 
 ## Optional GigaAM v4 file engine (Linux x86-64 GNU)
 
-The separate `V4Engine` is an explicit local FP32 CPU API, not a replacement
-for `Engine` or `Stream`. Build the addon from source with `v4-mkl` enabled,
-for example `npm run build -- --features v4-mkl`. Existing default/prebuilt
-artifacts do not enable this feature. The caller must provision the exact
-validated v4 pack and a trusted local MKL runtime; there is no model/runtime
-download or fallback to v3. See [embedding and packaging](../../docs/embedding-packaging.md#optional-gigaam-v4-file-engine).
+The separate `V4Engine` exposes explicit local FP32 CPU file profiles.
+Build the addon from source with `v4-mkl` enabled, for example
+`npm run build -- --features v4-mkl`. Provision the validated pack for the
+selected profile and a trusted local MKL runtime. Default prebuilt artifacts
+continue to provide the v3 `Engine` and `Stream` APIs. See [embedding and packaging](../../docs/embedding-packaging.md#optional-gigaam-v4-file-engine).
 
 ```js
 const { V4Engine, v4Supported } = require('gigastt');
 if (!v4Supported()) throw new Error('This addon has no v4 backend');
-const engine = new V4Engine('/path/to/v4-pack', '/path/to/mkl-runtime', 'e2e');
+const mkl = '/path/to/mkl-runtime';
+const engine = new V4Engine('/path/to/rnnt-pack', mkl, 'e2e');
+// For bilingual CTC: V4Engine.loadCtc('/path/to/ctc-pack', mkl, 'raw')
+// For Multilingual-v2: V4Engine.loadMultilingualV2('/path/to/ml-pack', mkl, 'e2e', 'ru-en')
 const result = await engine.transcribeFile('recording.wav');
 console.log(result.text, result.words, result.tokens);
 ```
 
-Choose `raw` or `e2e` explicitly. Supported containers are decoded to native
-mono 16 kHz PCM (20 ms minimum, 30 s maximum). The result contains `style`,
-`text`, `words`, `tokens`, `durationS`, and optional aggregate `confidence`.
-Token `frame` is a zero-based encoder frame; token/word confidence scores
-are not calibrated correctness probabilities. The constructor blocks while
-loading; file transcription runs off the JS event loop, and one native
-engine serializes inference. There is no v4 streaming, cancellation API,
+Choose `raw` or `e2e` explicitly for each profile. Multilingual-v2 uses one
+fixed language hint for the lifetime of the engine. Omit it for `auto`, or
+use the [supported tag syntax](../../docs/multilingual-v2.md#conditioning-not-language-detection),
+including `kz` as an alias for `kk`.
+
+Supported containers are decoded to mono 16 kHz PCM (20 ms minimum, 30 s
+maximum). The result contains `style`, `text`, `words`, `tokens`, `durationS`
+and optional aggregate `confidence`. In RNNT profiles, token IDs are
+SentencePiece vocabulary indexes and frames are emission frames. In CTC,
+token IDs are character vocabulary indexes, including spaces. Each token
+carries the first frame of its collapsed run. Token and word confidence values are uncalibrated model
+scores. The constructor and factories load synchronously. File transcription
+runs off the JS event loop, and each native engine serializes inference. There is no v4 streaming, cancellation API,
 diarization, VAD, hotword biasing, long-form chunking or automatic fallback.
-Unsupported builds report `UnsupportedCapability`; invalid style reports
-`InvalidArgument`. Load failures report `ModelNotFound`, audio/decode failures
+Unsupported builds report `UnsupportedCapability`. Invalid style and
+language hints report `InvalidArgument`. Load failures report `ModelNotFound`, audio/decode failures
 `InvalidAudio`, duration violations `AudioTooLong`, and other failures
 `Inference` (with `Cancelled` reserved for a native cancellation error).
+
+To check the native addon interface locally, run
+`node __test__/v4-capability.cjs` from this directory. Pass `--v4-mkl` for a
+feature-enabled addon. Set `GIGASTT_TEST_ADDON` to load an explicit `.node`
+file. This check uses temporary empty pack directories.

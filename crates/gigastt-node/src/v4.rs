@@ -12,8 +12,17 @@ use napi_derive::napi;
 ))]
 use {
     crate::word_from,
-    gigastt_core::{inference::v4::V4Engine as CoreV4Engine, model::TranscriptStyle},
-    std::{path::Path, sync::Arc},
+    gigastt_core::{
+        inference::{
+            WordInfo,
+            v4::{
+                LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine as CoreV4Engine,
+                V4Token as CoreV4Token,
+            },
+        },
+        model::TranscriptStyle,
+    },
+    std::{fmt::Display, path::Path, sync::Arc},
 };
 
 /// Whether this addon was built with the qualified optional v4 backend.
@@ -83,7 +92,23 @@ pub struct V4Transcript {
     pub confidence: Option<f64>,
 }
 
-/// Explicit local v4 RNNT FP32 CPU file engine. No streaming or fallback.
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+#[derive(Clone)]
+enum FileEngine {
+    Rnnt(Arc<CoreV4Engine>),
+    Ctc(Arc<V4CtcEngine>),
+    MultilingualV2 {
+        engine: Arc<MultilingualV2Engine>,
+        hint: LanguageHint,
+    },
+}
+
+/// Explicit local GigaAM FP32 CPU file engine.
 #[napi]
 pub struct V4Engine {
     #[cfg(all(
@@ -92,7 +117,7 @@ pub struct V4Engine {
         target_arch = "x86_64",
         target_env = "gnu"
     ))]
-    inner: Arc<CoreV4Engine>,
+    inner: FileEngine,
     #[cfg(all(
         feature = "v4-mkl",
         target_os = "linux",
@@ -104,8 +129,7 @@ pub struct V4Engine {
 
 #[napi]
 impl V4Engine {
-    /// Load the exact pack and explicit trusted local MKL runtime, selecting
-    /// "raw" or "e2e". Unsupported builds return an actionable error.
+    /// Load the bilingual RNNT pack with the explicit trusted local MKL runtime.
     #[napi(constructor)]
     pub fn new(pack_dir: String, mkl_runtime_dir: String, style: String) -> Result<Self> {
         #[cfg(all(
@@ -115,13 +139,11 @@ impl V4Engine {
             target_env = "gnu"
         ))]
         {
-            let style = style
-                .parse::<TranscriptStyle>()
-                .map_err(|e| Error::new(Status::InvalidArg, format!("InvalidArgument: {e}")))?;
+            let style = style.parse().map_err(invalid_argument)?;
             let inner = CoreV4Engine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))
                 .map_err(v4_error)?;
             Ok(Self {
-                inner: Arc::new(inner),
+                inner: FileEngine::Rnnt(Arc::new(inner)),
                 style,
             })
         }
@@ -133,6 +155,79 @@ impl V4Engine {
         )))]
         {
             let _ = (pack_dir, mkl_runtime_dir, style);
+            Err(unsupported())
+        }
+    }
+
+    /// Load the bilingual CTC pack with the explicit trusted local MKL runtime.
+    #[napi(factory, js_name = "loadCtc")]
+    pub fn load_ctc(pack_dir: String, mkl_runtime_dir: String, style: String) -> Result<Self> {
+        #[cfg(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
+        {
+            let style = style.parse().map_err(invalid_argument)?;
+            let engine = V4CtcEngine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))
+                .map_err(v4_error)?;
+            Ok(Self {
+                inner: FileEngine::Ctc(Arc::new(engine)),
+                style,
+            })
+        }
+        #[cfg(not(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )))]
+        {
+            let _ = (pack_dir, mkl_runtime_dir, style);
+            Err(unsupported())
+        }
+    }
+
+    /// Load the Multilingual-v2 RNNT pack with a fixed language hint.
+    #[napi(factory, js_name = "loadMultilingualV2")]
+    pub fn load_multilingual_v2(
+        pack_dir: String,
+        mkl_runtime_dir: String,
+        style: String,
+        language_hint: Option<String>,
+    ) -> Result<Self> {
+        #[cfg(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
+        {
+            let style = style.parse().map_err(invalid_argument)?;
+            let hint = match language_hint {
+                Some(hint) => hint.parse().map_err(invalid_argument)?,
+                None => LanguageHint::default(),
+            };
+            let engine =
+                MultilingualV2Engine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))
+                    .map_err(v4_error)?;
+            Ok(Self {
+                inner: FileEngine::MultilingualV2 {
+                    engine: Arc::new(engine),
+                    hint,
+                },
+                style,
+            })
+        }
+        #[cfg(not(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )))]
+        {
+            let _ = (pack_dir, mkl_runtime_dir, style, language_hint);
             Err(unsupported())
         }
     }
@@ -155,7 +250,7 @@ impl V4Engine {
                 target_arch = "x86_64",
                 target_env = "gnu"
             ))]
-            engine: Arc::clone(&self.inner),
+            engine: self.inner.clone(),
             #[cfg(all(
                 feature = "v4-mkl",
                 target_os = "linux",
@@ -181,7 +276,7 @@ pub struct V4TranscribeFileTask {
         target_arch = "x86_64",
         target_env = "gnu"
     ))]
-    engine: Arc<CoreV4Engine>,
+    engine: FileEngine,
     #[cfg(all(
         feature = "v4-mkl",
         target_os = "linux",
@@ -211,29 +306,35 @@ impl Task for V4TranscribeFileTask {
             target_env = "gnu"
         ))]
         {
-            let r = self
-                .engine
-                .transcribe_file(Path::new(&self.path), self.style, None)
-                .map_err(v4_error)?;
-            let tokens = r
-                .tokens
-                .into_iter()
-                .map(|token| -> Result<V4Token> {
-                    Ok(V4Token {
-                        id: u32::try_from(token.id).map_err(crate::inference_err)?,
-                        frame: u32::try_from(token.frame).map_err(crate::inference_err)?,
-                        confidence: token.confidence,
-                    })
-                })
-                .collect::<Result<Vec<_>>>()?;
-            Ok(V4Transcript {
-                style: r.style.as_str().to_owned(),
-                text: r.text,
-                words: r.words.into_iter().map(word_from).collect(),
-                tokens,
-                duration_s: r.duration_s,
-                confidence: r.confidence.map(f64::from),
-            })
+            let path = Path::new(&self.path);
+            let transcript = match &self.engine {
+                FileEngine::Rnnt(engine) => engine.transcribe_file(path, self.style, None),
+                FileEngine::MultilingualV2 { engine, hint } => {
+                    engine.transcribe_file(path, self.style, *hint, None)
+                }
+                FileEngine::Ctc(engine) => {
+                    let result = engine
+                        .transcribe_file(path, self.style, None)
+                        .map_err(v4_error)?;
+                    return file_transcript(
+                        result.style,
+                        result.text,
+                        result.words,
+                        result.tokens,
+                        result.duration_s,
+                        result.confidence,
+                    );
+                }
+            }
+            .map_err(v4_error)?;
+            file_transcript(
+                transcript.style,
+                transcript.text,
+                transcript.words,
+                transcript.tokens,
+                transcript.duration_s,
+                transcript.confidence,
+            )
         }
         #[cfg(not(all(
             feature = "v4-mkl",
@@ -249,6 +350,50 @@ impl Task for V4TranscribeFileTask {
     fn resolve(&mut self, _env: Env, output: Self::Output) -> Result<Self::JsValue> {
         Ok(output)
     }
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn invalid_argument(error: impl Display) -> Error {
+    Error::new(Status::InvalidArg, format!("InvalidArgument: {error}"))
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn file_transcript(
+    style: TranscriptStyle,
+    text: String,
+    words: Vec<WordInfo>,
+    tokens: Vec<CoreV4Token>,
+    duration_s: f64,
+    confidence: Option<f32>,
+) -> Result<V4Transcript> {
+    let tokens = tokens
+        .into_iter()
+        .map(|token| -> Result<V4Token> {
+            Ok(V4Token {
+                id: u32::try_from(token.id).map_err(crate::inference_err)?,
+                frame: u32::try_from(token.frame).map_err(crate::inference_err)?,
+                confidence: token.confidence,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(V4Transcript {
+        style: style.as_str().to_owned(),
+        text,
+        words: words.into_iter().map(word_from).collect(),
+        tokens,
+        duration_s,
+        confidence: confidence.map(f64::from),
+    })
 }
 
 #[cfg(test)]

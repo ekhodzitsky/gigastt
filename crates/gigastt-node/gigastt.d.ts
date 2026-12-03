@@ -41,7 +41,10 @@ export declare class Stream {
   flush(): Promise<Array<TranscriptSegment>>
 }
 
-/** Exact nonblank v4 token; confidence is an uncalibrated model score. */
+/**
+ * An emitted SentencePiece token (RNNT) or a collapsed character (CTC).
+ * Confidence is an uncalibrated model score.
+ */
 export interface V4Token {
   id: number
   frame: number
@@ -63,8 +66,17 @@ export declare function v4Supported(): boolean
 
 /** Local FP32 CPU v4 full-context engine; no streaming or model download. */
 export declare class V4Engine {
-  /** Requires a Linux x86-64 GNU addon built with the optional v4-mkl feature. */
+  /** Load bilingual RNNT. Requires a GNU Linux x86-64 addon built with v4-mkl. */
   constructor(packDir: string, mklRuntimeDir: string, style: 'raw' | 'e2e')
+  /** Load bilingual CTC from its explicit local pack and MKL runtime. */
+  static loadCtc(packDir: string, mklRuntimeDir: string, style: 'raw' | 'e2e'): V4Engine
+  /** Load Multilingual-v2 RNNT. The fixed language hint defaults to 'auto'. */
+  static loadMultilingualV2(
+    packDir: string,
+    mklRuntimeDir: string,
+    style: 'raw' | 'e2e',
+    languageHint?: string | undefined | null,
+  ): V4Engine
   /** Native mono file decode; at most 30 seconds, with no implicit chunking. */
   transcribeFile(path: string): Promise<V4Transcript>
 }

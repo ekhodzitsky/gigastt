@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add GigaAM v4 CTC and Multilingual-v2 RNNT file engine factories to the
+  optional Node.js `v4-mkl` addon, with a fixed language hint for Multilingual-v2.
+
 - Add explicit GigaAM v4 raw RNNT FP32 offline watch, reusing one engine and
   the existing directory stability, retry and source-safety policies.
 
