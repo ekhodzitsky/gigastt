@@ -30,6 +30,19 @@ def synthetic(revision=900):
     return rows
 
 
+def uniform_fixture_interval(block_pairs, _seed):
+    if len(block_pairs) != p.BLOCKS:
+        raise ValueError("expected a full set of uniform fixture blocks")
+    first = block_pairs[0]
+    if (any(pair != first for pair in block_pairs)
+            or any(type(value) is not int or value <= 0 for value in first)):
+        raise ValueError("expected identical positive fixture block pairs")
+    a, b = first
+    # Every bootstrap resample uses the same pair in every draw.
+    ratio = b / a - 1
+    return ratio, ratio, ratio
+
+
 class EstimatorTests(unittest.TestCase):
     def test_schedule_counts_and_control_semantics(self):
         self.assertEqual(p.schedule_budget(),(13824,30767040,30767040))
@@ -47,6 +60,8 @@ class EstimatorTests(unittest.TestCase):
         raw=p.ratio_interval([(1084,1000)]*144,4)
         self.assertAlmostEqual(p.canonical_interval(raw,"reverse")[1],.084)
         self.assertEqual(p.ratio_interval([(i,2*i) for i in range(1,145)],2),(1,1,1))
+        with self.assertRaisesRegex(ValueError, "identical positive fixture block pairs"):
+            uniform_fixture_interval([(1, 2)] * (p.BLOCKS - 1) + [(2, 3)], 0)
         for invalid in (float("nan"),float("inf"),-1):
             with self.assertRaises(ValueError):p.decision("revision",(invalid,0,.05))
     def test_descriptive_serial_diagnostics(self):
@@ -76,9 +91,12 @@ class ReportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.good_rows=synthetic()
-        cls.good_result=p.assess(0,cls.good_rows)
         cls.bad_rows=synthetic(1084)
-        cls.bad_result=p.assess(0,cls.bad_rows)
+        # Only the expected fixture values use the closed form. The real
+        # report validator still runs the full bootstrap for both reports.
+        with patch.object(p, "ratio_interval", new=uniform_fixture_interval):
+            cls.good_result=p.assess(0,cls.good_rows)
+            cls.bad_result=p.assess(0,cls.bad_rows)
 
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
@@ -104,11 +122,13 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(self.good_result["control_pass"])
         self.assertFalse(self.bad_result["control_pass"])
         self.assertEqual(len(self.bad_result["invalid_controls"]),8)
-        self.write_session()
-        self.assertEqual(tc.validate_session(self.root,self.paths,self.addresses),self.good_result)
-        self.write_session(self.bad_rows,self.bad_result)
-        with self.assertRaisesRegex(ValueError,"regression or invalid controls"):
-            tc.validate_session(self.root,self.paths,self.addresses)
+        with patch.object(p, "ratio_interval", wraps=p.ratio_interval) as bootstrap:
+            self.write_session()
+            self.assertEqual(tc.validate_session(self.root,self.paths,self.addresses),self.good_result)
+            self.write_session(self.bad_rows,self.bad_result)
+            with self.assertRaisesRegex(ValueError,"regression or invalid controls"):
+                tc.validate_session(self.root,self.paths,self.addresses)
+        self.assertEqual(bootstrap.call_count, 96)
     def test_wrong_session_header_or_missing_rows(self):
         self.write_session(header={**self.header,"candidate_sha":"0"*64})
         with self.assertRaises(ValueError):tc.validate_session(self.root,self.paths,self.addresses)
