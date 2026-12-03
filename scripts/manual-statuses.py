@@ -10,9 +10,12 @@ import os
 import re
 import subprocess
 
+QUICK_CI_CONTEXTS = {'fmt': 'Format', 'clippy': 'Clippy', 'unit-tests': 'Unit Tests'}
+MODEL_CI_CONTEXTS = {'model-smoke': 'Model smoke'}
 CONTEXTS = {
-    'ci': {'fmt': 'Format', 'clippy': 'Clippy', 'unit-tests': 'Unit Tests',
-           'model-smoke': 'Model smoke'},
+    'ci': QUICK_CI_CONTEXTS | MODEL_CI_CONTEXTS,
+    'ci-quick': QUICK_CI_CONTEXTS,
+    'ci-model': MODEL_CI_CONTEXTS,
     'publication': {'public-content': 'Public content'},
 }
 
@@ -20,6 +23,9 @@ CONTEXTS = {
 def updates(group, needs):
     if group not in CONTEXTS:
         raise ValueError(f'Unknown status group: {group}')
+    if (group in ('ci-quick', 'ci-model') and needs is not None
+            and needs.get('status-start', {}).get('result') != 'success'):
+        needs = {}
     return {
         context: ('pending' if needs is None else
                   'success' if needs.get(job, {}).get('result') == 'success' else 'failure')
