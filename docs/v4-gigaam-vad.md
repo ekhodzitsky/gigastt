@@ -16,6 +16,12 @@ most 120 seconds and each selected region is at most 30 seconds. Results use
 the original timeline, including pauses between regions. There is no extra
 punctuation, number normalization, resampling policy, or diarization option.
 
+The same opt-in profile works with `transcribe-batch` and `watch`. The sidecar
+and RNNT engine load once per run. Each file is processed independently, and
+the same per-file limit and original timeline apply. Keep source audio or use
+`--move-to` to archive successful inputs. A valid empty transcript is a
+successful result, so these commands reject `--delete-source` with this sidecar.
+
 ## Local sidecar bytes
 
 Supply the independently qualified `vad.onnx` (8,052,754 bytes, SHA-256
