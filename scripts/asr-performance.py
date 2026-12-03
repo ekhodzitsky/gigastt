@@ -176,17 +176,51 @@ def command(*args, **kwargs):
     return subprocess.run(args, cwd=ROOT, text=True, check=True, **kwargs)
 
 
+def verify_model_files(source, stage=None):
+    """Check both pinned model heads, optionally copying only the verified members."""
+    for head in HEADS:
+        if stage is not None:
+            (stage / head).mkdir()
+        for name, checksum in ASSETS['models'][head].items():
+            model = source / head / name
+            if not model.is_file():
+                raise ValueError(f'missing model file: {head}/{name}')
+            if digest(model) != checksum:
+                raise ValueError(f'unpinned model: {head}/{name}')
+            if stage is not None:
+                shutil.copyfile(model, stage / head / name)
+
+
+def provision_models(cache):
+    cache = cache.resolve()
+    try:
+        # The legacy downloader owns manifest validation, including dangling links.
+        for head in HEADS:
+            try:
+                (cache / head / 'manifest.toml').lstat()
+            except FileNotFoundError:
+                continue
+            raise ValueError(f'manifest present: {head}/manifest.toml')
+        verify_model_files(cache)
+    except (OSError, ValueError) as error:
+        print(f'ASR model cache needs provisioning: {error}', flush=True)
+    else:
+        print('Verified both pinned ASR heads from the cache; downloader skipped.', flush=True)
+        return
+
+    for head in HEADS:
+        command('cargo', 'run', '--locked', '-p', 'gigastt', '--', 'download',
+                '--model-variant', head, '--model-dir', str(cache / head), '--skip-diarization')
+    # The downloader may leave pre-existing files in place even when it succeeds.
+    verify_model_files(cache)
+    print('Verified both pinned ASR heads after provisioning.', flush=True)
+
+
 def prepare_assets(models, audio):
     """Stage only pinned files: ambient manifests/sidecars cannot change the workload."""
     if not os.environ.get('GIGASTT_ASR_MODELS'):
         raise ValueError('set GIGASTT_ASR_MODELS to a directory containing rnnt/ and e2e_rnnt/')
-    for head in HEADS:
-        destination = models / head
-        destination.mkdir()
-        source = Path(os.environ['GIGASTT_ASR_MODELS']) / head
-        for name, checksum in ASSETS['models'][head].items():
-            if digest(source / name) != checksum: raise ValueError(f'unpinned model: {head}/{name}')
-            shutil.copyfile(source / name, destination / name)
+    verify_model_files(Path(os.environ['GIGASTT_ASR_MODELS']), models)
     audio.mkdir()
     frames = b''
     for name, checksum in ASSETS['audio'].items():
@@ -290,13 +324,17 @@ def compare(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--check', type=Path, help='validate an existing complete report')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', type=Path, help='validate an existing complete report')
+    mode.add_argument('--provision-models', type=Path, help='verify or download both pinned ASR heads')
     parser.add_argument('--base')
     parser.add_argument('--candidate', default='HEAD')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/asr-revisions')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target')
     args = parser.parse_args()
-    if args.check:
+    if args.provision_models is not None:
+        provision_models(args.provision_models)
+    elif args.check:
         report = json.loads(args.check.read_text())
         ratios = check(report)
         print(json.dumps({'ratios': ratios, 'applied_text_reviews': report.get('applied_text_reviews', [])}, indent=2))
