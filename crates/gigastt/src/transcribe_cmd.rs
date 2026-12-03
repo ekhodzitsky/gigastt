@@ -77,6 +77,11 @@ pub(crate) struct OfflineEngineArgs {
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
     pub(crate) vad: bool,
 
+    /// Optional local qualified GigaAM VAD ONNX for explicit v4 raw RNNT FP32.
+    /// Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
+    #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
+    pub(crate) v4_gigaam_vad_model: Option<std::path::PathBuf>,
+
     /// VAD speech-probability threshold in [0,1] [default: 0.5].
     /// Env: GIGASTT_VAD_THRESHOLD.
     #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
@@ -337,7 +342,8 @@ async fn directory_transcribe_fn(
         eng.pool_size
     };
     let transcribe = if let Some(selection) = selection {
-        crate::v4_cli::batch_transcribe_fn(selection, eng.model_dir).await?
+        crate::v4_cli::batch_transcribe_fn(selection, eng.model_dir, eng.v4_gigaam_vad_model)
+            .await?
     } else {
         let engine = EngineRecipe::offline(
             eng.model_dir,

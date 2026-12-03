@@ -364,6 +364,9 @@ gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
   Also accepts the recognition flags of `transcribe`: --hotwords-file,
   --hotwords-default, --hotwords-boost, --vad, --vad-threshold,
   --vad-min-silence-ms, --vad-model-dir, --encoder-intra-threads.
+  --v4-gigaam-vad-model <PATH>  Optional exact local GigaAM VAD ONNX for explicit
+                              v4 raw RNNT FP32. Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
+                              Keep originals or use --move-to. Rejects --delete-source.
   Exit codes: 0 = all files done · 1 = at least one file failed · 130 = interrupted
   (Ctrl-C finishes in-flight files, skips the rest).
 
@@ -482,8 +485,9 @@ See [the native conditioned streaming profile](multilingual-v2.md#native-conditi
 
 ## Optional GigaAM VAD for v4 raw file transcription
 
-On a GNU Linux x86-64 `v4-mkl` build, `transcribe` can use the separate
-[GigaAM VAD](v4-gigaam-vad.md) sidecar with an explicit raw v4 RNNT FP32 pack:
+On a GNU Linux x86-64 `v4-mkl` build, `transcribe`, `transcribe-batch` and
+`watch` can use the separate [GigaAM VAD](v4-gigaam-vad.md) sidecar with an
+explicit raw v4 RNNT FP32 pack:
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
@@ -501,6 +505,12 @@ for ordinary v4 files and the behavior of legacy Silero `--vad` are unchanged.
 E2E, other families or heads, legacy VAD controls and server use are not
 supported by this flag. No model is downloaded and there is no fallback.
 
+For `transcribe-batch` or `watch`, replace `transcribe audio.wav` with the
+directory subcommand and its input and output directories. Each run loads
+one sidecar and one RNNT engine and processes files serially. The sidecar
+can omit speech or return empty text, so directory commands require keeping
+or archiving the source audio.
+
 ## Explicit v4 RNNT offline batch
 
 ```sh
@@ -512,9 +522,10 @@ gigastt transcribe-batch recordings/ transcripts/ --offline \
 
 The RNNT batch command loads one qualified engine, then processes files serially.
 Specify `--model-dir` explicitly and omit `--pool-size` or set it to one.
-Each file retains the 30-second full-context limit. Batch output, retry,
-collision, move/delete and interrupt behavior follow the directory command
-contract above. Optional VAD is not supported by this batch route.
+Without the optional sidecar, each file has a 30-second full-context limit.
+Batch output, retry, collision, source handling and interrupts follow the
+directory command contract above. [Optional GigaAM VAD](#optional-gigaam-vad-for-v4-raw-file-transcription)
+requires `--transcript-style raw`.
 
 ## Explicit v4 raw RNNT offline watch
 
@@ -527,10 +538,12 @@ gigastt watch inbox/ transcripts/ --offline \
 
 The watch command supports only the explicit raw RNNT FP32 profile on GNU
 Linux x86-64 with the v4 feature. Like the batch route it loads one engine,
-uses one request slot, and limits each file to 30 seconds. It follows the
-existing watch contract for startup backlog, file stability, retry, collision
-and source policies, and Ctrl-C draining. E2E, CTC, Multilingual-v2, optional
-VAD and INT8 are not supported by this watch route.
+uses one request slot, and limits each file to 30 seconds without the optional
+sidecar. It follows the existing watch contract for startup backlog, file
+stability, retry, collision and source policies, and Ctrl-C draining. The
+optional GigaAM VAD sidecar
+uses the source-preserving policy and limits described above. E2E, CTC,
+Multilingual-v2 and INT8 are not supported by this watch route.
 
 ## Explicit v4 CTC offline batch
 

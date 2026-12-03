@@ -46,6 +46,14 @@ pub(crate) struct V4Selection {
     pub multilingual_hint: Option<LanguageHint>,
 }
 
+impl V4Selection {
+    fn supports_gigaam_vad(&self) -> bool {
+        self.style == TranscriptStyle::Raw
+            && self.head == PackHead::Rnnt
+            && self.multilingual_hint.is_none()
+    }
+}
+
 impl FamilyArgs {
     pub(crate) fn resolve(&self) -> Result<Option<V4Selection>> {
         let multilingual = self.model_family.as_deref() == Some("gigaam_multilingual_v2");
@@ -102,15 +110,18 @@ pub(crate) fn validate_requested_profile(
     matches: &ArgMatches,
     selection: Option<&V4Selection>,
 ) -> Result<()> {
-    if let Some(args) = matches.subcommand_matches("transcribe")
+    if let Some((command, args)) = matches.subcommand()
+        && matches!(command, "transcribe" | "transcribe-batch" | "watch")
         && args.get_one::<PathBuf>("v4_gigaam_vad_model").is_some()
     {
         ensure!(
-            selection.is_some_and(|s| s.style == TranscriptStyle::Raw
-                && s.head == PackHead::Rnnt
-                && s.multilingual_hint.is_none()),
+            selection.is_some_and(V4Selection::supports_gigaam_vad),
             "GigaAM VAD requires explicit --model-family gigaam_v4, --model-head rnnt, \
              --model-precision fp32 and --transcript-style raw"
+        );
+        ensure!(
+            command == "transcribe" || !args.get_flag("delete_source"),
+            "GigaAM VAD requires keeping or archiving the input file. Omit --delete-source."
         );
     }
     if selection.is_some() {
@@ -335,9 +346,7 @@ pub(crate) async fn transcribe(
             let file = Path::new(&file);
             if let Some(vad_path) = gigaam_vad_model.as_deref() {
                 ensure!(
-                    selection.style == TranscriptStyle::Raw
-                        && selection.head == PackHead::Rnnt
-                        && selection.multilingual_hint.is_none(),
+                    selection.supports_gigaam_vad(),
                     "GigaAM VAD requires explicit raw v4 RNNT"
                 );
                 let vad = GigaamVad::load(vad_path, &selection.mkl_dir)?;
@@ -418,6 +427,7 @@ pub(crate) async fn transcribe(
 pub(crate) async fn batch_transcribe_fn(
     selection: V4Selection,
     model_dir: String,
+    gigaam_vad_model: Option<PathBuf>,
 ) -> Result<gigastt::batch::TranscribeFn> {
     #[cfg(all(
         feature = "v4-mkl",
@@ -426,12 +436,25 @@ pub(crate) async fn batch_transcribe_fn(
         target_env = "gnu"
     ))]
     {
-        use gigastt_core::inference::v4::{MultilingualV2Engine, V4CtcEngine, V4Engine};
+        use gigastt_core::inference::v4::{GigaamVad, MultilingualV2Engine, V4CtcEngine, V4Engine};
         use std::{path::Path, sync::Arc};
 
         let style = selection.style;
         tokio::task::spawn_blocking(move || -> Result<gigastt::batch::TranscribeFn> {
             let pack = Path::new(&model_dir);
+            if let Some(vad_path) = gigaam_vad_model.as_deref() {
+                ensure!(
+                    selection.supports_gigaam_vad(),
+                    "GigaAM VAD requires explicit raw v4 RNNT"
+                );
+                let vad = GigaamVad::load(vad_path, &selection.mkl_dir)?;
+                let engine = V4Engine::load(pack, &selection.mkl_dir)?;
+                return Ok(Arc::new(move |path| {
+                    Ok(engine
+                        .transcribe_file_with_gigaam_vad(&path, style, &vad, None)?
+                        .transcript)
+                }));
+            }
             if let Some(hint) = selection.multilingual_hint {
                 let engine = MultilingualV2Engine::load(pack, &selection.mkl_dir)?;
                 return Ok(Arc::new(move |path| {
@@ -469,7 +492,7 @@ pub(crate) async fn batch_transcribe_fn(
         target_env = "gnu"
     )))]
     {
-        let _ = (selection, model_dir);
+        let _ = (selection, model_dir, gigaam_vad_model);
         anyhow::bail!("v4 requires a GNU Linux x86-64 build with --features v4-mkl")
     }
 }
@@ -582,26 +605,45 @@ mod tests {
     use super::PackHead;
     use clap::Parser;
 
+    const OFFLINE_TRANSCRIPTION_COMMANDS: [(&str, &[&str]); 3] = [
+        ("transcribe", &["audio.wav"]),
+        ("transcribe-batch", &["input", "output"]),
+        ("watch", &["input", "output"]),
+    ];
+
     #[test]
-    fn test_gigaam_vad_flag_is_transcribe_only() {
+    fn test_gigaam_vad_flag_is_offline_transcription_only() {
         use clap::CommandFactory;
         use std::path::PathBuf;
 
-        let m = crate::Cli::command()
-            .try_get_matches_from([
-                "gigastt",
-                "transcribe",
-                "audio.wav",
-                "--v4-gigaam-vad-model",
-                "vad.onnx",
-            ])
-            .expect("optional GigaAM VAD flag belongs to file transcription");
-        assert_eq!(
-            m.subcommand_matches("transcribe")
+        for (command, inputs) in OFFLINE_TRANSCRIPTION_COMMANDS {
+            let cli = crate::Cli::command();
+            let m = cli
+                .clone()
+                .try_get_matches_from(
+                    ["gigastt", command]
+                        .into_iter()
+                        .chain(inputs.iter().copied())
+                        .chain(["--v4-gigaam-vad-model", "vad.onnx"]),
+                )
+                .expect("optional GigaAM VAD flag belongs to offline transcription");
+            assert_eq!(
+                m.subcommand_matches(command)
+                    .unwrap()
+                    .get_one::<PathBuf>("v4_gigaam_vad_model"),
+                Some(&PathBuf::from("vad.onnx"))
+            );
+            let option = cli
+                .find_subcommand(command)
                 .unwrap()
-                .get_one::<PathBuf>("v4_gigaam_vad_model"),
-            Some(&PathBuf::from("vad.onnx"))
-        );
+                .get_arguments()
+                .find(|a| a.get_id() == "v4_gigaam_vad_model")
+                .unwrap();
+            assert_eq!(
+                option.get_env(),
+                Some(std::ffi::OsStr::new("GIGASTT_V4_GIGAAM_VAD_MODEL"))
+            );
+        }
         assert!(
             crate::Cli::command()
                 .try_get_matches_from(["gigastt", "serve", "--v4-gigaam-vad-model", "vad.onnx"])
@@ -609,87 +651,121 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_gigaam_vad_only_accepts_explicit_raw_fp32_profile() {
-        use clap::{CommandFactory, FromArgMatches};
+    crate::test_env::isolated_env_test!(test_gigaam_vad_only_accepts_explicit_raw_fp32_profile,
+        [
+            ("GIGASTT_V4_GIGAAM_VAD_MODEL", None),
+            ("GIGASTT_ENCODER_INTRA_THREADS", None),
+            ("GIGASTT_BATCH_DELETE_SOURCE", None),
+            ("GIGASTT_BATCH_MOVE_TO", None),
+        ] => {
+            use clap::{CommandFactory, FromArgMatches};
 
-        fn parsed(args: &[&str]) -> anyhow::Result<()> {
-            let m = crate::Cli::command().try_get_matches_from(args)?;
-            let cli = crate::Cli::from_arg_matches(&m)?;
-            let found = cli.family.resolve()?;
-            super::validate_requested_profile(&m, found.as_ref())
-        }
+            fn parsed(args: &[&str]) -> anyhow::Result<()> {
+                let m = crate::Cli::command().try_get_matches_from(args)?;
+                let cli = crate::Cli::from_arg_matches(&m)?;
+                let found = cli.family.resolve()?;
+                super::validate_requested_profile(&m, found.as_ref())
+            }
 
-        let base = ["gigastt", "transcribe", "audio.wav"];
-        assert!(parsed(&base).is_ok());
-        let opt = ["--v4-gigaam-vad-model", "vad.onnx"];
-        let legacy = [&base[..], &opt[..]].concat();
-        assert!(
-            parsed(&legacy)
-                .unwrap_err()
-                .to_string()
-                .contains("GigaAM VAD requires explicit")
-        );
-        let explicit = [
-            "--model-family",
-            "gigaam_v4",
-            "--model-head",
-            "rnnt",
-            "--model-precision",
-            "fp32",
-            "--v4-mkl-runtime-dir",
-            "mkl",
-        ];
-        let formatted = [&legacy[..], &explicit[..], &["--transcript-style", "e2e"]].concat();
-        assert!(
-            parsed(&formatted)
-                .unwrap_err()
-                .to_string()
-                .contains("--transcript-style raw")
-        );
-        let raw = [&legacy[..], &explicit[..], &["--transcript-style", "raw"]].concat();
-        assert_eq!(
-            parsed(&raw).is_ok(),
-            cfg!(all(
+            let supported_build = cfg!(all(
                 feature = "v4-mkl",
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_env = "gnu"
-            ))
-        );
-        for (flag, wrong) in [("gigaam_v4", "ctc"), ("gigaam_multilingual_v2", "rnnt")] {
-            let mut bad = raw.clone();
-            let family = bad.iter().position(|v| *v == "--model-family").unwrap();
-            bad[family + 1] = flag;
-            let head = bad.iter().position(|v| *v == "--model-head").unwrap();
-            bad[head + 1] = wrong;
-            assert!(
-                parsed(&bad)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("GigaAM VAD requires explicit")
-            );
-        }
-        let conflict = [&raw[..], &["--vad"]].concat();
-        assert!(
-            parsed(&conflict)
-                .unwrap_err()
-                .to_string()
-                .contains("hotwords or VAD")
-        );
+            ));
+            for (command, inputs) in OFFLINE_TRANSCRIPTION_COMMANDS {
+                let base = [&["gigastt", command], inputs].concat();
+                assert!(parsed(&base).is_ok());
+                let sidecar = [&base[..], &["--v4-gigaam-vad-model", "vad.onnx"]].concat();
+                assert!(
+                    parsed(&sidecar)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("GigaAM VAD requires explicit")
+                );
 
-        let command = crate::Cli::command();
-        let option = command
-            .find_subcommand("transcribe")
-            .unwrap()
-            .get_arguments()
-            .find(|a| a.get_id() == "v4_gigaam_vad_model")
-            .unwrap();
-        assert_eq!(
-            option.get_env(),
-            Some(std::ffi::OsStr::new("GIGASTT_V4_GIGAAM_VAD_MODEL"))
-        );
-    }
+                let profile = |family, head, style| {
+                    [
+                        &sidecar[..],
+                        &[
+                            "--model-family",
+                            family,
+                            "--model-head",
+                            head,
+                            "--model-precision",
+                            "fp32",
+                            "--transcript-style",
+                            style,
+                            "--v4-mkl-runtime-dir",
+                            "mkl",
+                            "--model-dir",
+                            "pack",
+                        ],
+                    ]
+                    .concat()
+                };
+
+                let raw = profile("gigaam_v4", "rnnt", "raw");
+                assert_eq!(parsed(&raw).is_ok(), supported_build, "{command}");
+                for (family, head, style) in [
+                    ("gigaam_v4", "rnnt", "e2e"),
+                    ("gigaam_v4", "ctc", "raw"),
+                    ("gigaam_multilingual_v2", "rnnt", "raw"),
+                ] {
+                    assert!(
+                        parsed(&profile(family, head, style))
+                            .unwrap_err()
+                            .to_string()
+                            .contains("GigaAM VAD requires explicit"),
+                        "{command}: {family}/{head}/{style}"
+                    );
+                }
+                let legacy_vad = [&raw[..], &["--vad"]].concat();
+                assert!(
+                    parsed(&legacy_vad)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("hotwords or VAD")
+                );
+                if command != "transcribe" {
+                    let delete = [&raw[..], &["--delete-source"]].concat();
+                    assert!(
+                        parsed(&delete)
+                            .unwrap_err()
+                            .to_string()
+                            .contains("Omit --delete-source")
+                    );
+                    let archive = [&raw[..], &["--move-to", "archive"]].concat();
+                    assert_eq!(parsed(&archive).is_ok(), supported_build, "{command}");
+                    let legacy_delete = [&base[..], &["--delete-source"]].concat();
+                    assert!(parsed(&legacy_delete).is_ok(), "{command}");
+                }
+            }
+        },
+    );
+
+    crate::test_env::isolated_env_test!(test_gigaam_vad_directory_environment,
+        [("GIGASTT_V4_GIGAAM_VAD_MODEL", Some("vad.onnx"))] => {
+            use clap::CommandFactory;
+            use std::path::PathBuf;
+
+            for command in ["transcribe-batch", "watch"] {
+                let matches = crate::Cli::command()
+                    .try_get_matches_from(["gigastt", command, "input", "output"])
+                    .unwrap();
+                assert_eq!(
+                    matches.subcommand_matches(command).unwrap().get_one::<PathBuf>("v4_gigaam_vad_model"),
+                    Some(&PathBuf::from("vad.onnx")),
+                );
+                assert!(
+                    super::validate_requested_profile(&matches, None)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("GigaAM VAD requires explicit")
+                );
+            }
+        },
+    );
 
     #[test]
     fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
@@ -844,7 +920,7 @@ mod tests {
         assert!(cli.family.resolve().unwrap().is_none());
     }
     crate::test_env::isolated_env_test!(test_v4_batch_profile,
-        [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        [("GIGASTT_V4_GIGAAM_VAD_MODEL", None), ("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
             use clap::{CommandFactory, FromArgMatches};
             fn validate_profile(command: &str, family: &str, head: &str, style: &str, extras: &[&str]) -> anyhow::Result<()> {
                 let mut argv = vec![
@@ -948,7 +1024,7 @@ mod tests {
     );
 
     crate::test_env::isolated_env_test!(test_multilingual_batch_typed_hint,
-        [("GIGASTT_ENCODER_INTRA_THREADS", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
+        [("GIGASTT_V4_GIGAAM_VAD_MODEL", None), ("GIGASTT_ENCODER_INTRA_THREADS", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
             use clap::{CommandFactory, FromArgMatches};
             let supported = cfg!(all(
                 feature = "v4-mkl", target_os = "linux",
