@@ -135,7 +135,9 @@ Default and lean v3 behavior is unchanged. Ordinary file inputs are bounded to
 30 seconds and there is no implicit model fallback. Explicit raw v4 RNNT FP32
 `transcribe` can opt in to the separate [GigaAM VAD](docs/v4-gigaam-vad.md)
 sidecar with `--v4-gigaam-vad-model` / `GIGASTT_V4_GIGAAM_VAD_MODEL` (120-second
-source cap, at most 30 seconds per recognized segment). Optionally, `serve` may
+source cap, at most 30 seconds per recognized segment). Use
+`--v4-file-vad-model` / `GIGASTT_V4_FILE_VAD_MODEL` to select the same profile
+for the raw bilingual RNNT listener's file routes. Optionally, `serve` may
 provision the distinct same-family and same-head
 [native v4 WebSocket profile](docs/v4-native-websocket.md) or
 [conditioned Multilingual-v2 streaming profile](docs/multilingual-v2.md#native-conditioned-streaming):

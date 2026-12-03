@@ -43,6 +43,8 @@ gigastt serve [OPTIONS]
   --port <PORT>             Listen port [default: 9876]
   --host <HOST>             Bind address [default: 127.0.0.1]
   --model-dir <DIR>         Model directory [default: ~/.gigastt/models]
+  --v4-file-vad-model <PATH>  Optional verified GigaAM VAD ONNX for explicit raw v4 RNNT
+                             FP32 server files. Env: GIGASTT_V4_FILE_VAD_MODEL.
   --optimized-cache-dir <PATH>  ORT optimized-graph cache directory
                             [default: <model-dir>/optimized_cache]. Where the
                             CPU encoder writes/reads its *_optimized.ort graphs.
@@ -456,16 +458,37 @@ or hotword path.
 Both styles use the verified CPU FP32 split graphs with one CPU inference
 thread and one full-context request slot, without downloads, warmup, optimized
 graph cache or provider fallback. The engine uses the model's own text style;
-no extra punctuation or ITN is applied. File inputs are bounded to 30 seconds
-after decoding, with no implicit chunking. A lower positive audio limit on
-the file server is respected; a limit above 30 seconds is rejected.
-Legacy model-variant, sidecar, hotword, speaker splitting, VAD, streaming,
+no extra punctuation or ITN is applied. Ordinary full-context file inputs
+are bounded to 30 seconds after decoding. A lower positive audio limit on
+the file server is respected. A limit above 30 seconds requires the optional
+raw RNNT server VAD profile below.
+Legacy model-variant, sidecar, hotword, speaker splitting, Silero VAD, streaming,
 cache, metrics and reload overrides are not applicable to this profile.
 Explicit conflicting options are rejected rather than silently ignored.
 Asynchronous file jobs have no automatic retries. See the
 [API's v4 profile section](api.md#explicit-v4-full-context-file-profile) for
 the exact server route subset and errors. To enable the separate cached v4
 WebSocket profile, see [native v4 WebSocket](v4-native-websocket.md).
+
+### GigaAM VAD for raw RNNT server files
+
+Add the verified local [GigaAM VAD sidecar](v4-gigaam-vad.md) to the raw
+bilingual RNNT `serve` command:
+
+```sh
+gigastt serve --model-dir /path/to/v4-pack --model-family gigaam_v4 \
+  --model-head rnnt --model-precision fp32 --transcript-style raw \
+  --v4-mkl-runtime-dir /path/to/runtime --v4-file-vad-model /path/to/vad.onnx \
+  --enable-jobs
+```
+
+The sidecar applies to REST, final-only file SSE, OpenAI-compatible files
+and enabled jobs. It loads once during startup. The default and zero audio
+limit select the 120-second source cap. A positive `--max-audio-secs` can
+lower the cap, and values above 120 fail at startup. Each detected region is
+at most 30 seconds. `/health` and `/v1/models` advertise the enabled sidecar
+and its effective source limit. The separate native WebSocket path uses
+its own streaming pack.
 
 ## Explicit Multilingual-v2 full-context file profile
 
@@ -498,8 +521,9 @@ each detected speech region is recognized independently and is at most 30
 seconds. Word and subtitle times remain on the original audio timeline, and
 JSON duration includes silence. Regions can omit speech. The 30-second limit
 for ordinary v4 files and the behavior of legacy Silero `--vad` are unchanged.
-E2E, other families or heads, legacy VAD controls and server use are not
-supported by this flag. No model is downloaded and there is no fallback.
+E2E, other families or heads and legacy VAD controls are outside this profile.
+For `serve`, see [GigaAM VAD for raw RNNT server files](#gigaam-vad-for-raw-rnnt-server-files).
+No model is downloaded and there is no fallback.
 
 ## Explicit v4 RNNT offline batch
 

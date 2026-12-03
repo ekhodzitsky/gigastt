@@ -3,7 +3,7 @@
 use std::{ops::Range, path::Path, sync::atomic::AtomicBool};
 
 use super::{
-    V4Frontend,
+    GIGAAM_VAD_MAX_INPUT_SECONDS, V4Frontend,
     engine::{acquire_request_slot, decode, inference_error, model_error},
 };
 use crate::{
@@ -23,7 +23,7 @@ const WINDOW_MEL: usize = 1_000;
 const SUBSAMPLING: usize = 4;
 const STEP_SECONDS: f64 = 0.04;
 /// The explicit VAD profile bounds decoded PCM and compute to two minutes.
-pub const GIGAAM_VAD_MAX_INPUT_SAMPLES: usize = 120 * RATE;
+pub const GIGAAM_VAD_MAX_INPUT_SAMPLES: usize = GIGAAM_VAD_MAX_INPUT_SECONDS as usize * RATE;
 
 /// A nonoverlapping source-PCM segment selected by the official GigaAM VAD profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
