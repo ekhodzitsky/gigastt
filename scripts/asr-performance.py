@@ -15,8 +15,9 @@ import sys
 import tempfile
 import wave
 
+from pinned_asr_models import ASSETS_FILE, digest, require_no_manifest, verify_model_file
+
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS_FILE = ROOT / 'scripts/asr-performance-assets.json'
 ASSETS = json.loads(ASSETS_FILE.read_text())
 REVIEW_FILE = ROOT / 'scripts/asr-reviewed-text.json'
 HEADS = ('rnnt', 'e2e_rnnt')
@@ -167,11 +168,6 @@ def check(report):
         raise ValueError(f'missing/invalid ASR evidence: {error}') from error
 
 
-def digest(path):
-    with Path(path).open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
 def command(*args, **kwargs):
     return subprocess.run(args, cwd=ROOT, text=True, check=True, **kwargs)
 
@@ -183,10 +179,7 @@ def verify_model_files(source, stage=None):
             (stage / head).mkdir()
         for name, checksum in ASSETS['models'][head].items():
             model = source / head / name
-            if not model.is_file():
-                raise ValueError(f'missing model file: {head}/{name}')
-            if digest(model) != checksum:
-                raise ValueError(f'unpinned model: {head}/{name}')
+            verify_model_file(model, checksum, f'{head}/{name}')
             if stage is not None:
                 shutil.copyfile(model, stage / head / name)
 
@@ -194,13 +187,8 @@ def verify_model_files(source, stage=None):
 def provision_models(cache):
     cache = cache.resolve()
     try:
-        # The legacy downloader owns manifest validation, including dangling links.
         for head in HEADS:
-            try:
-                (cache / head / 'manifest.toml').lstat()
-            except FileNotFoundError:
-                continue
-            raise ValueError(f'manifest present: {head}/manifest.toml')
+            require_no_manifest(cache / head, head)
         verify_model_files(cache)
     except (OSError, ValueError) as error:
         print(f'ASR model cache needs provisioning: {error}', flush=True)
