@@ -92,6 +92,7 @@ jobs:
       - run: python3 scripts/test_tokenizer_comparison.py
       - run: python3 scripts/test_criterion_pilot.py
       - run: python3 scripts/test-asr-performance.py
+      - run: python3 scripts/test-recognition-models.py
       - run: python3 scripts/test-ci-prerequisites.py
       - run: python3 scripts/test-resolve-release.py
       - run: python3 scripts/test-resolve-android.py
@@ -648,6 +649,9 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Identify the pinned recognition model files
+        id: recognition-models
+        run: python3 scripts/recognition-models.py --cache-key >> "$GITHUB_OUTPUT"
       - name: Cache pinned recognition bundle
         uses: actions/cache@v6
         with:
@@ -656,14 +660,9 @@ jobs:
             ~/.gigastt/models/v3_rnnt_decoder.onnx
             ~/.gigastt/models/v3_rnnt_joint.onnx
             ~/.gigastt/models/v3_vocab.txt
-          key: gigastt-rnnt-smoke-${{ hashFiles('crates/gigastt-core/src/model/**') }}
+          key: ${{ steps.recognition-models.outputs.cache_key }}
       - name: Provision recognition files on cache hits and misses
-        run: |
-          cargo run -p gigastt -- download --model-variant rnnt --skip-diarization
-          for file in v3_rnnt_encoder_int8.onnx v3_rnnt_decoder.onnx v3_rnnt_joint.onnx v3_vocab.txt; do
-            test -s "$HOME/.gigastt/models/$file"
-            sha256sum "$HOME/.gigastt/models/$file"
-          done
+        run: python3 scripts/recognition-models.py --provision "$HOME/.gigastt/models"
       - name: Check pinned CPU encoder and exact fixture transcript
         # Engine loading checks model/variant.rs hashes; the oracle uses a fresh graph cache.
         run: |
