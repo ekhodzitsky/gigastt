@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      compile_cpu_diagnostics:
+        description: 'Report CPU use and visible CPU quota for the Criterion and tokenizer builds'
+        required: false
+        default: false
+        type: boolean
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -90,6 +95,7 @@ jobs:
       - run: python3 scripts/test_manual_statuses.py
       - run: python3 scripts/test-performance-gates.py
       - run: python3 scripts/test_tokenizer_comparison.py
+      - run: python3 scripts/test_compile_cpu.py
       - run: python3 scripts/test_criterion_pilot.py
       - run: python3 scripts/test-asr-performance.py
       - run: python3 scripts/test-recognition-models.py
@@ -1152,6 +1158,7 @@ jobs:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
+          GIGASTT_CI_COMPILE_CPU: ${{ inputs.compile_cpu_diagnostics && '1' || '0' }}
         run: |
           set -euo pipefail
           rm -rf target/criterion target/tokenizer-paired target/tokenizer-shadow

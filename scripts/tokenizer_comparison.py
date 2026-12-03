@@ -11,6 +11,7 @@ import sys
 import time
 import tomllib
 
+from compile_cpu import compile_cpu
 from tokenizer_measurement import paired
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,18 +303,21 @@ def build_library(role,source,revision,target,output,guard,wrapper,compiler,runn
         env={**os.environ,"CARGO_INCREMENTAL":"0"}
         jsonl=output/f"{role}-build.jsonl"
         with (output/f"{role}-build.log").open("wb") as log, jsonl.open("wb") as artifact_log:
-            proc=subprocess.Popen(args,cwd=source,env=env,stdout=artifact_log,stderr=log,start_new_session=True)
-            try:
-                while proc.poll() is None:
-                    guard.check();time.sleep(2)
-                if proc.returncode!=0:raise RuntimeError(f"{role} tokenizer build failed")
-            finally:
-                if proc.poll() is None:
-                    os.killpg(proc.pid,signal.SIGTERM)
-                    try:proc.wait(10)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid,signal.SIGKILL);proc.wait()
-                checked_overlay(source,original,wrapper,identity,output/f"{role}-status-after.nul")
+            with compile_cpu("tokenizer-overlay", role) as cpu:
+                proc=subprocess.Popen(args,cwd=source,env=env,stdout=artifact_log,stderr=log,start_new_session=True)
+                cpu.observe(proc)
+                try:
+                    while proc.poll() is None:
+                        cpu.guard(guard.check);time.sleep(2)
+                    if proc.returncode!=0:raise RuntimeError(f"{role} tokenizer build failed")
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid,signal.SIGTERM)
+                        try:proc.wait(10)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid,signal.SIGKILL);proc.wait()
+                    cpu.finish()
+                    checked_overlay(source,original,wrapper,identity,output/f"{role}-status-after.nul")
         if compiler_identity()!=compiler:
             raise RuntimeError("tokenizer compiler changed between builds")
         if not built.is_file() or built.is_symlink():

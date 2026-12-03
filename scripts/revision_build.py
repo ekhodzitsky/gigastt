@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from compile_cpu import compile_cpu
+
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
@@ -34,7 +36,9 @@ def build(source, target, cargo_args, log):
               'target_dir': str(target)}
     command = ['cargo', *cargo_args, '--manifest-path', str(source / 'Cargo.toml'),
                '--target-dir', str(target), '--message-format=json']
-    result = subprocess.run(command, cwd=source, text=True, stdout=subprocess.PIPE, check=False)
+    with compile_cpu('criterion-bench' if cargo_args[:1] == ['bench'] else '', target.parent.name) as cpu:
+        result = subprocess.run(command, cwd=source, text=True, stdout=subprocess.PIPE, check=False)
+        cpu.observe(result)
     Path(log).write_text(result.stdout)
     artifacts = [json.loads(line) for line in result.stdout.splitlines() if line.startswith('{')]
     if result.returncode:
