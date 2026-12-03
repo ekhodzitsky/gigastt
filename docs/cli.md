@@ -527,7 +527,9 @@ Batch output, retry, collision, source handling and interrupts follow the
 directory command contract above. [Optional GigaAM VAD](#optional-gigaam-vad-for-v4-raw-file-transcription)
 requires `--transcript-style raw`.
 
-## Explicit v4 raw RNNT offline watch
+<a name="explicit-v4-raw-rnnt-offline-watch"></a>
+
+## Explicit v4 offline watch
 
 ```sh
 gigastt watch inbox/ transcripts/ --offline \
@@ -536,14 +538,17 @@ gigastt watch inbox/ transcripts/ --offline \
   --v4-mkl-runtime-dir /path/to/runtime --format txt,json
 ```
 
-The watch command supports only the explicit raw RNNT FP32 profile on GNU
-Linux x86-64 with the v4 feature. Like the batch route it loads one engine,
-uses one request slot, and limits each file to 30 seconds without the optional
-sidecar. It follows the existing watch contract for startup backlog, file
-stability, retry, collision and source policies, and Ctrl-C draining. The
-optional GigaAM VAD sidecar
-uses the source-preserving policy and limits described above. E2E, CTC,
-Multilingual-v2 and INT8 are not supported by this watch route.
+On GNU Linux x86-64 with the `v4-mkl` feature, watch supports the same FP32
+file profiles as batch. Choose GigaAM v4 with RNNT or CTC, or Multilingual-v2
+with RNNT. Each profile accepts raw and e2e styles. Specify the matching
+`--model-dir` explicitly. For Multilingual-v2, set one `--language-hint`
+for the watcher or omit it for `auto`.
+
+Watch loads one engine and uses one request slot. The full-context limit is
+30 seconds per file. Watch follows the existing contract for startup backlog,
+file stability, retry, collision, source policies, and Ctrl-C draining.
+With a raw v4 RNNT FP32 pack, [optional GigaAM VAD](#optional-gigaam-vad-for-v4-raw-file-transcription)
+allows up to 120 seconds per file and requires keeping or archiving the input.
 
 ## Explicit v4 CTC offline batch
 
@@ -575,4 +580,4 @@ used for the entire serial batch, with the same 30-second per-file limit
 and output/source policies as the bilingual RNNT batch above.
 Omit the hint for `auto`; a hyphen-separated mixture and the `kz` alias use
 exactly the same rules as single-file transcription. Per-file hint overrides,
-CTC for this family, optional VAD and `watch` are unsupported.
+CTC for this family and optional VAD are unsupported.
