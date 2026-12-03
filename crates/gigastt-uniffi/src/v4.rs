@@ -11,8 +11,17 @@ use std::sync::Arc;
 ))]
 use {
     crate::word_from,
-    gigastt_core::{inference::v4::V4Engine as CoreV4Engine, model::TranscriptStyle},
-    std::path::Path,
+    gigastt_core::{
+        inference::{
+            WordInfo,
+            v4::{
+                LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine as CoreV4Engine,
+                V4Token as CoreV4Token,
+            },
+        },
+        model::TranscriptStyle,
+    },
+    std::{fmt::Display, path::Path},
 };
 
 /// Errors specific to the separate v4 API; the existing v3 error enum is unchanged.
@@ -97,7 +106,22 @@ pub struct V4Transcript {
     pub confidence: Option<f32>,
 }
 
-/// Explicit local v4 RNNT FP32 CPU file engine. It cannot open a legacy Stream.
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+enum FileEngine {
+    Rnnt(CoreV4Engine),
+    Ctc(V4CtcEngine),
+    MultilingualV2 {
+        engine: MultilingualV2Engine,
+        hint: LanguageHint,
+    },
+}
+
+/// Explicit local GigaAM FP32 CPU file engine.
 #[derive(uniffi::Object)]
 pub struct V4Engine {
     #[cfg(all(
@@ -106,7 +130,7 @@ pub struct V4Engine {
         target_arch = "x86_64",
         target_env = "gnu"
     ))]
-    inner: CoreV4Engine,
+    inner: FileEngine,
     #[cfg(all(
         feature = "v4-mkl",
         target_os = "linux",
@@ -118,8 +142,7 @@ pub struct V4Engine {
 
 #[uniffi::export]
 impl V4Engine {
-    /// Load an exact versioned pack and explicitly trusted local MKL runtime,
-    /// selecting "raw" or "e2e". There is no fallback or hidden download.
+    /// Load the bilingual RNNT pack with the explicit trusted local MKL runtime.
     #[uniffi::constructor]
     pub fn new(
         pack_dir: String,
@@ -133,11 +156,12 @@ impl V4Engine {
             target_env = "gnu"
         ))]
         {
-            let style = style
-                .parse::<TranscriptStyle>()
-                .map_err(|e| V4BindingError::InvalidArgument { msg: e.into() })?;
-            let inner = CoreV4Engine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))?;
-            Ok(Arc::new(Self { inner, style }))
+            let style = style.parse().map_err(invalid_argument)?;
+            let engine = CoreV4Engine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))?;
+            Ok(Arc::new(Self {
+                inner: FileEngine::Rnnt(engine),
+                style,
+            }))
         }
         #[cfg(not(all(
             feature = "v4-mkl",
@@ -151,6 +175,78 @@ impl V4Engine {
         }
     }
 
+    /// Load the bilingual CTC pack with the explicit trusted local MKL runtime.
+    #[uniffi::constructor]
+    pub fn load_ctc(
+        pack_dir: String,
+        mkl_runtime_dir: String,
+        style: String,
+    ) -> Result<Arc<Self>, V4BindingError> {
+        #[cfg(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
+        {
+            let style = style.parse().map_err(invalid_argument)?;
+            let engine = V4CtcEngine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))?;
+            Ok(Arc::new(Self {
+                inner: FileEngine::Ctc(engine),
+                style,
+            }))
+        }
+        #[cfg(not(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )))]
+        {
+            let _ = (pack_dir, mkl_runtime_dir, style);
+            Err(V4BindingError::UnsupportedCapability)
+        }
+    }
+
+    /// Load the Multilingual-v2 RNNT pack with a fixed language hint.
+    #[uniffi::constructor(default(language_hint = None))]
+    pub fn load_multilingual_v2(
+        pack_dir: String,
+        mkl_runtime_dir: String,
+        style: String,
+        language_hint: Option<String>,
+    ) -> Result<Arc<Self>, V4BindingError> {
+        #[cfg(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))]
+        {
+            let style = style.parse().map_err(invalid_argument)?;
+            let hint = match language_hint {
+                Some(hint) => hint.parse().map_err(invalid_argument)?,
+                None => LanguageHint::default(),
+            };
+            let engine =
+                MultilingualV2Engine::load(Path::new(&pack_dir), Path::new(&mkl_runtime_dir))?;
+            Ok(Arc::new(Self {
+                inner: FileEngine::MultilingualV2 { engine, hint },
+                style,
+            }))
+        }
+        #[cfg(not(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )))]
+        {
+            let _ = (pack_dir, mkl_runtime_dir, style, language_hint);
+            Err(V4BindingError::UnsupportedCapability)
+        }
+    }
+
     /// Recognize a supported container of at most 30 seconds, synchronously.
     pub fn transcribe_file(&self, path: String) -> Result<V4Transcript, V4BindingError> {
         #[cfg(all(
@@ -160,31 +256,32 @@ impl V4Engine {
             target_env = "gnu"
         ))]
         {
-            let r = self
-                .inner
-                .transcribe_file(Path::new(&path), self.style, None)?;
-            let tokens = r
-                .tokens
-                .into_iter()
-                .map(|t| -> Result<V4Token, V4BindingError> {
-                    let error = |e: std::num::TryFromIntError| V4BindingError::Inference {
-                        msg: e.to_string(),
-                    };
-                    Ok(V4Token {
-                        id: u32::try_from(t.id).map_err(error)?,
-                        frame: u32::try_from(t.frame).map_err(error)?,
-                        confidence: t.confidence,
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(V4Transcript {
-                style: r.style.as_str().to_owned(),
-                text: r.text,
-                words: r.words.into_iter().map(word_from).collect(),
-                tokens,
-                duration_s: r.duration_s,
-                confidence: r.confidence,
-            })
+            let path = Path::new(&path);
+            let transcript = match &self.inner {
+                FileEngine::Rnnt(engine) => engine.transcribe_file(path, self.style, None),
+                FileEngine::MultilingualV2 { engine, hint } => {
+                    engine.transcribe_file(path, self.style, *hint, None)
+                }
+                FileEngine::Ctc(engine) => {
+                    let result = engine.transcribe_file(path, self.style, None)?;
+                    return file_transcript(
+                        result.style,
+                        result.text,
+                        result.words,
+                        result.tokens,
+                        result.duration_s,
+                        result.confidence,
+                    );
+                }
+            }?;
+            file_transcript(
+                transcript.style,
+                transcript.text,
+                transcript.words,
+                transcript.tokens,
+                transcript.duration_s,
+                transcript.confidence,
+            )
         }
         #[cfg(not(all(
             feature = "v4-mkl",
@@ -197,6 +294,54 @@ impl V4Engine {
             Err(V4BindingError::UnsupportedCapability)
         }
     }
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn invalid_argument(error: impl Display) -> V4BindingError {
+    V4BindingError::InvalidArgument {
+        msg: error.to_string(),
+    }
+}
+
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+fn file_transcript(
+    style: TranscriptStyle,
+    text: String,
+    words: Vec<WordInfo>,
+    tokens: Vec<CoreV4Token>,
+    duration_s: f64,
+    confidence: Option<f32>,
+) -> Result<V4Transcript, V4BindingError> {
+    let tokens = tokens
+        .into_iter()
+        .map(|token| -> Result<V4Token, V4BindingError> {
+            let error =
+                |e: std::num::TryFromIntError| V4BindingError::Inference { msg: e.to_string() };
+            Ok(V4Token {
+                id: u32::try_from(token.id).map_err(error)?,
+                frame: u32::try_from(token.frame).map_err(error)?,
+                confidence: token.confidence,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(V4Transcript {
+        style: style.as_str().to_owned(),
+        text,
+        words: words.into_iter().map(word_from).collect(),
+        tokens,
+        duration_s,
+        confidence,
+    })
 }
 
 #[cfg(test)]

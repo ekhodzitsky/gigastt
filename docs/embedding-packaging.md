@@ -82,9 +82,9 @@ separate assets. The signed [v2.23.0 RNNT bundle](v4-rnnt-delivery.md#verify-and
 provides the file pack; see [v4 pack validation](v4-pack-validation.md) for
 runtime requirements. No implicit fallback is performed.
 
-The Rust core and CLI/server additionally support the explicit native cached
-streaming and CTC/Multilingual-v2 profiles. Those profiles are not exposed by
-these foreign RNNT file bindings. See the [supported surface matrix](v4-supplemental-delivery.md#supported-scope).
+The UniFFI source binding also offers CTC and Multilingual-v2 full-context
+file profiles. The Rust core and CLI/server provide the explicit native cached
+streaming profiles. See the [supported surface matrix](v4-supplemental-delivery.md#supported-scope).
 
 The Rust API exposes `gigastt_core::inference::v4::V4Engine::load(pack_dir,
 mkl_runtime_dir)`, `transcribe` for validated native PCM, and with `file-decode`
@@ -141,8 +141,9 @@ handle does not cancel work that already acquired it.
   `v4Supported()`, `new V4Engine(packDir, mklRuntimeDir, style)`,
   asynchronous `transcribeFile`.
 - [UniFFI](../crates/gigastt-uniffi/README.md#optional-gigaam-v4-file-engine-linux-x86-64-gnu):
-  `v4_supported`, separate `V4Engine` constructor and synchronous
-  `transcribe_file`, with typed `V4BindingError`.
+  `v4_supported`, the bilingual RNNT `V4Engine` constructor, and named
+  constructors `load_ctc` and `load_multilingual_v2` in Python. All profiles
+  use synchronous `transcribe_file` and the same typed `V4BindingError`.
 
 These are opt-in source-build capabilities; no v4 binary or model publication
 is implied for existing npm, Python, mobile or Apple artifacts.

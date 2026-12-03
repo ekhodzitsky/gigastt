@@ -79,28 +79,42 @@ MIT.
 
 Build the native library with `cargo build -p gigastt-uniffi --features v4-mkl`
 and generate language bindings from that exact library as above. Default
-wheels/artifacts leave v4 off; the existing `Engine`, `Stream`, and
-`GigasttFfiError` APIs are unchanged. The separate `V4Engine` uses only a
-caller-provisioned validated local v4 FP32 pack and trusted local MKL runtime;
-there is no runtime download or model fallback. See [embedding and packaging](../../docs/embedding-packaging.md#optional-gigaam-v4-file-engine).
+wheels and artifacts leave v4 off. The separate `V4Engine` accepts a validated
+local FP32 pack and trusted local MKL runtime for bilingual RNNT, bilingual CTC,
+or Multilingual-v2 RNNT. See [embedding and packaging](../../docs/embedding-packaging.md#optional-gigaam-v4-file-engine).
 
 ```python
 import gigastt_uniffi as g
 
 if not g.v4_supported():
     raise RuntimeError("This library has no v4 backend")
-engine = g.V4Engine("/path/to/v4-pack", "/path/to/mkl-runtime", "raw")
+mkl = "/path/to/mkl-runtime"
+engine = g.V4Engine("/path/to/rnnt-pack", mkl, "raw")
+# For bilingual CTC: g.V4Engine.load_ctc("/path/to/ctc-pack", mkl, "raw")
+# For Multilingual-v2: g.V4Engine.load_multilingual_v2("/path/to/ml-pack", mkl, "e2e", "ru-en")
 result = engine.transcribe_file("recording.wav")
 print(result.text, result.words, result.tokens)
 ```
 
-The API accepts explicit `raw` or `e2e` style, native decoded mono audio from
-20 ms through 30 s, and returns `V4Transcript { style, text, words, tokens,
-duration_s, confidence }`. Token `frame` is a zero-based encoder frame;
-confidence is an uncalibrated model score. Calls are synchronous and a single
-engine serializes inference. `V4BindingError` is a separate typed error with
+Choose `raw` or `e2e` for each profile. Multilingual-v2 uses one fixed
+[language hint](../../docs/multilingual-v2.md#conditioning-not-language-detection)
+per engine. Omit it for `auto`, or supply tags such as `ru-en` or `kz`
+(an alias for `kk`).
+
+The native decoder accepts mono audio from 20 ms through 30 s. All profiles
+return `V4Transcript { style, text, words, tokens, duration_s, confidence }`.
+RNNT token IDs index the SentencePiece vocabulary and carry their emission
+frames. CTC token IDs index the character vocabulary, including spaces, and
+carry the first frame of each collapsed run. Confidence values are
+uncalibrated model scores. Calls run synchronously and each engine serializes
+inference. `V4BindingError` is a separate typed error with
 `UnsupportedCapability`, `InvalidArgument`, `ModelNotFound`, `InvalidAudio`,
 `AudioTooLong`, and `Inference` variants. Streaming, cancellation API,
 diarization, VAD, hotwords, long-form chunking and automatic fallback are not
 available. Swift/iOS/Android/macOS builds expose the capability probe and
 unsupported error rather than claiming v4 support.
+
+To run the model-free Python interface check, put the generated Python module
+and matching shared library in the same directory. From this crate, run
+`PYTHONPATH=bindings/python python3 tests/v4_capability.py`. Pass `--v4-mkl`
+when testing a build with that feature.
