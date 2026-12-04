@@ -26,11 +26,9 @@ EXACT = {
 MODES = {"stock": "FastPrediction", "default": "Default", "ort-cpu": None}
 LABEL = re.compile(r"^probe:effective-specialization (\w+) (\w+)$", re.MULTILINE)
 TYPE = re.compile(r"^[A-Za-z0-9_]{1,24}$")
-PROTOC_PATH = re.compile(
-    r"(?:/usr/bin/protoc|/(?:opt/homebrew|usr/local)/"
-    r"(?:bin/protoc|Cellar/protobuf(?:@[0-9]{1,3})?/[0-9][A-Za-z0-9._-]{0,31}/bin/protoc))"
+PROTOC_VERSION = re.compile(
+    r"libprotoc ([0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-(?:rc|beta)[0-9]{1,4})?)"
 )
-PROTOC_VERSION = re.compile(r"libprotoc ([0-9]{1,4}(?:\.[0-9]{1,4}){1,2})")
 
 def require(condition, failure):
     if not condition:
@@ -53,15 +51,27 @@ def load_module(name):
     spec.loader.exec_module(mod)
     return mod
 
-def protoc_identity():
-    selected = shutil.which("protoc")
-    require(selected is not None, "protoc unavailable")
-    resolved = str(Path(selected).resolve(strict=True))
-    require(PROTOC_PATH.fullmatch(resolved), "unexpected protoc path")
-    result = subprocess.run([resolved, "--version"], check=True, capture_output=True, text=True, timeout=10)
+class ProtocFailure(ValueError):
+    pass
+
+def protoc_identity(executable):
+    try:
+        if not executable.is_absolute():
+            raise ProtocFailure("protoc_discovery_failed")
+        resolved = executable.resolve(strict=True)
+        if not resolved.is_file():
+            raise ProtocFailure("protoc_discovery_failed")
+    except (OSError, RuntimeError):
+        raise ProtocFailure("protoc_discovery_failed") from None
+    try:
+        result = subprocess.run([resolved, "--version"], check=True, capture_output=True,
+                                encoding="ascii", errors="replace", timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        raise ProtocFailure("protoc_exec_failed") from None
     version = PROTOC_VERSION.fullmatch(result.stdout.strip())
-    require(version is not None, "unexpected protoc version")
-    return {"path": resolved, "version": version[1]}
+    if version is None:
+        raise ProtocFailure("protoc_version_invalid")
+    return resolved, {"provider": "homebrew", "version": version[1]}
 
 def shape_digest(value):
     if isinstance(value, str):
@@ -215,7 +225,7 @@ class DryRunTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with patch(f"{__name__}.prepare_probe", return_value=(None, None, old, None, {})):
-                run_compile_only(Path("unused"), root, summary)
+                run_compile_only(Path("unused"), root, summary, Path("/formula/bin/protoc"))
             receipt = json.loads((root / "sanitized-receipt.json").read_text())
             self.assertEqual(receipt["class"], "COMPILE_ONLY_PASS")
             self.assertEqual(receipt["last_stage"], "compile_only_complete")
@@ -229,7 +239,7 @@ class DryRunTests(unittest.TestCase):
             root = Path(directory)
             with patch(f"{__name__}.prepare_probe", side_effect=ValueError("failed build")):
                 with self.assertRaisesRegex(ValueError, "failed build"):
-                    run_compile_only(Path("unused"), root, summary)
+                    run_compile_only(Path("unused"), root, summary, Path("/formula/bin/protoc"))
             self.assertEqual(summary["class"], "INCOMPLETE_DIAGNOSTIC")
             self.assertFalse((root / "sanitized-receipt.json").exists())
 
@@ -249,11 +259,33 @@ class DryRunTests(unittest.TestCase):
             log.write_bytes(examples[0][0] + b"\n" + b"x" * (256 * 1024))
             self.assertEqual(old.build_failure_code(log), "cargo_build_failed")
 
-    def test_protoc_receipt_accepts_only_public_paths_and_numeric_versions(self):
-        self.assertTrue(PROTOC_PATH.fullmatch("/opt/homebrew/Cellar/protobuf/36.2/bin/protoc"))
-        self.assertFalse(PROTOC_PATH.fullmatch("/Users/runner/private/protoc"))
-        self.assertEqual(PROTOC_VERSION.fullmatch("libprotoc 36.2")[1], "36.2")
-        self.assertFalse(PROTOC_VERSION.fullmatch("libprotoc 36.2 /private/path"))
+    def test_protoc_uses_explicit_executable_without_emitting_its_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            compiler = Path(directory) / "protoc-36.2"
+            compiler.touch()
+            selected = Path(directory) / "protoc"
+            selected.symlink_to(compiler)
+            with patch("subprocess.run", return_value=Mock(stdout="libprotoc 36.2\n")) as process:
+                binary, receipt = protoc_identity(selected)
+            self.assertEqual(binary, compiler.resolve())
+            self.assertEqual(process.call_args.args[0], [binary, "--version"])
+            self.assertEqual(receipt, {"provider": "homebrew", "version": "36.2"})
+
+    def test_protoc_rejects_invalid_discovery_execution_and_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            compiler = Path(directory) / "protoc"
+            with self.assertRaisesRegex(ProtocFailure, "^protoc_discovery_failed$"):
+                protoc_identity(Path("protoc"))
+            with self.assertRaisesRegex(ProtocFailure, "^protoc_discovery_failed$"):
+                protoc_identity(compiler)
+            compiler.touch()
+            failed = subprocess.CalledProcessError(1, [compiler, "--version"])
+            with patch("subprocess.run", side_effect=failed):
+                with self.assertRaisesRegex(ProtocFailure, "^protoc_exec_failed$"):
+                    protoc_identity(compiler)
+            with patch("subprocess.run", return_value=Mock(stdout="libprotoc 36.2 /private/path")):
+                with self.assertRaisesRegex(ProtocFailure, "^protoc_version_invalid$"):
+                    protoc_identity(compiler)
 
     def test_profile_selects_exact_first_target(self):
         judge = load_module("specialization-receipt")
@@ -297,7 +329,7 @@ def phase(root, summary, stage):
     summary["last_stage"] = stage
     record_summary(root, summary)
 
-def prepare_probe(source, root, summary):
+def prepare_probe(source, root, summary, protoc):
     phase(root, summary, "exact_host_and_source_preflight")
     require(platform.system() == "Darwin" and platform.machine() == "arm64"
             and platform.mac_ver()[0].split(".")[0] == "15", "draft only permits macOS 15 ARM64")
@@ -317,9 +349,9 @@ def prepare_probe(source, root, summary):
     summary["rustc_commit"] = old.RUSTC_COMMIT
     phase(root, summary, "protobuf_toolchain_preflight")
     try:
-        summary["protoc"] = protoc_identity()
-    except (ValueError, OSError, subprocess.SubprocessError):
-        summary["failure_code"] = "protoc_unavailable"
+        executable, summary["protoc"] = protoc_identity(protoc)
+    except ProtocFailure as error:
+        summary["failure_code"] = str(error)
         raise
     end = time.monotonic() + 25 * 60
     phase(root, summary, "macos_sdk_observer_compile")
@@ -341,7 +373,7 @@ def prepare_probe(source, root, summary):
     summary["observer_sha256"] = digest(observer)
     phase(root, summary, "exact_static_binary_compile")
     try:
-        binary, native = old.compile_probe(root, end, summary["protoc"]["path"])
+        binary, native = old.compile_probe(root, end, executable)
     except old.CompileFailure as error:
         summary["failure_code"] = error.code
         raise
@@ -360,13 +392,13 @@ def prepare_probe(source, root, summary):
     }
     return binary, observer, old, judge, end
 
-def run_compile_only(source, root, summary):
-    prepare_probe(source, root, summary)
+def run_compile_only(source, root, summary, protoc):
+    prepare_probe(source, root, summary, protoc)
     summary["class"] = "COMPILE_ONLY_PASS"
     phase(root, summary, "compile_only_complete")
 
-def run(source, root, summary):
-    binary, observer, old, judge, end = prepare_probe(source, root, summary)
+def run(source, root, summary, protoc):
+    binary, observer, old, judge, end = prepare_probe(source, root, summary, protoc)
     identity = summary["identity"]
     phase(root, summary, "signed_model_preflight")
     require(shutil.disk_usage(root).free >= 4 * 1024**3, "insufficient free model/run disk")
@@ -410,6 +442,7 @@ if __name__ == "__main__":
     else:
         parser = ArgumentParser(description=__doc__)
         parser.add_argument("--compile-only", required=True, action="store_true")
+        parser.add_argument("--protoc", type=Path, required=True)
         parser.add_argument("--private-source", type=Path, required=True)
         parser.add_argument("--fresh-private-output", type=Path, required=True)
         args = parser.parse_args()
@@ -419,7 +452,7 @@ if __name__ == "__main__":
         root = args.fresh_private_output.resolve()
         summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "compile_only"}
         try:
-            run_compile_only(args.private_source.resolve(), root, summary)
+            run_compile_only(args.private_source.resolve(), root, summary, args.protoc)
         except (ValueError, TypeError, OSError, subprocess.SubprocessError):
             summary["class"] = "INCOMPLETE_DIAGNOSTIC"
             record_summary(root, summary)

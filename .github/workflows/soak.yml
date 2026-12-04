@@ -48,19 +48,25 @@ jobs:
           python3 -I -B "$kit/draft-runner.py" --self-test
           printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"toolchain_setup","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
           rustup toolchain install 1.100.1-aarch64-apple-darwin --profile minimal --no-self-update
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_unavailable","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
-          if ! command -v protoc >/dev/null; then
-            HOMEBREW_NO_AUTO_UPDATE=1 brew install protobuf > "$COREML_PROOF/protobuf-install.log" 2>&1
-          fi
-          command -v protoc >/dev/null
       - name: Compile the SDK observer and attest the exact static runtime link
         shell: bash
         run: |
           set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_discovery_failed","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          installed_formulae=$(brew list --formula -1 2> "$COREML_PROOF/protobuf-list.log")
+          if ! grep -Fxq protobuf <<< "$installed_formulae"; then
+            printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protobuf_formula_provision_failed","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
+            brew install protobuf > "$COREML_PROOF/protobuf-install.log" 2>&1
+            printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_discovery_failed","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          fi
+          protobuf_prefix=$(brew --prefix protobuf 2> "$COREML_PROOF/protobuf-prefix.log")
+          test -n "$protobuf_prefix"
           printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"runner_start","arms":{},"mode":"compile_only"}' > "$COREML_PROOF/public/sanitized-receipt.json"
           rc=0
           python3 -I -B harness/scripts/coreml-specialization/draft-runner.py \
-            --compile-only --private-source candidate --fresh-private-output "$COREML_PROOF/run" \
+            --compile-only --protoc "$protobuf_prefix/bin/protoc" \
+            --private-source candidate --fresh-private-output "$COREML_PROOF/run" \
             > "$COREML_PROOF/runner.stdout" 2> "$COREML_PROOF/runner.stderr" || rc=$?
           if test -f "$COREML_PROOF/run/sanitized-receipt.json"; then
             cp "$COREML_PROOF/run/sanitized-receipt.json" "$COREML_PROOF/public/sanitized-receipt.json"
