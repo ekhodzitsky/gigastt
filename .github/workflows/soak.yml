@@ -1,4 +1,4 @@
-name: CoreML historical ORT 1.28 baseline
+name: Direct CoreML encoder API v24 discriminator
 
 on:
   workflow_dispatch:
@@ -7,22 +7,22 @@ permissions:
   contents: read
 
 jobs:
-  historical-baseline:
+  direct-encoder:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'ekhodzitsky/gigastt' &&
-      github.ref == 'refs/heads/verify/coreml-ort128-baseline'
+      github.ref == 'refs/heads/verify/coreml-direct-v24'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - name: Initialize an allowlisted diagnostic receipt
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          proof="$(mktemp -d "$RUNNER_TEMP/coreml-ort128-baseline.XXXXXXXX")"
+          proof="$(mktemp -d "$RUNNER_TEMP/coreml-direct-v24.XXXXXXXX")"
           mkdir "$proof/public"
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"bootstrap","arms":{},"mode":"ort_128_baseline"}' > "$proof/public/sanitized-receipt.json"
+          printf '%s\n' '{"class":"INCONCLUSIVE","last_stage":"bootstrap","mode":"direct_api24_encoder","arms":{},"arm_launch_attempts":[]}' > "$proof/public/sanitized-receipt.json"
           printf 'COREML_PROOF=%s\n' "$proof" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
@@ -30,65 +30,55 @@ jobs:
           path: harness
       - uses: actions/checkout@v7
         with:
-          ref: 29c42e71606e25c539b5303c3aa9da00528b70d1
+          ref: 978256762fb043c933ed63f14ea3be9c22d1de57
           persist-credentials: false
           path: candidate
-      - name: Verify the exact overlay and prepare the pinned toolchain
+      - name: Seal the exact production frontend input
         shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-aarch64-apple-darwin
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           set -euo pipefail
-          kit=harness/scripts/coreml-specialization
+          umask 077
           test "$(git -C harness rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C candidate rev-parse HEAD)" = 29c42e71606e25c539b5303c3aa9da00528b70d1
-          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = c20f4bb3afe12b127cda9a8d3b317d270e159e80
-          printf '%s  %s\n' df5936110855122c633135ec2ff99f9e6899a2f03a712c26e7f031634072c723 "$kit/baseline-overlay.patch" | shasum -a 256 -c -
-          git -C candidate apply --unidiff-zero --index "../$kit/baseline-overlay.patch"
-          test "$(git -C candidate write-tree)" = 757071de1129248f28c3269e7cd40f2cf6e4a4fa
-          python3 -I -B "$kit/baseline-runner.py" --self-test
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"toolchain_setup","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
-          rustup toolchain install 1.99.1-aarch64-apple-darwin --profile minimal --no-self-update
-      - name: Compile, attest and sample historical CoreML and CPU
-        shell: bash
-        run: |
-          set -euo pipefail
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_discovery_failed","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
-          installed_formulae=$(brew list --formula -1 2> "$COREML_PROOF/protobuf-list.log")
-          if ! grep -Fxq protobuf <<< "$installed_formulae"; then
-            printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protobuf_formula_provision_failed","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
-            brew install protobuf > "$COREML_PROOF/protobuf-install.log" 2>&1
-            printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_discovery_failed","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
-          fi
-          protobuf_prefix=$(brew --prefix protobuf 2> "$COREML_PROOF/protobuf-prefix.log")
-          test -n "$protobuf_prefix"
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"signature_toolchain_setup","failure_code":"minisign_unavailable","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          test "$(git -C candidate rev-parse HEAD)" = 978256762fb043c933ed63f14ea3be9c22d1de57
+          test "$(git -C candidate rev-parse HEAD^{tree})" = 10b2a104ee5eb449cda6758bed2adf84fbfbc61b
+          kit=harness/scripts/coreml-specialization
+          python3 -I -B "$kit/direct-runner.py" --self-test
+          printf '%s\n' '{"class":"INCONCLUSIVE","last_stage":"toolchain","mode":"direct_api24_encoder","arms":{},"arm_launch_attempts":[]}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          rustc -vV | grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf'
           if ! command -v minisign >/dev/null; then
             brew install minisign > "$COREML_PROOF/minisign-install.log" 2>&1
           fi
-          command -v minisign >/dev/null
-          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"runner_start","arms":{},"mode":"ort_128_baseline"}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          printf '%s\n' '{"class":"INCONCLUSIVE","last_stage":"seal_warmup","mode":"direct_api24_encoder","arms":{},"arm_launch_attempts":[]}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          bash "$kit/warmup-features/run.sh" candidate "$COREML_PROOF/warmup" > "$COREML_PROOF/frontend.log" 2>&1
+      - name: Attest both static links and execute the gated encoder probe
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-aarch64-apple-darwin
+        run: |
+          set -euo pipefail
+          umask 077
           rc=0
-          python3 -I -B harness/scripts/coreml-specialization/baseline-runner.py \
-            --protoc "$protobuf_prefix/bin/protoc" \
-            --source candidate --output "$COREML_PROOF/run" \
-            > "$COREML_PROOF/runner.stdout" 2> "$COREML_PROOF/runner.stderr" || rc=$?
-          if test -f "$COREML_PROOF/run/sanitized-receipt.json"; then
-            cp "$COREML_PROOF/run/sanitized-receipt.json" "$COREML_PROOF/public/sanitized-receipt.json"
+          python3 -I -B harness/scripts/coreml-specialization/direct-runner.py \
+            --source candidate --warmup "$COREML_PROOF/warmup" --output "$COREML_PROOF/native" \
+            > "$COREML_PROOF/direct.stdout" 2> "$COREML_PROOF/direct.stderr" || rc=$?
+          if test -f "$COREML_PROOF/native/sanitized-receipt.json"; then
+            cp "$COREML_PROOF/native/sanitized-receipt.json" "$COREML_PROOF/public/sanitized-receipt.json"
           fi
-          jq -c '{class,last_stage,failure_code,protoc,mode,model_files_verified,
-            arm_launch_attempts,arms:(.arms|keys)}' "$COREML_PROOF/public/sanitized-receipt.json"
+          jq -c '{class,last_stage,failure_code,arm_launch_attempts}' "$COREML_PROOF/public/sanitized-receipt.json"
           test "$rc" -eq 0
-          jq -e '(.class == "COREML_ORT_128_FILE_EXECUTION_CONFIRMED"
-            or .class == "COREML_ORT_128_TYPED_FAILURE_CPU_PASSED")
-            and .last_stage == "cpu_arm" and .mode == "ort_128_baseline"
-            and .model_files_verified == 4 and .arm_launch_attempts == ["coreml","cpu"]
-            and (.arms | keys) == ["coreml","cpu"] and .native_build.static_link == true
-            and .native_build.archive_cache_initially_empty == true' "$COREML_PROOF/public/sanitized-receipt.json" >/dev/null
+          jq -e '(.class == "ORT_128_COREML_ENCODER_CONFIRMED" or .class == "ORT_128_TYPED_COREML_ENCODER_FAILURE")
+            and .mode == "direct_api24_encoder" and .arm_launch_attempts == ["1.31.0","1.28.0"]
+            and (.arms | keys) == ["1.28.0","1.31.0"]
+            and .signed_encoder_sha256 == "1d5a6f580b692e38ba35ed98d0f54648808f27b0a147dc11bd8978c15dc1a18f"' "$COREML_PROOF/public/sanitized-receipt.json" >/dev/null
       - name: Preserve only the allowlisted result
         if: always() && env.COREML_PROOF != ''
         uses: actions/upload-artifact@v4
         with:
-          name: coreml-ort128-baseline-receipt
+          name: coreml-direct-v24-receipt
           path: ${{ env.COREML_PROOF }}/public/sanitized-receipt.json
           if-no-files-found: error
           retention-days: 7
