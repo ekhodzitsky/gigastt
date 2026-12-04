@@ -10,6 +10,7 @@ import platform
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
 
@@ -17,13 +18,18 @@ KIT = Path(__file__).resolve().parent
 TREE = "1bd32987a19e16be9d798df986f81de6d6d8859b"
 BASE = "978256762fb043c933ed63f14ea3be9c22d1de57"
 EXACT = {
-    "probe-bootstrap.py": "9b3c32ce3a67f3d154a8071d6ebb439bf0d51fd72823cfe2b34df8bd561bc3eb",
+    "probe-bootstrap.py": "fc47225375fa8c23fc8de46db717a73d234666af50f70bcf340e02b4f3856dda",
     "coreml-specialization-readback.m": "f3798a235b922c69ea51a13a802bc318d1d1a710f939dbdc2d267c3397a058ea",
     "specialization-receipt.py": "531662a5b0d44605c6864bfad30e6f707dc9222a6bbdd65d09f6f44fb61d0939",
 }
 MODES = {"stock": "FastPrediction", "default": "Default", "ort-cpu": None}
 LABEL = re.compile(r"^probe:effective-specialization (\w+) (\w+)$", re.MULTILINE)
 TYPE = re.compile(r"^[A-Za-z0-9_]{1,24}$")
+PROTOC_PATH = re.compile(
+    r"(?:/usr/bin/protoc|/(?:opt/homebrew|usr/local)/"
+    r"(?:bin/protoc|Cellar/protobuf(?:@[0-9]{1,3})?/[0-9][A-Za-z0-9._-]{0,31}/bin/protoc))"
+)
+PROTOC_VERSION = re.compile(r"libprotoc ([0-9]{1,4}(?:\.[0-9]{1,4}){1,2})")
 
 def require(condition, failure):
     if not condition:
@@ -45,6 +51,16 @@ def load_module(name):
     mod = module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+def protoc_identity():
+    selected = shutil.which("protoc")
+    require(selected is not None, "protoc unavailable")
+    resolved = str(Path(selected).resolve(strict=True))
+    require(PROTOC_PATH.fullmatch(resolved), "unexpected protoc path")
+    result = subprocess.run([resolved, "--version"], check=True, capture_output=True, text=True, timeout=10)
+    version = PROTOC_VERSION.fullmatch(result.stdout.strip())
+    require(version is not None, "unexpected protoc version")
+    return {"path": resolved, "version": version[1]}
 
 def shape_digest(value):
     if isinstance(value, str):
@@ -192,6 +208,28 @@ def run_arm(binary, observer, out, models, role, identity, old, judge, ends):
     }
 
 class DryRunTests(unittest.TestCase):
+    def test_compile_failure_categories_are_bounded(self):
+        old = load_module("probe-bootstrap")
+        examples = (
+            (b"Could not find `protoc`. Set the PROTOC environment variable.", "cargo_protoc_missing"),
+            (b"error: failed to parse manifest at `/private/path`", "cargo_manifest_rejected"),
+            (b"error: linking with `cc` failed: exit status: 1", "cargo_link_failed"),
+            (b"error: unexpected cause at /private/path", "cargo_build_failed"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "build.jsonl"
+            for message, code in examples:
+                log.write_bytes(message)
+                self.assertEqual(old.build_failure_code(log), code)
+            log.write_bytes(examples[0][0] + b"\n" + b"x" * (256 * 1024))
+            self.assertEqual(old.build_failure_code(log), "cargo_build_failed")
+
+    def test_protoc_receipt_accepts_only_public_paths_and_numeric_versions(self):
+        self.assertTrue(PROTOC_PATH.fullmatch("/opt/homebrew/Cellar/protobuf/36.2/bin/protoc"))
+        self.assertFalse(PROTOC_PATH.fullmatch("/Users/runner/private/protoc"))
+        self.assertEqual(PROTOC_VERSION.fullmatch("libprotoc 36.2")[1], "36.2")
+        self.assertFalse(PROTOC_VERSION.fullmatch("libprotoc 36.2 /private/path"))
+
     def test_profile_selects_exact_first_target(self):
         judge = load_module("specialization-receipt")
         event = {"name": judge.TARGET + "_kernel_time", "cat": "Node", "ph": "X", "ts": 1, "dur": 1,
@@ -251,6 +289,12 @@ def run(source, root, summary):
     rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, text=True).splitlines()
     require(rustc[0] == old.RUSTC_VERSION and f"commit-hash: {old.RUSTC_COMMIT}" in rustc
             and "host: aarch64-apple-darwin" in rustc, "exact pinned compiler unavailable")
+    phase(root, summary, "protobuf_toolchain_preflight")
+    try:
+        summary["protoc"] = protoc_identity()
+    except (ValueError, OSError, subprocess.SubprocessError):
+        summary["failure_code"] = "protoc_unavailable"
+        raise
     end = time.monotonic() + 25 * 60
     phase(root, summary, "macos_sdk_observer_compile")
     sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-version"],
@@ -270,7 +314,13 @@ def run(source, root, summary):
                 for line in observer_functions.splitlines()), "observer entry symbol missing")
     summary["observer_sha256"] = digest(observer)
     phase(root, summary, "exact_static_binary_compile")
-    binary, native = old.compile_probe(root, end)
+    try:
+        binary, native = old.compile_probe(root, end, summary["protoc"]["path"])
+    except old.CompileFailure as error:
+        summary["failure_code"] = error.code
+        raise
+    if native["native_library_sha256"] != judge.PINNED_STATIC:
+        summary["failure_code"] = "ort_static_identity_mismatch"
     require(native["native_library_sha256"] == judge.PINNED_STATIC, "exact linked ARM static archive differs")
     identity = {"native_archive": native["verified_vendor_archive_sha256"],
                 "native_static_lib": native["native_library_sha256"], "source_tree": TREE,

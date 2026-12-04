@@ -203,6 +203,24 @@ def remaining(deadline):
     require(budget > 0, "diagnostic wall budget exhausted")
     return budget
 
+class CompileFailure(ValueError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+def build_failure_code(log):
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 256 * 1024))
+        tail = stream.read(256 * 1024).lower()
+    if b"could not find `protoc`" in tail or b"failed to find protoc" in tail:
+        return "cargo_protoc_missing"
+    if b"failed to parse manifest" in tail or b"could not find `cargo.toml`" in tail:
+        return "cargo_manifest_rejected"
+    if (re.search(rb"linking with [^\r\n]+ failed", tail)
+            or b"linker command failed" in tail or b"undefined symbols for architecture" in tail):
+        return "cargo_link_failed"
+    return "cargo_build_failed"
+
 def build_probe(command, log, env, timeout):
     with log.open("wb") as output, subprocess.Popen(
         command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
@@ -215,8 +233,9 @@ def build_probe(command, log, env, timeout):
             except ProcessLookupError:
                 pass
             compiler.wait()
-            raise ValueError("diagnostic build exceeded its time budget") from None
-        require(status == 0, "diagnostic build failed")
+            raise CompileFailure("cargo_build_timeout") from None
+        if status != 0:
+            raise CompileFailure(build_failure_code(log))
 
 def fetch_file(path, name, max_bytes, deadline):
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
@@ -233,7 +252,7 @@ def fetch_model(directory, name, identity, deadline):
     subprocess.run(["minisign", "-Vm", path, "-x", signature, "-p", ROOT / PUBLIC_KEY],
                    capture_output=True, check=True, timeout=min(10, remaining(deadline)))
 
-def compile_probe(root, deadline):
+def compile_probe(root, deadline, protoc):
     log = root / "build.jsonl"
     target = root / "target"
     native_cache = root / "native-cache"
@@ -242,12 +261,21 @@ def compile_probe(root, deadline):
            and name not in {"DOCS_RS", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_NET_OFFLINE"}}
     env |= {"CARGO_TARGET_DIR": str(target), "CARGO_BUILD_JOBS": "3", "ORT_CACHE_DIR": str(native_cache),
             "CARGO_PROFILE_RELEASE_LTO": "false", "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "8",
-            "CARGO_PROFILE_RELEASE_STRIP": "none", "CARGO_INCREMENTAL": "0"}
+            "CARGO_PROFILE_RELEASE_STRIP": "none", "CARGO_INCREMENTAL": "0", "PROTOC": str(protoc)}
     command = ["cargo", "test", "--release", "--locked", "-p", "gigastt-core", "--lib", "--features",
                "coreml", "--no-run", "--message-format=json", "--color", "never", "-vv"]
-    build_probe(command, log, env, min(1080, remaining(deadline)))
+    try:
+        build_probe(command, log, env, min(1080, remaining(deadline)))
+    except OSError:
+        raise CompileFailure("cargo_process_unavailable") from None
     with log.open(errors="replace") as capture:
-        returned, built = build_outputs(capture)
-        require(returned.resolve().is_relative_to(target.resolve()), "unexpected Cargo target directory")
+        try:
+            returned, built = build_outputs(capture)
+            require(returned.resolve().is_relative_to(target.resolve()), "unexpected Cargo target directory")
+        except (AttributeError, TypeError, ValueError):
+            raise CompileFailure("cargo_artifact_manifest_invalid") from None
         capture.seek(0)
-        return returned, native_build_receipt(returned, built, native_cache, target, capture)
+        try:
+            return returned, native_build_receipt(returned, built, native_cache, target, capture)
+        except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+            raise CompileFailure("ort_link_attestation_failed") from None

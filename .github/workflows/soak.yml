@@ -48,6 +48,12 @@ jobs:
           python3 -I -B "$kit/draft-runner.py" --self-test
           printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"toolchain_setup","arms":{}}' > "$COREML_PROOF/public/sanitized-receipt.json"
           rustup toolchain install 1.100.1-aarch64-apple-darwin --profile minimal --no-self-update
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"protobuf_toolchain_setup","failure_code":"protoc_unavailable","arms":{}}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          if ! command -v protoc >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install protobuf > "$COREML_PROOF/protobuf-install.log" 2>&1
+          fi
+          command -v protoc >/dev/null
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"signature_toolchain_setup","arms":{}}' > "$COREML_PROOF/public/sanitized-receipt.json"
           if ! command -v minisign >/dev/null; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install minisign
           fi
@@ -63,7 +69,7 @@ jobs:
           if test -f "$COREML_PROOF/run/sanitized-receipt.json"; then
             cp "$COREML_PROOF/run/sanitized-receipt.json" "$COREML_PROOF/public/sanitized-receipt.json"
           fi
-          jq -c '{class,last_stage,arms:(.arms|keys)}' "$COREML_PROOF/public/sanitized-receipt.json"
+          jq -c '{class,last_stage,failure_code,protoc,arms:(.arms|keys)}' "$COREML_PROOF/public/sanitized-receipt.json"
           exit "$rc"
       - name: Preserve only the allowlisted result
         if: always() && env.COREML_PROOF != ''
