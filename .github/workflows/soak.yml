@@ -1,107 +1,61 @@
-name: Soak and load
-
-# Manually dispatched soak and load checks; no scheduled runner usage.
+# Private diagnostic overlay. This revision is not a production workflow.
+name: G.711 release crossover diagnostic
 
 on:
   workflow_dispatch:
-    inputs:
-      duration_secs:
-        description: 'Soak duration (seconds). Default 300 (~5 min).'
-        required: false
-        default: '300'
+
+permissions:
+  contents: read
 
 concurrency:
-  group: soak-${{ github.ref }}
+  group: g711-release-crossover-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
-  soak:
+  g711-crossover:
+    if: github.repository == 'ekhodzitsky/gigastt' && github.ref == 'refs/heads/verify/g711-release-crossover'
     runs-on: ubuntu-latest
-    name: Soak (${{ github.event.inputs.duration_secs || 300 }}s)
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      # Separate shared-key: soak builds --release and must not evict the
-      # debug artefacts that ci.yml's `ci` family populates (and vice-versa).
-      - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Cache model
-        id: cache-model
-        uses: actions/cache@v6
-        with:
-          path: ~/.gigastt/models
-          key: gigastt-model-v3-onnx-${{ hashFiles('crates/gigastt-core/src/model/**') }}
-
-      - name: Download model
-        if: steps.cache-model.outputs.cache-hit != 'true'
-        run: cargo run -p gigastt -- download
-
-      - name: Run soak test
-        env:
-          GIGASTT_SOAK_DURATION_SECS: ${{ github.event.inputs.duration_secs || '300' }}
-          RUST_BACKTRACE: '1'
-        run: cargo test --release -p gigastt --test soak_test -- --ignored --nocapture --test-threads=1 > soak.log 2>&1
-
-      - name: Run load tests
-        env:
-          RUST_BACKTRACE: '1'
-        run: cargo test --release -p gigastt --test load_test -- --ignored --test-threads=1
-
-      - name: Upload test artefacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: soak-logs-${{ github.run_id }}
-          path: |
-            soak.log
-          if-no-files-found: ignore
-          retention-days: 14
-
-  fuzz:
-    # Continuous fuzzing: ci.yml only builds the targets, so the actual input
-    # exploration happens here on demand. All four targets run on synthetic /
-    # raw-byte input (no model on disk required).
-    runs-on: ubuntu-latest
-    name: Continuous Fuzz (60s/target)
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: fuzz
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-directories: fuzz/target
-
-      # RUSTUP_TOOLCHAIN overrides the stable pin in rust-toolchain.toml so the
-      # nightly `-Z sanitizer` flags are accepted; the explicit gnu target keeps
-      # the musl-built cargo-fuzz binary from defaulting to an unbuildable musl.
-      - name: Run fuzz targets (60s each)
-        env:
-          RUSTUP_TOOLCHAIN: nightly
+          toolchain: 1.100.1
+      - name: Verify hosted runner and install locked-build prerequisites
+        timeout-minutes: 8
         run: |
-          for target in audio_decode protocol_parse pcm16_framing tokenizer; do
-            echo "::group::fuzz $target"
-            cargo fuzz run "$target" --target x86_64-unknown-linux-gnu -- -max_total_time=60 -rss_limit_mb=4096
-            echo "::endgroup::"
-          done
+          grep -q '^VERSION_ID="26.04"$' /etc/os-release
+          bash scripts/install-ci-prerequisites.sh
+      - name: Compare both historical G.711 decoders in balanced order
+        run: python3 scripts/g711_decode_diagnostic.py --output "${RUNNER_TEMP}/g711-results"
+      - name: Preserve sanitized diagnostic results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-      - name: Upload crash artifacts on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-artifacts-${{ github.run_id }}
-          path: fuzz/artifacts/
-          if-no-files-found: ignore
-          retention-days: 14
+          root = Path(os.environ["RUNNER_TEMP"]) / "g711-results"
+          report = root / "report.json"
+          if report.exists():
+              data = json.loads(report.read_text())
+              for role in data.get("roles", {}).values():
+                  for binary in ("decode", "phase_probe"):
+                      if binary in role:
+                          role[binary].pop("path", None)
+              print(json.dumps(data, sort_keys=True))
+          measurements = root / "measurements.jsonl"
+          if measurements.exists():
+              for line in measurements.read_text().splitlines():
+                  record = json.loads(line)
+                  record.pop("argv", None)
+                  print(json.dumps(record, sort_keys=True))
+          PY
