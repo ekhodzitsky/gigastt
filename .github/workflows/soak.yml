@@ -1,107 +1,75 @@
-name: Soak and load
-
-# Manually dispatched soak and load checks; no scheduled runner usage.
+name: CoreML specialization diagnostic
 
 on:
   workflow_dispatch:
-    inputs:
-      duration_secs:
-        description: 'Soak duration (seconds). Default 300 (~5 min).'
-        required: false
-        default: '300'
 
-concurrency:
-  group: soak-${{ github.ref }}
-  cancel-in-progress: false
+permissions:
+  contents: read
 
 jobs:
-  soak:
-    runs-on: ubuntu-latest
-    name: Soak (${{ github.event.inputs.duration_secs || 300 }}s)
+  encoder-specialization:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'ekhodzitsky/gigastt' &&
+      github.ref == 'refs/heads/verify/coreml-specialization'
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      # Separate shared-key: soak builds --release and must not evict the
-      # debug artefacts that ci.yml's `ci` family populates (and vice-versa).
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: release
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Cache model
-        id: cache-model
-        uses: actions/cache@v6
-        with:
-          path: ~/.gigastt/models
-          key: gigastt-model-v3-onnx-${{ hashFiles('crates/gigastt-core/src/model/**') }}
-
-      - name: Download model
-        if: steps.cache-model.outputs.cache-hit != 'true'
-        run: cargo run -p gigastt -- download
-
-      - name: Run soak test
-        env:
-          GIGASTT_SOAK_DURATION_SECS: ${{ github.event.inputs.duration_secs || '300' }}
-          RUST_BACKTRACE: '1'
-        run: cargo test --release -p gigastt --test soak_test -- --ignored --nocapture --test-threads=1 > soak.log 2>&1
-
-      - name: Run load tests
-        env:
-          RUST_BACKTRACE: '1'
-        run: cargo test --release -p gigastt --test load_test -- --ignored --test-threads=1
-
-      - name: Upload test artefacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: soak-logs-${{ github.run_id }}
-          path: |
-            soak.log
-          if-no-files-found: ignore
-          retention-days: 14
-
-  fuzz:
-    # Continuous fuzzing: ci.yml only builds the targets, so the actual input
-    # exploration happens here on demand. All four targets run on synthetic /
-    # raw-byte input (no model on disk required).
-    runs-on: ubuntu-latest
-    name: Continuous Fuzz (60s/target)
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: fuzz
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          cache-directories: fuzz/target
-
-      # RUSTUP_TOOLCHAIN overrides the stable pin in rust-toolchain.toml so the
-      # nightly `-Z sanitizer` flags are accepted; the explicit gnu target keeps
-      # the musl-built cargo-fuzz binary from defaulting to an unbuildable musl.
-      - name: Run fuzz targets (60s each)
-        env:
-          RUSTUP_TOOLCHAIN: nightly
+      - name: Initialize an allowlisted diagnostic receipt
+        shell: bash
         run: |
-          for target in audio_decode protocol_parse pcm16_framing tokenizer; do
-            echo "::group::fuzz $target"
-            cargo fuzz run "$target" --target x86_64-unknown-linux-gnu -- -max_total_time=60 -rss_limit_mb=4096
-            echo "::endgroup::"
-          done
-
-      - name: Upload crash artifacts on failure
-        if: failure()
+          set -euo pipefail
+          umask 077
+          proof="$(mktemp -d "$RUNNER_TEMP/coreml-specialization.XXXXXXXX")"
+          mkdir "$proof/public"
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"bootstrap","arms":{}}' > "$proof/public/sanitized-receipt.json"
+          printf 'COREML_PROOF=%s\n' "$proof" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: harness
+      - uses: actions/checkout@v7
+        with:
+          ref: 978256762fb043c933ed63f14ea3be9c22d1de57
+          persist-credentials: false
+          path: candidate
+      - name: Verify the exact overlay and prepare the pinned toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          kit=harness/scripts/coreml-specialization
+          test "$(git -C harness rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C candidate rev-parse HEAD)" = 978256762fb043c933ed63f14ea3be9c22d1de57
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = 10b2a104ee5eb449cda6758bed2adf84fbfbc61b
+          printf '%s  %s\n' 74b839faefaa515497adf017537c845784d322fdb55514be6c50b48516bff81e "$kit/specialization-overlay.patch" | shasum -a 256 -c -
+          git -C candidate apply --unidiff-zero --index "../$kit/specialization-overlay.patch"
+          test "$(git -C candidate write-tree)" = 1bd32987a19e16be9d798df986f81de6d6d8859b
+          python3 -I -B "$kit/specialization-receipt.py" --self-test
+          python3 -I -B "$kit/draft-runner.py" --self-test
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"toolchain_setup","arms":{}}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          rustup toolchain install 1.100.1-aarch64-apple-darwin --profile minimal --no-self-update
+          if ! command -v minisign >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install minisign
+          fi
+      - name: Run the bounded stock, Default and CPU discriminator
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' '{"class":"INCOMPLETE_DIAGNOSTIC","last_stage":"runner_start","arms":{}}' > "$COREML_PROOF/public/sanitized-receipt.json"
+          rc=0
+          python3 -I -B harness/scripts/coreml-specialization/draft-runner.py \
+            --private-source candidate --fresh-private-output "$COREML_PROOF/run" \
+            > "$COREML_PROOF/runner.stdout" 2> "$COREML_PROOF/runner.stderr" || rc=$?
+          if test -f "$COREML_PROOF/run/sanitized-receipt.json"; then
+            cp "$COREML_PROOF/run/sanitized-receipt.json" "$COREML_PROOF/public/sanitized-receipt.json"
+          fi
+          jq -c '{class,last_stage,arms:(.arms|keys)}' "$COREML_PROOF/public/sanitized-receipt.json"
+          exit "$rc"
+      - name: Preserve only the allowlisted result
+        if: always() && env.COREML_PROOF != ''
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-artifacts-${{ github.run_id }}
-          path: fuzz/artifacts/
-          if-no-files-found: ignore
-          retention-days: 14
+          name: coreml-specialization-receipt
+          path: ${{ env.COREML_PROOF }}/public/sanitized-receipt.json
+          if-no-files-found: error
+          retention-days: 7

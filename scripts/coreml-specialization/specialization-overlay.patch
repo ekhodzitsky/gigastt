@@ -1,0 +1,342 @@
+diff --git a/crates/gigastt-core/src/coreml_specialization_assignment.rs b/crates/gigastt-core/src/coreml_specialization_assignment.rs
+new file mode 100644
+index 00000000..1821dcbc
+--- /dev/null
++++ b/crates/gigastt-core/src/coreml_specialization_assignment.rs
+@@ -0,0 +1,84 @@
++//! Test-only snapshot of the live ORT session's ordered partition placement.
++use anyhow::{Result, ensure};
++use ort::{AsPointer, session::Session};
++use std::{ffi::CStr, io::BufWriter, path::Path, ptr, slice};
++
++type Node = [String; 3];
++type Assignment = (String, Vec<Node>);
++
++pub(crate) fn record(session: &Session, out: &Path) -> Result<()> {
++    const LIMIT: usize = 32_768;
++    let api = ort::api();
++    let mut assignment = Vec::<Assignment>::new();
++    // SAFETY: v24 is included in this build's ORT API version. All handles,
++    // arrays, and strings below are session-owned outputs from a successful
++    // snapshot call. Session stays borrowed for all access and only copies
++    // leave this block. ORT returns non-null aligned arrays for nonzero counts
++    // and valid NUL-terminated strings from the checked getter calls.
++    unsafe {
++        let mut groups = ptr::null();
++        let mut group_count = 0;
++        ort::Error::result_from_status((api.Session_GetEpGraphAssignmentInfo)(
++            session.ptr(),
++            &mut groups,
++            &mut group_count,
++        ))?;
++        ensure!(
++            !groups.is_null() && (1..=LIMIT).contains(&group_count),
++            "invalid assignment groups"
++        );
++        let mut total = 0;
++        for &group in slice::from_raw_parts(groups, group_count) {
++            ensure!(!group.is_null(), "null assignment group");
++            let mut provider = ptr::null();
++            ort::Error::result_from_status((api.EpAssignedSubgraph_GetEpName)(
++                group,
++                &mut provider,
++            ))?;
++            ensure!(!provider.is_null(), "null provider name");
++            let provider = copy_label(CStr::from_ptr(provider))?;
++            let mut nodes = ptr::null();
++            let mut count = 0;
++            ort::Error::result_from_status((api.EpAssignedSubgraph_GetNodes)(
++                group, &mut nodes, &mut count,
++            ))?;
++            ensure!(
++                !nodes.is_null() && (1..=LIMIT).contains(&count),
++                "invalid assignment nodes"
++            );
++            total += count;
++            ensure!(total <= LIMIT, "too many assignment nodes");
++            let mut entries = Vec::with_capacity(count);
++            for &node in slice::from_raw_parts(nodes, count) {
++                ensure!(!node.is_null(), "null assignment node");
++                let mut fields = [String::new(), String::new(), String::new()];
++                for (output, getter) in fields.iter_mut().zip([
++                    api.EpAssignedNode_GetName,
++                    api.EpAssignedNode_GetDomain,
++                    api.EpAssignedNode_GetOperatorType,
++                ]) {
++                    let mut value = ptr::null();
++                    ort::Error::result_from_status(getter(node, &mut value))?;
++                    ensure!(!value.is_null(), "null assignment label");
++                    *output = copy_label(CStr::from_ptr(value))?;
++                }
++                entries.push(fields);
++            }
++            assignment.push((provider, entries));
++        }
++    }
++    let file = std::fs::OpenOptions::new()
++        .write(true)
++        .create_new(true)
++        .open(out.join("assignments.json"))?;
++    let mut writer = BufWriter::new(file);
++    serde_json::to_writer(&mut writer, &assignment)?;
++    use std::io::Write as _;
++    writer.flush()?;
++    Ok(())
++}
++
++fn copy_label(text: &CStr) -> Result<String> {
++    ensure!(text.to_bytes().len() <= 512, "assignment label too long");
++    Ok(text.to_str()?.to_owned())
++}
+diff --git a/crates/gigastt-core/src/coreml_specialization_probe.rs b/crates/gigastt-core/src/coreml_specialization_probe.rs
+new file mode 100644
+index 00000000..cfed98ab
+--- /dev/null
++++ b/crates/gigastt-core/src/coreml_specialization_probe.rs
+@@ -0,0 +1,83 @@
++//! Opt-in ignored test used by the isolated CoreML specialization diagnostic.
++use anyhow::{Context, Result, bail};
++
++use crate::{ExecutionProviderChoice, error::GigasttError, inference::Engine, model::ModelVariant};
++
++fn report_error(error: &GigasttError) {
++    eprintln!("probe:category {}", error.code());
++}
++
++#[test]
++#[ignore = "requires the separate macOS diagnostic runner and pinned v3 pack"]
++fn test_explicit_coreml_specialization_probe() -> Result<()> {
++    // libtest writes the test name without a trailing newline under --nocapture.
++    eprintln!("\nprobe:stage configuration");
++    let mode = std::env::var("GIGASTT_COREML_DIAGNOSTIC_MODE")?;
++    let (provider, expected) = match mode.as_str() {
++        "stock" | "default" => (ExecutionProviderChoice::Coreml, "coreml"),
++        "ort-cpu" => (ExecutionProviderChoice::Cpu, "cpu"),
++        _ => anyhow::bail!("invalid diagnostic mode"),
++    };
++    if matches!(mode.as_str(), "stock" | "default") {
++        let observer = std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_READBACK")
++            .context("the private readback observer is required")?;
++        crate::coreml_specialization_readback::install(std::path::Path::new(&observer))?;
++    }
++    let models = std::env::var("GIGASTT_COREML_DIAGNOSTIC_MODELS")?;
++    let fixture = std::env::var("GIGASTT_COREML_DIAGNOSTIC_FIXTURE")?;
++    eprintln!("probe:native {}", ort::info());
++    eprintln!("probe:stage engine_load");
++    let load = Engine::load_with_execution_provider(
++        &models,
++        Some(ModelVariant::Rnnt),
++        1,
++        1,
++        0,
++        2,
++        Some(
++            std::path::PathBuf::from(
++                std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT")
++                    .context("the private output directory is required")?,
++            )
++            .join("cpu-optimized-cache"),
++        ),
++        provider,
++    )
++    .inspect_err(report_error);
++    let engine = match load {
++        Err(error @ GigasttError::Inference { .. }) => {
++            let record = anyhow::Error::from(error);
++            eprintln!("probe:typed-encoder-inference {record:#}");
++            return Err(record).context("probe: initialization or warmup failed");
++        }
++        result => result.context("probe: initialization or warmup failed")?,
++    };
++    eprintln!("probe:stage provider_check");
++    match engine.execution_provider() {
++        "cpu" => eprintln!("probe:engine-provider cpu"),
++        "coreml" => eprintln!("probe:engine-provider coreml"),
++        _ => {}
++    }
++    if engine.execution_provider() != expected {
++        eprintln!("probe:category provider_mismatch");
++        bail!("wrong explicit provider");
++    }
++    eprintln!("probe:stage pool_checkout");
++    let mut slot = engine
++        .pool
++        .checkout_blocking()
++        .inspect_err(|_| eprintln!("probe:category pool_error"))?;
++    eprintln!("probe:stage transcribe");
++    let result = engine
++        .transcribe_file(&fixture, &mut slot)
++        .inspect_err(report_error)?;
++    eprintln!("probe:stage transcript_check");
++    if result.text != "шестьдесят тысяч тенге сколько будет стоить"
++    {
++        eprintln!("probe:category transcript_mismatch");
++        bail!("pinned reference transcript differs");
++    }
++    println!("probe:text {}", result.text);
++    println!("probe:success {expected}");
++    Ok(())
++}
+diff --git a/crates/gigastt-core/src/coreml_specialization_readback.rs b/crates/gigastt-core/src/coreml_specialization_readback.rs
+new file mode 100644
+index 00000000..5128eb3c
+--- /dev/null
++++ b/crates/gigastt-core/src/coreml_specialization_readback.rs
+@@ -0,0 +1,43 @@
++//! macOS-only, test-only load of the native observer into this libtest process.
++use anyhow::{Result, ensure};
++use std::ffi::{CString, c_char, c_int, c_void};
++use std::os::unix::ffi::OsStrExt;
++use std::path::Path;
++
++unsafe extern "C" {
++    fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
++    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
++}
++
++pub(crate) fn install(path: &Path) -> Result<()> {
++    ensure!(
++        path.is_absolute() && path.is_file(),
++        "missing exact observer dylib"
++    );
++    let path = CString::new(path.as_os_str().as_bytes())?;
++    // SAFETY: the inspected harness sets an absolute path to the local, hashed
++    // observer it built from the pinned Objective-C source, before any ORT
++    // session. The POSIX path is NUL-terminated and held through the call.
++    // The handle intentionally lives for the isolated libtest's process life.
++    let handle = unsafe { dlopen(path.as_ptr(), 2 | 4) }; // RTLD_NOW | RTLD_LOCAL
++    ensure!(
++        !handle.is_null(),
++        "cannot load exact CoreML readback observer"
++    );
++    // SAFETY: live handle returned by dlopen; the exported symbol name is
++    // NUL-terminated and matches the observer's only public entry point.
++    let symbol = unsafe {
++        dlsym(
++            handle,
++            c"gigastt_coreml_specialization_readback_install".as_ptr(),
++        )
++    };
++    ensure!(!symbol.is_null(), "missing CoreML readback observer entry");
++    // SAFETY: dlsym resolved the native entry with the exact audited C
++    // signature. The process has one diagnostic test and no existing CoreML
++    // sessions, satisfying the observer's single-install precondition.
++    let ready =
++        unsafe { std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> c_int>(symbol)() };
++    ensure!(ready == 1, "CoreML readback observer did not install");
++    Ok(())
++}
+diff --git a/crates/gigastt-core/src/inference/engine/load.rs b/crates/gigastt-core/src/inference/engine/load.rs
+index fc95e556..326589c1 100644
+--- a/crates/gigastt-core/src/inference/engine/load.rs
++++ b/crates/gigastt-core/src/inference/engine/load.rs
+@@ -408,0 +409,4 @@ impl Engine {
++            #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++            if std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT").is_some() {
++                eprintln!("probe:stage engine_warmup");
++            }
+diff --git a/crates/gigastt-core/src/lib.rs b/crates/gigastt-core/src/lib.rs
+index c62412ca..c68926e7 100644
+--- a/crates/gigastt-core/src/lib.rs
++++ b/crates/gigastt-core/src/lib.rs
+@@ -108,0 +109,7 @@ mod sidecar_probe;
++
++#[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++mod coreml_specialization_assignment;
++#[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++mod coreml_specialization_probe;
++#[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++mod coreml_specialization_readback;
+diff --git a/crates/gigastt-core/src/runtime/ort/factory.rs b/crates/gigastt-core/src/runtime/ort/factory.rs
+index 6ae346ca..c3d37e95 100644
+--- a/crates/gigastt-core/src/runtime/ort/factory.rs
++++ b/crates/gigastt-core/src/runtime/ort/factory.rs
+@@ -68,0 +69,11 @@ impl OrtExecutionProvider {
++                let specialization = ort::ep::coreml::SpecializationStrategy::FastPrediction;
++                #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++                let specialization = if std::env::var("GIGASTT_COREML_DIAGNOSTIC_MODE").as_deref()
++                    == Ok("default")
++                    && model_path.file_name()
++                        == Some(std::ffi::OsStr::new("v3_rnnt_encoder_int8.onnx"))
++                {
++                    ort::ep::coreml::SpecializationStrategy::Default
++                } else {
++                    specialization
++                };
+@@ -73,3 +84 @@ impl OrtExecutionProvider {
+-                    .with_specialization_strategy(
+-                        ort::ep::coreml::SpecializationStrategy::FastPrediction,
+-                    )
++                    .with_specialization_strategy(specialization)
+diff --git a/crates/gigastt-core/src/runtime/ort/session.rs b/crates/gigastt-core/src/runtime/ort/session.rs
+index cc10cb47..a49bbc2c 100644
+--- a/crates/gigastt-core/src/runtime/ort/session.rs
++++ b/crates/gigastt-core/src/runtime/ort/session.rs
+@@ -104,0 +105,14 @@ impl OrtRuntime {
++        #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++        if is_encoder && let Some(root) = std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT") {
++            builder = builder
++                .with_config_entry("session.record_ep_graph_assignment_info", "1")
++                .map_err(|e| load_failed(model_path, e))?
++                .with_logger(Arc::new(|_, _, _, _, message| {
++                    eprintln!("probe:ort {message}")
++                }))
++                .map_err(|e| load_failed(model_path, e))?
++                .with_log_level(ort::logging::LogLevel::Info)
++                .map_err(|e| load_failed(model_path, e))?
++                .with_profiling(std::path::PathBuf::from(root).join("encoder"))
++                .map_err(|e| load_failed(model_path, e))?;
++        }
+@@ -212,0 +227,7 @@ impl Runtime for OrtRuntime {
++                #[cfg(all(
++                    test,
++                    feature = "coreml",
++                    target_os = "macos",
++                    target_arch = "aarch64"
++                ))]
++                diagnostic_profile: false,
+@@ -244 +265,13 @@ impl Runtime for OrtRuntime {
+-        let session = match builder.commit_from_file(model_path) {
++        #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++        let readback_encoder =
++            is_encoder && std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT").is_some();
++        #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++        if readback_encoder {
++            eprintln!("probe:encoder-load-begin");
++        }
++        let committed = builder.commit_from_file(model_path);
++        #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++        if readback_encoder {
++            eprintln!("probe:encoder-load-end");
++        }
++        let session = match committed {
+@@ -264,0 +298,5 @@ impl Runtime for OrtRuntime {
++        #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++        if is_encoder && let Some(root) = std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT") {
++            crate::coreml_specialization_assignment::record(&session, std::path::Path::new(&root))
++                .map_err(|e| load_failed(model_path, e))?;
++        }
+@@ -266,0 +305,3 @@ impl Runtime for OrtRuntime {
++            #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++            diagnostic_profile: is_encoder
++                && std::env::var_os("GIGASTT_COREML_DIAGNOSTIC_OUT").is_some(),
+@@ -273,0 +315,16 @@ pub struct OrtSession {
++    #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++    diagnostic_profile: bool,
++}
++
++#[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++impl Drop for OrtSession {
++    fn drop(&mut self) {
++        if self.diagnostic_profile {
++            if let Ok(session) = self.session.get_mut() {
++                match session.end_profiling() {
++                    Ok(_) => eprintln!("probe:profile-complete"),
++                    Err(error) => eprintln!("probe:profile-error {error}"),
++                }
++            }
++        }
++    }
+@@ -285,0 +343,2 @@ impl OrtSession {
++            #[cfg(all(test, feature = "coreml", target_os = "macos", target_arch = "aarch64"))]
++            diagnostic_profile: false,
