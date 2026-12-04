@@ -34,6 +34,16 @@ def check_binary(binary, version, work):
     legacy_text = old.stdout + old.stderr
     if old.returncode == 0 or 'offline mode' not in legacy_text or 'v3_rnnt_encoder_int8.onnx' not in legacy_text:
         raise ValueError('Packaged default legacy INT8 RNNT selector changed')
+    if tuple(int(part) for part in version.split('-', 1)[0].split('.')) >= (2, 24, 0):
+        for pack, option in (
+            ('gigaam-v4-rnnt-fp32-cpu-v1', '--archive'),
+            ('gigaam-v4-ctc-fp32-cpu-v1', '--pack-index'),
+        ):
+            destination = work / pack
+            result = run(['--offline', 'download', '--pack', pack, '--destination', str(destination)])
+            if (result.returncode == 0 or f'Offline mode requires {option} FILE' not in result.stderr
+                    or os.path.lexists(destination)):
+                raise ValueError(f'Packaged {pack} offline installer skipped its local input requirement')
     for family, head in (('gigaam_v4', 'rnnt'), ('gigaam_v4', 'ctc'), ('gigaam_multilingual_v2', 'rnnt')):
         args = ['--offline', 'transcribe', str(work / 'missing.wav'), '--model-dir', str(model),
                 '--model-family', family, '--model-head', head, '--model-precision', 'fp32',

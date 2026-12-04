@@ -14,13 +14,13 @@ for requirements and limitations; existing v3 defaults remain unchanged.
 
 ## Usage
 
-The dependency examples target the v2.23.0 API. Use the registry pin below
+The dependency examples target the v2.24.0 API. Use the registry pin below
 when that crate version is available, or build the matching source workspace.
 Registry package versions are independent of the GitHub application release.
 
 ```toml
 [dependencies]
-gigastt-core = "2.23"
+gigastt-core = "2.24"
 ```
 
 ```rust,ignore
@@ -79,7 +79,7 @@ the engine work out of the box. For a lean embedded build that side-loads
 INT8 models and feeds raw PCM, disable defaults:
 
 ```toml
-gigastt-core = { version = "2.23", default-features = false }
+gigastt-core = { version = "2.24", default-features = false }
 ```
 
 That drops `tokio`, `reqwest`/HTTP, `symphonia`, `ryf`, and the quantizer (`protoc`)
