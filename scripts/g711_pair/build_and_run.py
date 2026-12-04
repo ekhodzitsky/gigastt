@@ -108,7 +108,18 @@ def cargo_product(log, target, source):
 
 
 def check_budget(scratch):
-    used = int(output("du", "-sb", str(scratch)).split()[0])
+    def on_walk_error(error):
+        if not isinstance(error, FileNotFoundError):
+            raise error
+
+    used = scratch.lstat().st_size
+    for directory, subdirectories, files in os.walk(scratch, onerror=on_walk_error):
+        for name in (*subdirectories, *files):
+            try:
+                used += (Path(directory) / name).lstat().st_size
+            except FileNotFoundError:
+                # Cargo may remove a temporary entry between walk and stat.
+                pass
     require(used <= 14 * GIB, "diagnostic scratch exceeds 14 GiB")
     require(shutil.disk_usage(scratch).free >= 4 * GIB, "less than 4 GiB remain")
     return used
