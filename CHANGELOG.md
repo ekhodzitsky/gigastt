@@ -51,6 +51,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Install the signed GigaAM v4 RNNT FP32 file and native bundle through
   explicit `gigastt download --pack`, with HTTPS and local archive modes.
 
+- Install signed GigaAM v4 CTC, Multilingual-v2 file and native, and VAD packs
+  through `gigastt download --pack`, with pinned HTTPS and local index modes.
+
 ### Changed
 
 - Use Opura 0.2.14 for mono/stereo Opus file decoding, retaining the shared

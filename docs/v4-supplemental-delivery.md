@@ -4,8 +4,8 @@ Use these versioned bundles only with a matching GNU/Linux x86-64 glibc build
 with the optional `v4-mkl` feature and the separately qualified oneMKL
 2024.2.0 sequential LP64 runtime. The existing
 [RNNT v1 bundle and installer](v4-rnnt-delivery.md) are unchanged. The default
-v3 INT8 model selection, `gigastt download`, legacy WebSocket protocol and
-existing caches are not changed by installing these optional packs.
+v3 INT8 model selection, legacy `gigastt download` defaults, WebSocket protocol
+and existing caches are unchanged when you install these optional packs.
 
 ## Supported scope
 
@@ -83,9 +83,37 @@ source directories, `--index /path/to/new-archives/index.json` and
 `--index-sha256` from the trusted index digest. This compares exact compressed
 bytes by SHA-256 and size, not just model-file hashes.
 
+## Install with the CLI
+
+A GNU Linux x86-64 build that provides `gigastt download --pack-index` can
+install these signed packs using Python 3.11 or later and `minisign` on
+`PATH`. The published v2.23.0 application predates the new options. The
+model assets remain those from the signed v2.23.0 release.
+
+Choose one exact ID from the [inventory above](#versioned-local-pack-inventory).
+CTC installs its paired `file/` and `native/` directories together.
+Multilingual-v2 file and native use separate destinations. VAD installs the
+sidecar under `sidecar/vad.onnx`.
+
+```sh
+gigastt download --pack gigaam-v4-ctc-fp32-cpu-v1 \
+  --destination "$HOME/.local/share/gigastt/v4-ctc-fp32-cpu-v1"
+
+gigastt --offline download --pack gigaam-v4-ctc-fp32-cpu-v1 \
+  --pack-index /path/to/gigaam-v4-ctc-fp32-cpu-v1-index.json \
+  --destination "$HOME/.local/share/gigastt/v4-ctc-fp32-cpu-v1"
+```
+
+For offline installation, keep the original, exactly named volumes next to
+the saved index. The CLI supplies the pinned digest, detached index signature
+and release key. It verifies the signed index before any online volume
+request, checks every volume and its payload, and atomically publishes into a
+new destination. The installer stages online volumes next to the destination.
+Allow space for the compressed volumes plus the installed pack.
+
 ## Verify and install, including offline
 
-There is no implicit supplemental download. The signed
+The signed
 [v2.23.0 combined application/model release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0)
 contains the following exact assets. Use the matching v2.23.0 source tree for
 the installer scripts below.

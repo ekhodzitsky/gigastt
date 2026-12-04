@@ -153,7 +153,9 @@ class SupplementalPackTests(unittest.TestCase):
         doc = p.read_index(self.plan, index, checksum)
         names = {row['name'] for row in doc['volumes']}
         seen = []
+        dest = self.root / 'destination-filesystem' / 'downloaded'
         def fake_fetch(url, output, cap):
+            self.assertEqual(output.parent.parent, dest.parent)
             name = url.split('/')[-1]
             self.assertTrue(name == 'index.json' or name in names)
             data = (index.parent / name).read_bytes()
@@ -162,10 +164,57 @@ class SupplementalPackTests(unittest.TestCase):
             seen.append(name)
             return output
         with patch.object(p, 'download_bounded', side_effect=fake_fetch):
-            dest = self.root / 'downloaded'
             p.download_bundle(self.plan, 'https://example.invalid/release/index.json', checksum, dest)
             self.assertEqual(seen, ['index.json'] + [row['name'] for row in doc['volumes']])
             self.assertEqual((dest / 'file/tensor.bin').read_bytes(), self.contents[-1])
+            self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    def test_signed_download_without_verifier_fails_before_network(self):
+        destination = self.root / 'never'
+        with patch('shutil.which', return_value=None), patch.object(
+            p, 'download_bounded', side_effect=AssertionError('network forbidden')
+        ), self.assertRaises(SystemExit) as error:
+            p.main([
+                '--bundle', 'gigaam-v4-vad-fp32-cpu-v1', 'download',
+                '--url', 'https://example.invalid/release/index.json',
+                '--index-sha256', '0' * 64, '--destination', str(destination),
+                '--signature', str(self.root / 'index.minisig'),
+                '--public-key', str(self.root / 'key.pub'),
+            ])
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(destination.exists())
+
+    def test_unverified_download_index_cannot_trigger_volume_requests(self):
+        index, checksum = self.built()
+        url = 'https://example.invalid/release/index.json'
+        signature = self.root / 'index.minisig'
+        public_key = self.root / 'key.pub'
+        destination = self.root / 'never'
+
+        def index_only(requested, output, cap):
+            self.assertEqual(requested, url)
+            self.assertEqual(cap, p.INDEX_CAP)
+            output.write_bytes(index.read_bytes())
+            return output
+
+        for expected, error in [
+            ('0' * 64, ValueError),
+            (checksum, subprocess.CalledProcessError),
+        ]:
+            with self.subTest(error=error), patch.object(
+                p, 'download_bounded', side_effect=index_only
+            ) as fetch, patch.object(
+                p, 'verify_signature',
+                side_effect=subprocess.CalledProcessError(1, ['minisign']),
+            ) as verify:
+                with self.assertRaises(error):
+                    p.download_bundle(
+                        self.plan, url, expected, destination,
+                        signature=signature, public_key=public_key,
+                    )
+                self.assertEqual(fetch.call_count, 1)
+                self.assertEqual(verify.call_count, int(expected == checksum))
+                self.assertFalse(destination.exists())
 
     def test_signature_arguments_are_paired(self):
         index, checksum = self.built()
@@ -175,6 +224,20 @@ class SupplementalPackTests(unittest.TestCase):
 
 
 class QualifiedCatalogueTests(unittest.TestCase):
+    def test_bundled_catalogue_matches_release_source(self):
+        models = Path(__file__).resolve().parents[1] / 'models'
+        source = models / p.CATALOGUE_ROOT.name
+        bundled = p.CATALOGUE_ROOT
+        names = {file.name for file in source.iterdir()}
+        self.assertEqual({file.name for file in bundled.iterdir()}, names)
+        for name in names:
+            self.assertEqual((bundled / name).read_bytes(), (source / name).read_bytes(), name)
+        release = json.loads((models / 'v4-release-manifest.json').read_bytes())
+        for bundle in release['bundles']:
+            if 'index' in bundle:
+                expected = bundle['trusted_plan_sha256']
+                self.assertEqual(p.catalogue_plan(bundle['id']).trusted_plan_sha256, expected)
+
     def test_exact_qualified_inventory_and_volume_partition(self):
         expected = {
             'gigaam-v4-ctc-fp32-cpu-v1': (13, 1_903_882_079, 2),

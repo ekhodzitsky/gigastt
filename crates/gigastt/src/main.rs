@@ -12,7 +12,7 @@ mod packaging;
 mod serve;
 mod transcribe_cmd;
 mod v4_cli;
-mod v4_rnnt_pack;
+mod v4_pack;
 #[cfg(feature = "quantize")]
 use packaging::run_quantize;
 use packaging::{run_cache_gc, run_download};
@@ -55,7 +55,7 @@ enum Commands {
     /// Download model without starting server
     Download {
         /// Explicit signed v4 model pack to install.
-        #[arg(long, value_parser = [v4_rnnt_pack::PACK_ID], requires = "destination")]
+        #[arg(long, value_parser = v4_pack::PACK_IDS, requires = "destination")]
         pack: Option<String>,
 
         /// New directory for the installed signed pack.
@@ -63,8 +63,17 @@ enum Commands {
         destination: Option<std::path::PathBuf>,
 
         /// Use a local copy of the signed pack archive without network access.
-        #[arg(long, requires = "pack", value_name = "FILE")]
+        #[arg(
+            long,
+            requires = "pack",
+            conflicts_with = "pack_index",
+            value_name = "FILE"
+        )]
         archive: Option<std::path::PathBuf>,
+
+        /// Use a local supplemental pack index and neighboring volumes offline.
+        #[arg(long, requires = "pack", value_name = "FILE")]
+        pack_index: Option<std::path::PathBuf>,
 
         /// Model directory
         #[arg(long, default_value_t = model::default_model_dir())]
@@ -378,9 +387,10 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     if let Commands::Download {
-        pack: Some(_),
+        pack: Some(pack),
         destination,
         archive,
+        pack_index,
         progress,
         ..
     } = &cli.command
@@ -391,8 +401,15 @@ async fn main() -> anyhow::Result<()> {
         let destination = destination
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("--pack requires --destination PATH"))?;
-        v4_rnnt_pack::validate_options(args, *progress, cli.offline, archive.as_deref())?;
-        return v4_rnnt_pack::install(destination, archive.as_deref());
+        v4_pack::validate_options(
+            args,
+            *progress,
+            cli.offline,
+            pack,
+            archive.as_deref(),
+            pack_index.as_deref(),
+        )?;
+        return v4_pack::install(destination, pack, archive.as_deref(), pack_index.as_deref());
     }
 
     let v4_selection = cli.family.resolve()?;

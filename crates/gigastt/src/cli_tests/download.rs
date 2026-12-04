@@ -16,11 +16,15 @@ fn test_cli_download_accepts_explicit_rnnt_pack() {
 }
 
 fn validate_pack_flags(extra: &[&str]) -> anyhow::Result<()> {
+    validate_pack_options(crate::v4_pack::RNNT_PACK, extra)
+}
+
+fn validate_pack_options(pack_id: &str, extra: &[&str]) -> anyhow::Result<()> {
     let base = [
         "gigastt",
         "download",
         "--pack",
-        "gigaam-v4-rnnt-fp32-cpu-v1",
+        pack_id,
         "--destination",
         "models-v4",
     ];
@@ -29,12 +33,17 @@ fn validate_pack_flags(extra: &[&str]) -> anyhow::Result<()> {
     let cli = Cli::from_arg_matches(&matches)?;
     match cli.command {
         Commands::Download {
-            progress, archive, ..
-        } => crate::v4_rnnt_pack::validate_options(
+            progress,
+            archive,
+            pack_index,
+            ..
+        } => crate::v4_pack::validate_options(
             matches.subcommand_matches("download").unwrap(),
             progress,
             cli.offline,
+            pack_id,
             archive.as_deref(),
+            pack_index.as_deref(),
         ),
         _ => unreachable!("expected Download"),
     }
@@ -80,12 +89,43 @@ isolated_env_test!(test_cli_download_v4_pack_validation,
     },
 );
 
+isolated_env_test!(test_cli_download_supplemental_pack_routes,
+    [("GIGASTT_MODEL_VARIANT", None), ("GIGASTT_MODEL_FAMILY", None),
+     ("GIGASTT_DOWNLOAD_PROGRESS", None), ("GIGASTT_OFFLINE", None)] => {
+        for id in crate::v4_pack::PACK_IDS {
+            if id == crate::v4_pack::RNNT_PACK {
+                let error = validate_pack_options(id, &["--pack-index", "index.json"]).unwrap_err();
+                assert!(error.to_string().contains("RNNT pack uses --archive"));
+                continue;
+            }
+            assert!(validate_pack_options(id, &[]).is_ok(), "{id}");
+            assert!(validate_pack_options(id, &["--offline", "--pack-index", "index.json"]).is_ok(), "{id}");
+            for (options, message) in [
+                (&["--offline"][..], "requires --pack-index"),
+                (&["--archive", "pack.tar.gz"], "Supplemental packs use --pack-index"),
+                (&["--archive", "pack.tar.gz", "--pack-index", "index.json"], "cannot be used with"),
+                (&["--model-variant", "rnnt"], "does not accept --model-variant"),
+            ] {
+                let error = validate_pack_options(id, options).unwrap_err();
+                assert!(error.to_string().contains(message), "{id}: {error}");
+            }
+        }
+        assert!(Cli::try_parse_from(["gigastt", "download", "--pack-index", "index.json"]).is_err());
+    },
+    [("GIGASTT_MODEL_VARIANT", None), ("GIGASTT_MODEL_FAMILY", None),
+     ("GIGASTT_DOWNLOAD_PROGRESS", None), ("GIGASTT_OFFLINE", Some("1"))] => {
+        let id = "gigaam-v4-vad-fp32-cpu-v1";
+        assert!(validate_pack_options(id, &[]).unwrap_err().to_string().contains("requires --pack-index"));
+        assert!(validate_pack_options(id, &["--pack-index", "index.json"]).is_ok());
+    },
+);
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 isolated_env_test!(test_cli_download_v4_pack_missing_python,
     [("PATH", Some("/nonexistent-gigastt-test-path"))] => {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack");
-        let error = crate::v4_rnnt_pack::install(&dest, None).unwrap_err();
+        let error = crate::v4_pack::install(&dest, crate::v4_pack::RNNT_PACK, None, None).unwrap_err();
         assert!(error.to_string().contains("Install Python 3.11"));
         assert!(!dest.exists());
     },

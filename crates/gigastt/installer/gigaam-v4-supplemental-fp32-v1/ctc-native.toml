@@ -1,0 +1,54 @@
+schema_version = 1
+family = "gigaam_v4"
+head = "ctc"
+styles = ["raw", "e2e"]
+mode = "streaming"
+precision = "fp32"
+provider = "cpu"
+abi = "v4_ctc_streaming_split_v1"
+future_context_ms = [160,320,640]
+left_context_frames = 32
+state_schema = "v4_zapformer_cache_v1"
+
+[provenance]
+source_repository = "https://github.com/salute-developers/GigaAM"
+source_revision = "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d"
+model_repository = "ai-sage/GigaAM-v4"
+model_revision = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
+checkpoint_sha256 = "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed"
+license = "MIT"
+
+[artifacts.frontend]
+file = "v4_ctc_dynamic_stream_frontend.onnx"
+bytes = 3228802
+sha256 = "762ef12ec156800fa0c9bc35a5646cb6042fae2c00f66a035bb16aeae92e2712"
+
+[artifacts.step]
+file = "v4_ctc_dynamic_stream_step.onnx"
+bytes = 948135257
+sha256 = "0de22214c7731879c5d6772137c08c631151d8589c3cf02355faa4f81063b96b"
+
+[artifacts.raw_ctc]
+file = "v4_ctc_dynamic_raw_ctc.onnx"
+bytes = 188265
+sha256 = "ab41d2d5188ca24fe15d69533306f74bd725bd318e3a90ba978d83a3936be10f"
+
+[artifacts.e2e_ctc]
+file = "v4_ctc_dynamic_e2e_ctc.onnx"
+bytes = 449728
+sha256 = "e678c6373d389176a908c625c0ceaa97b5ff95091e671b5e69a8cc589972d1be"
+
+[artifacts.official_state_manifest]
+file = "streaming.json"
+bytes = 6261
+sha256 = "da4309ebe4832f3de688ca5db2098ec087a11b410d784d369421f2f82b1c3c90"
+
+[artifacts.official_manifest_alias]
+file = "v4_ctc_dynamic.streaming.json"
+bytes = 6261
+sha256 = "da4309ebe4832f3de688ca5db2098ec087a11b410d784d369421f2f82b1c3c90"
+
+[artifacts.official_saved_config]
+file = "v4_ctc_dynamic.yaml"
+bytes = 3194
+sha256 = "6fc3dcc746bf20c1a1904fb2727333e35f98a504e173426e238e511981e17773"
