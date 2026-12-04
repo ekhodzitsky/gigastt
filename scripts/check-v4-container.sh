@@ -5,6 +5,13 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source_root="$PWD"
 [[ $# -eq 0 || ( $# -eq 1 && "$1" == --ctc-only ) ]] || exit 2
 qualification_mode="${1:-}"
+application_version="$(python3 - <<'PY'
+import tomllib
+
+with open('Cargo.toml', 'rb') as manifest:
+    print(tomllib.load(manifest)['workspace']['package']['version'])
+PY
+)"
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gigastt-v4-container.XXXXXX")"
 # These containers and images belong solely to this invocation.
 suffix="$(basename "$work" | tr '[:upper:]' '[:lower:]')"
@@ -37,7 +44,7 @@ docker buildx build --progress plain --platform linux/amd64 --target v4-cpu --lo
     -t "$image" .
 docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}} {{.Config.User}} {{.Config.Entrypoint}}' "$image"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}}' "$image")" = 'linux/amd64 gigastt'
-test "$(docker run --rm --network none "$image" --version)" = 'gigastt 2.23.0'
+test "$(docker run --rm --network none "$image" --version)" = "gigastt $application_version"
 docker run --rm --network none --entrypoint sha256sum "$image" /usr/local/bin/gigastt
 # Check complete notice bytes in the built image, not just the source COPY lines.
 for path in packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md; do

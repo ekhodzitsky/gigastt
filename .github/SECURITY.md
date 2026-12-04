@@ -4,13 +4,13 @@
 
 | Version | Supported |
 |---------|-----------|
-| 2.23.x  | Yes (current)  |
-| 2.22.x  | Yes (previous) |
-| 2.21.x  | Yes (until 2.23 is published) |
-| < 2.21  | No             |
+| 2.24.x  | Yes (current)    |
+| 2.23.x  | Yes (previous) |
+| 2.22.x  | Yes (until 2.24 is published) |
+| < 2.22  | No             |
 
-The current workspace is preparing the 2.23 release; this table does not
-announce its publication or end support for 2.21 before publication.
+The workspace is preparing the 2.24 release. The current published series is
+2.23. Support for 2.22 continues until 2.24 is published.
 
 ## Reporting a Vulnerability
 

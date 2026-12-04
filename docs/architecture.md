@@ -42,7 +42,7 @@ gigastt is a **6-crate** Cargo workspace:
 | [`gigastt-uniffi`](../crates/gigastt-uniffi) | lib (cdylib) | UniFFI bindings (Python wheels / Swift / Kotlin path) |
 | [`gigastt-node`](../crates/gigastt-node) | lib (cdylib) | napi-rs Node.js / Electron binding |
 
-For the APIs in v2.23.0, use the matching source workspace, or the registry pin `gigastt-core = "2.23"` once that crate version is available. Registry package versions and features can differ from the GitHub application release. For a lean embedded build, disable defaults (`default-features = false`) to drop `tokio` / `reqwest` / `symphonia` / `ryf` / polyvoice; opt capabilities back in via the `net`, `async-pool`, `file-decode`, `diarization`, and `quantize` features (`quantize` is packaging-only — the INT8 quantizer, not a runtime path).
+For the APIs in v2.24.0, use the matching source workspace, or the registry pin `gigastt-core = "2.24"` once that crate version is available. Registry package versions and features can differ from the GitHub application release. For a lean embedded build, disable defaults (`default-features = false`) to drop `tokio` / `reqwest` / `symphonia` / `ryf` / polyvoice; opt capabilities back in via the `net`, `async-pool`, `file-decode`, `diarization`, and `quantize` features (`quantize` is packaging-only — the INT8 quantizer, not a runtime path).
 
 The core's `transcript` module owns transcript value types independently of
 inference state, the wire protocol and export formatting. Existing

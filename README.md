@@ -49,10 +49,11 @@ The ordinary v3 INT8 default stays in place. To use an explicit FP32 profile:
 
 1. Verify the application archive and signed model metadata using the trusted
    release key in the [verification guide](docs/verifying-releases.md#combined-fp32-v4-model-and-application-delivery).
-2. Obtain the installer scripts from the [v2.23.0 source tree](https://github.com/ekhodzitsky/gigastt/tree/v2.23.0).
-   Verify and install the [RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
+2. Use `gigastt download --pack` in the 2.24.0 source build, or use the
+   installer scripts from the [v2.23.0 source tree](https://github.com/ekhodzitsky/gigastt/tree/v2.23.0)
+   with the v2.23.0 application. Install the [RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
    or [CTC, Multilingual-v2 and optional VAD packs](docs/v4-supplemental-delivery.md#verify-and-install-including-offline)
-   in a separate directory. There is no implicit v4 download.
+   in a separate directory.
 3. Prepare the separate, exact [oneMKL runtime](docs/v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend)
    using its pinned wheel and bridge toolchain. MKL is not bundled, and runtime
    bytes that do not match the qualified profile are rejected.
@@ -176,10 +177,10 @@ were not evaluated. No v4 INT8 artifact is qualified; the v3 INT8 default remain
 
 ## Embed the engine
 
-Use the [v2.23.0 source tree](https://github.com/ekhodzitsky/gigastt/tree/v2.23.0)
-for matching Rust and embedding APIs. Registry packages have independent
+Use this 2.24.0 source workspace for the matching Rust and embedding APIs.
+Registry packages have independent
 versions and feature sets; verify the installed version and capabilities.
-The matching Rust registry pin is `gigastt-core = "2.23"` once that crate
+The matching Rust registry pin is `gigastt-core = "2.24"` once that crate
 version is available. Node (`npm install gigastt`) and Python
 (`pip install gigastt`) packages have separate release cycles. These packages
 load side-provisioned models. Swift, Kotlin and C ABI options are covered in
