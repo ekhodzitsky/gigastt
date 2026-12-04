@@ -227,10 +227,12 @@ gigastt serve [OPTIONS]
                                 (reloaded on SIGHUP).
 
 gigastt download [OPTIONS]
-  --pack <PACK>            Install the explicit signed gigaam-v4-rnnt-fp32-cpu-v1 pack.
-                           Requires --destination and human progress.
+  --pack <PACK>            Explicit signed GigaAM FP32 release pack ID.
+                            Choose RNNT, CTC, Multilingual-v2 file/native, or VAD.
   --destination <PATH>     New installation directory for --pack.
-  --archive <FILE>         Install --pack from a local archive without network access.
+  --archive <FILE>         Install the RNNT pack from a local archive.
+  --pack-index <FILE>      Install a supplemental pack from a local index and its volumes.
+
   --model-dir <DIR>      Model directory [default: ~/.gigastt/models]
   --model-variant <V>    Head to download: rnnt (default) | e2e_rnnt | ml_ctc | ml_ctc_large.
                          Env: GIGASTT_MODEL_VARIANT.
@@ -268,10 +270,13 @@ gigastt download [OPTIONS]
     130  interrupted (Ctrl-C / SIGINT)
 
   Signed pack installation requires GNU Linux x86-64, Python 3.11 or later,
-  and minisign. Supply a new directory for --destination. With --offline
-  or GIGASTT_OFFLINE=1, supply --archive. The installer verifies the pinned
-  release signature, SHA-256 and exact bundle contents before publishing.
-  See the [RNNT delivery guide](v4-rnnt-delivery.md#verify-and-install).
+  and minisign. Supply a new directory for --destination. Signed packs use
+  human output. JSON progress is available for the legacy downloader.
+  With --offline or GIGASTT_OFFLINE=1, use --archive for RNNT or --pack-index for CTC,
+  Multilingual-v2 and VAD. The installer verifies the pinned release
+  signature, SHA-256 and exact bundle contents before publishing.
+  See the [RNNT delivery guide](v4-rnnt-delivery.md#verify-and-install)
+  and the [supplemental delivery guide](v4-supplemental-delivery.md#install-with-the-cli).
 
 gigastt transcribe [OPTIONS] <FILE>
   --model-dir <DIR>           Model directory [default: ~/.gigastt/models]

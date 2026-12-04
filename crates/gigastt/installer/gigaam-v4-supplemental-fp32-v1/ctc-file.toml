@@ -1,0 +1,35 @@
+schema_version = 1
+family = "gigaam_v4"
+head = "ctc"
+styles = ["raw", "e2e"]
+mode = "full_context"
+precision = "fp32"
+provider = "cpu"
+abi = "v4_ctc_split_v1"
+[provenance]
+source_repository = "https://github.com/salute-developers/GigaAM"
+source_revision = "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d"
+model_repository = "ai-sage/GigaAM-v4"
+model_revision = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
+checkpoint_sha256 = "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed"
+license = "MIT"
+
+[artifacts.encoder]
+file = "v4_ctc_encoder.onnx"
+bytes = 951218059
+sha256 = "7e57b039b134cd1cbc8570086353cf1b9b2bdd921d557fa647ad437c689dc04a"
+
+[artifacts.raw_ctc]
+file = "v4_ctc_raw_ctc.onnx"
+bytes = 188265
+sha256 = "ab41d2d5188ca24fe15d69533306f74bd725bd318e3a90ba978d83a3936be10f"
+
+[artifacts.e2e_ctc]
+file = "v4_ctc_e2e_ctc.onnx"
+bytes = 449728
+sha256 = "e678c6373d389176a908c625c0ceaa97b5ff95091e671b5e69a8cc589972d1be"
+
+[artifacts.config]
+file = "config.json"
+bytes = 5517
+sha256 = "e4fb0cf68ebe043cd456409352c311c8e946d3fc3a8dd3d7239925ba36020588"

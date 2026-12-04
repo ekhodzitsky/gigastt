@@ -1,0 +1,167 @@
+{
+  "schema": 1,
+  "license": {
+    "file": "GigaAM-MIT.txt",
+    "bytes": 1061,
+    "sha256": "d02ed0afc408cb4ed5eb34b233096ad8c3db8b6751cd9385276a6725dbf92925"
+  },
+  "qualified_runtime": {
+    "os_arch_abi": "Linux x86-64 GNU/glibc",
+    "provider": "CPU",
+    "encoder_threads": 1,
+    "batch_size": 1,
+    "onnxruntime": "1.31.0",
+    "ort_rust": "2.0.0-rc.15",
+    "sample_rate_hz": 16000,
+    "file_max_seconds": 30,
+    "frontend": "External oneMKL 2024.2.0 sequential LP64 + qualified shim; not bundled.",
+    "frontend_coefficients_sha256": "15c9da5c673fcfe5f6fa5dbfd28b8e19b658c14f15fd4c7ff656405764a417c0",
+    "native_future_context_ms": [
+      160,
+      320,
+      640
+    ],
+    "native_receive": "mono PCM16LE with explicit Stop",
+    "native_word_publication": "A complete trailing word becomes visible at the next word boundary or Stop, not necessarily within encoder future context.",
+    "qualifications": "Exact profile file and streaming parity, selected route/metadata proofs; no generalized language accuracy, detection or accelerator claim."
+  },
+  "bundles": {
+    "gigaam-v4-ctc-fp32-cpu-v1": {
+      "family": "gigaam_v4",
+      "head": "ctc",
+      "precision": "fp32",
+      "provenance": {
+        "source_repository": "https://github.com/salute-developers/GigaAM",
+        "source_revision": "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
+        "model_repository": "ai-sage/GigaAM-v4",
+        "model_revision": "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b",
+        "checkpoint_sha256": "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed",
+        "license": "MIT"
+      },
+      "export": {
+        "source_runtime": "Official GigaAM source at pinned revision, PyTorch 2.9.1+cpu, ONNX 1.19.1/opset17, reference ONNX Runtime 1.23.2",
+        "runtime_format": "Split ONNX; separate raw/e2e heads; native has explicit acoustic cache state"
+      },
+      "profiles": {
+        "file": {
+          "descriptor": {
+            "file": "ctc-file.toml",
+            "bytes": 1057,
+            "sha256": "bcabce335d6b6049597da9c5166a7a966f59a83a1cd15b91fb31b30778ba43d8"
+          }
+        },
+        "native": {
+          "descriptor": {
+            "file": "ctc-native.toml",
+            "bytes": 1685,
+            "sha256": "89544e9120a5c614ad56f16dd1ae146f687dc2ed062bf8a44f328a931d613101"
+          }
+        }
+      },
+      "runtime_files": 13,
+      "runtime_bytes": 1903882079,
+      "volumes": 2
+    },
+    "gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1": {
+      "family": "gigaam_multilingual_v2",
+      "head": "rnnt",
+      "precision": "fp32",
+      "provenance": {
+        "source_repository": "https://github.com/salute-developers/GigaAM",
+        "source_revision": "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
+        "model_repository": "ai-sage/GigaAM-Multilingual-v2",
+        "model_revision": "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8",
+        "checkpoint_sha256": "1ea6b24faa308791b02e6916450a63b2a2ff401a7d890e08deaf34fc2acfe869",
+        "license": "MIT"
+      },
+      "export": {
+        "source_runtime": "Official GigaAM source at pinned revision, PyTorch 2.9.1+cpu, ONNX 1.19.1/opset17, reference ONNX Runtime 1.23.2",
+        "runtime_format": "Conditioned split ONNX, separately authenticated external acoustic initializers; distinct raw/e2e heads"
+      },
+      "profiles": {
+        "file": {
+          "descriptor": {
+            "file": "ml-file.toml",
+            "bytes": 1876,
+            "sha256": "87c77765b105ed850a3416a8c0c5fe67d15ce5968ccbd3994440433163cdb625"
+          },
+          "external_index": {
+            "file": "ml-file-external-index.json",
+            "bytes": 82764,
+            "sha256": "ce090f6ebd654dfe4108c6bf196b6bb80f3fc44994d217381119e1e9757566b6"
+          },
+          "external_count": 501,
+          "external_bytes": 3091081728
+        }
+      },
+      "runtime_files": 510,
+      "runtime_bytes": 3118891325,
+      "volumes": 2
+    },
+    "gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1": {
+      "family": "gigaam_multilingual_v2",
+      "head": "rnnt",
+      "precision": "fp32",
+      "provenance": {
+        "source_repository": "https://github.com/salute-developers/GigaAM",
+        "source_revision": "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
+        "model_repository": "ai-sage/GigaAM-Multilingual-v2",
+        "model_revision": "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8",
+        "checkpoint_sha256": "1ea6b24faa308791b02e6916450a63b2a2ff401a7d890e08deaf34fc2acfe869",
+        "license": "MIT"
+      },
+      "export": {
+        "source_runtime": "Official GigaAM source at pinned revision, PyTorch 2.9.1+cpu, ONNX 1.19.1/opset17, reference ONNX Runtime 1.23.2",
+        "runtime_format": "Conditioned split ONNX, separately authenticated external acoustic initializers; distinct raw/e2e heads"
+      },
+      "profiles": {
+        "native": {
+          "descriptor": {
+            "file": "ml-native.toml",
+            "bytes": 2702,
+            "sha256": "7c565b70650f5b4f24948cebddff8182213090459a83b3ac37b9fb85844d0e5c"
+          },
+          "external_index": {
+            "file": "ml-native-external-index.json",
+            "bytes": 92685,
+            "sha256": "ffe9d78fa59c6334719e7581ed6bf4bee2d0c567b3ab72ef23a48723c6a75a3c"
+          },
+          "external_count": 532,
+          "external_bytes": 3082549248
+        }
+      },
+      "runtime_files": 545,
+      "runtime_bytes": 3119282506,
+      "volumes": 2
+    },
+    "gigaam-v4-vad-fp32-cpu-v1": {
+      "family": "gigaam_v4",
+      "precision": "fp32",
+      "provenance": {
+        "source_repository": "https://github.com/salute-developers/GigaAM",
+        "source_revision": "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
+        "model_repository": "ai-sage/GigaAM-v4",
+        "model_revision": "9fe3ebf50c9e0cce5eed60d546938632238b6a96",
+        "checkpoint_sha256": "fd8dfeba717992416d7f76689977c4ae9e9cc99737c1853ed625355b9f2bf692",
+        "license": "MIT"
+      },
+      "export": {
+        "source_runtime": "Official GigaAMVAD exporter unmodified, PyTorch2.9.1+cpu and ONNX1.19.1/opset17",
+        "runtime_format": "One inlined FP32 VAD graph, no recognizer head or external tensors"
+      },
+      "sidecar": {
+        "file": "vad.onnx",
+        "bytes": 8052754,
+        "sha256": "d5ac0e5a2382f66ad8a9a104afe17ec3e19312d3e2a3b57596fffef20f699e16"
+      },
+      "limits": {
+        "source_seconds": 120,
+        "segment_seconds": 30,
+        "only": "Explicit raw v4 RNNT file CLI and Rust library; no server, bindings, legacy VAD or native WS"
+      },
+      "runtime_files": 1,
+      "runtime_bytes": 8052754,
+      "volumes": 1
+    }
+  }
+}

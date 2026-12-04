@@ -1,0 +1,57 @@
+# Copy as manifest.toml beside the exact qualified model artifacts.
+schema_version = 1
+family = "gigaam_multilingual_v2"
+head = "rnnt"
+styles = ["raw", "e2e"]
+mode = "full_context"
+precision = "fp32"
+provider = "cpu"
+abi = "multilingual_v2_rnnt_split_v1"
+
+[provenance]
+source_repository = "https://github.com/salute-developers/GigaAM"
+source_revision = "e9bbf2e773eedd217c6f0d3b89b9728c41332b7d"
+model_repository = "ai-sage/GigaAM-Multilingual-v2"
+model_revision = "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8"
+checkpoint_sha256 = "1ea6b24faa308791b02e6916450a63b2a2ff401a7d890e08deaf34fc2acfe869"
+license = "MIT"
+
+[encoder_external_index]
+file = "multilingual_v2_encoder_external_index.json"
+bytes = 82764
+sha256 = "ce090f6ebd654dfe4108c6bf196b6bb80f3fc44994d217381119e1e9757566b6"
+
+[artifacts.e2e_decoder]
+file = "multilingual_v2_rnnt_e2e_decoder.onnx"
+bytes = 8442532
+sha256 = "700cb6ba63077e27810a5f686c610063109684f24f72cba880beacac771a338d"
+
+[artifacts.e2e_joint]
+file = "multilingual_v2_rnnt_e2e_joint.onnx"
+bytes = 6895188
+sha256 = "da60fae34213c6da2c747c7baeef693747994c2b0c71bc575925261fbdc90085"
+
+[artifacts.e2e_tokenizer]
+file = "e2e_tokenizer.model"
+bytes = 54214
+sha256 = "3b049685e51a893350452f31613b47f4bd7640857f53facdf32266de82df3c0a"
+
+[artifacts.encoder]
+file = "multilingual_v2_rnnt_encoder.onnx"
+bytes = 2096426
+sha256 = "395813a034ac3b8020d7766c8e98da282a13cb624bbfcf9c088be237bc78f6eb"
+
+[artifacts.raw_decoder]
+file = "multilingual_v2_rnnt_raw_decoder.onnx"
+bytes = 5882532
+sha256 = "bc2ccc1b0094370d5c60b1198e24b0753e72e69399b5d205fdda313a7719d3f3"
+
+[artifacts.raw_joint]
+file = "multilingual_v2_rnnt_raw_joint.onnx"
+bytes = 4327188
+sha256 = "44469485f2d496aace02a2eb70a9984cfaa8487f3b57a9bc97c629835f30958b"
+
+[artifacts.raw_tokenizer]
+file = "raw_tokenizer.model"
+bytes = 26877
+sha256 = "c51fe228b747218891e3facdaeda12957065f4238452c377f38f76d3c2d4c423"
