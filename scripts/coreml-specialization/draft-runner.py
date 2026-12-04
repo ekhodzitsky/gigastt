@@ -1,4 +1,4 @@
-"""Build-only qualification for the exact CoreML diagnostic binary."""
+"""Run the exact CoreML build preflight or bounded specialization diagnostic."""
 from argparse import ArgumentParser
 import contextlib
 import hashlib
@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 KIT = Path(__file__).resolve().parent
 TREE = "1bd32987a19e16be9d798df986f81de6d6d8859b"
 BASE = "978256762fb043c933ed63f14ea3be9c22d1de57"
+HISTORICAL_MODEL_DIR = Path("/Users/runner/.gigastt/models")
 EXACT = {
     "probe-bootstrap.py": "fc47225375fa8c23fc8de46db717a73d234666af50f70bcf340e02b4f3856dda",
     "coreml-specialization-readback.m": "f3798a235b922c69ea51a13a802bc318d1d1a710f939dbdc2d267c3397a058ea",
@@ -29,10 +30,31 @@ TYPE = re.compile(r"^[A-Za-z0-9_]{1,24}$")
 PROTOC_VERSION = re.compile(
     r"libprotoc ([0-9]{1,4}(?:\.[0-9]{1,4}){1,2}(?:-(?:rc|beta)[0-9]{1,4})?)"
 )
+DECISIVE_RESULTS = {
+    "DEFAULT_CANDIDATE_ON_MATCHED_COREML_EXECUTION",
+    "DEFAULT_NOT_SUFFICIENT_ON_MATCHED_ARM",
+}
 
 def require(condition, failure):
     if not condition:
         raise ValueError(failure)
+
+class WitnessFailure(ValueError):
+    pass
+
+def require_witness(condition, failure):
+    if not condition:
+        raise WitnessFailure(failure)
+
+def historical_model_directory(proof):
+    # ORT incorporates the encoder's lexical model path in the fused-node ID.
+    # Use the same clean default path as the original hosted smoke.
+    home = HISTORICAL_MODEL_DIR.parents[1]
+    require_witness(os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("HOME") == str(home)
+                    and home.is_dir() and home.resolve() == home, "historical_model_home_mismatch")
+    require_witness(not os.path.lexists(HISTORICAL_MODEL_DIR.parent), "historical_model_root_exists")
+    require_witness(home.stat().st_dev == proof.stat().st_dev, "historical_model_cache_move_unavailable")
+    return HISTORICAL_MODEL_DIR
 
 def digest(path):
     with path.open("rb") as stream:
@@ -162,11 +184,11 @@ def assignment_digest(path):
         counts[provider] += 1
     return json_digest(groups), counts
 
-def run_arm(binary, observer, out, models, role, identity, old, judge, ends):
+def run_arm(binary, observer, out, models, role, identity, old, judge, ends, summary):
     arm = out / role
     arm.mkdir(mode=0o700)
     cache = models / "coreml_cache"
-    require(not cache.exists(), "CoreML cache is not cold")
+    require_witness(not cache.exists(), "arm_cache_not_cold")
     env = {name: value for name, value in os.environ.items()
            if not name.startswith(("ORT_", "DYLD_", "GIGASTT_"))}
     env |= {"GIGASTT_COREML_DIAGNOSTIC_MODE": role,
@@ -176,32 +198,48 @@ def run_arm(binary, observer, out, models, role, identity, old, judge, ends):
     if observer is not None:
         env["GIGASTT_COREML_DIAGNOSTIC_READBACK"] = str(observer)
     logfile = arm / "probe.log"
-    with logfile.open("xb") as stream:
-        status = subprocess.run(
-            [binary, "coreml_specialization_probe::test_explicit_coreml_specialization_probe",
-             "--exact", "--ignored", "--nocapture", "--test-threads=1"],
-            env=env, stdout=stream, stderr=subprocess.STDOUT,
-            timeout=min(120, old.remaining(ends)),
-        ).returncode
+    timeout = min(120, old.remaining(ends))
+    try:
+        with logfile.open("xb") as stream:
+            summary["arm_launch_attempts"].append(role)
+            record_summary(out, summary)
+            status = subprocess.run(
+                [binary, "coreml_specialization_probe::test_explicit_coreml_specialization_probe",
+                 "--exact", "--ignored", "--nocapture", "--test-threads=1"],
+                env=env, stdout=stream, stderr=subprocess.STDOUT,
+                timeout=timeout,
+            ).returncode
+    except subprocess.TimeoutExpired:
+        raise WitnessFailure("arm_execution_timeout") from None
     if cache.exists():
-        require(cache.is_dir() and not cache.is_symlink(), "unexpected CoreML cache")
+        require_witness(cache.is_dir() and not cache.is_symlink(), "arm_cache_invalid")
         cache.rename(arm / "generated-coreml_cache")
-    require(logfile.stat().st_size <= 8 * 1024**2, "diagnostic log exceeded size limit")
+    require_witness(logfile.stat().st_size <= 8 * 1024**2, "arm_log_size_exceeded")
     logs = logfile.read_text(errors="replace")
     profiles = sorted(arm.glob("encoder*.json"))
-    require(len(profiles) == 1 and profiles[0].stat().st_size <= 32 * 1024**2 and
-            logs.count("probe:profile-complete") == 1, "missing or incomplete encoder profile")
-    events = json.loads(profiles[0].read_bytes())
-    details = old.failure_detail(status, logs, len(profiles), False)
-    parsed = old.summarize_arm(status, logs, events)
+    require_witness(len(profiles) == 1 and profiles[0].stat().st_size <= 32 * 1024**2 and
+                    logs.count("probe:profile-complete") == 1, "encoder_profile_missing_or_incomplete")
+    try:
+        events = json.loads(profiles[0].read_bytes())
+        details = old.failure_detail(status, logs, len(profiles), False)
+        parsed = old.summarize_arm(status, logs, events)
+    except (AttributeError, TypeError, ValueError):
+        raise WitnessFailure("encoder_profile_invalid") from None
     # Observer stdout contains only closed enum names. Confirm independently that
     # each observed native load uses the expected hint and compute policy.
     expected = MODES[role]
-    validate_readback(logs, expected)
-    require(parsed["native_ort_pinned"] and not parsed["model_fallback"], "unexpected ORT identity or fallback")
-    ordered, counts = assignment_digest(arm / "assignments.json")
+    try:
+        validate_readback(logs, expected)
+    except ValueError:
+        raise WitnessFailure("observer_readback_invalid") from None
+    require_witness(parsed["native_ort_pinned"] and not parsed["model_fallback"],
+                    "ort_identity_invalid_or_fallback")
+    try:
+        ordered, counts = assignment_digest(arm / "assignments.json")
+    except (ValueError, OSError):
+        raise WitnessFailure("ordered_assignments_invalid") from None
     if expected is None:
-        require(parsed["cpu_execution_witness_count"] > 0, "missing ORT CPU execution witness")
+        require_witness(parsed["cpu_execution_witness_count"] > 0, "cpu_execution_witness_missing")
     typed = details.get("native_error_witness") or {}
     failed_warmup_only = (status == 101 and details.get("phase") == "engine_warmup"
                           and typed.get("node") == "historical" and typed.get("apple_error_code") == -1)
@@ -242,6 +280,50 @@ class DryRunTests(unittest.TestCase):
                     run_compile_only(Path("unused"), root, summary, Path("/formula/bin/protoc"))
             self.assertEqual(summary["class"], "INCOMPLETE_DIAGNOSTIC")
             self.assertFalse((root / "sanitized-receipt.json").exists())
+
+    def test_specialization_stops_at_missing_stock_witness(self):
+        judge = load_module("specialization-receipt")
+        old = Mock(MODELS={})
+        stock = judge.synthetic()["stock"] | {"target_event": None}
+        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "specialization", "identity": {}}
+        prepared = (Path("binary"), Path("observer"), old, judge, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (patch(f"{__name__}.historical_model_directory", return_value=root / ".gigastt/models"),
+                  patch(f"{__name__}.prepare_probe", return_value=prepared),
+                  patch(f"{__name__}.run_arm", return_value=stock) as arm):
+                run(Path("unused"), root, summary, Path("/formula/bin/protoc"))
+            receipt = json.loads((root / "sanitized-receipt.json").read_text())
+        self.assertEqual(receipt["class"], "INCONCLUSIVE_STOCK_ADMISSION")
+        self.assertEqual(receipt["failure_code"], "stock_target_input_witness_invalid")
+        self.assertEqual(set(receipt["arms"]), {"stock"})
+        self.assertEqual(arm.call_count, 1)
+
+    def test_missing_profile_retains_arm_attempt_and_safe_failure_code(self):
+        old = Mock(ROOT=Path("source"), FIXTURE="fixture.wav", remaining=Mock(return_value=120))
+        summary = {"arm_launch_attempts": []}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("subprocess.run", return_value=Mock(returncode=101)):
+                with self.assertRaisesRegex(WitnessFailure, "^encoder_profile_missing_or_incomplete$"):
+                    run_arm(Path("binary"), None, root, root / "models", "stock", {}, old, None, 0, summary)
+            receipt = json.loads((root / "sanitized-receipt.json").read_text())
+        self.assertEqual(receipt["arm_launch_attempts"], ["stock"])
+
+    def test_historical_model_directory_rejects_existing_or_nonhosted_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            models = home / ".gigastt/models"
+            with (patch(f"{__name__}.HISTORICAL_MODEL_DIR", models),
+                  patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "HOME": str(home)})):
+                self.assertEqual(historical_model_directory(home), models)
+                self.assertFalse(models.parent.exists())
+                models.parent.symlink_to(home / "missing")
+                with self.assertRaisesRegex(WitnessFailure, "^historical_model_root_exists$"):
+                    historical_model_directory(home)
+                with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                    with self.assertRaisesRegex(WitnessFailure, "^historical_model_home_mismatch$"):
+                        historical_model_directory(home)
 
     def test_compile_failure_categories_are_bounded(self):
         old = load_module("probe-bootstrap")
@@ -398,41 +480,63 @@ def run_compile_only(source, root, summary, protoc):
     phase(root, summary, "compile_only_complete")
 
 def run(source, root, summary, protoc):
+    summary["arm_launch_attempts"] = []
+    summary["model_files_verified"] = 0
+    phase(root, summary, "historical_model_path_preflight")
+    models = historical_model_directory(root)
+    summary["historical_encoder_path_sha256"] = hashlib.sha256(
+        os.fsencode(models / "v3_rnnt_encoder_int8.onnx")).hexdigest()
     binary, observer, old, judge, end = prepare_probe(source, root, summary, protoc)
     identity = summary["identity"]
     phase(root, summary, "signed_model_preflight")
     require(shutil.disk_usage(root).free >= 4 * 1024**3, "insufficient free model/run disk")
-    models = root / "models"
-    models.mkdir(mode=0o700)
-    for name, expected in old.MODELS.items():
-        old.fetch_model(models, name, expected, end)
+    try:
+        models.parent.mkdir(mode=0o700)
+        models.mkdir(mode=0o700)
+    except OSError:
+        raise WitnessFailure("historical_model_directory_creation_failed") from None
+    try:
+        for name, expected in old.MODELS.items():
+            old.fetch_model(models, name, expected, end)
+            summary["model_files_verified"] += 1
+            record_summary(root, summary)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise WitnessFailure("signed_model_acquisition_failed") from None
     roles = summary["arms"]
     try:
         phase(root, summary, "stock_warmup")
-        roles["stock"] = run_arm(binary, observer, root, models, "stock", identity, old, judge, end)
+        roles["stock"] = run_arm(binary, observer, root, models, "stock", identity, old, judge, end, summary)
         stock = roles["stock"]
-        if (stock["exit"] != 101 or stock["error_node"] != judge.TARGET
-                or stock["error_apple_code"] != -1 or stock["failure_stage"] != "engine_warmup"
-                or stock["coreml_count"] <= 0 or not stock["target_event"]
-                or stock["target_event"]["provider"] != "CoreMLExecutionProvider"
-                or not stock["target_event"]["input_types_shapes"]):
+        stock_failure_matches = (stock["exit"] == 101 and stock["error_node"] == judge.TARGET
+                                 and stock["error_apple_code"] == -1 and stock["failure_stage"] == "engine_warmup"
+                                 and stock["coreml_count"] > 0)
+        stock_target = stock["target_event"]
+        stock_input_matches = (stock_target and stock_target["provider"] == "CoreMLExecutionProvider"
+                               and stock_target["input_types_shapes"])
+        if not stock_failure_matches or not stock_input_matches:
             summary["class"] = "INCONCLUSIVE_STOCK_ADMISSION"
+            summary["failure_code"] = ("stock_target_input_witness_invalid" if stock_failure_matches
+                                       else "stock_historical_failure_mismatch")
             return summary
         phase(root, summary, "default_warmup_and_transcribe")
-        roles["default"] = run_arm(binary, observer, root, models, "default", identity, old, judge, end)
+        roles["default"] = run_arm(binary, observer, root, models, "default", identity, old, judge, end, summary)
         alternate = roles["default"]
-        if (stock["ordered_assignments"] != alternate["ordered_assignments"]
-                or not alternate["target_event"]
-                or alternate["target_event"]["provider"] != "CoreMLExecutionProvider"
-                or stock["target_event"]["input_types_shapes"] != alternate["target_event"]["input_types_shapes"]):
+        assignments_match = stock["ordered_assignments"] == alternate["ordered_assignments"]
+        alternate_target = alternate["target_event"]
+        alternate_input_matches = (alternate_target and alternate_target["provider"] == "CoreMLExecutionProvider"
+                                   and stock_target["input_types_shapes"] == alternate_target["input_types_shapes"])
+        if not assignments_match or not alternate_input_matches:
             summary["class"] = "INCONCLUSIVE_TREATMENT_MATCH"
+            summary["failure_code"] = ("alternate_target_input_witness_invalid" if assignments_match
+                                       else "alternate_ordered_assignments_changed")
             return summary
         phase(root, summary, "ort_cpu_control")
-        roles["ort-cpu"] = run_arm(binary, None, root, models, "ort-cpu", identity, old, judge, end)
+        roles["ort-cpu"] = run_arm(binary, None, root, models, "ort-cpu", identity, old, judge, end, summary)
         summary["class"] = judge.classify(roles)
         return summary
     finally:
-        require(all(digest(models / name) == sha for name, (_, sha) in old.MODELS.items()), "models changed")
+        require_witness(all(digest(models / name) == sha for name, (_, sha) in old.MODELS.items()),
+                        "signed_model_identity_changed")
         record_summary(root, summary)
 
 if __name__ == "__main__":
@@ -441,7 +545,9 @@ if __name__ == "__main__":
         unittest.main(argv=sys.argv[:1])
     else:
         parser = ArgumentParser(description=__doc__)
-        parser.add_argument("--compile-only", required=True, action="store_true")
+        modes = parser.add_mutually_exclusive_group(required=True)
+        modes.add_argument("--compile-only", action="store_true")
+        modes.add_argument("--run-specialization", action="store_true")
         parser.add_argument("--protoc", type=Path, required=True)
         parser.add_argument("--private-source", type=Path, required=True)
         parser.add_argument("--fresh-private-output", type=Path, required=True)
@@ -450,14 +556,19 @@ if __name__ == "__main__":
             args.fresh_private_output.mkdir(mode=0o700)
         require(not list(args.fresh_private_output.iterdir()), "output directory must be empty")
         root = args.fresh_private_output.resolve()
-        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "compile_only"}
+        mode = "compile_only" if args.compile_only else "specialization"
+        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": mode}
         try:
-            run_compile_only(args.private_source.resolve(), root, summary, args.protoc)
-        except (ValueError, TypeError, OSError, subprocess.SubprocessError):
+            selected = run_compile_only if args.compile_only else run
+            selected(args.private_source.resolve(), root, summary, args.protoc)
+        except (ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
             summary["class"] = "INCOMPLETE_DIAGNOSTIC"
+            if isinstance(error, WitnessFailure):
+                summary["failure_code"] = str(error)
             record_summary(root, summary)
             print(json.dumps(summary, sort_keys=True))
             sys.exit(1)
         print(json.dumps(summary, sort_keys=True))
-        if summary["class"] != "COMPILE_ONLY_PASS":
+        accepted = {"COMPILE_ONLY_PASS"} if args.compile_only else DECISIVE_RESULTS
+        if summary["class"] not in accepted:
             sys.exit(1)
