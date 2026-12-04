@@ -1,4 +1,4 @@
-"""Private draft runner; no hosted dispatch, workflow, or product acceptance."""
+"""Build-only qualification for the exact CoreML diagnostic binary."""
 from argparse import ArgumentParser
 import contextlib
 import hashlib
@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 KIT = Path(__file__).resolve().parent
 TREE = "1bd32987a19e16be9d798df986f81de6d6d8859b"
@@ -208,6 +209,30 @@ def run_arm(binary, observer, out, models, role, identity, old, judge, ends):
     }
 
 class DryRunTests(unittest.TestCase):
+    def test_build_only_writes_success_and_never_reaches_model_stage(self):
+        old = Mock()
+        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "compile_only"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch(f"{__name__}.prepare_probe", return_value=(None, None, old, None, {})):
+                run_compile_only(Path("unused"), root, summary)
+            receipt = json.loads((root / "sanitized-receipt.json").read_text())
+            self.assertEqual(receipt["class"], "COMPILE_ONLY_PASS")
+            self.assertEqual(receipt["last_stage"], "compile_only_complete")
+            self.assertEqual(receipt["arms"], {})
+            self.assertFalse((root / "models").exists())
+            old.fetch_model.assert_not_called()
+
+    def test_build_only_does_not_publish_success_on_failed_build(self):
+        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "compile_only"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch(f"{__name__}.prepare_probe", side_effect=ValueError("failed build")):
+                with self.assertRaisesRegex(ValueError, "failed build"):
+                    run_compile_only(Path("unused"), root, summary)
+            self.assertEqual(summary["class"], "INCOMPLETE_DIAGNOSTIC")
+            self.assertFalse((root / "sanitized-receipt.json").exists())
+
     def test_compile_failure_categories_are_bounded(self):
         old = load_module("probe-bootstrap")
         examples = (
@@ -272,7 +297,7 @@ def phase(root, summary, stage):
     summary["last_stage"] = stage
     record_summary(root, summary)
 
-def run(source, root, summary):
+def prepare_probe(source, root, summary):
     phase(root, summary, "exact_host_and_source_preflight")
     require(platform.system() == "Darwin" and platform.machine() == "arm64"
             and platform.mac_ver()[0].split(".")[0] == "15", "draft only permits macOS 15 ARM64")
@@ -289,6 +314,7 @@ def run(source, root, summary):
     rustc = subprocess.check_output(["rustc", "-vV"], cwd=source, text=True).splitlines()
     require(rustc[0] == old.RUSTC_VERSION and f"commit-hash: {old.RUSTC_COMMIT}" in rustc
             and "host: aarch64-apple-darwin" in rustc, "exact pinned compiler unavailable")
+    summary["rustc_commit"] = old.RUSTC_COMMIT
     phase(root, summary, "protobuf_toolchain_preflight")
     try:
         summary["protoc"] = protoc_identity()
@@ -327,6 +353,21 @@ def run(source, root, summary):
                 "application_binary": digest(binary), "fixture": old.FIXTURE_SHA,
                 "pack": json_digest([(name, sha) for name, (_, sha) in old.MODELS.items()])}
     summary["identity"] = identity
+    summary["native_build"] = {
+        "build_script_link_directives_sha256": native["build_script_link_directives_sha256"],
+        "static_link": native["static_link"],
+        "archive_cache_initially_empty": native["archive_cache_initially_empty"],
+    }
+    return binary, observer, old, judge, end
+
+def run_compile_only(source, root, summary):
+    prepare_probe(source, root, summary)
+    summary["class"] = "COMPILE_ONLY_PASS"
+    phase(root, summary, "compile_only_complete")
+
+def run(source, root, summary):
+    binary, observer, old, judge, end = prepare_probe(source, root, summary)
+    identity = summary["identity"]
     phase(root, summary, "signed_model_preflight")
     require(shutil.disk_usage(root).free >= 4 * 1024**3, "insufficient free model/run disk")
     models = root / "models"
@@ -368,6 +409,7 @@ if __name__ == "__main__":
         unittest.main(argv=sys.argv[:1])
     else:
         parser = ArgumentParser(description=__doc__)
+        parser.add_argument("--compile-only", required=True, action="store_true")
         parser.add_argument("--private-source", type=Path, required=True)
         parser.add_argument("--fresh-private-output", type=Path, required=True)
         args = parser.parse_args()
@@ -375,14 +417,14 @@ if __name__ == "__main__":
             args.fresh_private_output.mkdir(mode=0o700)
         require(not list(args.fresh_private_output.iterdir()), "output directory must be empty")
         root = args.fresh_private_output.resolve()
-        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}}
+        summary = {"class": "INCOMPLETE_DIAGNOSTIC", "arms": {}, "mode": "compile_only"}
         try:
-            run(args.private_source.resolve(), root, summary)
+            run_compile_only(args.private_source.resolve(), root, summary)
         except (ValueError, TypeError, OSError, subprocess.SubprocessError):
             summary["class"] = "INCOMPLETE_DIAGNOSTIC"
             record_summary(root, summary)
             print(json.dumps(summary, sort_keys=True))
             sys.exit(1)
         print(json.dumps(summary, sort_keys=True))
-        if summary["class"].startswith("INCONCLUSIVE") or summary["class"] == "INCOMPLETE_DIAGNOSTIC":
+        if summary["class"] != "COMPILE_ONLY_PASS":
             sys.exit(1)
