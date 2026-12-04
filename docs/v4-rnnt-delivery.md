@@ -45,7 +45,30 @@ or machine-specific data are included.
 
 ## Verify and install
 
-There is no implicit v4 model download. The signed
+Build from this source for the explicit CLI installer on GNU Linux x86-64.
+The published v2.23.0 application predates `download --pack`. The signed
+model bundle is from v2.23.0. Make Python 3.11 or later and `minisign`
+available on `PATH`:
+
+```sh
+gigastt download --pack gigaam-v4-rnnt-fp32-cpu-v1 \
+  --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"
+
+gigastt --offline download --pack gigaam-v4-rnnt-fp32-cpu-v1 \
+  --archive ./gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz \
+  --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"
+```
+
+Choose one command and a destination that does not exist. The application
+ships the official archive digest, detached signature and trusted release
+key. It uses the same strict installer as the source tooling and publishes
+the `file/` and `native/` directories together after verification. The
+online command stages the download on the destination filesystem. A local
+archive is verified without network access. Use the legacy download flags
+and JSON progress with the legacy model route. Provision the verified MKL
+runtime separately before running inference.
+
+For manual installation or release verification, the signed
 [v2.23.0 combined release](https://github.com/ekhodzitsky/gigastt/releases/tag/v2.23.0)
 contains [gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz)
 ([detached signature](https://github.com/ekhodzitsky/gigastt/releases/download/v2.23.0/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz.minisig)). See the

@@ -12,6 +12,7 @@ mod packaging;
 mod serve;
 mod transcribe_cmd;
 mod v4_cli;
+mod v4_rnnt_pack;
 #[cfg(feature = "quantize")]
 use packaging::run_quantize;
 use packaging::{run_cache_gc, run_download};
@@ -53,6 +54,18 @@ enum Commands {
 
     /// Download model without starting server
     Download {
+        /// Explicit signed v4 model pack to install.
+        #[arg(long, value_parser = [v4_rnnt_pack::PACK_ID], requires = "destination")]
+        pack: Option<String>,
+
+        /// New directory for the installed signed pack.
+        #[arg(long, requires = "pack", value_name = "PATH")]
+        destination: Option<std::path::PathBuf>,
+
+        /// Use a local copy of the signed pack archive without network access.
+        #[arg(long, requires = "pack", value_name = "FILE")]
+        archive: Option<std::path::PathBuf>,
+
         /// Model directory
         #[arg(long, default_value_t = model::default_model_dir())]
         model_dir: String,
@@ -364,6 +377,24 @@ async fn main() -> anyhow::Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
+    if let Commands::Download {
+        pack: Some(_),
+        destination,
+        archive,
+        progress,
+        ..
+    } = &cli.command
+    {
+        let args = matches
+            .subcommand_matches("download")
+            .ok_or_else(|| anyhow::anyhow!("missing download arguments"))?;
+        let destination = destination
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("--pack requires --destination PATH"))?;
+        v4_rnnt_pack::validate_options(args, *progress, cli.offline, archive.as_deref())?;
+        return v4_rnnt_pack::install(destination, archive.as_deref());
+    }
+
     let v4_selection = cli.family.resolve()?;
     v4_cli::validate_requested_profile(&matches, v4_selection.as_ref())?;
 
@@ -401,6 +432,7 @@ async fn main() -> anyhow::Result<()> {
             progress,
             #[cfg(feature = "ane")]
             ane,
+            ..
         } => {
             run_download(
                 model_dir,

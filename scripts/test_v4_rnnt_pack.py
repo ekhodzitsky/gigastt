@@ -42,6 +42,28 @@ class TestPack(unittest.TestCase):
         self.assertNotIn("libmkl_core.so.2", plan)
         self.assertEqual(len(plan), 23)
 
+    def test_bundled_official_release_pins(self):
+        source = Path(__file__).resolve().parents[1] / "models"
+        embedded = package.CATALOGUE.parent
+        for name in (package.CATALOGUE.name, "licences/GigaAM-MIT.txt", "gigastt-release-minisign.pub"):
+            self.assertEqual((embedded / name).read_bytes(), (source / name).read_bytes(), name)
+        signature = embedded / "gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz.minisig"
+        self.assertEqual(
+            sha256(signature.read_bytes()).hexdigest(),
+            "91eb1217ac1708836c3e17ea8bec46210914668dc19664ccc585b9c52176552c",
+        )
+
+    def test_signed_download_without_verifier_fails_before_network(self):
+        with patch.object(package.shutil, "which", return_value=None), patch.object(
+            package, "download_archive", side_effect=AssertionError("network forbidden")
+        ), self.assertRaises(SystemExit) as error:
+            package.main([
+                "download", "--url", "https://example.com/archive.tgz", "--sha256", "0" * 64,
+                "--destination", str(self.out), "--signature", "archive.minisig", "--public-key", "key.pub",
+            ])
+        self.assertEqual(error.exception.code, 2)
+        self.assertFalse(self.out.exists())
+
     def test_canonical_rebuilds_and_offline_install(self):
         a, sha = self.packed()
         b, other = self.packed("again.tar.gz", plan=dict(reversed(list(self.plan.items()))))
