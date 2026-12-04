@@ -576,7 +576,12 @@ fn test_v4_ctc_streaming_state_reset_and_independent_heads() {
 #[test]
 fn test_multilingual_conditioning_reset_and_exact_cache_blank_geometry() {
     let profile = StreamProfile::Multilingual;
-    let state = State::new(V4StreamingStyles::Both, profile).unwrap();
+    let state = State::new(
+        V4StreamingStyles::Both,
+        profile,
+        WordStartAttribution::AuthorAlignment,
+    )
+    .unwrap();
     assert_eq!(state.front.len(), 4);
     assert_eq!(state.layers.len(), 100);
     assert_eq!(state.raw.as_ref().unwrap().greedy().label, 2026);
@@ -597,7 +602,12 @@ fn test_multilingual_conditioning_reset_and_exact_cache_blank_geometry() {
             .chain(&state.layers)
             .all(|t| floats(t).iter().all(|v| v.to_bits() == 0))
     );
-    let legacy = State::new(V4StreamingStyles::Both, StreamProfile::V4).unwrap();
+    let legacy = State::new(
+        V4StreamingStyles::Both,
+        StreamProfile::V4,
+        WordStartAttribution::AuthorAlignment,
+    )
+    .unwrap();
     assert_eq!(legacy.layers.len(), 54);
     assert_eq!(legacy.raw.unwrap().greedy().label, 1024);
     assert_eq!(legacy.e2e.unwrap().greedy().label, 1024);
@@ -750,4 +760,421 @@ pub(super) fn finished_replay_engine() -> V4StreamingEngine {
         .unwrap_or_else(|_| panic!("mock owner should be unique"));
     engine.profile = StreamProfile::Multilingual;
     engine
+}
+
+fn mock_native_word_timing_head(
+    profile: StreamProfile,
+    style: TranscriptStyle,
+    tape: &[(usize, usize)],
+) -> StreamHead {
+    use std::collections::VecDeque;
+
+    let blank = profile.blank(style);
+    let mut proto = Vec::new();
+    for id in 0..blank {
+        let piece = match id {
+            0 => "<unk>".into(),
+            1 => "▁alpha".into(),
+            2 => "t".into(),
+            3 => "▁".into(),
+            4 => "beta".into(),
+            5 => "x".into(),
+            6 => "▁gamma".into(),
+            7 => "▁beta".into(),
+            8 => "-".into(),
+            _ => format!("z{id}"),
+        };
+        let mut data = Vec::new();
+        field(1, piece.as_bytes(), &mut data);
+        integer(3, if id == 0 { 2 } else { 1 }, &mut data);
+        field(1, &data, &mut proto);
+    }
+    let mut trainer = Vec::new();
+    integer(3, 2, &mut trainer);
+    integer(41, u64::MAX, &mut trainer);
+    integer(42, u64::MAX, &mut trainer);
+    field(2, &trainer, &mut proto);
+    let pending = Mutex::new(VecDeque::from(tape.to_vec()));
+    StreamHead::Rnnt(Box::new(Head {
+        tokenizer: V4Tokenizer::from_profile(style, &proto, blank, 0).unwrap(),
+        predictor: Box::new(Mock(|_: &[Tensor]| {
+            Ok((0..3)
+                .map(|_| f32_tensor(&[1, 1, 320], vec![0.0; 320]).unwrap())
+                .collect())
+        })),
+        joiner: Box::new(Mock(move |inputs: &[Tensor]| {
+            let classes = blank + 1;
+            let frames = &floats(&inputs[0])[..8];
+            let mut scores = vec![-120.0; 8 * classes];
+            for row in scores.chunks_exact_mut(classes) {
+                row[blank] = -0.1;
+            }
+            let mut pending = pending.lock();
+            if let Some(&(frame, id)) = pending.front() {
+                assert!(frames[0] <= (frame + 1) as f32, "passed a scripted token");
+                if let Some(row) = frames.iter().position(|&value| value == (frame + 1) as f32) {
+                    scores[row * classes + blank] = -120.0;
+                    scores[row * classes + id] = if id == 3 { -0.4 } else { -0.1 };
+                    pending.pop_front();
+                }
+            }
+            Ok(vec![f32_tensor(&[1, 8, 1, classes], scores).unwrap()])
+        })),
+    }))
+}
+
+fn advance_native_word_timing(
+    state: &mut HeadState,
+    head: &StreamHead,
+    profile: StreamProfile,
+    style: TranscriptStyle,
+    until: usize,
+    final_packet: bool,
+) -> V4StreamingDelta {
+    let offset = state.frame_offset();
+    let valid = until - offset;
+    let channels = profile.channels();
+    let mut data = vec![0.0; channels * valid];
+    for (index, value) in data.iter_mut().take(valid).enumerate() {
+        *value = (offset + index + 1) as f32;
+    }
+    state
+        .advance(
+            head,
+            (profile, style),
+            Some(&Encoded {
+                data,
+                physical: valid,
+                valid,
+                channels,
+            }),
+            until * 640,
+            final_packet,
+            None,
+        )
+        .unwrap()
+}
+
+#[test]
+fn test_multilingual_raw_native_corrects_wire_onset_and_preserves_confidence() {
+    use crate::protocol::native_v4 as wire;
+
+    let profile = StreamProfile::Multilingual;
+    let style = TranscriptStyle::Raw;
+    // Match the archived packet geometry and word-publication pattern with
+    // synthetic pieces, including both token-only snapshots after the fix.
+    let tape = [
+        (33, 1),
+        (43, 2),
+        (43, 3),
+        (45, 4),
+        (49, 5),
+        (50, 6),
+        (56, 5),
+        (60, 5),
+        (66, 1),
+        (70, 5),
+        (75, 6),
+        (77, 5),
+        (81, 1),
+        (83, 5),
+        (89, 5),
+    ];
+    let head = mock_native_word_timing_head(profile, style, &tape);
+    let mut state = HeadState::new(profile, style, WordStartAttribution::MultilingualRawLexical);
+    let mut text = String::new();
+    let mut words = Vec::new();
+    let mut evidence = Vec::new();
+    let mut packets = Vec::new();
+    for (packet, frames, samples, final_packet) in [
+        (11, 40, 28_160, false),
+        (13, 48, 33_280, false),
+        (15, 56, 38_400, false),
+        (17, 64, 43_520, false),
+        (19, 72, 48_640, false),
+        (21, 80, 53_760, false),
+        (23, 88, 58_880, false),
+        (25, 96, 64_000, false),
+        (26, 100, 64_000, true),
+    ] {
+        let delta =
+            advance_native_word_timing(&mut state, &head, profile, style, frames, final_packet);
+        text.push_str(&delta.text);
+        words.extend(delta.words.iter().cloned());
+        evidence.extend(delta.words.iter().cloned().map(|mut word| {
+            if word.word == "betax" {
+                word.start = 1.72;
+            }
+            word
+        }));
+        let wire_delta = wire::Delta {
+            packet_one_based: packet,
+            samples,
+            encoded_frames: frames,
+            text: delta.text,
+            words: delta.words,
+            tokens: delta
+                .tokens
+                .into_iter()
+                .map(|token| wire::Token {
+                    id: token.id,
+                    frame: token.frame,
+                    confidence: token.confidence,
+                })
+                .collect(),
+        };
+        let evidence_confidence = state.evidence_confidence.as_ref().unwrap().mean();
+        let delivery = wire::Transcript::with_evidence_confidence(
+            &text,
+            &words,
+            &wire_delta,
+            final_packet,
+            evidence_confidence,
+        );
+        let actual = serde_json::to_value(delivery).unwrap();
+        let expected = serde_json::to_value(wire::Transcript::new(
+            &text,
+            &evidence,
+            &wire_delta,
+            final_packet,
+        ))
+        .unwrap();
+        let confidence_bits = |value: &serde_json::Value| {
+            value["confidence"]
+                .as_f64()
+                .map(|confidence| (confidence as f32).to_bits())
+        };
+        assert_eq!(
+            confidence_bits(&actual),
+            confidence_bits(&expected),
+            "packet {packet}"
+        );
+        if packet >= 15 {
+            let displayed = serde_json::to_value(wire::Transcript::new(
+                &text,
+                &words,
+                &wire_delta,
+                final_packet,
+            ))
+            .unwrap();
+            assert_ne!(confidence_bits(&displayed), confidence_bits(&expected));
+        }
+        packets.push(actual);
+    }
+
+    assert!(packets[0].get("confidence").is_none());
+    assert_eq!(packets[1]["words"][0]["word"], "alphat");
+    assert_eq!(packets[1]["words"][0]["end"], 1.76);
+    assert_eq!(packets[2]["words"][1]["word"], "betax");
+    assert_eq!(packets[2]["words"][1]["start"], 1.80);
+    assert_eq!(packets[2]["words"][1]["end"], 2.0);
+    assert_eq!(
+        packets[2]["words"][1],
+        packets[2]["native_delta"]["words"][0]
+    );
+    for packet in &packets[3..] {
+        assert_eq!(packets[2]["words"][1], packet["words"][1]);
+    }
+    for index in [3, 7] {
+        assert_eq!(
+            packets[index - 1]["confidence"],
+            packets[index]["confidence"]
+        );
+        assert_eq!(
+            packets[index]["native_delta"]["words"],
+            serde_json::json!([])
+        );
+        assert!(
+            !packets[index]["native_delta"]["tokens"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let stop = &packets[8];
+    assert_eq!(stop["type"], "final");
+    assert_eq!(stop["endpoint_reason"], "stop");
+    assert_eq!(stop["native_delta"]["samples"], 64_000);
+    assert_eq!(stop["words"].as_array().unwrap().len(), 6);
+    assert_eq!(stop["native_delta"]["words"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn test_multilingual_raw_native_preserves_nonshared_and_genuine_lexical_starts() {
+    let profile = StreamProfile::Multilingual;
+    let style = TranscriptStyle::Raw;
+    for (tape, word) in [
+        // A bare delimiter already has its own frame.
+        (
+            vec![(33, 1), (42, 2), (43, 3), (45, 4), (49, 5), (50, 6)],
+            "betax",
+        ),
+        // Lexical pieces of adjacent words actually share a frame.
+        (
+            vec![(33, 1), (43, 2), (43, 3), (43, 4), (49, 5), (50, 6)],
+            "betax",
+        ),
+        // A joined boundary/lexical piece is also real lexical evidence.
+        (vec![(33, 1), (43, 2), (43, 7), (49, 5), (50, 6)], "betax"),
+        // Punctuation alone does not distinguish lexical timing.
+        (
+            vec![(33, 1), (43, 2), (43, 3), (45, 8), (49, 5), (50, 6)],
+            "-x",
+        ),
+        (
+            vec![(33, 1), (43, 8), (43, 3), (45, 4), (49, 5), (50, 6)],
+            "betax",
+        ),
+    ] {
+        let head = mock_native_word_timing_head(profile, style, &tape);
+        let mut state =
+            HeadState::new(profile, style, WordStartAttribution::MultilingualRawLexical);
+        let delta = advance_native_word_timing(&mut state, &head, profile, style, 51, false);
+        assert_eq!(delta.words.len(), 2);
+        assert_eq!(delta.words[1].word, word);
+        assert_eq!((delta.words[1].start, delta.words[1].end), (1.72, 2.0));
+    }
+}
+
+fn mock_multilingual_native_word_timing_engine(
+    tape: &[(usize, usize)],
+) -> MultilingualV2StreamingEngine {
+    let profile = StreamProfile::Multilingual;
+    let mut shared = Arc::try_unwrap(mock_engine(Arc::new(Faults::default())))
+        .unwrap_or_else(|_| panic!("mock no longer unique"));
+    shared.profile = profile;
+    shared.front = Box::new(Mock(|inputs: &[Tensor]| {
+        let physical = inputs[0].shape().dims()[2] / 4;
+        let valid = i64_value(&inputs[1]).div_ceil(4);
+        let mut output = vec![
+            f32_tensor(&[1, physical, 1024], vec![0.; physical * 1024]).unwrap(),
+            scalar(valid).unwrap(),
+        ];
+        add_caches(&mut output, &inputs[2..]);
+        Ok(output)
+    }));
+    shared.step = Box::new(Mock(|inputs: &[Tensor]| {
+        let physical = inputs[0].shape().dims()[1];
+        let valid = i64_value(&inputs[1]);
+        let position = i64_value(&inputs[3]);
+        let cache_valid = i64_value(&inputs[4]);
+        let mut encoded = vec![0.0; 1024 * physical];
+        for (index, value) in encoded.iter_mut().take(physical).enumerate() {
+            *value = (position + index + 1) as f32;
+        }
+        let mut output = vec![
+            f32_tensor(&[1, 1024, physical], encoded).unwrap(),
+            scalar(valid).unwrap(),
+            scalar(position + valid).unwrap(),
+            scalar((cache_valid + valid).min(32)).unwrap(),
+        ];
+        add_caches(&mut output, &inputs[6..]);
+        Ok(output)
+    }));
+    shared.raw = mock_native_word_timing_head(profile, TranscriptStyle::Raw, tape);
+    shared.e2e = mock_native_word_timing_head(profile, TranscriptStyle::E2e, tape);
+    MultilingualV2StreamingEngine {
+        shared: Arc::new(shared),
+    }
+}
+
+#[test]
+fn test_multilingual_public_native_timing_publishes_once_with_context_and_reset() {
+    let tape = [(33, 1), (43, 2), (43, 3), (45, 4), (49, 5), (50, 6)];
+    let engine = mock_multilingual_native_word_timing_engine(&tape);
+    let mut session = engine
+        .start_session(
+            V4StreamContext::Ms160,
+            V4StreamingStyles::Both,
+            "ru".parse().unwrap(),
+        )
+        .unwrap();
+    let first = session.push_pcm(&vec![0.0; 16_000], false, None).unwrap();
+    assert!(first.raw.unwrap().words.is_empty());
+    assert!(session.raw_evidence_confidence().is_none());
+    let first = session.push_pcm(&vec![0.0; 12_320], false, None).unwrap();
+    let first = first.raw.unwrap();
+    assert_eq!(first.words.len(), 1);
+    assert_eq!(
+        session.raw_evidence_confidence(),
+        Some(first.words[0].confidence)
+    );
+    assert_eq!((first.words[0].start, first.words[0].end), (1.32, 1.76));
+
+    let second = session.push_pcm(&vec![0.0; 5_120], false, None).unwrap();
+    let raw = second.raw.unwrap();
+    let e2e = second.e2e.unwrap();
+    assert_eq!(raw.text, e2e.text);
+    assert_eq!(raw.words.len(), 1);
+    assert_eq!(e2e.words.len(), 1);
+    assert_eq!(raw.words[0].word, "betax");
+    assert_eq!(raw.words[0].confidence, e2e.words[0].confidence);
+    assert_eq!(raw.words[0].end, e2e.words[0].end);
+    assert!((raw.words[0].start - 1.80).abs() < 1e-12);
+    assert_eq!(e2e.words[0].start, 1.72);
+    assert!(
+        raw.tokens
+            .iter()
+            .any(|token| token.frame == 45 && token.id == 4)
+    );
+
+    let stop = session.flush(None).unwrap();
+    assert!(stop.finished);
+    assert_eq!(stop.samples, 33_440);
+    let final_raw = stop.raw.unwrap();
+    assert_eq!(final_raw.words.len(), 1);
+    assert_eq!(final_raw.words[0].word, "gamma");
+    let stop_confidence = session.raw_evidence_confidence();
+    assert!(stop_confidence.is_some());
+    assert!(session.flush(None).unwrap().raw.unwrap().words.is_empty());
+    assert_eq!(session.raw_evidence_confidence(), stop_confidence);
+
+    let mut expected = first.words;
+    expected.extend(raw.words);
+    expected.extend(final_raw.words);
+    let other_engine = mock_multilingual_native_word_timing_engine(&tape);
+    let mut other = other_engine
+        .start_session(
+            V4StreamContext::Ms160,
+            V4StreamingStyles::Raw,
+            "ru".parse().unwrap(),
+        )
+        .unwrap();
+    let mut alternate = Vec::new();
+    for chunk in [8_000, 8_000, 6_160, 11_280] {
+        let packet = other.push_pcm(&vec![0.0; chunk], false, None).unwrap();
+        alternate.extend(packet.raw.unwrap().words);
+    }
+    alternate.extend(other.flush(None).unwrap().raw.unwrap().words);
+    assert_eq!(
+        serde_json::to_value(alternate).unwrap(),
+        serde_json::to_value(expected).unwrap()
+    );
+
+    session.set_language("en".parse().unwrap()).unwrap();
+    let raw = session.inner.state.as_ref().unwrap().raw.as_ref().unwrap();
+    assert!(raw.tokens.is_empty());
+    assert_eq!(raw.published_words, 0);
+    assert!(session.raw_evidence_confidence().is_none());
+}
+
+#[test]
+fn test_multilingual_raw_native_keeps_original_when_eof_precedes_lexical_onset() {
+    let profile = StreamProfile::Multilingual;
+    let style = TranscriptStyle::Raw;
+    let tape = [(33, 1), (43, 2), (43, 3), (45, 4), (49, 5)];
+    let head = mock_native_word_timing_head(profile, style, &tape);
+    let mut state = HeadState::new(profile, style, WordStartAttribution::MultilingualRawLexical);
+    let partial = advance_native_word_timing(&mut state, &head, profile, style, 50, false);
+    assert_eq!(partial.words.len(), 1);
+
+    // Inject a clipped EOF bound into the publication stage. A lexical
+    // onset outside that bound is not evidence for changing the interval.
+    let final_delta = state
+        .advance(&head, (profile, style), None, 28_640, true, None)
+        .unwrap();
+    assert_eq!(final_delta.words.len(), 1);
+    let word = &final_delta.words[0];
+    assert_eq!(word.word, "betax");
+    assert_eq!((word.start, word.end), (1.72, 1.79));
 }

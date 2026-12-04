@@ -925,6 +925,8 @@ impl CaseRun {
                 context,
                 styles,
                 Some(string(&case["language_hint"])?.parse()?),
+                // Retain the exact author's acoustic alignment oracle.
+                WordStartAttribution::AuthorAlignment,
             )?,
         };
         Self::with_session(case, pcm, session, out)
@@ -1479,6 +1481,7 @@ fn test_multilingual_streaming_native_against_frozen_official_helpers() -> AnyRe
                 V4StreamContext::Ms320,
                 V4StreamingStyles::Both,
                 Some(LanguageHint::default()),
+                WordStartAttribution::AuthorAlignment,
             )
             .is_err()
             && counts.delta(before) == [0; 7];
@@ -1620,6 +1623,7 @@ fn saved_head(
         tokens,
         published: string(&s["published"])?.into(),
         published_words: num(&s["published_words"])?,
+        evidence_confidence: None,
     })
 }
 fn saved_state(case: &Value) -> AnyResult<State> {
@@ -1696,6 +1700,7 @@ fn test_multilingual_finished_noops_from_archived_actual_states() -> AnyResult<(
             V4StreamContext::from_millis(num(&case["future_context_ms"])?.try_into()?)?,
             V4StreamingStyles::Both,
             Some(string(&case["language_hint"])?.parse()?),
+            WordStartAttribution::AuthorAlignment,
         )?;
         let state = saved_state(case)?;
         let original = fingerprint_state(&state);

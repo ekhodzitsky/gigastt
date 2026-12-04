@@ -49,22 +49,53 @@ impl WordInfo {
 /// per-word softmax scores — **not** a calibrated probability that the
 /// segment is correct.
 pub(crate) fn aggregate_confidence(words: &[WordInfo]) -> Option<f32> {
-    if words.is_empty() {
-        return None;
+    let mut aggregate = ConfidenceAccumulator::default();
+    for word in words {
+        aggregate.add(word.confidence, word.start, word.end);
     }
-    let mut weighted_sum = 0.0_f64;
-    let mut total_weight = 0.0_f64;
-    for w in words {
-        let weight = (w.end - w.start).max(0.0);
-        weighted_sum += f64::from(w.confidence) * weight;
-        total_weight += weight;
+    aggregate.mean()
+}
+
+#[derive(Debug)]
+pub(crate) struct ConfidenceAccumulator {
+    weighted_sum: f64,
+    total_weight: f64,
+    plain_sum: f64,
+    count: usize,
+}
+
+impl Default for ConfidenceAccumulator {
+    fn default() -> Self {
+        Self {
+            weighted_sum: 0.0,
+            total_weight: 0.0,
+            plain_sum: -0.0,
+            count: 0,
+        }
     }
-    let mean = if total_weight > 0.0 {
-        weighted_sum / total_weight
-    } else {
-        words.iter().map(|w| f64::from(w.confidence)).sum::<f64>() / words.len() as f64
-    };
-    Some(mean as f32)
+}
+
+impl ConfidenceAccumulator {
+    pub(crate) fn add(&mut self, confidence: f32, start: f64, end: f64) {
+        let weight = (end - start).max(0.0);
+        let confidence = f64::from(confidence);
+        self.weighted_sum += confidence * weight;
+        self.total_weight += weight;
+        self.plain_sum += confidence;
+        self.count += 1;
+    }
+
+    pub(crate) fn mean(&self) -> Option<f32> {
+        if self.count == 0 {
+            return None;
+        }
+        let mean = if self.total_weight > 0.0 {
+            self.weighted_sum / self.total_weight
+        } else {
+            self.plain_sum / self.count as f64
+        };
+        Some(mean as f32)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

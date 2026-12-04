@@ -311,6 +311,15 @@ enum NativeSession {
     Multilingual(MultilingualV2StreamingSession),
 }
 impl NativeSession {
+    fn evidence_confidence(&self, style: TranscriptStyle) -> Option<f32> {
+        match self {
+            Self::Multilingual(session) if style == TranscriptStyle::Raw => {
+                session.raw_evidence_confidence()
+            }
+            _ => None,
+        }
+    }
+
     fn flush(&mut self, cancel: Option<&AtomicBool>) -> Result<V4StreamingPacket, GigasttError> {
         self.push_pcm(&[], true, cancel)
     }
@@ -615,9 +624,12 @@ impl NativeState {
                     if abort.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    snapshot
-                        .publish(&mut sink, packet, selection.style, final_packet)
-                        .await?;
+                    let confidence = leased.session.evidence_confidence(selection.style);
+                    if let Some(message) =
+                        snapshot.publication(packet, selection.style, final_packet, confidence)?
+                    {
+                        send(&mut sink, Message::Text(message.into())).await?;
+                    }
                 }
                 Ok((_, Err(e))) => {
                     let code = e.code();
@@ -716,19 +728,28 @@ struct Snapshot {
     next: usize,
 }
 impl Snapshot {
-    async fn publish(
+    fn publication(
         &mut self,
-        sink: &mut super::frames::WsSink,
         packet: V4StreamingPacket,
         style: TranscriptStyle,
         is_final: bool,
-    ) -> anyhow::Result<()> {
-        let delta = self.apply(packet, style, is_final)?;
-        if let Some(delta) = delta {
-            let message = wire::Transcript::new(&self.text, &self.words, &delta, is_final);
-            send(sink, Message::Text(json_text(&message).into())).await?;
-        }
-        Ok(())
+        evidence_confidence: Option<f32>,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(delta) = self.apply(packet, style, is_final)? else {
+            return Ok(None);
+        };
+        let message = if let Some(confidence) = evidence_confidence {
+            wire::Transcript::with_evidence_confidence(
+                &self.text,
+                &self.words,
+                &delta,
+                is_final,
+                Some(confidence),
+            )
+        } else {
+            wire::Transcript::new(&self.text, &self.words, &delta, is_final)
+        };
+        Ok(Some(json_text(&message)))
     }
     fn apply(
         &mut self,

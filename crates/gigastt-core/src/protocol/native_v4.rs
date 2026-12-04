@@ -65,6 +65,23 @@ pub struct Transcript<'a> {
 impl<'a> Transcript<'a> {
     /// Use append-only completed snapshots and a single true stop final.
     pub fn new(text: &'a str, words: &'a [WordInfo], delta: &'a Delta, final_packet: bool) -> Self {
+        Self::with_evidence_confidence(
+            text,
+            words,
+            delta,
+            final_packet,
+            aggregate_confidence(words),
+        )
+    }
+
+    /// Build a native snapshot with the aggregate supplied by the word evidence spans.
+    pub fn with_evidence_confidence(
+        text: &'a str,
+        words: &'a [WordInfo],
+        delta: &'a Delta,
+        final_packet: bool,
+        confidence: Option<f32>,
+    ) -> Self {
         Self {
             kind: if final_packet { "final" } else { "partial" },
             text,
@@ -75,7 +92,7 @@ impl<'a> Transcript<'a> {
             speech_final: final_packet,
             endpoint_reason: final_packet.then_some(EndpointReason::Stop),
             timestamp: now_timestamp(),
-            confidence: aggregate_confidence(words),
+            confidence,
             native_delta: delta,
         }
     }
