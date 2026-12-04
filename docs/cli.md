@@ -227,6 +227,10 @@ gigastt serve [OPTIONS]
                                 (reloaded on SIGHUP).
 
 gigastt download [OPTIONS]
+  --pack <PACK>            Install the explicit signed gigaam-v4-rnnt-fp32-cpu-v1 pack.
+                           Requires --destination and human progress.
+  --destination <PATH>     New installation directory for --pack.
+  --archive <FILE>         Install --pack from a local archive without network access.
   --model-dir <DIR>      Model directory [default: ~/.gigastt/models]
   --model-variant <V>    Head to download: rnnt (default) | e2e_rnnt | ml_ctc | ml_ctc_large.
                          Env: GIGASTT_MODEL_VARIANT.
@@ -253,7 +257,7 @@ gigastt download [OPTIONS]
     phase on the product path (INT8 is pre-shipped). done is emitted once,
     last, on success; error is emitted right before a non-zero exit.
 
-  Exit codes (sysexits-flavored; 2 is deliberately unused — clap exits 2 on
+  Legacy model download exit codes (sysexits-flavored; 2 is deliberately unused — clap exits 2 on
   argument/usage errors before any NDJSON event can be emitted, so a code-2
   exit always means a misconfigured invocation, never a download failure)
     0    success
@@ -262,6 +266,12 @@ gigastt download [OPTIONS]
     69   network error (unreachable host, broken stream, HTTP error status)
     74   disk error (cannot create/write/rename model files)
     130  interrupted (Ctrl-C / SIGINT)
+
+  Signed pack installation requires GNU Linux x86-64, Python 3.11 or later,
+  and minisign. Supply a new directory for --destination. With --offline
+  or GIGASTT_OFFLINE=1, supply --archive. The installer verifies the pinned
+  release signature, SHA-256 and exact bundle contents before publishing.
+  See the [RNNT delivery guide](v4-rnnt-delivery.md#verify-and-install).
 
 gigastt transcribe [OPTIONS] <FILE>
   --model-dir <DIR>           Model directory [default: ~/.gigastt/models]

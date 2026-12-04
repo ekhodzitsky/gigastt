@@ -1,6 +1,97 @@
 use super::*;
 
 #[test]
+fn test_cli_download_accepts_explicit_rnnt_pack() {
+    Cli::try_parse_from([
+        "gigastt",
+        "download",
+        "--pack",
+        "gigaam-v4-rnnt-fp32-cpu-v1",
+        "--destination",
+        "models-v4",
+        "--archive",
+        "bundle.tar.gz",
+    ])
+    .expect("explicit v4 pack and destination");
+}
+
+fn validate_pack_flags(extra: &[&str]) -> anyhow::Result<()> {
+    let base = [
+        "gigastt",
+        "download",
+        "--pack",
+        "gigaam-v4-rnnt-fp32-cpu-v1",
+        "--destination",
+        "models-v4",
+    ];
+    let matches =
+        Cli::command().try_get_matches_from(base.into_iter().chain(extra.iter().copied()))?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    match cli.command {
+        Commands::Download {
+            progress, archive, ..
+        } => crate::v4_rnnt_pack::validate_options(
+            matches.subcommand_matches("download").unwrap(),
+            progress,
+            cli.offline,
+            archive.as_deref(),
+        ),
+        _ => unreachable!("expected Download"),
+    }
+}
+
+isolated_env_test!(test_cli_download_v4_pack_validation,
+    [("GIGASTT_MODEL_VARIANT", None), ("GIGASTT_MODEL_FAMILY", None),
+     ("GIGASTT_DOWNLOAD_PROGRESS", None), ("GIGASTT_OFFLINE", None)] => {
+        assert!(validate_pack_flags(&[]).is_ok());
+        assert!(validate_pack_flags(&["--offline", "--archive", "pack.tar.gz"]).is_ok());
+        assert!(validate_pack_flags(&["--offline"]).unwrap_err().to_string().contains("requires --archive"));
+        for conflict in [
+            &["--model-dir", "legacy"][..],
+            &["--model-variant", "rnnt"],
+            &["--model-family", "gigaam_v3"],
+            #[cfg(feature = "diarization")]
+            &["--skip-diarization"],
+            #[cfg(feature = "ane")]
+            &["--ane"],
+        ] {
+            let error = validate_pack_flags(conflict).unwrap_err().to_string();
+            assert!(error.contains(conflict[0]), "{error}");
+        }
+        assert!(validate_pack_flags(&["--progress", "json"]).unwrap_err().to_string().contains("--progress human"));
+        for options in [
+            &["--pack", "gigaam-v4-rnnt-fp32-cpu-v1"][..],
+            &["--destination", "models-v4"],
+            &["--archive", "pack.tar.gz"],
+            &["--pack", "wrong", "--destination", "models-v4"],
+        ] {
+            assert!(Cli::try_parse_from(["gigastt", "download"].into_iter().chain(options.iter().copied())).is_err());
+        }
+    },
+    [("GIGASTT_MODEL_VARIANT", Some("rnnt"))] => {
+        assert!(validate_pack_flags(&[]).unwrap_err().to_string().contains("--model-variant"));
+    },
+    [("GIGASTT_MODEL_VARIANT", None), ("GIGASTT_DOWNLOAD_PROGRESS", Some("json"))] => {
+        assert!(validate_pack_flags(&[]).unwrap_err().to_string().contains("--progress human"));
+    },
+    [("GIGASTT_MODEL_VARIANT", None), ("GIGASTT_DOWNLOAD_PROGRESS", None), ("GIGASTT_OFFLINE", Some("1"))] => {
+        assert!(validate_pack_flags(&[]).unwrap_err().to_string().contains("requires --archive"));
+        assert!(validate_pack_flags(&["--archive", "pack.tar.gz"]).is_ok());
+    },
+);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+isolated_env_test!(test_cli_download_v4_pack_missing_python,
+    [("PATH", Some("/nonexistent-gigastt-test-path"))] => {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("pack");
+        let error = crate::v4_rnnt_pack::install(&dest, None).unwrap_err();
+        assert!(error.to_string().contains("Install Python 3.11"));
+        assert!(!dest.exists());
+    },
+);
+
+#[test]
 fn test_cli_download_parsing() {
     let cli = Cli::parse_from(["gigastt", "download", "--model-dir", "/tmp/models"]);
     match cli.command {
