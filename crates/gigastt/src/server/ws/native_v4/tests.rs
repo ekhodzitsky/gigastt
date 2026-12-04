@@ -161,6 +161,60 @@ fn test_v4_native_publication_keeps_cumulative_envelope_and_exact_new_delta() {
     assert_eq!(message["words"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn test_native_snapshot_serializes_evidence_confidence_for_word_token_only_and_stop() {
+    use gigastt_core::inference::v4::{V4StreamingDelta, V4Token};
+
+    let mut snapshot = Snapshot::default();
+    let mut publish = |words, tokens, confidence, finished| {
+        let packet = V4StreamingPacket {
+            raw: Some(V4StreamingDelta {
+                text: String::new(),
+                words,
+                tokens,
+            }),
+            e2e: None,
+            samples: 64_000,
+            encoded_frames: 100,
+            finished,
+        };
+        let message = snapshot
+            .publication(packet, TranscriptStyle::Raw, finished, confidence)
+            .unwrap()
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(&message).unwrap()
+    };
+    // Two differently weighted word scores make fallback to displayed spans observable.
+    let scored = publish(
+        vec![
+            WordInfo::new("alphat", 1.32, 1.76, 1.0, None),
+            WordInfo::new("betax", 1.80, 2.0, 0.5, None),
+        ],
+        Vec::new(),
+        Some(0.8),
+        false,
+    );
+    let token_only = publish(
+        Vec::new(),
+        vec![V4Token {
+            id: 6,
+            frame: 50,
+            confidence: 0.9,
+        }],
+        Some(0.8),
+        false,
+    );
+    let final_packet = publish(Vec::new(), Vec::new(), Some(0.8), true);
+    for message in [&scored, &token_only, &final_packet] {
+        assert_eq!(message["confidence"], 0.8);
+        assert_eq!(message["words"][1]["start"], 1.80);
+    }
+    assert_eq!(token_only["native_delta"]["words"], serde_json::json!([]));
+    assert_eq!(token_only["native_delta"]["tokens"][0]["frame"], 50);
+    assert_eq!(final_packet["endpoint_reason"], "stop");
+    assert_eq!(final_packet["native_delta"]["samples"], 64_000);
+}
+
 #[tokio::test]
 async fn test_v4_native_cancel_does_not_release_active_worker_reservation() {
     let capacity = Arc::new(Semaphore::new(1));

@@ -13,6 +13,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+### Fixed
+
+- Use the first lexical frame for the next word when a bare delimiter shares
+  the previous word’s final frame in raw Multilingual-v2 native WebSocket
+  output. Preserve token evidence and the aggregate confidence.
+
 ## [2.24.0] - 2026-12-04
 
 ### Added

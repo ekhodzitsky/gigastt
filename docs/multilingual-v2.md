@@ -152,8 +152,19 @@ state, even after EOF. The server uses a separate fresh connection instead.
 Empty/sub-window packets do not call the acoustic models; final pending complete
 Mel frames are padded to context geometry while valid encoder length bounds
 recognition. The timestamps use the absolute 40 ms grid and derived selected
-label confidence. Cancellation is cooperative; in-flight errors discard the
-packet state rather than exposing a partially updated transcript.
+label confidence. In native raw output, a standalone SentencePiece delimiter
+can share the last frame of the previous word. The next word starts on its
+first piece's frame when that frame is later and fits within the word's final
+sample bound. This adjustment requires a letter or digit at the beginning
+of each of the two adjacent lexical pieces. Words with lexical pieces in the
+same frame can still overlap. In native Multilingual-v2 raw WebSocket output,
+the optional aggregate confidence uses the original token evidence duration
+for each word, with the final end bounded by the accepted audio. This preserves
+the delimiter's contribution to both the word score and the aggregate weight
+when the displayed onset moves. The score is omitted until a word is
+committed, and it uses a plain mean if all evidence durations are zero.
+Cancellation is cooperative; in-flight errors discard the packet state
+rather than exposing a partially updated transcript.
 
 Qualification is a fixed representative technical parity suite covering five
 natural languages, all three supported contexts, both heads, explicit hints,

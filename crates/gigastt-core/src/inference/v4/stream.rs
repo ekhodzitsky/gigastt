@@ -33,7 +33,7 @@ use crate::{
             load_verified_streaming_cpu,
         },
     },
-    transcript::WordInfo,
+    transcript::{ConfidenceAccumulator, WordInfo},
 };
 
 const MELS: usize = 64;
@@ -311,14 +311,25 @@ enum StreamDecoder {
     Rnnt(GreedyState),
     Ctc(CtcState),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordStartAttribution {
+    AuthorAlignment,
+    MultilingualRawLexical,
+}
+
 struct HeadState {
     decoder: StreamDecoder,
     tokens: Vec<V4Token>,
     published: String,
     published_words: usize,
+    evidence_confidence: Option<ConfidenceAccumulator>,
 }
 impl HeadState {
-    fn new(profile: StreamProfile, style: TranscriptStyle) -> Self {
+    fn new(
+        profile: StreamProfile,
+        style: TranscriptStyle,
+        word_start: WordStartAttribution,
+    ) -> Self {
         Self {
             decoder: match profile.head() {
                 PackHead::Rnnt => StreamDecoder::Rnnt(GreedyState::new(profile.blank(style))),
@@ -327,6 +338,8 @@ impl HeadState {
             tokens: Vec::new(),
             published: String::new(),
             published_words: 0,
+            evidence_confidence: (word_start == WordStartAttribution::MultilingualRawLexical)
+                .then(ConfidenceAccumulator::default),
         }
     }
     fn frame_offset(&self) -> usize {
@@ -427,7 +440,7 @@ impl HeadState {
             .map(|&id| head.piece(id))
             .collect::<AnyResult<Vec<_>>>()
             .map_err(inference_error)?;
-        let groups = group_word_spans_at(pieces.into_iter(), &frames, |frame| {
+        let groups = group_word_spans_at(pieces.iter().copied(), &frames, |frame| {
             (frame < self.frame_offset()).then_some((
                 frame as f64 * FRAME_SECONDS,
                 (frame + 1) as f64 * FRAME_SECONDS,
@@ -439,20 +452,38 @@ impl HeadState {
                 "v4 streaming publication removes completed words"
             )));
         }
-        for (word, span) in &groups[self.published_words..] {
-            let confidence = (tokens[span.clone()]
-                .iter()
-                .map(|t| t.confidence)
-                .sum::<f64>()
-                / span.len() as f64) as f32;
+        for (index, (word, span)) in groups.iter().enumerate().skip(self.published_words) {
             let end = if final_packet {
                 word.end.min(samples as f64 / SAMPLE_RATE as f64)
             } else {
                 word.end
             };
+            let confidence = (tokens[span.clone()]
+                .iter()
+                .map(|t| t.confidence)
+                .sum::<f64>()
+                / span.len() as f64) as f32;
+            let start = if let Some(evidence) = &mut self.evidence_confidence {
+                evidence.add(confidence, word.start, end);
+                index
+                    .checked_sub(1)
+                    .and_then(|previous| {
+                        lexical_start_after_shared_delimiter(
+                            &pieces,
+                            &frames,
+                            &groups[previous].1,
+                            span,
+                        )
+                    })
+                    .map(|frame| frame as f64 * FRAME_SECONDS)
+                    .filter(|&start| start <= end)
+                    .unwrap_or(word.start)
+            } else {
+                word.start
+            };
             delta.words.push(WordInfo::new(
                 word.text.clone(),
-                word.start,
+                start,
                 end,
                 confidence,
                 None,
@@ -462,6 +493,37 @@ impl HeadState {
         self.published_words = groups.len();
         Ok(delta)
     }
+}
+
+/// A bare delimiter sharing the preceding word's last lexical frame does not
+/// establish the next word's onset. Require the following lexical piece to
+/// supply its own later frame, and keep both pieces in the confidence span.
+fn lexical_start_after_shared_delimiter(
+    pieces: &[&str],
+    frames: &[usize],
+    preceding: &std::ops::Range<usize>,
+    current: &std::ops::Range<usize>,
+) -> Option<usize> {
+    let previous = current.start.checked_sub(1)?;
+    let [delimiter, first, ..] = &pieces[current.clone()] else {
+        return None;
+    };
+    let is_lexical = |piece: &str| {
+        piece
+            .strip_prefix('▁')
+            .unwrap_or(piece)
+            .chars()
+            .next()
+            .is_some_and(char::is_alphanumeric)
+    };
+    let first_frame = frames[current.start + 1];
+    (preceding.end == current.start
+        && *delimiter == "▁"
+        && is_lexical(pieces[previous])
+        && is_lexical(first)
+        && frames[previous] == frames[current.start]
+        && first_frame > frames[current.start])
+        .then_some(first_frame)
 }
 
 // Test doubles exercise the same state and slot ownership without loading MKL
@@ -561,13 +623,14 @@ impl V4StreamingEngine {
         context: V4StreamContext,
         styles: V4StreamingStyles,
     ) -> Result<V4StreamingSession, GigasttError> {
-        self.start_internal(context, styles, None)
+        self.start_internal(context, styles, None, WordStartAttribution::AuthorAlignment)
     }
     fn start_internal(
         self: &Arc<Self>,
         context: V4StreamContext,
         styles: V4StreamingStyles,
         hint: Option<LanguageHint>,
+        raw_word_start: WordStartAttribution,
     ) -> Result<V4StreamingSession, GigasttError> {
         if (self.profile == StreamProfile::Multilingual) != hint.is_some() {
             return Err(GigasttError::InvalidInput {
@@ -587,6 +650,7 @@ impl V4StreamingEngine {
             styles,
             state: None,
             hint,
+            raw_word_start,
         };
         // On failure Drop rolls back the reserved owner slot.
         session.reset(context)?;
@@ -604,6 +668,7 @@ pub struct V4StreamingSession {
     styles: V4StreamingStyles,
     state: Option<State>,
     hint: Option<LanguageHint>,
+    raw_word_start: WordStartAttribution,
 }
 impl Drop for V4StreamingSession {
     fn drop(&mut self) {
@@ -625,7 +690,11 @@ impl V4StreamingSession {
     pub fn reset(&mut self, context: V4StreamContext) -> Result<(), GigasttError> {
         self.state = None;
         self.context = context;
-        self.state = Some(State::new(self.styles, self.engine.profile)?);
+        self.state = Some(State::new(
+            self.styles,
+            self.engine.profile,
+            self.raw_word_start,
+        )?);
         Ok(())
     }
     /// Submit one canonical finite 16 kHz mono f32 packet. No hidden padding,
@@ -746,7 +815,12 @@ impl MultilingualV2StreamingEngine {
         hint: LanguageHint,
     ) -> Result<MultilingualV2StreamingSession, GigasttError> {
         Ok(MultilingualV2StreamingSession {
-            inner: self.shared.start_internal(context, styles, Some(hint))?,
+            inner: self.shared.start_internal(
+                context,
+                styles,
+                Some(hint),
+                WordStartAttribution::MultilingualRawLexical,
+            )?,
             hint,
         })
     }
@@ -757,6 +831,19 @@ pub struct MultilingualV2StreamingSession {
     hint: LanguageHint,
 }
 impl MultilingualV2StreamingSession {
+    /// Confidence for the committed raw words, weighted by their original
+    /// token evidence spans before lexical onset projection.
+    pub fn raw_evidence_confidence(&self) -> Option<f32> {
+        self.inner
+            .state
+            .as_ref()?
+            .raw
+            .as_ref()?
+            .evidence_confidence
+            .as_ref()?
+            .mean()
+    }
+
     /// Active conditioning hint, not a detected language.
     pub fn language_hint(&self) -> LanguageHint {
         self.hint
@@ -838,7 +925,11 @@ struct State {
     e2e: Option<HeadState>,
 }
 impl State {
-    fn new(styles: V4StreamingStyles, profile: StreamProfile) -> Result<Self, GigasttError> {
+    fn new(
+        styles: V4StreamingStyles,
+        profile: StreamProfile,
+        raw_word_start: WordStartAttribution,
+    ) -> Result<Self, GigasttError> {
         Ok(Self {
             samples: 0,
             finished: false,
@@ -850,10 +941,14 @@ impl State {
             layers: zeros(profile.layers())?,
             raw: styles
                 .raw()
-                .then(|| HeadState::new(profile, TranscriptStyle::Raw)),
-            e2e: styles
-                .e2e()
-                .then(|| HeadState::new(profile, TranscriptStyle::E2e)),
+                .then(|| HeadState::new(profile, TranscriptStyle::Raw, raw_word_start)),
+            e2e: styles.e2e().then(|| {
+                HeadState::new(
+                    profile,
+                    TranscriptStyle::E2e,
+                    WordStartAttribution::AuthorAlignment,
+                )
+            }),
         })
     }
     fn empty_packet(&self) -> V4StreamingPacket {
