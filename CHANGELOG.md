@@ -28,6 +28,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Fixed
 
+- Validate legacy CTC logits geometry and valid-frame length before decoding,
+  reporting incompatible encoder outputs as inference errors.
+
 - Preserve lexical content of word-boundary BPE tokens in legacy CTC word
   reconstruction, including their timestamps and confidence.
 

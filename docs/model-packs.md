@@ -31,6 +31,14 @@ decoder, joiner, or prebuilt optimized cache. The archive additionally contains
 `SHA256SUMS`, which is verified during installation and then omitted from the
 runtime directory. The server may create its optimized cache on first startup.
 
+Legacy `ml_ctc` and `ml_ctc_large` encoders must return FP32 logits
+with shape `[1, T, V]` followed by an I32 or I64 valid-frame length.
+`V` must match the loaded vocabulary size (including blank), and the length
+must be a single value (`[1]` or a scalar) within `0..=T`. The decoder
+uses only that valid prefix. Incompatible shapes, element types or missing
+length metadata return an inference error. Extra output tensors after the
+first two are ignored. A logits-only encoder is not supported by this route.
+
 The validated encoder SHA-256 is
 `18fa5fab6ece0123d7813f7abc8da129530f6d1a7da17c85c4b3948f27b8e3e0`.
 The vocabulary SHA-256 is
