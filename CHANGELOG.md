@@ -13,6 +13,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+### Documentation
+
+- Document the verified source-built Multilingual-v2 RNNT raw FP32 CPU
+  container deployment with separate signed file and native packs.
+
 ### Fixed
 
 - Use the first lexical frame for the next word when a bare delimiter shares

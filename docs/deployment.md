@@ -252,8 +252,8 @@ volumes:
 For GNU/Linux amd64 only, an explicit source-build target includes the
 `v4-mkl` feature. The recipe requires BuildKit and deliberately has no
 model-bake or model-download stage. Build the image locally to use the
-qualified raw FP32 RNNT and CTC configurations. The qualification jobs
-build from source and leave image publication separate.
+qualified raw FP32 RNNT, CTC and Multilingual-v2 RNNT configurations.
+These are source-built image profiles; the qualification runs do not publish images.
 
 ```sh
 docker buildx build --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
@@ -292,6 +292,50 @@ three startup rejections. After the
 set `--model-dir` and `--v4-streaming-model-dir` to the CTC file and native
 directories and pass `--model-head ctc`.
 Both profiles use read-only model and runtime mounts in qualification.
+
+#### Multilingual-v2 RNNT FP32 (raw)
+
+Build the same `v4-cpu` target above. Follow the
+[verified offline installation](v4-supplemental-delivery.md#verify-and-install-including-offline)
+for both signed bundles from the v2.23.0 release catalogue:
+
+- `gigaam-multilingual-v2-rnnt-fp32-cpu-file-v1` (use its installed `file/` directory).
+- `gigaam-multilingual-v2-rnnt-fp32-cpu-native-v1` (use its installed `native/` directory).
+
+Allow about 6.24 GB for the installed model payloads, plus the downloaded
+volumes, the image and the exact [oneMKL runtime](v4-pack-validation.md#optional-experimental-cpu-acoustic-frontend).
+Set `ML_FILE_PACK` and `ML_NATIVE_PACK` to those separate installed
+directories and `MKL_RUNTIME` to the prepared runtime directory. Ensure the
+unprivileged container user can read all three directories.
+
+For local client access through the host loopback port:
+
+```sh
+docker run --rm -p 127.0.0.1:9876:9876 --memory 13g --memory-swap 13g \
+  --mount "type=bind,source=$ML_FILE_PACK,target=/models/file,readonly" \
+  --mount "type=bind,source=$ML_NATIVE_PACK,target=/models/native,readonly" \
+  --mount "type=bind,source=$MKL_RUNTIME,target=/runtime/mkl,readonly" \
+  gigastt:v4-cpu-local serve --host 0.0.0.0 --port 9876 --bind-all \
+  --model-family gigaam_multilingual_v2 --model-head rnnt \
+  --model-precision fp32 --transcript-style raw --language-hint ru \
+  --execution-provider cpu --encoder-intra-threads 1 --pool-size 1 --pool-min-size 1 \
+  --model-dir /models/file --v4-mkl-runtime-dir /runtime/mkl \
+  --v4-streaming-model-dir /models/native --v4-streaming-future-context-ms 320
+```
+
+Use the [native WebSocket protocol](multilingual-v2.md#native-conditioned-streaming)
+with protocol 1.5 and Russian language conditioning. The
+[one-shot container qualification](https://github.com/ekhodzitsky/gigastt/actions/runs/47323592821)
+on a hosted Linux amd64 runner used a network-disabled container with clients
+in its network namespace, read-only mounts, a 13 GiB memory limit without
+swap and at least 14 GiB available host memory before starting the server. The
+qualification preflight required 16 GiB free disk after building the image.
+REST and native WebSocket (320 ms future context, 16 kHz) both returned the
+exact six words of the four-second Russian fixture, with ordered word times
+and a normal terminal Stop. The run recorded a container memory peak of
+12.06 GiB and zero OOM events. This qualification covers the specified raw
+FP32 Russian case; broader language quality and other container profiles
+require separate evidence.
 
 Use the existing legacy image to roll back. The ordinary CPU and CUDA image
 tags, model download behavior and default v3 selection are unchanged. No
