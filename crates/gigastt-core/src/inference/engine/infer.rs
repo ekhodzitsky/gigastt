@@ -1,5 +1,6 @@
 //! `impl Engine` methods — split out of the former god-file.
 use super::*;
+use crate::runtime::{RuntimeError, tensor::Tensor};
 
 /// A successfully decoded non-blank label lies outside the physical window.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +25,64 @@ pub(super) fn check_token_frame_limit(
     }
     Ok(())
 }
+/// Legacy CTC exports return row-major logits and the valid prefix length.
+/// Validate that contract before either CTC decoder interprets the tensor.
+fn ctc_encoder_outputs(outputs: &[Tensor], vocab: usize) -> Result<(&[f32], usize), RuntimeError> {
+    let [logits, length, ..] = outputs else {
+        return Err(RuntimeError::InferenceFailed(
+            "CTC encoder must return logits and valid frame length".into(),
+        ));
+    };
+    let shape = logits.shape();
+    let frames = shape.dims().get(1).copied().unwrap_or_default();
+    if shape.dims() != [1, frames, vocab] {
+        return Err(RuntimeError::InvalidShape {
+            expected: Shape::new(vec![1, frames, vocab]),
+            got: shape.clone(),
+        });
+    }
+    let data = logits
+        .view()
+        .data()
+        .as_f32()
+        .ok_or_else(|| RuntimeError::UnsupportedElementType(logits.element_type()))?;
+    let elements = frames.checked_mul(vocab).ok_or_else(|| {
+        RuntimeError::InferenceFailed("CTC logits element count exceeds addressable size".into())
+    })?;
+    if data.len() != elements {
+        return Err(RuntimeError::DataLengthMismatch {
+            expected: elements,
+            got: data.len(),
+        });
+    }
+    // The published exporters use [batch]. A scalar still describes a single
+    // valid length unambiguously because the only supported batch size is one.
+    if !matches!(length.shape().dims(), [] | [1]) {
+        return Err(RuntimeError::InvalidShape {
+            expected: Shape::new(vec![1]),
+            got: length.shape().clone(),
+        });
+    }
+    let reported = match length.view().data() {
+        TensorDataView::I32(values) => values.first().copied().map(i64::from),
+        TensorDataView::I64(values) => values.first().copied(),
+        _ => return Err(RuntimeError::UnsupportedElementType(length.element_type())),
+    }
+    .ok_or(RuntimeError::DataLengthMismatch {
+        expected: 1,
+        got: 0,
+    })?;
+    let valid = usize::try_from(reported)
+        .ok()
+        .filter(|&value| value <= frames)
+        .ok_or_else(|| {
+            RuntimeError::InferenceFailed(format!(
+                "CTC valid frame length {reported} is outside 0..={frames}"
+            ))
+        })?;
+    Ok((data, valid))
+}
+
 impl Engine {
     /// Run encoder + decode. `low_latency` selects the streaming encoder path
     /// ([`RuntimeSession::run_low_latency`]) so ANE can pad underfilled short
@@ -102,17 +161,10 @@ impl Engine {
             "encoder_inference"
         );
 
-        let enc_len = match encoder_outputs[1].view().data() {
-            TensorDataView::I32(v) => usize::try_from(v[0]).context("Negative encoder length")?,
-            TensorDataView::I64(v) => usize::try_from(v[0]).context("Negative encoder length")?,
-            _ => anyhow::bail!("Unexpected encoder length tensor type"),
-        };
-
-        tracing::debug!("Encoder output: {} frames", enc_len);
-
         // CTC head: the single encoder emits per-frame class log-probs
-        // (`[1, T', 71]`, row-major). Decode them directly — there is no
-        // prediction network / joiner, so we return before the RNN-T block
+        // (`[1, T', V]`, row-major, using the pack vocabulary). Decode them
+        // directly — there is no prediction network / joiner, so we return
+        // before the RNN-T block
         // borrows `encoder_outputs` for the decode loop.
         //
         // A glossary switches the decode to a prefix beam, which is the only
@@ -120,11 +172,9 @@ impl Engine {
         // state to steer. Without hotwords the greedy path runs untouched, so
         // output for everyone else is byte-for-byte what it was.
         if self.variant.is_ctc() {
-            let log_probs = encoder_outputs[0]
-                .view()
-                .data()
-                .as_f32()
-                .context("CTC log_probs tensor is not f32")?;
+            let (log_probs, enc_len) =
+                ctc_encoder_outputs(&encoder_outputs, self.tokenizer.vocab_size())?;
+            tracing::debug!("Encoder output: {} frames", enc_len);
             let tokens = match biaser {
                 Some(b) => ctc::ctc_prefix_beam_decode_with_abort(
                     log_probs,
@@ -145,6 +195,14 @@ impl Engine {
             let words = ctc::ctc_tokens_to_words(&self.tokenizer, &tokens, frame_offset);
             return Ok((words, false)); // CTC has no endpoint signal
         }
+
+        let enc_len = match encoder_outputs[1].view().data() {
+            TensorDataView::I32(v) => usize::try_from(v[0]).context("Negative encoder length")?,
+            TensorDataView::I64(v) => usize::try_from(v[0]).context("Negative encoder length")?,
+            _ => anyhow::bail!("Unexpected encoder length tensor type"),
+        };
+
+        tracing::debug!("Encoder output: {} frames", enc_len);
 
         // RNN-T greedy decode — the encoder output is borrowed for the decode loop.
         #[cfg(test)]
