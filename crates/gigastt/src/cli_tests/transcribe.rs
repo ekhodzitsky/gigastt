@@ -271,3 +271,83 @@ isolated_env_test!(test_cli_transcribe_vad_and_itn_flags,
         }
     },
 );
+
+isolated_env_test!(test_cli_transcribe_diarization_default_and_explicit_flag,
+    [
+        ("GIGASTT_DIARIZATION", None),
+        ("GIGASTT_STEREO_SPEAKERS", None),
+        ("GIGASTT_CODEC", None),
+    ] => {
+        for (extra, expected) in [(vec![], false), (vec!["--diarization"], true)] {
+            let mut argv = vec!["gigastt", "transcribe", "audio.wav"];
+            argv.extend(extra);
+            let matches = Cli::command().try_get_matches_from(argv).unwrap();
+            let cli = Cli::from_arg_matches(&matches).unwrap();
+            match cli.command {
+                Commands::Transcribe { diarization, .. } => assert_eq!(diarization, expected),
+                _ => panic!("expected Transcribe"),
+            }
+            let result = crate::transcribe_cmd::validate_diarization_options(&matches, false);
+            if expected && !cfg!(feature = "diarization") {
+                assert!(matches!(
+                    result,
+                    Err(gigastt_core::error::GigasttError::InvalidInput { .. })
+                ));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    },
+);
+
+isolated_env_test!(test_cli_transcribe_diarization_env,
+    [("GIGASTT_DIARIZATION", Some("true"))] => {
+        let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
+        match cli.command {
+            Commands::Transcribe { diarization, .. } => assert!(diarization),
+            _ => panic!("expected Transcribe"),
+        }
+    },
+);
+
+isolated_env_test!(test_cli_transcribe_diarization_rejects_unsupported_combinations,
+    [
+        ("GIGASTT_DIARIZATION", None),
+        ("GIGASTT_STEREO_SPEAKERS", None),
+        ("GIGASTT_CODEC", None),
+        ("GIGASTT_MODEL_FAMILY", None),
+        ("GIGASTT_MODEL_HEAD", None),
+        ("GIGASTT_MODEL_PRECISION", None),
+        ("GIGASTT_TRANSCRIPT_STYLE", None),
+        ("GIGASTT_LANGUAGE_HINT", None),
+        ("GIGASTT_V4_MKL_RUNTIME_DIR", None),
+    ] => {
+        use gigastt_core::error::GigasttError;
+
+        for (extra, expected) in [
+            (vec!["--stereo-speakers"], "mutually exclusive"),
+            (vec!["--codec", "pcmu", "--sample-rate", "8000"], "without --codec"),
+        ] {
+            let mut argv = vec!["gigastt", "transcribe", "audio.wav", "--diarization"];
+            argv.extend(extra);
+            let matches = Cli::command().try_get_matches_from(argv).unwrap();
+            let error = crate::transcribe_cmd::validate_diarization_options(&matches, false)
+                .unwrap_err();
+            assert!(matches!(error, GigasttError::InvalidInput { message } if message.contains(expected)));
+        }
+
+        for family in ["gigaam_v4", "gigaam_multilingual_v2"] {
+            let matches = Cli::command().try_get_matches_from([
+                "gigastt", "transcribe", "audio.wav", "--diarization",
+                "--model-family", family,
+                "--model-head", "rnnt", "--model-precision", "fp32",
+                "--transcript-style", "raw", "--v4-mkl-runtime-dir", "unused",
+            ]).unwrap();
+            let cli = Cli::from_arg_matches(&matches).unwrap();
+            let selection = cli.family.resolve().unwrap();
+            let error = crate::transcribe_cmd::validate_diarization_options(&matches, selection.is_some())
+                .unwrap_err();
+            assert!(matches!(error, GigasttError::InvalidInput { message } if message.contains("legacy file profiles only")));
+        }
+    },
+);

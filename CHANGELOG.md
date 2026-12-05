@@ -13,6 +13,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+### Added
+
+- Expose explicit speaker diarization for legacy encoded files through
+  `transcribe --diarization` and `GIGASTT_DIARIZATION`.
+
 ### Documentation
 
 - Document the verified source-built Multilingual-v2 RNNT raw FP32 CPU

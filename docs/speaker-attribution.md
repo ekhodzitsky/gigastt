@@ -74,6 +74,23 @@ shorter than 1 s: one on `syiwe`, one on `exymw`, ten on `nnqfq`, none on
 This is not NIST DER. Missed ASR time is not charged as a speaker error, and
 overlap is reported beside the score instead of inside it.
 
+## Single-file CLI
+
+Use `gigastt transcribe recording.wav --diarization -f json` to opt in to
+the existing offline speaker attribution (or set `GIGASTT_DIARIZATION=true`).
+The default remains plain transcription. The legacy `rnnt`, `e2e_rnnt`,
+`ml_ctc`, and `ml_ctc_large` profiles can use this path when the build
+includes the default `diarization` feature and
+`wespeaker_resnet34.onnx` is present in the selected model directory.
+The JSON output includes a numeric `speaker` on words that match a
+speaker turn. Explicit attribution fails if the speaker model cannot load
+or the diarization pipeline fails.
+
+Encoded audio with model-based speaker attribution is limited to 1800
+seconds by the existing whole-buffer file decoder. Stereo channel
+splitting (`--stereo-speakers`), headerless telephony (`--codec`), and
+explicit v4 or Multilingual-v2 profiles are incompatible with this flag.
+
 ## Time and memory
 
 Server `VmRSS` / `VmHWM` from `/proc/<pid>/status`. The client is not included.
