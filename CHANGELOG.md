@@ -25,6 +25,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Fixed
 
+- Preserve lexical content of word-boundary BPE tokens in legacy CTC word
+  reconstruction, including their timestamps and confidence.
+
 - Use the first lexical frame for the next word when a bare delimiter shares
   the previous word’s final frame in raw Multilingual-v2 native WebSocket
   output. Preserve token evidence and the aggregate confidence.

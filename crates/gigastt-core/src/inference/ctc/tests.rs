@@ -299,3 +299,61 @@ fn test_observer_preserves_alignment_ties_and_abort_boundaries() {
         }
     }
 }
+
+#[test]
+fn test_ctc_bpe_boundary_tokens_preserve_text_alignment_and_confidence() {
+    let tokenizer = ctc_tokenizer(&["▁при", "вет", "▁мир"]);
+    // Bare boundaries at the edges, repeated first label, blank then continuation.
+    let ids = [0, 1, 1, 4, 2, 3, 0];
+    let mut scores = logits(&ids, tokenizer.vocab_size());
+    scores[4 * tokenizer.vocab_size() + 2] = 0.0;
+    let tokens = ctc_greedy_decode(
+        &scores,
+        ids.len(),
+        tokenizer.vocab_size(),
+        tokenizer.blank_id(),
+    );
+    let words = ctc_tokens_to_words(&tokenizer, &tokens, 11);
+
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[0].word, "привет");
+    assert_eq!(words[1].word, "мир");
+    let frame = super::super::SECONDS_PER_FRAME;
+    assert_eq!((words[0].start, words[0].end), (12.0 * frame, 15.0 * frame));
+    assert_eq!((words[1].start, words[1].end), (16.0 * frame, 16.0 * frame));
+    let first = token_confidence(&scores[5..10], 1);
+    let continuation = token_confidence(&scores[20..25], 2);
+    let second = token_confidence(&scores[25..30], 3);
+    assert_eq!(words[0].confidence, (first + continuation) / 2.0);
+    assert_eq!(words[1].confidence, second);
+    assert!(words.iter().all(|word| word.speaker.is_none()));
+}
+
+#[test]
+fn test_ctc_char_boundaries_preserve_alignment_and_confidence() {
+    let tokenizer = ctc_tokenizer(&["а", "б"]);
+    // Bare boundaries do not contribute to confidence or word extent.
+    let ids = [0, 1, 1, 2, 0, 3, 0, 1, 0];
+    let mut scores = logits(&ids, tokenizer.vocab_size());
+    scores[3 * tokenizer.vocab_size() + 2] = 0.0;
+    let tokens = ctc_greedy_decode(
+        &scores,
+        ids.len(),
+        tokenizer.vocab_size(),
+        tokenizer.blank_id(),
+    );
+    let words = ctc_tokens_to_words(&tokenizer, &tokens, 11);
+
+    assert_eq!(words.len(), 2);
+    assert_eq!(words[0].word, "аб");
+    assert_eq!(words[1].word, "а");
+    let frame = super::super::SECONDS_PER_FRAME;
+    assert_eq!((words[0].start, words[0].end), (12.0 * frame, 14.0 * frame));
+    assert_eq!((words[1].start, words[1].end), (18.0 * frame, 18.0 * frame));
+    let first = token_confidence(&scores[4..8], 1);
+    let continuation = token_confidence(&scores[12..16], 2);
+    let second = token_confidence(&scores[28..32], 1);
+    assert_eq!(words[0].confidence, (first + continuation) / 2.0);
+    assert_eq!(words[1].confidence, second);
+    assert!(words.iter().all(|word| word.speaker.is_none()));
+}
