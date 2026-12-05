@@ -7,10 +7,11 @@ suffix="$(basename "$work" | tr '[:upper:]' '[:lower:]')"
 image="gigastt-rten-ctc:$suffix"
 helper="gigastt-rten-helper:$suffix"
 supervisor="gigastt-rten-supervisor:$suffix"
+extractor="gigastt-rten-extractor:$suffix"
 container="$suffix"
 cleanup() {
     docker rm -f "$container" >/dev/null 2>&1 || true
-    docker image rm "$image" "$helper" "$supervisor" >/dev/null 2>&1 || true
+    docker image rm "$extractor" "$image" "$helper" "$supervisor" >/dev/null 2>&1 || true
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -22,7 +23,18 @@ check_disk $((16 * 1024 ** 3))
 check_memory
 printf 'Source: '; git rev-parse HEAD
 printf 'Tree: '; git rev-parse HEAD^{tree}
-sha256sum Cargo.lock scripts/qualify-rten-ctc-resource.py
+sha256sum Cargo.lock scripts/qualify-rten-ctc-resource.py scripts/check-rten-ctc-extraction.py
+
+# The runner may use CPython 3.14. Resolve only the exact CP313 wheel;
+# the downloaded wheel is installed and used in a separate extraction image.
+python3 -m venv "$work/download-venv"
+wheel_name=pyarrow-20.0.0-cp313-cp313-manylinux_2_28_x86_64.whl
+printf '%s\n' 'pyarrow==20.0.0 --hash=sha256:97c8dc984ed09cb07d618d57d8d4b67a5100a30c3818c2fb0b04599f0da2de7b' > "$work/requirements.txt"
+timeout 120 "$work/download-venv/bin/python" -m pip download --no-deps --only-binary=:all: \
+    --platform manylinux_2_28_x86_64 --implementation cp --python-version 313 --abi cp313 \
+    --require-hashes --retries 0 --timeout 30 -d "$work/wheels" -r "$work/requirements.txt"
+python3 scripts/check-rten-ctc-extraction.py wheel "$work/wheels/$wheel_name"
+
 docker buildx build --progress plain --platform linux/amd64 --target v4-cpu --load \
     --build-context 'rust:1.94-trixie=docker-image://rust@sha256:b644cc33aee7a2b32ff3e1198711f8ad3a69ae29a58e1a674e97f75776b88186' \
     --build-context 'debian:trixie-slim=docker-image://debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d' \
@@ -41,12 +53,29 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 USER gigastt
 DOCKERFILE
-for tag in "$image" "$helper" "$supervisor"; do
+# Keep the measured supervisor unchanged. Only the extractor has venv/pip.
+docker build --pull=false --build-arg "APP_IMAGE=$supervisor" -t "$extractor" - <<'DOCKERFILE'
+ARG APP_IMAGE
+FROM ${APP_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv && rm -rf /var/lib/apt/lists/*
+USER gigastt
+DOCKERFILE
+for tag in "$image" "$helper" "$supervisor" "$extractor"; do
     docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$tag"
 done
 docker run --rm --network none --entrypoint sha256sum "$image" /usr/local/bin/gigastt
 docker run --rm --network none --entrypoint sha256sum "$supervisor" /usr/local/bin/gigastt
 docker run --rm --network none --entrypoint python3 "$supervisor" --version
+extraction_mounts=(--user "$(id -u):$(id -g)" --mount "type=bind,source=$source_root,target=/src,readonly" --mount "type=bind,source=$work,target=/inputs")
+docker run --rm --network none "${extraction_mounts[@]}" --entrypoint sh "$extractor" -ec '
+    python3 /src/scripts/check-rten-ctc-extraction.py python
+    python3 -m venv /inputs/extract-venv
+    /inputs/extract-venv/bin/python /src/scripts/check-rten-ctc-extraction.py python
+    /inputs/extract-venv/bin/python /src/scripts/check-rten-ctc-extraction.py wheel /inputs/wheels/pyarrow-20.0.0-cp313-cp313-manylinux_2_28_x86_64.whl
+    /inputs/extract-venv/bin/python -m pip install --no-index --no-deps --require-hashes --find-links /inputs/wheels -r /inputs/requirements.txt
+    /inputs/extract-venv/bin/python -c "import pyarrow.parquet, pyarrow; assert pyarrow.__version__ == \"20.0.0\"; print(pyarrow.__version__)"
+'
 check_disk $((16 * 1024 ** 3))
 check_memory
 
@@ -85,13 +114,8 @@ fetch_parquet() {
 }
 fetch_parquet ru_ru 564710562 1e5bbee150c05a219c6c318e95d765886d34b4d179e8ab06dbecdb2791ac9a5d
 fetch_parquet en_us 401722686 6428a4d04d3aac29e16b45e039bb1470a8bd7aa334cf92f7984c9c520d1f234d
-# Extraction-only dependency. Archive and extracted row bytes/reference
-# digests are independently pinned; the chosen wheel digest is logged.
-python3 -m venv "$work/venv"
-timeout 120 "$work/venv/bin/python" -m pip download --no-deps --only-binary=:all: --retries 0 --timeout 30 -d "$work/wheels" pyarrow==20.0.0
-sha256sum "$work"/wheels/*
-"$work/venv/bin/python" -m pip install --no-index --no-deps --find-links "$work/wheels" pyarrow==20.0.0
-"$work/venv/bin/python" scripts/qualify-rten-ctc-resource.py extract "$work"
+docker run --rm --network none "${extraction_mounts[@]}" --entrypoint /inputs/extract-venv/bin/python "$extractor" \
+    /src/scripts/qualify-rten-ctc-resource.py extract /inputs
 chmod a+rx "$work"
 chmod a+r "$work"/*.wav
 check_disk 0
