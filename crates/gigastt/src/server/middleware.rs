@@ -38,7 +38,6 @@ pub(crate) async fn http_metrics_middleware(
         return next.run(req).await;
     };
     let method = req.method().clone();
-    let path = metric_path_label(req.uri().path());
     let start = std::time::Instant::now();
     // Sample pool availability on every request against the currently-live
     // engine (a hot-reload may have swapped it).
@@ -51,13 +50,47 @@ pub(crate) async fn http_metrics_middleware(
     // Plus the dedicated batch pool, when one was split off, so its saturation
     // is visible separately from the interactive pool.
     http::sample_batch_pool_gauges(&registry, &engine);
+    observe_http_request(&registry, req, next, method.as_str(), start).await
+}
+
+/// Request accounting for versioned servers, whose method label is bounded
+/// even when callers send arbitrary HTTP extension methods.
+#[cfg(all(
+    feature = "v4-mkl",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_env = "gnu"
+))]
+pub(crate) async fn http_request_metrics(
+    State(registry): State<Arc<super::metrics::MetricsRegistry>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let method = req.method().clone();
+    let label = match method.as_str() {
+        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => {
+            method.as_str()
+        }
+        _ => "other",
+    };
+    observe_http_request(&registry, req, next, label, std::time::Instant::now()).await
+}
+
+async fn observe_http_request(
+    registry: &super::metrics::MetricsRegistry,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+    method: &str,
+    start: std::time::Instant,
+) -> Response {
+    let path = metric_path_label(req.uri().path());
     let response = next.run(req).await;
     let elapsed = start.elapsed().as_secs_f64();
     let status = response.status().as_u16().to_string();
     registry.counter_inc(
         "gigastt_http_requests_total",
         &[
-            ("method", method.as_str()),
+            ("method", method),
             ("path", path),
             ("status", status.as_str()),
         ],
@@ -65,7 +98,7 @@ pub(crate) async fn http_metrics_middleware(
     );
     registry.histogram_record(
         "gigastt_http_request_duration_seconds",
-        &[("method", method.as_str()), ("path", path)],
+        &[("method", method), ("path", path)],
         elapsed,
     );
     response

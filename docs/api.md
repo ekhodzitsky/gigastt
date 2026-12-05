@@ -1117,6 +1117,29 @@ slot until the blocking operation actually finishes; no native preemption
 is promised. Graceful drain observes its configured deadline, but the CLI
 runtime may remain alive until already-running native blocking work returns.
 
+### v4 HTTP metrics
+
+All explicit v4 server families can opt in with `--metrics`. Scrape
+`GET /metrics` on the separate loopback listener (`--metrics-listen`,
+default `127.0.0.1:9090`). The primary API does not serve telemetry.
+The listener is disabled by default and startup fails if the enabled listener
+cannot bind. A non-loopback metrics address is rejected.
+
+The exposed families are:
+
+- `gigastt_http_requests_total`, labeled by method, bounded route path and
+  response status (including rate-limited responses).
+- `gigastt_http_request_duration_seconds`, labeled by method and bounded
+  route path. Durations end when the HTTP handler produces its response,
+  including a file SSE response or WebSocket upgrade.
+- `gigastt_rate_limit_rejections_total`, counting requests rejected by the
+  configured rate limiter.
+
+Unknown paths and extension HTTP methods collapse to the `other` label.
+HTTP duration excludes the lifetime of an SSE stream or upgraded WebSocket.
+Scrapes themselves do not contribute to the primary API metrics. This profile excludes the legacy
+pool, inference duration/timeout and active WebSocket session families.
+
 ### Optional GigaAM VAD for raw RNNT server files
 
 An operator can load the verified local [GigaAM VAD sidecar](v4-gigaam-vad.md)

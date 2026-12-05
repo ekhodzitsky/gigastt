@@ -485,12 +485,20 @@ are bounded to 30 seconds after decoding. A lower positive audio limit on
 the file server is respected. A limit above 30 seconds requires the optional
 raw RNNT server VAD profile below.
 Legacy model-variant, sidecar, hotword, speaker splitting, Silero VAD, streaming,
-cache, metrics and reload overrides are not applicable to this profile.
+cache and reload overrides are not applicable to this profile.
 Explicit conflicting options are rejected rather than silently ignored.
 Asynchronous file jobs have no automatic retries. See the
 [API's v4 profile section](api.md#explicit-v4-full-context-file-profile) for
 the exact server route subset and errors. To enable the separate cached v4
 WebSocket profile, see [native v4 WebSocket](v4-native-websocket.md).
+
+Opt in to [v4 HTTP metrics](api.md#v4-http-metrics) with `serve --metrics`
+(`GIGASTT_METRICS`). The separate `--metrics-listen` socket
+(`GIGASTT_METRICS_LISTEN`, default `127.0.0.1:9090`) must be a loopback
+address when metrics are enabled, even if the API is bound to all interfaces.
+Request counters, HTTP duration histograms and rate-limit rejection counts
+are available for all explicit v4 server families. Native inference, pool
+and WebSocket session telemetry is outside this metrics profile.
 
 ### GigaAM VAD for raw RNNT server files
 

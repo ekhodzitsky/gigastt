@@ -328,10 +328,8 @@ fn fmt_f64_prom(v: f64) -> String {
     format!("{v}")
 }
 
-/// Register the server-wide Prometheus families used by HTTP / WS / pool
-/// middleware. Called once when `--metrics` is on; the returned registry is
-/// shared by the primary app and the loopback `/metrics` listener.
-pub(crate) fn register_server_metrics() -> MetricsRegistry {
+/// Register the request-level families shared by legacy and versioned servers.
+pub(crate) fn register_http_metrics() -> MetricsRegistry {
     let reg = MetricsRegistry::new();
     reg.register_counter(
         "gigastt_http_requests_total",
@@ -342,6 +340,17 @@ pub(crate) fn register_server_metrics() -> MetricsRegistry {
         "HTTP request duration in seconds",
         DEFAULT_BUCKETS,
     );
+    reg.register_counter(
+        "gigastt_rate_limit_rejections_total",
+        "Total requests rejected by rate limiter",
+    );
+    reg
+}
+
+/// Register the legacy server-wide families used by HTTP / WS / pool
+/// middleware, including the common request-level families.
+pub(crate) fn register_server_metrics() -> MetricsRegistry {
+    let reg = register_http_metrics();
     reg.register_gauge(
         "gigastt_pool_available",
         "Number of session triplets currently available in the pool",
@@ -378,14 +387,23 @@ pub(crate) fn register_server_metrics() -> MetricsRegistry {
         DEFAULT_BUCKETS,
     );
     reg.register_counter(
-        "gigastt_rate_limit_rejections_total",
-        "Total requests rejected by rate limiter",
-    );
-    reg.register_counter(
         "gigastt_inference_timeouts_total",
         "Total inference runs aborted by the per-request inference timeout",
     );
     reg
+}
+
+pub(crate) fn prometheus_response(registry: &MetricsRegistry) -> axum::response::Response {
+    use axum::{http::header, response::IntoResponse};
+
+    (
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        registry.render_prometheus(),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
