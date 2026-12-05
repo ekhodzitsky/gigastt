@@ -2,7 +2,6 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::http::header;
 use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
 use std::sync::Arc;
@@ -16,15 +15,7 @@ use super::state::AppState;
 /// server was started without `--metrics`.
 pub async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     match &state.metrics_registry {
-        Some(registry) => (
-            StatusCode::OK,
-            [(
-                header::CONTENT_TYPE,
-                "text/plain; version=0.0.4; charset=utf-8",
-            )],
-            registry.render_prometheus(),
-        )
-            .into_response(),
+        Some(registry) => crate::server::metrics::prometheus_response(registry),
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({

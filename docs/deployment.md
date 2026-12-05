@@ -363,6 +363,11 @@ Enable Prometheus metrics with `--metrics`. They are served on a **separate list
 
 Keep the metrics listener on loopback and behind your own network controls; expose it deliberately (e.g. to a Prometheus scraper on a trusted network), never to the public internet.
 
+Explicit GigaAM v4 and Multilingual-v2 servers support the
+[HTTP-only metrics profile](api.md#v4-http-metrics), with the listener
+restricted to loopback. For these profiles, monitor request counts,
+HTTP response duration and rate-limit rejections.
+
 ```sh
 gigastt serve --metrics                              # scrape http://127.0.0.1:9090/metrics
 gigastt serve --metrics --metrics-listen 127.0.0.1:9100  # custom port

@@ -203,6 +203,12 @@ state for a new stream.
 - `--inference-timeout-secs` — per-run ceiling; `0` disables.
 
 **Metrics** (with `--metrics`)
+
+For explicit GigaAM v4 and Multilingual-v2 servers, the
+[HTTP-only metrics profile](api.md#v4-http-metrics) includes request
+counters, HTTP response durations and rate-limit rejections.
+The pool-specific metrics and triage below apply to the legacy server.
+
 - `gigastt_pool_available` / `gigastt_pool_waiters` — free triplets vs queued
   callers. Sustained `available == 0` with rising `waiters` = saturation.
 - `gigastt_pool_timeouts_total` — checkout timeouts (backpressure events).

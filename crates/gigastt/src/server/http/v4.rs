@@ -8,10 +8,11 @@ use super::{
 use crate::server::{
     RuntimeLimits, ServerConfig, config,
     jobs::{InMemoryJobStore, JobExecution, JobQueue, JobStatus, JobStore},
-    middleware, rate_limit,
+    metrics, middleware, rate_limit,
     upload::{UploadAdmission, UploadPermit},
     ws::native_v4::{NativeState, NativeV4Streaming},
 };
+use anyhow::Context;
 use axum::{
     Extension, Json, Router,
     body::Bytes,
@@ -46,7 +47,10 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Semaphore;
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{AbortOnDropHandle, TaskTracker},
+};
 
 /// The legacy response envelope is a transport shape, not a legacy inference
 /// path. Preserve the complete SentencePiece text and author word groups.
@@ -956,11 +960,14 @@ async fn serve_file_profile(
 ) -> anyhow::Result<()> {
     let ceiling = family.audio_ceiling();
     anyhow::ensure!(
-        !config.metrics_enabled
-            && config.config_path.is_none()
+        config.config_path.is_none()
             && config.batch_pool_size == 0
             && config.limits.max_audio_secs <= ceiling,
-        "v4 requires an audio limit no greater than {ceiling} seconds, without metrics, config reload or a separate batch pool"
+        "v4 requires an audio limit no greater than {ceiling} seconds, without config reload or a separate batch pool"
+    );
+    anyhow::ensure!(
+        !config.metrics_enabled || config.metrics_listen.ip().is_loopback(),
+        "v4 metrics listener requires a loopback address"
     );
     anyhow::ensure!(
         streaming
@@ -971,7 +978,26 @@ async fn serve_file_profile(
     config.limits.normalize_pool_checkout_timeout();
     let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    // Bind both sockets before starting any jobs or listeners. A failed metrics
+    // bind must not leave a partially started recognition server.
+    let metrics_listener = if config.metrics_enabled {
+        let listener = tokio::net::TcpListener::bind(config.metrics_listen)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to bind metrics listener on {}",
+                    config.metrics_listen
+                )
+            })?;
+        Some((listener, Arc::new(metrics::register_http_metrics())))
+    } else {
+        None
+    };
+    let metrics_registry = metrics_listener
+        .as_ref()
+        .map(|(_, registry)| registry.clone());
     let shutdown_root = CancellationToken::new();
+    let _shutdown_guard = shutdown_root.clone().drop_guard();
     let tracker = TaskTracker::new();
     let job_store = config
         .limits
@@ -1077,13 +1103,18 @@ async fn serve_file_profile(
             }
         });
         let trust = config.trust_proxy;
-        protected = protected.layer(axum::middleware::from_fn(move |req, next| {
-            let limiter = limiter.clone();
-            async move { rate_limit::rate_limit_middleware(limiter, trust, None, req, next).await }
-        }));
+        let layer_metrics = metrics_registry.clone();
+        protected =
+            protected.layer(axum::middleware::from_fn(move |req, next| {
+                let limiter = limiter.clone();
+                let registry = layer_metrics.clone();
+                async move {
+                    rate_limit::rate_limit_middleware(limiter, trust, registry, req, next).await
+                }
+            }));
     }
     let policy = Arc::new(config.origin_policy);
-    let app = Router::new()
+    let mut app = Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
         .merge(protected)
@@ -1094,13 +1125,40 @@ async fn serve_file_profile(
         }))
         .layer(axum::middleware::from_fn(middleware::request_id_middleware))
         .with_state(state.clone());
+    if let Some(registry) = metrics_registry {
+        // Outer accounting also observes the HTTP responses rejected by the
+        // rate limiter or upload admission.
+        app = app.layer(axum::middleware::from_fn_with_state(
+            registry,
+            middleware::http_request_metrics,
+        ));
+    }
+    let metrics_server = metrics_listener.map(|(listener, registry)| {
+        async fn scrape(State(registry): State<Arc<metrics::MetricsRegistry>>) -> Response {
+            metrics::prometheus_response(&registry)
+        }
+
+        let app = Router::new()
+            .route("/metrics", get(scrape))
+            .with_state(registry);
+        let cancel = shutdown_root.clone();
+        tracing::info!(
+            "Prometheus metrics: http://{}/metrics",
+            config.metrics_listen
+        );
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(cancel.cancelled_owned())
+                .await
+        }))
+    });
     tracing::info!(
         "gigastt v4 server listening on http://{addr}, file style {}, native WebSocket {stream_enabled}",
         style_name(style)
     );
     let stop = shutdown_root.clone();
     let slot = state.runner.slot.clone();
-    axum::serve(
+    let server_result = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -1112,17 +1170,24 @@ async fn serve_file_profile(
             jobs.queue.cancel_all_queued().await;
         }
     })
-    .await?;
+    .await;
+    shutdown_root.cancel();
     tracker.close();
-    if tokio::time::timeout(
-        Duration::from_secs(config.limits.shutdown_drain_secs.max(1)),
-        tracker.wait(),
-    )
-    .await
-    .is_err()
-    {
+    let drain = Duration::from_secs(config.limits.shutdown_drain_secs.max(1));
+    if tokio::time::timeout(drain, tracker.wait()).await.is_err() {
         tracing::warn!("v4 file server drain timeout; native work may still be finishing");
     }
+    if let Some(mut handle) = metrics_server {
+        match tokio::time::timeout(drain, &mut handle).await {
+            Ok(result) => result??,
+            Err(_) => {
+                tracing::warn!("v4 metrics listener drain timeout");
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+    server_result?;
     Ok(())
 }
 
@@ -1321,6 +1386,226 @@ mod tests {
             shutdown: CancellationToken::new(),
             tracker: TaskTracker::new(),
         }
+    }
+
+    fn metrics_test_decode() -> NativeRun {
+        Arc::new(|_, _, _, _| {
+            Ok(TranscribeResult {
+                text: "speech".into(),
+                words: vec![],
+                duration_s: 1.0,
+                confidence: None,
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn test_v4_metrics_are_opt_in_and_separate() {
+        for (enabled, rate_limited) in [(false, false), (true, false), (true, true)] {
+            let primary_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let primary = primary_probe.local_addr().unwrap();
+            let metrics_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let metrics_addr = metrics_probe.local_addr().unwrap();
+            let mut config = ServerConfig::local(primary.port());
+            config.metrics_enabled = enabled;
+            config.metrics_listen = metrics_addr;
+            config.limits.rate_limit_per_minute = u32::from(rate_limited);
+            config.limits.rate_limit_burst = 1;
+            drop(primary_probe);
+            // When disabled, even an occupied configured metrics port must not prevent startup.
+            let occupied = if enabled {
+                drop(metrics_probe);
+                None
+            } else {
+                Some(metrics_probe)
+            };
+            let (stop, shutdown) = tokio::sync::oneshot::channel();
+            let server = tokio::spawn(serve_file_profile(
+                metrics_test_decode(),
+                TranscriptStyle::Raw,
+                FileFamily::V4,
+                config,
+                None,
+                Some(shutdown),
+            ));
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let url = |path: &str| format!("http://{primary}{path}");
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    assert!(!server.is_finished(), "server failed before readiness");
+                    if client.get(url("/ready")).send().await.is_ok() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if !rate_limited {
+                assert_eq!(
+                    client.get(url("/metrics")).send().await.unwrap().status(),
+                    StatusCode::NOT_FOUND
+                );
+            }
+            assert_eq!(
+                client.get(url("/v1/models")).send().await.unwrap().status(),
+                StatusCode::OK
+            );
+            assert_eq!(
+                client.get(url("/v1/models")).send().await.unwrap().status(),
+                if rate_limited {
+                    StatusCode::TOO_MANY_REQUESTS
+                } else {
+                    StatusCode::OK
+                }
+            );
+            if enabled {
+                if !rate_limited {
+                    for method in ["X-FIXTURE-A", "X-FIXTURE-B"] {
+                        assert_eq!(
+                            client
+                                .request(method.parse().unwrap(), url("/v1/models"))
+                                .send()
+                                .await
+                                .unwrap()
+                                .status(),
+                            StatusCode::METHOD_NOT_ALLOWED
+                        );
+                    }
+                }
+                let scrape = format!("http://{metrics_addr}/metrics");
+                for _ in 0..2 {
+                    let response = client.get(&scrape).send().await.unwrap();
+                    assert_eq!(response.status(), StatusCode::OK);
+                    assert_eq!(
+                        response.headers()[axum::http::header::CONTENT_TYPE],
+                        "text/plain; version=0.0.4; charset=utf-8"
+                    );
+                    let body = response.text().await.unwrap();
+                    let successes = if rate_limited { 1 } else { 2 };
+                    assert!(body.contains(&format!(
+                        r#"gigastt_http_requests_total{{method="GET",path="/v1/models",status="200"}} {successes}"#
+                    )));
+                    if rate_limited {
+                        assert!(body.contains(
+                            r#"gigastt_http_requests_total{method="GET",path="/v1/models",status="429"} 1"#
+                        ));
+                        assert!(body.contains("gigastt_rate_limit_rejections_total 1"));
+                    } else {
+                        assert!(body.contains(
+                            r#"gigastt_http_requests_total{method="other",path="/v1/models",status="405"} 2"#
+                        ));
+                        assert!(!body.contains("X-FIXTURE"));
+                    }
+                    assert!(body.contains(
+                        r#"gigastt_http_request_duration_seconds_count{method="GET",path="/v1/models"} 2"#
+                    ));
+                    assert!(!body.contains("gigastt_pool_"));
+                    assert!(!body.contains("gigastt_inference_"));
+                    assert!(!body.contains("gigastt_ws_active_connections"));
+                    assert!(!body.contains(r#"path="/metrics",status="200""#));
+                }
+            }
+            stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            drop(occupied);
+            // The server owns and releases the metrics socket, including on shutdown.
+            tokio::net::TcpListener::bind(metrics_addr).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_v4_metrics_reject_nonloopback_and_bind_failure() {
+        let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for (addr, expected) in [
+            ("0.0.0.0:0".parse().unwrap(), "loopback"),
+            (
+                occupied.local_addr().unwrap(),
+                "Failed to bind metrics listener",
+            ),
+        ] {
+            let primary_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let primary = primary_probe.local_addr().unwrap();
+            drop(primary_probe);
+            let mut config = ServerConfig::local(primary.port());
+            config.metrics_enabled = true;
+            config.metrics_listen = addr;
+            let error = tokio::time::timeout(
+                Duration::from_secs(2),
+                serve_file_profile(
+                    metrics_test_decode(),
+                    TranscriptStyle::Raw,
+                    FileFamily::V4,
+                    config,
+                    None,
+                    None,
+                ),
+            )
+            .await
+            .expect("invalid configuration must fail before serving")
+            .unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+            // A failed metrics bind cannot retain the already-bound API socket.
+            tokio::net::TcpListener::bind(primary).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn test_v4_metrics_listener_released_when_server_aborted() {
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = probe.local_addr().unwrap();
+        drop(probe);
+        let mut config = ServerConfig::local(0);
+        config.metrics_enabled = true;
+        config.metrics_listen = address;
+        let server = tokio::spawn(serve_file_profile(
+            metrics_test_decode(),
+            TranscriptStyle::Raw,
+            FileFamily::V4,
+            config,
+            None,
+            None,
+        ));
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        let url = format!("http://{address}/metrics");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if client
+                    .get(&url)
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status() == StatusCode::OK)
+                {
+                    break;
+                }
+                assert!(!server.is_finished());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if tokio::net::TcpListener::bind(address).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

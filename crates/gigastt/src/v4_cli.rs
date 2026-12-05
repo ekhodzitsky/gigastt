@@ -238,8 +238,15 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
             "v4 job retries are unsupported; omit or set --jobs-retry 0"
         );
         ensure!(
-            !args.get_flag("jobs_file_zero_context") && !args.get_flag("metrics"),
-            "v4 does not support the legacy jobs zero-context or metrics option"
+            !args.get_flag("jobs_file_zero_context"),
+            "v4 does not support the legacy jobs zero-context option"
+        );
+        ensure!(
+            !args.get_flag("metrics")
+                || args
+                    .get_one::<std::net::SocketAddr>("metrics_listen")
+                    .is_none_or(|address| address.ip().is_loopback()),
+            "v4 metrics listener requires a loopback address"
         );
         for id in [
             "stream_ctc_model_dir",
@@ -248,7 +255,6 @@ pub(crate) fn validate_command(matches: &ArgMatches) -> Result<()> {
             "endpoint_silence_ms",
             "stream_max_window_secs",
             "stream_stable_prefix",
-            "metrics_listen",
             "config",
         ] {
             ensure!(
@@ -1132,6 +1138,46 @@ mod tests {
                 }
             }
         }
+    );
+
+    crate::test_env::isolated_env_test!(test_v4_metrics_cli_configuration,
+        [
+            ("GIGASTT_METRICS", None),
+            ("GIGASTT_METRICS_LISTEN", None),
+        ] => {
+            use clap::CommandFactory;
+            let supported = cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
+            for (family, head) in [
+                ("gigaam_v4", "rnnt"),
+                ("gigaam_v4", "ctc"),
+                ("gigaam_multilingual_v2", "rnnt"),
+            ] {
+                let base = [
+                    "gigastt", "serve", "--model-dir", "pack", "--model-family", family,
+                    "--model-head", head, "--transcript-style", "raw", "--model-precision", "fp32",
+                    "--v4-mkl-runtime-dir", "mkl",
+                ];
+                for extras in [
+                    vec![],
+                    vec!["--metrics"],
+                    vec!["--metrics", "--metrics-listen", "127.0.0.1:9100"],
+                    vec!["--metrics", "--metrics-listen", "[::1]:9100"],
+                    vec!["--metrics-listen", "0.0.0.0:9100"],
+                ] {
+                    let argv = [&base[..], &extras[..]].concat();
+                    let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
+                    let result = super::validate_command(&matches);
+                    if supported {
+                        assert!(result.is_ok(), "{extras:?}: {result:?}");
+                    } else {
+                        assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                    }
+                }
+                let argv = [&base[..], &["--metrics", "--metrics-listen", "0.0.0.0:9100", "--bind-all"]].concat();
+                let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
+                assert!(super::validate_command(&matches).unwrap_err().to_string().contains("loopback"));
+            }
+        },
     );
 
     #[test]
