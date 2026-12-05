@@ -311,6 +311,12 @@ enum Commands {
         #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
         stereo_speakers: bool,
 
+        /// Attribute words to speakers using the local WeSpeaker model.
+        /// Legacy encoded file profiles only, up to 1800 seconds.
+        /// Env: GIGASTT_DIARIZATION.
+        #[arg(long, env = "GIGASTT_DIARIZATION", default_value_t = false)]
+        diarization: bool,
+
         /// Raw headerless telephony codec of the input file: `pcmu` (alias
         /// `ulaw`), `pcma` (alias `alaw`), or `g722`. When set, the file is
         /// decoded as a raw byte stream (RTP dump, Asterisk Monitor raw)
@@ -413,6 +419,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let v4_selection = cli.family.resolve()?;
+    transcribe_cmd::validate_diarization_options(&matches, v4_selection.is_some())?;
     v4_cli::validate_requested_profile(&matches, v4_selection.as_ref())?;
 
     if cli.offline {
@@ -503,6 +510,7 @@ async fn main() -> anyhow::Result<()> {
             max_words_per_line,
             word_timestamps,
             stereo_speakers,
+            diarization,
             codec,
             sample_rate,
         } => {
@@ -542,6 +550,7 @@ async fn main() -> anyhow::Result<()> {
                 max_words_per_line,
                 word_timestamps,
                 stereo_speakers,
+                diarization,
                 codec,
                 sample_rate,
             )

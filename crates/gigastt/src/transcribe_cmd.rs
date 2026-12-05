@@ -6,6 +6,7 @@ use gigastt::batch;
 use gigastt::boot::{
     EngineRecipe, ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode,
 };
+use gigastt_core::error::GigasttError;
 use gigastt_core::export::{ExportFormat, RenderOpts};
 use gigastt_core::inference;
 use gigastt_core::model;
@@ -206,6 +207,33 @@ pub(crate) fn build_batch_options(
     })
 }
 
+/// Validate explicit speaker attribution before model loading or file I/O.
+pub(crate) fn validate_diarization_options(
+    matches: &clap::ArgMatches,
+    versioned_profile: bool,
+) -> Result<(), GigasttError> {
+    let Some(args) = matches.subcommand_matches("transcribe") else {
+        return Ok(());
+    };
+    if !args.get_flag("diarization") {
+        return Ok(());
+    }
+    let message = if versioned_profile {
+        "--diarization supports legacy file profiles only"
+    } else if args.get_flag("stereo_speakers") {
+        "--diarization and --stereo-speakers are mutually exclusive"
+    } else if args.get_one::<String>("codec").is_some() {
+        "--diarization requires an encoded audio file without --codec"
+    } else if !cfg!(feature = "diarization") {
+        "--diarization requires a build with the diarization feature"
+    } else {
+        return Ok(());
+    };
+    Err(GigasttError::InvalidInput {
+        message: message.into(),
+    })
+}
+
 /// Offline single-file transcription (telephony / stereo / mono).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_transcribe(
@@ -230,6 +258,7 @@ pub(crate) async fn run_transcribe(
     max_words_per_line: Option<usize>,
     word_timestamps: bool,
     stereo_speakers: bool,
+    diarization: bool,
     codec: Option<String>,
     sample_rate: Option<u32>,
 ) -> anyhow::Result<()> {
@@ -306,6 +335,30 @@ pub(crate) async fn run_transcribe(
             engine.transcribe_file(&file, &mut guard)
         } else {
             engine.transcribe_channels(&channels, &mut guard)
+        }
+    } else if diarization {
+        let outcome = std::sync::Arc::new(std::sync::OnceLock::new());
+        let request = inference::TranscribeRequest::new(inference::TranscribeSource::Path(&file))
+            .with_diarization(true)
+            .with_diarization_outcome(Some(outcome.clone()));
+        let result = engine.transcribe_request(request, &mut guard)?;
+        match outcome.get().copied() {
+            Some(inference::DiarizationOutcome::Applied) => Ok(result),
+            Some(inference::DiarizationOutcome::NoSpeakerModel) => {
+                Err(GigasttError::InvalidInput {
+                    message: "speaker model unavailable: install wespeaker_resnet34.onnx in the model directory".into(),
+                })
+            }
+            Some(inference::DiarizationOutcome::DurationCeiling {
+                input_secs,
+                ceiling_secs,
+            }) => Err(GigasttError::AudioTooLong {
+                observed_secs: input_secs,
+                limit_secs: ceiling_secs,
+            }),
+            _ => Err(GigasttError::Inference {
+                source: "speaker diarization failed".into(),
+            }),
         }
     } else {
         engine.transcribe_file(&file, &mut guard)

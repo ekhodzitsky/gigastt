@@ -333,6 +333,9 @@ gigastt transcribe [OPTIONS] <FILE>
   --stereo-speakers           Transcribe left/right channels as separate speakers
                               (speaker_0 / speaker_1); falls back to mono when the
                               input is not stereo. Env: GIGASTT_STEREO_SPEAKERS.
+  --diarization               Attribute words to speakers using WeSpeaker.
+                              Legacy encoded files only, up to 1800 seconds.
+                              Env: GIGASTT_DIARIZATION. Default: off.
   --codec <CODEC>             Decode a headerless raw stream instead of a container:
                               pcmu | pcma | g722 (aliases: ulaw, alaw). Requires
                               --sample-rate. Env: GIGASTT_CODEC.
@@ -346,6 +349,7 @@ gigastt transcribe [OPTIONS] <FILE>
     gigastt transcribe recording.wav
     gigastt transcribe recording.wav -f srt -o recording.srt
     gigastt transcribe recording.wav -f md --word-timestamps -o notes.md
+    gigastt transcribe recording.wav --diarization -f json -o speakers.json
     gigastt transcribe call.ulaw --codec pcmu --sample-rate 8000
 
 gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>

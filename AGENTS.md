@@ -114,6 +114,10 @@ streaming metrics, or treat RSS and platform-specific physical footprint as the
 same measure. Preserve data licenses and fixtures during cleanup.
 
 
+The legacy single-file `transcribe` command supports opt-in model-based speaker
+attribution with `--diarization` / `GIGASTT_DIARIZATION` (see
+[CLI speaker attribution](docs/speaker-attribution.md#single-file-cli)).
+
 ### Optional v4 full-context file profile
 
 GNU Linux x86-64 builds with the Cargo feature `v4-mkl` can opt in to the
