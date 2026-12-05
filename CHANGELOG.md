@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Expose the active WebSocket connection gauge for v4 servers configured
+  with a native streaming pack, including connections waiting for a session.
+
 - Expose opt-in HTTP request and rate-limit Prometheus metrics for explicit
   GigaAM v4 and Multilingual-v2 servers on a separate loopback listener.
 

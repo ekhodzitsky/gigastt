@@ -1137,8 +1137,15 @@ The exposed families are:
 
 Unknown paths and extension HTTP methods collapse to the `other` label.
 HTTP duration excludes the lifetime of an SSE stream or upgraded WebSocket.
-Scrapes themselves do not contribute to the primary API metrics. This profile excludes the legacy
-pool, inference duration/timeout and active WebSocket session families.
+Scrapes themselves do not contribute to the primary API metrics.
+
+When a native streaming pack is configured, the listener also exposes
+`gigastt_ws_active_connections`. This gauge starts at zero and counts upgraded
+native WebSocket connections until their handlers exit, including connections
+waiting for a session slot. Rejected handshakes do not contribute. A connection
+that has ended is released from the count even if its native inference worker
+is still finishing. File-only servers omit this gauge. The v4 metrics profile
+does not expose legacy pool or inference duration/timeout families.
 
 ### Optional GigaAM VAD for raw RNNT server files
 

@@ -492,13 +492,14 @@ Asynchronous file jobs have no automatic retries. See the
 the exact server route subset and errors. To enable the separate cached v4
 WebSocket profile, see [native v4 WebSocket](v4-native-websocket.md).
 
-Opt in to [v4 HTTP metrics](api.md#v4-http-metrics) with `serve --metrics`
+Opt in to [v4 metrics](api.md#v4-http-metrics) with `serve --metrics`
 (`GIGASTT_METRICS`). The separate `--metrics-listen` socket
 (`GIGASTT_METRICS_LISTEN`, default `127.0.0.1:9090`) must be a loopback
 address when metrics are enabled, even if the API is bound to all interfaces.
 Request counters, HTTP duration histograms and rate-limit rejection counts
-are available for all explicit v4 server families. Native inference, pool
-and WebSocket session telemetry is outside this metrics profile.
+are available for all explicit v4 server families. A configured native streaming
+pack also enables the active WebSocket connection gauge. Pool and native
+inference telemetry remain outside this metrics profile.
 
 ### GigaAM VAD for raw RNNT server files
 
