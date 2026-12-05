@@ -347,6 +347,36 @@ pub(crate) fn register_http_metrics() -> MetricsRegistry {
     reg
 }
 
+pub(crate) const WS_ACTIVE_CONNECTIONS: &str = "gigastt_ws_active_connections";
+
+pub(crate) fn register_ws_metrics(registry: &MetricsRegistry) {
+    registry.register_gauge(
+        WS_ACTIVE_CONNECTIONS,
+        "Number of active WebSocket connections",
+    );
+}
+
+/// Own one upgraded connection count, including any checkout wait. Dropping
+/// the handler future on cancellation or error decrements the same registry.
+pub(crate) struct WsMetricsGuard(Option<Arc<MetricsRegistry>>);
+
+impl WsMetricsGuard {
+    pub(crate) fn new(registry: Option<Arc<MetricsRegistry>>) -> Self {
+        if let Some(registry) = &registry {
+            registry.gauge_inc(WS_ACTIVE_CONNECTIONS, &[], 1);
+        }
+        Self(registry)
+    }
+}
+
+impl Drop for WsMetricsGuard {
+    fn drop(&mut self) {
+        if let Some(registry) = &self.0 {
+            registry.gauge_inc(WS_ACTIVE_CONNECTIONS, &[], -1);
+        }
+    }
+}
+
 /// Register the legacy server-wide families used by HTTP / WS / pool
 /// middleware, including the common request-level families.
 pub(crate) fn register_server_metrics() -> MetricsRegistry {
@@ -377,10 +407,7 @@ pub(crate) fn register_server_metrics() -> MetricsRegistry {
         "gigastt_pool_timeouts_total",
         "Total pool checkout timeouts",
     );
-    reg.register_gauge(
-        "gigastt_ws_active_connections",
-        "Number of active WebSocket connections",
-    );
+    register_ws_metrics(&reg);
     reg.register_histogram(
         "gigastt_inference_duration_seconds",
         "Inference duration in seconds",

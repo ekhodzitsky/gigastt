@@ -148,18 +148,7 @@ pub(crate) async fn ws_handler(
 }
 
 async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppState>) {
-    if let Some(ref reg) = state.metrics_registry {
-        reg.gauge_inc("gigastt_ws_active_connections", &[], 1);
-    }
-    struct WsMetricsGuard(Arc<http::AppState>);
-    impl Drop for WsMetricsGuard {
-        fn drop(&mut self) {
-            if let Some(ref reg) = self.0.metrics_registry {
-                reg.gauge_inc("gigastt_ws_active_connections", &[], -1);
-            }
-        }
-    }
-    let _ws_guard = WsMetricsGuard(state.clone());
+    let _ws_guard = super::metrics::WsMetricsGuard::new(state.metrics_registry.clone());
     // Snapshot the live engine once for the whole session; a concurrent
     // hot-reload swaps the `ArcSwap`, but this session keeps the engine (and
     // pool) it checked out from until it ends.

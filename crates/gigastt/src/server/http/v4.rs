@@ -989,7 +989,12 @@ async fn serve_file_profile(
                     config.metrics_listen
                 )
             })?;
-        Some((listener, Arc::new(metrics::register_http_metrics())))
+        let registry = metrics::register_http_metrics();
+        if streaming.is_some() {
+            metrics::register_ws_metrics(&registry);
+            registry.gauge_set(metrics::WS_ACTIVE_CONNECTIONS, &[], 0);
+        }
+        Some((listener, Arc::new(registry)))
     } else {
         None
     };
@@ -1028,6 +1033,7 @@ async fn serve_file_profile(
             runner.limits.clone(),
             shutdown_root.clone(),
             tracker.clone(),
+            metrics_registry.clone(),
         ))
     });
     let stream_enabled = native_ws.is_some();
@@ -1190,6 +1196,9 @@ async fn serve_file_profile(
     server_result?;
     Ok(())
 }
+
+#[cfg(test)]
+mod native_metrics_tests;
 
 #[cfg(test)]
 mod tests {

@@ -36,7 +36,12 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::Instrument;
 
 use super::{incoming::Incoming, native_protocol_requested, session_deadline};
-use crate::server::{RuntimeLimits, config::pool_retry_after_ms, json_text};
+use crate::server::{
+    RuntimeLimits,
+    config::pool_retry_after_ms,
+    json_text,
+    metrics::{MetricsRegistry, WsMetricsGuard},
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
@@ -305,10 +310,62 @@ pub struct NativeV4Streaming {
 enum NativeEngine {
     V4(Arc<V4StreamingEngine>),
     Multilingual(MultilingualV2StreamingEngine),
+    #[cfg(test)]
+    Mock(NativeTestMode),
 }
 enum NativeSession {
     V4(V4StreamingSession),
     Multilingual(MultilingualV2StreamingSession),
+    #[cfg(test)]
+    Mock(TestNativeSession),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum NativeTestMode {
+    Success,
+    StartFailure,
+    PacketFailure,
+}
+
+#[cfg(test)]
+struct TestNativeSession {
+    style: TranscriptStyle,
+    samples: usize,
+    fail_packet: bool,
+}
+
+#[cfg(test)]
+impl TestNativeSession {
+    fn push_pcm(
+        &mut self,
+        pcm: &[f32],
+        final_packet: bool,
+    ) -> Result<V4StreamingPacket, GigasttError> {
+        if self.fail_packet {
+            return Err(GigasttError::Inference {
+                source: "scripted packet failure".into(),
+            });
+        }
+        self.samples += pcm.len();
+        let delta = gigastt_core::inference::v4::V4StreamingDelta {
+            text: String::new(),
+            words: vec![],
+            tokens: vec![],
+        };
+        let (raw, e2e) = match self.style {
+            TranscriptStyle::Raw => (Some(delta), None),
+            TranscriptStyle::E2e => (None, Some(delta)),
+            _ => panic!("unsupported fixture style"),
+        };
+        Ok(V4StreamingPacket {
+            raw,
+            e2e,
+            samples: self.samples,
+            encoded_frames: 0,
+            finished: final_packet,
+        })
+    }
 }
 impl NativeSession {
     fn evidence_confidence(&self, style: TranscriptStyle) -> Option<f32> {
@@ -332,6 +389,8 @@ impl NativeSession {
         match self {
             Self::V4(s) => s.push_pcm(pcm, final_packet, cancel),
             Self::Multilingual(s) => s.push_pcm(pcm, final_packet, cancel),
+            #[cfg(test)]
+            Self::Mock(s) => s.push_pcm(pcm, final_packet),
         }
     }
 }
@@ -340,6 +399,8 @@ impl NativeEngine {
         match self {
             Self::V4(e) => e.head(),
             Self::Multilingual(_) => PackHead::Rnnt,
+            #[cfg(test)]
+            Self::Mock(_) => PackHead::Rnnt,
         }
     }
     fn start(&self, s: Selection) -> Result<NativeSession, GigasttError> {
@@ -355,6 +416,17 @@ impl NativeEngine {
             (Self::Multilingual(e), Some(h)) => e
                 .start_session(s.context, s.style.into(), h)
                 .map(NativeSession::Multilingual),
+            #[cfg(test)]
+            (Self::Mock(mode), None) => match mode {
+                NativeTestMode::StartFailure => Err(GigasttError::Inference {
+                    source: "scripted session start failure".into(),
+                }),
+                _ => Ok(NativeSession::Mock(TestNativeSession {
+                    style: s.style,
+                    samples: 0,
+                    fail_packet: matches!(mode, NativeTestMode::PacketFailure),
+                })),
+            },
             _ => Err(GigasttError::InvalidInput {
                 message: "native streaming family mismatch".into(),
             }),
@@ -362,6 +434,15 @@ impl NativeEngine {
     }
 }
 impl NativeV4Streaming {
+    #[cfg(test)]
+    pub(crate) fn mock_for_metrics(mode: NativeTestMode) -> Self {
+        Self {
+            engine: NativeEngine::Mock(mode),
+            default_context: V4StreamContext::Ms320,
+            default_hint: None,
+        }
+    }
+
     /// Verify and load the exact cached streaming pack. No download or fallback.
     pub fn load(
         pack: &Path,
@@ -434,6 +515,7 @@ pub(crate) struct NativeState {
     limits: Arc<RuntimeLimits>,
     shutdown: CancellationToken,
     tracker: TaskTracker,
+    metrics_registry: Option<Arc<MetricsRegistry>>,
 }
 impl NativeState {
     pub(crate) fn new(
@@ -442,6 +524,7 @@ impl NativeState {
         limits: Arc<RuntimeLimits>,
         shutdown: CancellationToken,
         tracker: TaskTracker,
+        metrics_registry: Option<Arc<MetricsRegistry>>,
     ) -> Self {
         let head = stream.head();
         Self {
@@ -456,6 +539,7 @@ impl NativeState {
             limits,
             shutdown,
             tracker,
+            metrics_registry,
         }
     }
     fn max_bytes(&self) -> usize {
@@ -527,6 +611,7 @@ impl NativeState {
             })
     }
     async fn handle(self: Arc<Self>, socket: WebSocket, selection: Selection) {
+        let _ws_guard = WsMetricsGuard::new(self.metrics_registry.clone());
         if let Err(error) = self.run(socket, selection).await {
             tracing::debug!(%error,"Native v4 WebSocket closed");
         }
