@@ -14,6 +14,8 @@ use anyhow::{Context, Result as AnyResult, ensure};
 use parking_lot::Mutex;
 use std::{path::Path, sync::atomic::AtomicBool};
 
+mod private_rten;
+
 /// Literal full-context CTC output, including emitted characters.
 #[derive(Debug, Clone)]
 pub struct V4CtcTranscription {
@@ -228,7 +230,7 @@ impl V4CtcEngine {
         let load = || -> AnyResult<Self> {
             Ok(Self {
                 frontend: V4Frontend::from_ctc_pack(pack, mkl_runtime_dir)?,
-                encoder: load_verified_ctc_cpu(pack.read_graph(CtcArtifactRole::Encoder)?)?,
+                encoder: private_rten::load_encoder(pack.read_graph(CtcArtifactRole::Encoder)?)?,
                 raw: CtcHead::load(pack, TranscriptStyle::Raw)?,
                 e2e: CtcHead::load(pack, TranscriptStyle::E2e)?,
                 request: Mutex::new(()),
