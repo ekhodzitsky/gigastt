@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add an explicit source-build XCFramework qualification mode that uploads
+  an unsigned CI artifact and source receipt without release publication.
+
 - Expose the active WebSocket connection gauge for v4 servers configured
   with a native streaming pack, including connections waiting for a session.
 

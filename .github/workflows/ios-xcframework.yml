@@ -7,16 +7,21 @@ name: iOS xcframework
 # (only when dispatched from main). A follow-up job verifies the published
 # package resolves end to end on a clean runner.
 #
-# The release tag passed as input must already exist (create the tag/release
-# first, then dispatch this workflow against it).
+# For publication, the release tag passed as input must already exist.
+# Qualification-only dispatches build the selected source and upload a CI artifact.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
         description: "Existing release tag to attach GigasttFFI.xcframework to (e.g. v0.9.0)"
-        required: true
+        required: false
         type: string
+      qualification_only:
+        description: "Build and verify the selected source as a CI artifact (requires an empty tag)"
+        required: false
+        type: boolean
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -35,20 +40,45 @@ jobs:
       # "true" when the package was mirrored to ekhodzitsky/gigastt-swift in
       # this run (consumed by the verify-spm job).
       mirrored: ${{ steps.mirror.outputs.mirrored }}
-    env:
-      # GitHub Actions forbids referencing `secrets.*` in `if:` conditions
-      # directly; expose presence as a boolean env var at job scope instead.
-      HAS_MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY != '' && 'true' || 'false' }}
-      HAS_SWIFT_PACKAGE_TOKEN: ${{ secrets.SWIFT_PACKAGE_TOKEN != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: ${{ !inputs.qualification_only }}
+
+      - name: Validate dispatch source and mode
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+        run: |
+          set -euo pipefail
+          if { [ "$QUALIFICATION_ONLY" = true ] && [ -z "$RELEASE_TAG" ]; } ||
+             { [ "$QUALIFICATION_ONLY" = false ] && [ -n "$RELEASE_TAG" ]; }; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+            echo "Source commit: $GITHUB_SHA"
+            echo "Source tree: $(git rev-parse HEAD^{tree})"
+            shasum -a 256 Cargo.lock
+          else
+            echo "::error ::Choose either qualification_only with no tag or a release tag."
+            exit 1
+          fi
+
+      # Secret availability is evaluated only by the release path. GitHub
+      # Actions requires env flags for conditional secret-dependent steps.
+      - name: Resolve publication credentials
+        if: inputs.tag != '' && !inputs.qualification_only
+        env:
+          HAS_MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY != '' && 'true' || 'false' }}
+          HAS_SWIFT_PACKAGE_TOKEN: ${{ secrets.SWIFT_PACKAGE_TOKEN != '' && 'true' || 'false' }}
+        run: |
+          echo "HAS_MINISIGN_KEY=$HAS_MINISIGN_KEY" >> "$GITHUB_ENV"
+          echo "HAS_SWIFT_PACKAGE_TOKEN=$HAS_SWIFT_PACKAGE_TOKEN" >> "$GITHUB_ENV"
 
       # Fail fast: a bad SWIFT_PACKAGE_TOKEN is otherwise discovered only on
       # the mirror push, after a ~40-minute build (public-repo clones accept
       # any token, so the clone itself is NOT a validation). Check auth +
       # Contents:write on the mirror repo before doing any expensive work.
       - name: Validate SWIFT_PACKAGE_TOKEN
-        if: github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN == 'true'
+        if: inputs.tag != '' && !inputs.qualification_only && github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN == 'true'
         shell: bash
         env:
           SWIFT_PACKAGE_TOKEN: ${{ secrets.SWIFT_PACKAGE_TOKEN }}
@@ -82,7 +112,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ios
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.qualification_only }}
 
       # Each iOS target produces a self-contained static archive: ONNX Runtime
       # is statically linked by `ort`, so no vendored native library is needed.
@@ -234,10 +264,46 @@ jobs:
           echo "checksum=${CHECKSUM}" >> "$GITHUB_OUTPUT"
           echo "Checksum: ${CHECKSUM}"
 
+      - name: Record source qualification receipt
+        if: inputs.qualification_only && inputs.tag == ''
+        env:
+          ARCHIVE_CHECKSUM: ${{ steps.checksum.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD -- Cargo.lock
+          {
+            printf 'Source commit: %s\n' "$GITHUB_SHA"
+            printf 'Source tree: %s\n' "$(git rev-parse HEAD^{tree})"
+            shasum -a 256 Cargo.lock
+            printf 'XCFramework SHA256: %s\n' "$ARCHIVE_CHECKSUM"
+            rustc --version
+            cargo --version
+            xcodebuild -version
+            swift --version
+          } > qualification-receipt.txt
+          {
+            echo "## XCFramework source qualification"
+            echo ""
+            echo "Assembly, macOS link smoke and package checks passed."
+            echo ""
+            cat qualification-receipt.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload source qualification artifact
+        if: inputs.qualification_only && inputs.tag == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gigastt-xcframework-qualification
+          path: |
+            GigasttFFI.xcframework.zip
+            qualification-receipt.txt
+          if-no-files-found: error
+
       # Optional minisign signature for the zip. Degrades to a warning when the
       # signing secret is absent (forks, preview runs) so the build never fails.
       - name: Sign zip with minisign
-        if: env.HAS_MINISIGN_KEY == 'true'
+        if: inputs.tag != '' && !inputs.qualification_only && env.HAS_MINISIGN_KEY == 'true'
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
@@ -254,11 +320,12 @@ jobs:
           ls -la GigasttFFI.xcframework.zip.minisig
 
       - name: Warn on missing minisign secret
-        if: env.HAS_MINISIGN_KEY != 'true'
+        if: inputs.tag != '' && !inputs.qualification_only && env.HAS_MINISIGN_KEY != 'true'
         run: |
           echo "::warning ::MINISIGN_SECRET_KEY not configured — GigasttFFI.xcframework.zip will not carry a minisign signature."
 
       - name: Attach to release
+        if: inputs.tag != '' && !inputs.qualification_only
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.tag }}
@@ -273,7 +340,7 @@ jobs:
       # from a previous run, so the step is idempotent. Skipped for dispatches
       # from non-main branches (test builds) so they cannot pollute main.
       - name: Update Package.swift url/checksum
-        if: github.ref == 'refs/heads/main'
+        if: inputs.tag != '' && !inputs.qualification_only && github.ref == 'refs/heads/main'
         shell: bash
         env:
           ASSET_URL: https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/GigasttFFI.xcframework.zip
@@ -301,7 +368,7 @@ jobs:
           sed -n '18,22p' packaging/swift/Package.swift
 
       - name: Commit + push Package.swift
-        if: github.ref == 'refs/heads/main'
+        if: inputs.tag != '' && !inputs.qualification_only && github.ref == 'refs/heads/main'
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
@@ -328,7 +395,7 @@ jobs:
       # a re-run for the same tag updates main only and warns.
       - name: Mirror package to gigastt-swift
         id: mirror
-        if: github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN == 'true'
+        if: inputs.tag != '' && !inputs.qualification_only && github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN == 'true'
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
@@ -366,7 +433,7 @@ jobs:
           echo "mirrored=true" >> "$GITHUB_OUTPUT"
 
       - name: Warn on missing SWIFT_PACKAGE_TOKEN
-        if: github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN != 'true'
+        if: inputs.tag != '' && !inputs.qualification_only && github.ref == 'refs/heads/main' && env.HAS_SWIFT_PACKAGE_TOKEN != 'true'
         run: |
           echo "::warning ::SWIFT_PACKAGE_TOKEN not configured — gigastt-swift will not be mirrored/tagged for ${{ inputs.tag }}."
 
@@ -374,6 +441,7 @@ jobs:
       # by the steps above (when dispatched from main); print them here only
       # for visibility in the run summary.
       - name: Job summary
+        if: inputs.tag != '' && !inputs.qualification_only
         run: |
           set -euo pipefail
           URL="https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/GigasttFFI.xcframework.zip"
@@ -394,6 +462,7 @@ jobs:
   # E2E: on a clean runner, resolve the package exactly as committed to main —
   # SPM downloads the just-published xcframework zip and verifies its checksum.
   verify-spm:
+    if: inputs.tag != '' && !inputs.qualification_only
     name: Verify SPM package resolves
     needs: build-xcframework
     runs-on: macos-15

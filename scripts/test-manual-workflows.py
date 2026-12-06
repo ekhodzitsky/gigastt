@@ -60,6 +60,64 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('if [ "${{ inputs.v4_container_ctc }}" = true ]; then', job[1])
 
 
+class AppleQualificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = (ROOT / '.github/workflows/ios-xcframework.yml').read_text()
+
+    def test_dispatch_mode_and_source_guard(self):
+        workflow = self.workflow
+        option = re.search(r'^      qualification_only:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(option)
+        self.assertIn('default: false', option[1])
+        self.assertIn('type: boolean', option[1])
+        tag = re.search(r'^      tag:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(tag)
+        self.assertIn('required: false', tag[1])
+
+        step = workflow.split('      - name: Validate dispatch source and mode\n', 1)[1]
+        guard = textwrap.dedent(step.split('        run: |\n', 1)[1].split('\n      - ', 1)[0])
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        for qualification, release_tag, sha, expected in (
+            ('true', '', head, 0),
+            ('false', 'v2.23.0', head, 0),
+            ('false', '', head, 1),
+            ('true', 'v2.23.0', head, 1),
+            ('true', '', '0' * 40, 1),
+            ('unknown', '', head, 1),
+        ):
+            with self.subTest(qualification=qualification, tag=release_tag, sha=sha):
+                result = subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', guard], cwd=ROOT,
+                    env={**os.environ, 'QUALIFICATION_ONLY': qualification,
+                         'RELEASE_TAG': release_tag, 'GITHUB_SHA': sha},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_qualification_cannot_enter_publication_steps(self):
+        workflow = self.workflow
+        for name in (
+            'Resolve publication credentials', 'Validate SWIFT_PACKAGE_TOKEN',
+            'Sign zip with minisign', 'Warn on missing minisign secret',
+            'Attach to release', 'Update Package.swift url/checksum',
+            'Commit + push Package.swift', 'Mirror package to gigastt-swift',
+            'Warn on missing SWIFT_PACKAGE_TOKEN', 'Job summary',
+        ):
+            with self.subTest(step=name):
+                step = workflow.split(f'      - name: {name}\n', 1)[1].split('\n      - ', 1)[0]
+                condition = re.search(r'^        if: (.*)$', step, re.M)
+                self.assertIsNotNone(condition)
+                self.assertTrue(condition[1].startswith("inputs.tag != '' && !inputs.qualification_only"))
+        self.assertRegex(workflow, r"(?m)^  verify-spm:\n    if: inputs.tag != '' && !inputs.qualification_only$")
+        self.assertIn('persist-credentials: ${{ !inputs.qualification_only }}', workflow)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && !inputs.qualification_only }}", workflow)
+        upload = workflow.split('      - name: Upload source qualification artifact\n', 1)[1]
+        self.assertIn("if: inputs.qualification_only && inputs.tag == ''", upload.split('\n      - ', 1)[0])
+        self.assertIn('uses: actions/upload-artifact@v4', upload.split('\n      - ', 1)[0])
+        self.assertIn('if-no-files-found: error', upload.split('\n      - ', 1)[0])
+
+
 class CoreMlSmokeTests(unittest.TestCase):
     def test_coreml_smoke_rejects_cpu_fallback_from_either_stream(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()

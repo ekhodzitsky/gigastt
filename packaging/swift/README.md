@@ -152,6 +152,24 @@ carries `text`, `words` (per-word `start`/`end`/`confidence` and an optional
 Strings returned by the C ABI are copied and freed internally — there is
 nothing to release manually.
 
+## Source-build qualification
+
+Maintainers can dispatch the iOS XCFramework workflow on a chosen source ref
+with `qualification_only=true` and an empty release tag:
+
+```sh
+gh workflow run ios-xcframework.yml --ref main -f qualification_only=true
+```
+
+The workflow builds the exact dispatch commit, assembles the XCFramework
+slices, runs the macOS local consumer link smoke, checks packaged Opura notices
+when present, and uploads `gigastt-xcframework-qualification` with its ZIP and
+source/checksum receipt to the workflow run. This mode performs no release
+attachment, signing, SwiftPM manifest update or mirror push. It verifies source
+assembly and the macOS link; iOS device and simulator inference require their
+own runtime tests. To publish an XCFramework, supply the existing release tag
+with qualification disabled.
+
 ## License
 
 MIT. See the repository root for details.
