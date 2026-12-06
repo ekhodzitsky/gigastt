@@ -22,7 +22,7 @@ use super::{
 #[cfg(feature = "file-decode")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChannelScan {
-    /// Channels the container declares.
+    /// Decoded channel count for AAC; container channel count for other formats.
     pub channels: usize,
     /// True only when there are exactly two and they are near-identical — a PBX
     /// that recorded the same mix to both. Transcribing those as two speakers
@@ -51,7 +51,8 @@ impl ChannelScan {
 /// file and correlating the two in full, which is what pinned it to a duration
 /// ceiling. Almost all of the answer is in the header: anything that is not
 /// exactly two channels falls back to the mono mix, and that needs no decode at
-/// all. Only the two-channel case has to look at the audio, and
+/// all (AAC checks presentation channels in its first decoded frame). Only the
+/// two-channel case has to look at the remaining audio, and
 /// [`DualMonoDetector`] does that in one pass over six accumulators.
 ///
 /// The correlation is taken on the **16 kHz resampled** channels, on the same
@@ -72,6 +73,13 @@ fn scan_channels_inner(
     abort: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<PreparedChannels> {
     check_decode_abort(abort)?;
+    #[cfg(feature = "extended-aac")]
+    if let Some(scan) = super::super::aac::try_scan_bytes(data.clone(), max_audio_secs, abort)? {
+        return Ok(PreparedChannels {
+            scan,
+            decoded: None,
+        });
+    }
     let source = BytesMediaSource::new(data.clone());
     let mss = MediaSourceStream::new(Box::new(source), Default::default());
     let mut format = symphonia::default::get_probe()

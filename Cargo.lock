@@ -1749,6 +1749,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "symphonia",
+ "syom",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -4348,6 +4349,12 @@ dependencies = [
  "quote",
  "syn 2.0.117",
 ]
+
+[[package]]
+name = "syom"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38d60edf8102a376deb2c2d673dafdb5ca0d40a7ffe7ae38958da9ffba3e6d40"
 
 [[package]]
 name = "sysctl"

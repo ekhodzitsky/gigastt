@@ -56,6 +56,8 @@ net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
 unlace = ["file-decode", "dep:unlace"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura"] # file transcription; raw-PCM streaming does not need it
+# Opt-in AAC transport/profile expansion.
+extended-aac = ["file-decode", "dep:syom"]
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
 # Explicit side-loaded oneMKL frontend for qualified v4 packs (GNU Linux x86-64 only).
@@ -91,6 +93,9 @@ sentencepiece-rs = "=0.2.2"
 rubato = "5.0"
 # 0.6.1 fixes APEv2 size overflow and unknown-size WebM Cluster termination.
 symphonia = { version = "0.6.1", features = ["aac", "isomp4", "mkv", "mp3", "ogg", "flac", "pcm", "wav"], optional = true }
+# AAC-LC, HE-AAC, and AAC-LD from ADTS, M4A, LATM/LOAS, and bounded fMP4.
+# Zero runtime dependencies, Rust 1.89 minimum.
+syom = { version = "=0.10.3", optional = true }
 # WAVE family ingest (PCM/IEEE, G.711, G.722, GSM 06.10, MS/IMA ADPCM,
 # RF64/RIFX/Wave64). Zero default-feature deps; default features are
 # `adpcm` + `simd`.

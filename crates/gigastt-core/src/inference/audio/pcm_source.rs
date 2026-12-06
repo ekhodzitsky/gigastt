@@ -87,6 +87,9 @@ enum Source {
     },
     /// WAVE family (PCM/IEEE, G.711, G.722, ADPCM, RF64/RIFX/Wave64) via ryf.
     Wave(Box<WaveSource>),
+    /// Optional ADTS, LATM/LOAS, M4A and bounded fMP4 via syom.
+    #[cfg(feature = "extended-aac")]
+    Aac(Box<super::aac::AacSource>),
 }
 
 /// Container-backed rolling 16 kHz PCM buffer.

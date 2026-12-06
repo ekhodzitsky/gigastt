@@ -19,6 +19,8 @@ impl PcmSource {
             Source::Streaming { .. } => self.fill_streaming(target, abort),
             Source::Opus { .. } => self.fill_opus(target, abort),
             Source::Wave(_) => self.fill_wave(target, abort),
+            #[cfg(feature = "extended-aac")]
+            Source::Aac(_) => self.fill_aac(target, abort),
             #[cfg(feature = "unlace")]
             Source::Unlace { .. } => self.fill_unlace(target, abort),
         }
@@ -247,6 +249,54 @@ impl PcmSource {
             pending.clear();
             let before = self.buf.len();
             resampler.finish_into(&mut self.buf)?;
+            self.decoded_16k_total += self.buf.len() - before;
+            self.finished = true;
+        }
+        Ok(())
+    }
+
+    /// [`PcmSource::fill_to`] for AAC decoded by syom.
+    #[cfg(feature = "extended-aac")]
+    fn fill_aac(&mut self, target: usize, abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<()> {
+        let Source::Aac(aac) = &mut self.src else {
+            return Ok(());
+        };
+
+        while !self.eof && self.decoded_16k_total < target {
+            check_decode_abort(abort)?;
+            let block = aac.recv_block()?;
+            check_decode_abort(abort)?;
+            match block {
+                super::super::aac::AacRecv::Block(block) => {
+                    aac.source_frames = aac
+                        .source_frames
+                        .checked_add(block.frames)
+                        .context("AAC sample count overflow")?;
+                    check_budget(
+                        aac.source_frames,
+                        aac.sample_rate,
+                        aac.max_samples,
+                        aac.limit_secs,
+                    )?;
+                    if !block.samples.is_empty() {
+                        aac.resampler.stage().extend_from_slice(&block.samples);
+                        aac.resampler.flush_full()?;
+                    }
+                    let before = self.buf.len();
+                    aac.resampler.drain_ready_into(&mut self.buf);
+                    self.decoded_16k_total += self.buf.len() - before;
+                }
+                super::super::aac::AacRecv::Eof => {
+                    self.eof = true;
+                    break;
+                }
+            }
+        }
+
+        check_decode_abort(abort)?;
+        if self.eof && !self.finished {
+            let before = self.buf.len();
+            aac.resampler.finish_into(&mut self.buf)?;
             self.decoded_16k_total += self.buf.len() - before;
             self.finished = true;
         }

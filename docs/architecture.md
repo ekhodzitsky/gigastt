@@ -52,6 +52,15 @@ inference. This is a source-module boundary, **not** a separate Cargo crate:
 `cargo test -p gigastt-core --lib transcript::` exercises model-free value
 contracts, but compiles the core package and its selected runtime dependencies.
 
+The optional `extended-aac` feature implies `file-decode` and enables syom
+0.10.3 for AAC/ADTS, LATM/LOAS, seekable M4A and bounded fragmented MP4.
+It is disabled by default. Symphonia retains non-AAC MP4 and AAC in Matroska.
+The shared PCM source uses bounded synchronous pull for ordinary seekable
+M4A and bare ADTS; other AAC transports use a bounded worker. Buffered ADTS
+duration probing validates tags against the complete coded frame grid; path
+probing leaves the duration unknown instead of reading the entire file.
+Broader concurrent-load performance and platform qualification remains open.
+
 Server surfaces (single process, one primary port unless metrics is enabled):
 
 | Surface | Path | Notes |

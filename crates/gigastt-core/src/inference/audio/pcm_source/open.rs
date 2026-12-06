@@ -24,6 +24,10 @@ impl PcmSource {
         if let Some(wave) = try_open_path(path, channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
         }
+        #[cfg(feature = "extended-aac")]
+        if let Some(aac) = super::super::aac::try_open_path(path, channel, max_audio_secs)? {
+            return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
+        }
         #[cfg(feature = "unlace")]
         if let Some(stream) =
             super::super::unlace::UnlaceSource::probe(std::fs::File::open(path)?, max_audio_secs)?
@@ -51,6 +55,11 @@ impl PcmSource {
     ) -> Result<Self> {
         if let Some(wave) = try_open_bytes(data.clone(), channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
+        }
+        #[cfg(feature = "extended-aac")]
+        if let Some(aac) = super::super::aac::try_open_bytes(data.clone(), channel, max_audio_secs)?
+        {
+            return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
         }
         #[cfg(feature = "unlace")]
         if let Some(stream) = super::super::unlace::UnlaceSource::probe(
