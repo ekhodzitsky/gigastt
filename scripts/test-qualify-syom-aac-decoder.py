@@ -2,6 +2,7 @@
 """Model-free admission and measurement identity controls."""
 import importlib.util
 from pathlib import Path
+import re
 import statistics
 import tempfile
 from types import SimpleNamespace
@@ -14,6 +15,22 @@ spec.loader.exec_module(qualification)
 
 
 class QualificationTests(unittest.TestCase):
+    def test_shell_tool_pins_match_python(self):
+        shell = path.with_name("prepare-syom-aac-decoder.sh").read_text()
+        pins = re.findall(
+            r'([0-9a-f]+) "\$OUT/tools/(compare-aac-decoders\.py|aac_probe\.rs|ffmpeg)"',
+            shell,
+        )
+        expected = {
+            "compare-aac-decoders.py": qualification.RUNNER_SHA,
+            "aac_probe.rs": qualification.PROBE_SHA,
+            "ffmpeg": qualification.FFMPEG_SHA,
+        }
+        self.assertEqual(len(pins), len(expected))
+        for digest, filename in pins:
+            self.assertRegex(digest, r"^[0-9a-f]{64}$", filename)
+        self.assertEqual({filename: digest for digest, filename in pins}, expected)
+
     def test_cpu_ranges(self):
         self.assertEqual(qualification.parse_cpu_set("0-2,4,7-8\n"), {0, 1, 2, 4, 7, 8})
         for bad in ("", "2-1", "1-2-3", "x"):

@@ -34,7 +34,7 @@ curl --disable --proto '=https' --fail --silent --show-error --connect-timeout 1
     --max-filesize 50000000 -o "$OUT/tools/ffmpeg.tar.xz" \
     https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz
 tar -xJOf "$OUT/tools/ffmpeg.tar.xz" ffmpeg-7.0.2-amd64-static/ffmpeg > "$OUT/tools/ffmpeg"
-printf '%s  %s\n' e7e7fb30477f717e6f55f9180a70386c62677ef8a4d1a5d948f4098aa3eb99 "$OUT/tools/ffmpeg" | sha256sum --check --status
+printf '%s  %s\n' e7e7fb30477f717e6f55f9180a70386c62677ef8a4d4d1a5d948f4098aa3eb99 "$OUT/tools/ffmpeg" | sha256sum --check --status
 chmod +x "$OUT/tools/ffmpeg"
 export PATH="$OUT/tools:$PATH"
 python3 "$ROOT/scripts/qualify-syom-aac-decoder.py" --prepare-fixtures
