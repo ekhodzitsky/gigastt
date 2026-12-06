@@ -1,4 +1,4 @@
-name: Syom HTTP qualification
+name: Syom HTTP same-binary order control
 
 # Diagnostic branch only. Never merge this replacement of the soak workflow.
 on:
@@ -8,14 +8,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: syom-http-qualification
+  group: syom-http-order-control
   cancel-in-progress: false
 
 jobs:
-  qualify:
-    if: github.ref == 'refs/heads/verify/syom-http-qualification'
+  control:
+    if: github.ref == 'refs/heads/verify/syom-http-order-control'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,20 +28,20 @@ jobs:
           bash scripts/install-ci-prerequisites.sh
           command -v cmake
           command -v g++
-      - name: Offline qualification contract controls
+      - name: Offline diagnostic contract controls
         working-directory: scripts/verify-syom-http
-        run: python3 -m unittest -v test_qualification test_baseline_he_witness test_hosted
-      - name: Exact public inputs, independent release builds and model pins
-        timeout-minutes: 45
-        run: bash scripts/verify-syom-http/prepare.sh
-      - name: Frozen paired HTTP qualification
+        run: python3 -m unittest -v test_qualification test_baseline_he_witness test_hosted test_order_control
+      - name: Exact public inputs, one byte-identical baseline release and model pins
+        timeout-minutes: 32
+        run: bash scripts/verify-syom-http/prepare_order.sh
+      - name: Same-binary HTTP order and queue control
         timeout-minutes: 20
-        run: bash scripts/verify-syom-http/run.sh
-      - name: Retain sanitized measurement evidence
+        run: bash scripts/verify-syom-http/run_order.sh
+      - name: Retain only sanitized diagnostic evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: syom-http-qualification
+          name: syom-http-order-control
           path: ${{ runner.temp }}/syom-http-qualification/evidence/*.json
           if-no-files-found: ignore
           retention-days: 7
