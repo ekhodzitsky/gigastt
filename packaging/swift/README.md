@@ -10,6 +10,9 @@ arm64 slices — there is no separate runtime to bundle there; the
 x86_64-simulator slice is built with a deferred link instead (`-l onnxruntime`
 is resolved at the consumer's app link, see
 `.github/workflows/ios-xcframework.yml`).
+The SwiftPM target declares the native consumer link dependencies libc++,
+iconv, Foundation and CoreML. Intel simulator consumers must additionally
+supply compatible ONNX Runtime libraries for their deferred link.
 
 The package is published in two places: in the engine monorepo
 (`packaging/swift`, for local path dependencies and development) and in the
@@ -22,7 +25,9 @@ cannot be consumed via URL).
 
 ## Requirements
 
-- iOS 15 or later, or macOS 13 or later (Apple Silicon)
+- iOS 15.1 or later, or macOS 13.4 or later (Apple Silicon)
+  for source builds with the pinned ONNX Runtime 1.31.0 archives. The Apple
+  build workflow and SwiftPM manifest use these deployment minimums.
 - Xcode 15 or later (Swift 5.9 tools)
 
 ## Installation
@@ -151,6 +156,26 @@ carries `text`, `words` (per-word `start`/`end`/`confidence` and an optional
 `Engine` and `Stream` own their native handles and free them in `deinit`.
 Strings returned by the C ABI are copied and freed internally — there is
 nothing to release manually.
+
+## Source-build qualification
+
+Maintainers can dispatch the iOS XCFramework workflow on a chosen source ref
+with `qualification_only=true` and an empty release tag:
+
+```sh
+gh workflow run ios-xcframework.yml --ref main -f qualification_only=true
+```
+
+The workflow builds the exact dispatch commit, assembles the XCFramework
+slices, links actual arm64 iOS device and simulator consumers against their
+SDKs, runs the macOS local consumer smoke, checks packaged Opura notices
+when present, and uploads `gigastt-xcframework-qualification` with its ZIP and
+source/checksum receipt to the workflow run. This mode performs no release
+attachment, signing, SwiftPM manifest update or mirror push. It verifies source
+assembly, arm64 iOS SDK linkage and the macOS missing-model smoke. The Intel
+simulator slice is checked for assembly. iOS device and simulator inference
+require their own runtime tests. To publish an XCFramework, supply the
+existing release tag with qualification disabled.
 
 ## License
 

@@ -15,6 +15,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add an explicit source-build XCFramework qualification mode that uploads
+  an unsigned CI artifact and source receipt without release publication.
+
 - Expose the active WebSocket connection gauge for v4 servers configured
   with a native streaming pack, including connections waiting for a session.
 
@@ -30,6 +33,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   container deployment with separate signed file and native packs.
 
 ### Fixed
+
+- Build exactly the distributed Apple static archives and verify arm64 device
+  and simulator SDK consumer links with the required native libraries.
+
+- Set the Apple XCFramework build and SwiftPM deployment minimums to iOS 15.1
+  and macOS 13.4, matching the pinned ONNX Runtime 1.31.0 arm64 archives.
 
 - Validate legacy CTC logits geometry and valid-frame length before decoding,
   reporting incompatible encoder outputs as inference errors.

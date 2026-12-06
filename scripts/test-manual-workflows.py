@@ -60,6 +60,100 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.assertIn('if [ "${{ inputs.v4_container_ctc }}" = true ]; then', job[1])
 
 
+class AppleQualificationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = (ROOT / '.github/workflows/ios-xcframework.yml').read_text()
+
+    def test_dispatch_mode_and_source_guard(self):
+        workflow = self.workflow
+        option = re.search(r'^      qualification_only:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(option)
+        self.assertIn('default: false', option[1])
+        self.assertIn('type: boolean', option[1])
+        tag = re.search(r'^      tag:\n((?:        .*\n)+)', workflow, re.M)
+        self.assertIsNotNone(tag)
+        self.assertIn('required: false', tag[1])
+
+        step = workflow.split('      - name: Validate dispatch source and mode\n', 1)[1]
+        guard = textwrap.dedent(step.split('        run: |\n', 1)[1].split('\n      - ', 1)[0])
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+        for qualification, release_tag, sha, expected in (
+            ('true', '', head, 0),
+            ('false', 'v2.23.0', head, 0),
+            ('false', '', head, 1),
+            ('true', 'v2.23.0', head, 1),
+            ('true', '', '0' * 40, 1),
+            ('unknown', '', head, 1),
+        ):
+            with self.subTest(qualification=qualification, tag=release_tag, sha=sha):
+                result = subprocess.run(
+                    ['bash', '-eo', 'pipefail', '-c', guard], cwd=ROOT,
+                    env={**os.environ, 'QUALIFICATION_ONLY': qualification,
+                         'RELEASE_TAG': release_tag, 'GITHUB_SHA': sha},
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+
+    def test_apple_build_and_package_deployment_targets_match(self):
+        # The locked ORT 1.31.0 arm64 archives carry these minimum OS
+        # versions in their Mach-O build commands.
+        self.assertRegex(self.workflow, r"(?m)^  IPHONEOS_DEPLOYMENT_TARGET: '15\.1'$")
+        self.assertRegex(self.workflow, r"(?m)^  MACOSX_DEPLOYMENT_TARGET: '13\.4'$")
+        self.assertIn('platforms: [.macOS("13.4")]', self.workflow)
+        self.assertIn('platforms: [.iOS("15.1")]', self.workflow)
+        package = (ROOT / 'packaging/swift/Package.swift').read_text()
+        self.assertIn('.iOS("15.1")', package)
+        self.assertIn('.macOS("13.4")', package)
+
+    def test_xcframework_builds_and_links_the_shipped_archive(self):
+        for target in ('aarch64-apple-ios', 'aarch64-apple-ios-sim',
+                       'x86_64-apple-ios', 'aarch64-apple-darwin'):
+            with self.subTest(target=target):
+                self.assertIn(
+                    f'cargo rustc --release -p gigastt-ffi --target {target} --crate-type staticlib',
+                    self.workflow,
+                )
+        smoke = self.workflow.split('      - name: Link iOS arm64 archive consumers\n', 1)[1]
+        smoke = smoke.split('\n      - ', 1)[0]
+        self.assertIn('gigastt_engine_new(', smoke)
+        self.assertIn('gigastt_engine_free(', smoke)
+        self.assertIn('-Wl,-undefined,error', smoke)
+        # Apple lipo consumes all following arguments as architecture names
+        # for -verify_arch, so the linked input must precede the operation.
+        self.assertIn('xcrun lipo "$output" -verify_arch arm64', smoke)
+        self.assertIn('arm64-apple-ios"$IPHONEOS_DEPLOYMENT_TARGET"', smoke)
+        self.assertIn('arm64-apple-ios"${IPHONEOS_DEPLOYMENT_TARGET}"-simulator', smoke)
+        self.assertIn('-lc++ -liconv -framework Foundation -framework CoreML', smoke)
+        package = (ROOT / 'packaging/swift/Package.swift').read_text()
+        for setting in ('.linkedLibrary("c++")', '.linkedLibrary("iconv")',
+                        '.linkedFramework("Foundation")', '.linkedFramework("CoreML")'):
+            self.assertIn(setting, package)
+            self.assertIn(setting, self.workflow)
+
+    def test_qualification_cannot_enter_publication_steps(self):
+        workflow = self.workflow
+        for name in (
+            'Resolve publication credentials', 'Validate SWIFT_PACKAGE_TOKEN',
+            'Sign zip with minisign', 'Warn on missing minisign secret',
+            'Attach to release', 'Update Package.swift url/checksum',
+            'Commit + push Package.swift', 'Mirror package to gigastt-swift',
+            'Warn on missing SWIFT_PACKAGE_TOKEN', 'Job summary',
+        ):
+            with self.subTest(step=name):
+                step = workflow.split(f'      - name: {name}\n', 1)[1].split('\n      - ', 1)[0]
+                condition = re.search(r'^        if: (.*)$', step, re.M)
+                self.assertIsNotNone(condition)
+                self.assertTrue(condition[1].startswith("inputs.tag != '' && !inputs.qualification_only"))
+        self.assertRegex(workflow, r"(?m)^  verify-spm:\n    if: inputs.tag != '' && !inputs.qualification_only$")
+        self.assertIn('persist-credentials: ${{ !inputs.qualification_only }}', workflow)
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' && !inputs.qualification_only }}", workflow)
+        upload = workflow.split('      - name: Upload source qualification artifact\n', 1)[1]
+        self.assertIn("if: inputs.qualification_only && inputs.tag == ''", upload.split('\n      - ', 1)[0])
+        self.assertIn('uses: actions/upload-artifact@v4', upload.split('\n      - ', 1)[0])
+        self.assertIn('if-no-files-found: error', upload.split('\n      - ', 1)[0])
+
+
 class CoreMlSmokeTests(unittest.TestCase):
     def test_coreml_smoke_rejects_cpu_fallback_from_either_stream(self):
         workflow = (ROOT / '.github/workflows/ci.yml').read_text()
