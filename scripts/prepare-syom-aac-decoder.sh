@@ -4,14 +4,14 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_RUN_ATTEMPT:-} == 1 ]] || { echo 'Hosted diagnostic only' >&2; exit 1; }
 ROOT=$(git rev-parse --show-toplevel)
 BASE=648122b47ffc5cb29c142c621b8619bd66174357
-CANDIDATE=697038547d8f6bdf567fbf2a91a7565eb549a46b
+CANDIDATE=60358a2fdbc6b8ae9958af18bf227f0ed4b1b6f4
 ARCHIVE=08a6deaa713c265c323ececfdf31eee76ad0c173
 OUT=${RUNNER_TEMP:?}/syom-aac-qualification
 mkdir "$OUT"
 mkdir "$OUT/evidence" "$OUT/tools"
 # Ref movement requires a new explicit comparison; do not infer an effective baseline.
 [[ $(git rev-parse refs/remotes/origin/main) == "$BASE" ]]
-[[ $(git rev-parse refs/remotes/origin/feat/optional-syom-aac-current) == "$CANDIDATE" ]]
+[[ $(git rev-parse refs/remotes/origin/perf/syom-adts-bounded-feed) == "$CANDIDATE" ]]
 git merge-base --is-ancestor "$BASE" "$CANDIDATE"
 # Check space before any two independent release builds.
 [[ $(df -B1 --output=avail "$OUT" | tail -1) -ge $((12 * 1024**3)) ]] || { echo 'Insufficient free disk' >&2; exit 1; }

@@ -31,6 +31,20 @@ class QualificationTests(unittest.TestCase):
             self.assertRegex(digest, r"^[0-9a-f]{64}$", filename)
         self.assertEqual({filename: digest for digest, filename in pins}, expected)
 
+    def test_shell_revision_pins_match_python(self):
+        shell = path.with_name("prepare-syom-aac-decoder.sh").read_text()
+        pins = re.findall(r"^(BASE|CANDIDATE)=([^\n]+)$", shell, re.MULTILINE)
+        self.assertEqual(len(pins), 2)
+        for name, digest in pins:
+            self.assertRegex(digest, r"^[0-9a-f]{40}$", name)
+        self.assertEqual(
+            dict(pins),
+            {
+                "BASE": qualification.REVISIONS["baseline"],
+                "CANDIDATE": qualification.REVISIONS["candidate"],
+            },
+        )
+
     def test_cpu_ranges(self):
         self.assertEqual(qualification.parse_cpu_set("0-2,4,7-8\n"), {0, 1, 2, 4, 7, 8})
         for bad in ("", "2-1", "1-2-3", "x"):
