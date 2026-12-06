@@ -10,6 +10,8 @@ use super::{AacBlock, BATCH_FRAMES, append_plane, map_aac, stream_options};
 const READ_BYTES: usize = 4096;
 const LOOKAHEAD: usize = 5;
 const STASH_BYTES: usize = READ_BYTES + LOOKAHEAD;
+// An ADTS AU holds at most four 1024-sample raw blocks with 2x SBR.
+const MAX_NATIVE_SAMPLES_PER_AU: usize = 4 * 1024 * 2;
 
 pub(super) struct AdtsPull<R> {
     reader: R,
@@ -27,6 +29,8 @@ pub(super) struct AdtsPull<R> {
     error: Option<anyhow::Error>,
     #[cfg(test)]
     forwarded: Option<Vec<u8>>,
+    #[cfg(test)]
+    feed_calls: usize,
 }
 
 impl<R: Read> AdtsPull<R> {
@@ -47,6 +51,8 @@ impl<R: Read> AdtsPull<R> {
             error: None,
             #[cfg(test)]
             forwarded: None,
+            #[cfg(test)]
+            feed_calls: 0,
         }
     }
 
@@ -72,8 +78,11 @@ impl<R: Read> AdtsPull<R> {
                 Some((start, end)) => {
                     self.fed = end;
                     #[cfg(test)]
-                    if let Some(bytes) = &mut self.forwarded {
-                        bytes.extend_from_slice(&self.stash[start..end]);
+                    {
+                        self.feed_calls += 1;
+                        if let Some(bytes) = &mut self.forwarded {
+                            bytes.extend_from_slice(&self.stash[start..end]);
+                        }
                     }
                     let (batch, ready, channel) = (&mut self.batch, &mut self.ready, self.channel);
                     self.decoder
@@ -137,7 +146,32 @@ impl<R: Read> AdtsPull<R> {
                     let size = (usize::from(h[3] & 3) << 11)
                         | (usize::from(h[4]) << 3)
                         | (usize::from(h[5]) >> 5);
-                    let end = at + size;
+                    let mut end = at + size;
+                    // Coalesce at most three complete, contiguous AUs already
+                    // in the stash. Even at the maximum native expansion, the
+                    // ready block cannot be reached before the final AU. This
+                    // preserves the no-prefetch return point and does not
+                    // introduce any reads, validation or new buffering.
+                    if at == self.fed && end <= len {
+                        let partial = self.batch.as_ref().map_or(0, |block| block.frames);
+                        let mut units = 1;
+                        while units < 3
+                            && partial + units * MAX_NATIVE_SAMPLES_PER_AU < BATCH_FRAMES
+                        {
+                            let h = &self.stash[end..];
+                            if !syom::sniff_is_adts(h) {
+                                break;
+                            }
+                            let next = (usize::from(h[3] & 3) << 11)
+                                | (usize::from(h[4]) << 3)
+                                | (usize::from(h[5]) >> 5);
+                            if next > len - end {
+                                break;
+                            }
+                            end += next;
+                            units += 1;
+                        }
+                    }
                     let available_end = end.min(len);
                     anyhow::ensure!(available_end > self.fed, "ADTS framing made no progress");
                     self.remaining = end - available_end;

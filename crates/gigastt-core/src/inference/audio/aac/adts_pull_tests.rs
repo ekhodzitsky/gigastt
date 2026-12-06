@@ -387,6 +387,18 @@ fn test_aac_bare_adts_pull_public_budget_and_cancel() {
         error.downcast_ref::<crate::error::GigasttError>(),
         Some(crate::error::GigasttError::Cancelled)
     ));
+    let calls = AtomicUsize::new(0);
+    let abort = || calls.fetch_add(1, Ordering::Relaxed) >= 3;
+    let error = crate::inference::audio::decode::decode_audio_file_with_abort(
+        file.path().to_str().unwrap(),
+        None,
+        Some(&abort),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<crate::error::GigasttError>(),
+        Some(crate::error::GigasttError::Cancelled)
+    ));
 }
 
 #[test]
@@ -421,5 +433,95 @@ fn test_aac_bare_adts_pull_he_ps_small_stack() {
             .join()
             .unwrap();
         assert_eq!(actual, old(check));
+    }
+}
+
+#[test]
+fn test_aac_bare_adts_pull_groups_complete_aus_without_prefetch() {
+    let raw = fixture(48_000, 1, 0);
+    let edges = boundaries(&raw);
+    let expected = old(raw.clone());
+    let reader = Chunked::new(raw.clone(), READ_BYTES, false);
+    let reads = reader.reads.clone();
+    let mut source = AdtsPull::new(reader, ChannelSelect::Mono, None);
+    source.forwarded = Some(Vec::new());
+    let mut actual = Vec::new();
+    let mut completed_frames = 0;
+    while let Some(value) = source.recv().unwrap() {
+        completed_frames += value.frames;
+        if value.frames == BATCH_FRAMES {
+            assert_eq!(completed_frames % 1024, 0);
+            let end = edges[completed_frames / 1024];
+            assert_eq!(source.forwarded.as_ref().unwrap().len(), end);
+            // The read quantum remains fixed; no read beyond the ready AU.
+            assert_eq!(reads.load(Ordering::Relaxed), end.div_ceil(READ_BYTES));
+        }
+        actual.push(block(value));
+    }
+    assert_eq!((actual, None), expected);
+    assert_eq!(source.forwarded.as_ref().unwrap(), &raw);
+    // Less than one feed per AU, even accounting for AUs crossing reads.
+    assert!(source.feed_calls < edges.len() - 1);
+}
+
+#[test]
+fn test_aac_bare_adts_pull_grouping_keeps_ready_boundary_for_four_rdb() {
+    for profile in [0, 1, 2] {
+        let raw = fixture(48_000, if profile == 0 { 1 } else { 2 }, profile);
+        let first_end = boundaries(&raw)[1];
+        let payload = &raw[7..first_end];
+        let mut multi = raw[..7].to_vec();
+        multi[6] = (multi[6] & !3) | 3;
+        header_size(&mut multi, 7 + payload.len() * 4);
+        for _ in 0..4 {
+            multi.extend_from_slice(payload);
+        }
+        let many = multi.repeat(10);
+        let reader = Chunked::new(many.clone(), READ_BYTES, false);
+        let reads = reader.reads.clone();
+        let dropped = reader.dropped.clone();
+        let mut source = AdtsPull::new(reader, ChannelSelect::Mono, None);
+        source.forwarded = Some(Vec::new());
+        let first = source.recv().unwrap().unwrap();
+        assert_eq!(first.frames, BATCH_FRAMES);
+        let per_au = if profile == 0 { 4096 } else { 8192 };
+        let boundary = multi.len() * (BATCH_FRAMES / per_au);
+        assert_eq!(source.forwarded.as_ref().unwrap().len(), boundary);
+        assert_eq!(reads.load(Ordering::Relaxed), boundary.div_ceil(READ_BYTES));
+        // An early consumer stop may drop the source here, not decode the next AU.
+        let at_stop = reads.load(Ordering::Relaxed);
+        drop(source);
+        assert!(dropped.load(Ordering::Relaxed));
+        assert_eq!(reads.load(Ordering::Relaxed), at_stop);
+        assert_eq!(pull(Cursor::new(many.clone())).0, old(many));
+    }
+}
+
+#[test]
+fn test_aac_bare_adts_pull_grouping_interior_crc_short_reads_and_public_errors() {
+    let raw = fixture(48_000, 1, 0);
+    let edges = boundaries(&raw);
+    let valid = crc_frame(&raw);
+    let mut corrupt = valid.clone();
+    corrupt[8] ^= 1;
+    for crc in [valid, corrupt] {
+        let mut bytes = raw[..edges[2]].to_vec();
+        bytes.extend_from_slice(&crc);
+        bytes.extend_from_slice(&raw[edges[2]..]);
+        for chunk in [7, 13, READ_BYTES] {
+            let expected = reference(Chunked::new(bytes.clone(), chunk, false));
+            assert_eq!(pull(Chunked::new(bytes.clone(), chunk, false)).0, expected);
+        }
+        let expected = old(bytes.clone());
+        if let Some(expected_error) = expected.1 {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(&bytes).unwrap();
+            for result in [
+                crate::inference::audio::decode_audio_file(file.path().to_str().unwrap()),
+                crate::inference::audio::decode_audio_bytes_shared(Bytes::from(bytes)),
+            ] {
+                assert_eq!(error_tag(result.unwrap_err()), expected_error);
+            }
+        }
     }
 }
