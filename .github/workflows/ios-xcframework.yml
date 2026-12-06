@@ -227,7 +227,7 @@ jobs:
               -I "$slice/Headers" "$SMOKE/main.c" "$slice/libgigastt_ffi.a" \
               -lc++ -liconv -framework Foundation -framework CoreML \
               -Wl,-undefined,error -o "$output"
-            xcrun lipo -verify_arch arm64 "$output"
+            xcrun lipo "$output" -verify_arch arm64
             xcrun vtool -show-build "$output"
           }
           link_arm64 iphoneos arm64-apple-ios"$IPHONEOS_DEPLOYMENT_TARGET" \

@@ -119,6 +119,9 @@ class AppleQualificationTests(unittest.TestCase):
         self.assertIn('gigastt_engine_new(', smoke)
         self.assertIn('gigastt_engine_free(', smoke)
         self.assertIn('-Wl,-undefined,error', smoke)
+        # Apple lipo consumes all following arguments as architecture names
+        # for -verify_arch, so the linked input must precede the operation.
+        self.assertIn('xcrun lipo "$output" -verify_arch arm64', smoke)
         self.assertIn('arm64-apple-ios"$IPHONEOS_DEPLOYMENT_TARGET"', smoke)
         self.assertIn('arm64-apple-ios"${IPHONEOS_DEPLOYMENT_TARGET}"-simulator', smoke)
         self.assertIn('-lc++ -liconv -framework Foundation -framework CoreML', smoke)
