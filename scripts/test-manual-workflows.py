@@ -106,6 +106,28 @@ class AppleQualificationTests(unittest.TestCase):
         self.assertIn('.iOS("15.1")', package)
         self.assertIn('.macOS("13.4")', package)
 
+    def test_xcframework_builds_and_links_the_shipped_archive(self):
+        for target in ('aarch64-apple-ios', 'aarch64-apple-ios-sim',
+                       'x86_64-apple-ios', 'aarch64-apple-darwin'):
+            with self.subTest(target=target):
+                self.assertIn(
+                    f'cargo rustc --release -p gigastt-ffi --target {target} --crate-type staticlib',
+                    self.workflow,
+                )
+        smoke = self.workflow.split('      - name: Link iOS arm64 archive consumers\n', 1)[1]
+        smoke = smoke.split('\n      - ', 1)[0]
+        self.assertIn('gigastt_engine_new(', smoke)
+        self.assertIn('gigastt_engine_free(', smoke)
+        self.assertIn('-Wl,-undefined,error', smoke)
+        self.assertIn('arm64-apple-ios"$IPHONEOS_DEPLOYMENT_TARGET"', smoke)
+        self.assertIn('arm64-apple-ios"${IPHONEOS_DEPLOYMENT_TARGET}"-simulator', smoke)
+        self.assertIn('-lc++ -liconv -framework Foundation -framework CoreML', smoke)
+        package = (ROOT / 'packaging/swift/Package.swift').read_text()
+        for setting in ('.linkedLibrary("c++")', '.linkedLibrary("iconv")',
+                        '.linkedFramework("Foundation")', '.linkedFramework("CoreML")'):
+            self.assertIn(setting, package)
+            self.assertIn(setting, self.workflow)
+
     def test_qualification_cannot_enter_publication_steps(self):
         workflow = self.workflow
         for name in (

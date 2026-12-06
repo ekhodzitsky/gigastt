@@ -35,13 +35,14 @@ let package = Package(
         .target(
             name: "GigaSTT",
             dependencies: ["GigasttFFI"],
-            // ONNX Runtime inside the static archive is C++; its `-lc++` link
-            // directive is emitted by cargo for the Rust link only and does not
-            // propagate through the xcframework, so the consumer link must add
-            // libc++ explicitly or the final app fails with undefined
-            // `std::__1::*` symbols.
+            // Cargo's native link directives for the static ONNX Runtime
+            // archive do not propagate through the XCFramework. Match the
+            // platform consumer link used by the archive qualification.
             linkerSettings: [
-                .linkedLibrary("c++")
+                .linkedLibrary("c++"),
+                .linkedLibrary("iconv"),
+                .linkedFramework("Foundation"),
+                .linkedFramework("CoreML")
             ]
         )
     ]
