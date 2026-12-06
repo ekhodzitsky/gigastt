@@ -22,7 +22,9 @@ cannot be consumed via URL).
 
 ## Requirements
 
-- iOS 15 or later, or macOS 13 or later (Apple Silicon)
+- iOS 15.1 or later, or macOS 13.4 or later (Apple Silicon)
+  for source builds with the pinned ONNX Runtime 1.31.0 archives. The Apple
+  build workflow and SwiftPM manifest use these deployment minimums.
 - Xcode 15 or later (Swift 5.9 tools)
 
 ## Installation

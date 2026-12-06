@@ -95,6 +95,17 @@ class AppleQualificationTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
 
+    def test_apple_build_and_package_deployment_targets_match(self):
+        # The locked ORT 1.31.0 arm64 archives carry these minimum OS
+        # versions in their Mach-O build commands.
+        self.assertRegex(self.workflow, r"(?m)^  IPHONEOS_DEPLOYMENT_TARGET: '15\.1'$")
+        self.assertRegex(self.workflow, r"(?m)^  MACOSX_DEPLOYMENT_TARGET: '13\.4'$")
+        self.assertIn('platforms: [.macOS("13.4")]', self.workflow)
+        self.assertIn('platforms: [.iOS("15.1")]', self.workflow)
+        package = (ROOT / 'packaging/swift/Package.swift').read_text()
+        self.assertIn('.iOS("15.1")', package)
+        self.assertIn('.macOS("13.4")', package)
+
     def test_qualification_cannot_enter_publication_steps(self):
         workflow = self.workflow
         for name in (

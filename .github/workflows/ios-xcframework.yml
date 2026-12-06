@@ -25,6 +25,10 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The pinned ONNX Runtime 1.31.0 arm64 archives were built with these
+  # minimum OS versions. The Rust defaults target older OS releases.
+  IPHONEOS_DEPLOYMENT_TARGET: '15.1'
+  MACOSX_DEPLOYMENT_TARGET: '13.4'
 
 # softprops/action-gh-release updates the existing release to attach the
 # xcframework zip; the GITHUB_TOKEN needs `contents: write` or the API call
@@ -211,7 +215,7 @@ jobs:
           // the released url) plus an executable target that calls into the C ABI.
           let package = Package(
               name: "smoke",
-              platforms: [.macOS(.v13)],
+              platforms: [.macOS("13.4")],
               targets: [
                   .binaryTarget(name: "GigasttFFI", path: "GigasttFFI.xcframework"),
                   .target(
@@ -277,6 +281,8 @@ jobs:
             printf 'Source tree: %s\n' "$(git rev-parse HEAD^{tree})"
             shasum -a 256 Cargo.lock
             printf 'XCFramework SHA256: %s\n' "$ARCHIVE_CHECKSUM"
+            printf 'iOS deployment target: %s\n' "$IPHONEOS_DEPLOYMENT_TARGET"
+            printf 'macOS deployment target: %s\n' "$MACOSX_DEPLOYMENT_TARGET"
             rustc --version
             cargo --version
             xcodebuild -version
@@ -491,7 +497,7 @@ jobs:
           import PackageDescription
           let package = Package(
               name: "Consumer",
-              platforms: [.iOS(.v15)],
+              platforms: [.iOS("15.1")],
               dependencies: [
                   .package(url: "https://github.com/ekhodzitsky/gigastt-swift", from: "$VERSION")
               ],

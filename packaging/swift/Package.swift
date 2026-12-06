@@ -4,8 +4,8 @@ import PackageDescription
 let package = Package(
     name: "GigaSTT",
     platforms: [
-        .iOS(.v15),
-        .macOS(.v13)
+        .iOS("15.1"),
+        .macOS("13.4")
     ],
     products: [
         .library(name: "GigaSTT", targets: ["GigaSTT"])
