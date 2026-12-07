@@ -97,7 +97,7 @@ fn test_source_frame_limit_uses_opus_decode_rate() {
             Some(limit_secs),
             ChannelSelect::Mono,
         );
-        #[cfg(feature = "unlace")]
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
         if data == include_bytes!("../../../../tests/fixtures/opus/opus_sf16.webm") {
             assert!(
                 result

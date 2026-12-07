@@ -79,7 +79,7 @@ enum Source {
         /// move. Bounded by one chunk plus one packet.
         pending: Vec<f32>,
     },
-    #[cfg(feature = "unlace")]
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     Unlace {
         stream: Box<super::unlace::UnlaceSource>,
         resampler: Box<ResampleTo16k>,

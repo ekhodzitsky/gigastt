@@ -12,7 +12,7 @@ mod pcm_source;
 mod resample;
 mod stream;
 mod telephony;
-#[cfg(feature = "unlace")]
+#[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
 mod unlace;
 #[cfg(feature = "file-decode")]
 mod vad_windows;

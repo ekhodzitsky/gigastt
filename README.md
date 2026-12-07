@@ -88,8 +88,10 @@ gigastt watch inbox/ transcripts/
 
 Files include WAV, AAC/M4A, MP3, FLAC, OGG/Vorbis, OGG/Opus, WebM/Opus and supported Matroska/AAC.
 Syom decodes AAC by default, with Unlace demuxing supported Matroska/AAC files.
-The optional, default-off [unlace WebM/Matroska Opus adapter](docs/unlace.md) provides
+The default [Unlace WebM/Matroska Opus route](docs/unlace.md) provides
 strict Opus trim and completeness checks with different file admission rules.
+The explicit `legacy-webm-opus` build feature retains the previous compatibility
+route; there is no automatic fallback.
 WAV telephony codecs and raw G.711/G.722 are supported; see the
 [format and codec reference](docs/api.md#audio-formats-and-telephony-codecs).
 

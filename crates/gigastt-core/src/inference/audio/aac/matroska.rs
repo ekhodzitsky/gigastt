@@ -146,7 +146,7 @@ fn generic_probe(stream: SourceStream) -> Result<Format> {
 impl MatroskaSource {
     pub(super) fn open(input: Reader, limit: Option<f64>) -> Result<Option<Self>> {
         // Codec identification alone is not an admission decision. In
-        // particular, the opt-in Opus path accepts some headers that the
+        // particular, the strict Opus path accepts some headers that the
         // generic demux cannot identify; leave those to existing consumers.
         let Ok(format) = generic_probe(MediaSourceStream::new(Box::new(input), Default::default()))
         else {

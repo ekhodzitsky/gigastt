@@ -39,13 +39,16 @@ pub(crate) fn load_audio_channels_bounded(
     if let Some(planes) = try_decode_planes_path(path, max_audio_secs)? {
         return Ok(planes);
     }
-    #[cfg(feature = "unlace")]
-    if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+    let unidentified = match super::super::unlace::UnlaceSource::probe(
         std::fs::File::open(path)?,
         Some(whole_buffer_limit_secs(max_audio_secs)),
-    )? {
-        return stream.drain_channels(None);
-    }
+    ) {
+        Ok(Some(stream)) => return stream.drain_channels(None),
+        Ok(None) => None,
+        Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => Some(error),
+        Err(error) => return Err(error),
+    };
     let file =
         std::fs::File::open(path).with_context(|| format!("Failed to open audio file: {path}"))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -66,7 +69,15 @@ pub(crate) fn load_audio_channels_bounded(
             .to_string_lossy()
     );
 
-    decode_audio_inner_channels(mss, hint, &source_label, max_audio_secs, None)
+    decode_audio_inner_channels(
+        mss,
+        hint,
+        &source_label,
+        max_audio_secs,
+        None,
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        unidentified,
+    )
 }
 
 /// Decode raw audio bytes to one f32 sample vector per channel at 16 kHz.
@@ -102,16 +113,27 @@ pub fn decode_audio_bytes_shared_channels_bounded_with_abort(
         check_decode_abort(abort)?;
         return Ok(planes);
     }
-    #[cfg(feature = "unlace")]
-    if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+    let unidentified = match super::super::unlace::UnlaceSource::probe(
         std::io::Cursor::new(data.clone()),
         Some(whole_buffer_limit_secs(max_audio_secs)),
-    )? {
-        return stream.drain_channels(abort);
-    }
+    ) {
+        Ok(Some(stream)) => return stream.drain_channels(abort),
+        Ok(None) => None,
+        Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => Some(error),
+        Err(error) => return Err(error),
+    };
     let source = BytesMediaSource::new(data);
     let mss = MediaSourceStream::new(Box::new(source), Default::default());
-    decode_audio_inner_channels(mss, Hint::new(), "bytes", max_audio_secs, abort)
+    decode_audio_inner_channels(
+        mss,
+        Hint::new(),
+        "bytes",
+        max_audio_secs,
+        abort,
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        unidentified,
+    )
 }
 
 /// Shared non-mixing decode: probe → format → decode → per-channel resample.
@@ -122,6 +144,9 @@ fn decode_audio_inner_channels<'s>(
     source_label: &str,
     max_audio_secs: Option<f64>,
     abort: Option<&(dyn Fn() -> bool + Sync)>,
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))] unidentified: Option<
+        anyhow::Error,
+    >,
 ) -> Result<Vec<Vec<f32>>> {
     let mut format = symphonia::default::get_probe()
         .probe(
@@ -133,6 +158,8 @@ fn decode_audio_inner_channels<'s>(
         .context("Unsupported audio format")?;
 
     check_decode_abort(abort)?;
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+    super::super::unlace::require_non_opus_after_identification_error(&*format, unidentified)?;
     let track = format
         .default_track(TrackType::Audio)
         .context("No audio track found")?;

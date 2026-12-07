@@ -868,7 +868,7 @@ This applies to every file-transcription endpoint (`/v1/transcribe`,
 | ADTS, LATM/LOAS, M4A, bounded fragmented MP4 (AAC-LC, HE-AAC, AAC-LD) | syom 0.10.3 |
 | AAC in supported Matroska (explicit AudioSpecificConfig or legacy mono/stereo LC CodecID) | strict Unlace demux + syom |
 | OGG/Opus, `.opus` (Telegram voice) | built-in fallback (`opura`, pure Rust) |
-| WebM/Opus, Matroska (browser `MediaRecorder`) | symphonia demux + the same Opus fallback |
+| Supported WebM/Opus, Matroska/Opus (browser `MediaRecorder`) | strict Unlace demux + Opura; see [compatibility build](unlace.md) |
 | Raw headerless `.ulaw` / `.alaw` / `.g722` | ryf — requires `?codec=` |
 
 **Opus notes**
@@ -877,8 +877,9 @@ This applies to every file-transcription endpoint (`/v1/transcribe`,
   and are resampled to the model's 16 kHz; stereo is mixed to mono. Multistream
   (>2 channel) OGG/Opus is not supported.
 - **WebM/Opus** is what a browser's `MediaRecorder` produces — it offers the page
-  no other container — so `audio/webm;codecs=opus` uploads directly, including
-  the live form whose Segment and Clusters carry no declared size. The
+  no other container — so supported `audio/webm;codecs=opus` uploads directly,
+  including compatible live forms whose Segment and Clusters carry no declared size.
+  Conflicting timing metadata may now be rejected; see the compatibility build. The
   container is Matroska, so an `.mkv` holding audio this build can decode works
   too; video tracks are ignored.
 

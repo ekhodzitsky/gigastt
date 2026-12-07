@@ -20,7 +20,7 @@ impl PcmSource {
             Source::Opus { .. } => self.fill_opus(target, abort),
             Source::Wave(_) => self.fill_wave(target, abort),
             Source::Aac(_) => self.fill_aac(target, abort),
-            #[cfg(feature = "unlace")]
+            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
             Source::Unlace { .. } => self.fill_unlace(target, abort),
         }
     }
@@ -199,7 +199,7 @@ impl PcmSource {
         Ok(())
     }
 
-    #[cfg(feature = "unlace")]
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     fn fill_unlace(
         &mut self,
         target: usize,

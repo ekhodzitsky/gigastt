@@ -62,8 +62,10 @@ or unsupported container structure is rejected rather than retried.
 A layout-only mono scan may stop early; it does not certify trailing CRCs.
 Modern AAC requires explicit AudioSpecificConfig; the deprecated
 MPEG2/LC and MPEG4/LC CodecIDs may instead specify a standard indexed
-sample rate and mono/stereo layout. The existing opt-in `unlace` feature
-still controls WebM/Matroska Opus demuxing. The deprecated `extended-aac`
+sample rate and mono/stereo layout. WebM/Matroska Opus also uses strict
+Unlace demux by default; the `legacy-webm-opus` build feature restores the
+previous Symphonia Opus route only. It takes precedence over the historical
+`unlace` alias. See [Opus demuxing and migration](unlace.md). The deprecated `extended-aac`
 feature remains a compatibility alias for `file-decode`. Prefer enabling
 `file-decode` directly when using the core without its default features.
 The shared PCM source uses bounded synchronous pull for ordinary seekable
