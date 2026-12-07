@@ -10,7 +10,6 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use super::super::MAX_SAMPLE_RATE;
-#[cfg(feature = "extended-aac")]
 use super::super::aac::{try_decode_planes_bytes, try_decode_planes_path};
 use super::super::opus::{OPUS_DECODE_RATE, decode_opus_channels_with_abort, next_demux_packet};
 use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
@@ -37,7 +36,6 @@ pub(crate) fn load_audio_channels_bounded(
     path: &str,
     max_audio_secs: Option<f64>,
 ) -> Result<Vec<Vec<f32>>> {
-    #[cfg(feature = "extended-aac")]
     if let Some(planes) = try_decode_planes_path(path, max_audio_secs)? {
         return Ok(planes);
     }
@@ -100,7 +98,6 @@ pub fn decode_audio_bytes_shared_channels_bounded_with_abort(
     abort: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<Vec<Vec<f32>>> {
     check_decode_abort(abort)?;
-    #[cfg(feature = "extended-aac")]
     if let Some(planes) = try_decode_planes_bytes(data.clone(), max_audio_secs, abort)? {
         check_decode_abort(abort)?;
         return Ok(planes);

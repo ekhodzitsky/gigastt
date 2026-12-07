@@ -191,7 +191,7 @@ mod tests {
             ];
             for mut source in sources {
                 let actual = collect(|| {
-                    source.recv_block().map(|b| match b {
+                    source.recv_block(None).map(|b| match b {
                         super::super::AacRecv::Block(block) => Some(block),
                         super::super::AacRecv::Eof => None,
                     })

@@ -70,11 +70,19 @@ else
     (cd "$BUNDLE_DIR" && shasum -a 256 -c SHA256SUMS.txt)
 fi
 
-# Install both complete decoder notices alongside the local documentation.
+# Install the complete decoder notices alongside the local documentation.
 NOTICE_DIR="notices/opura-0.2.14"
 install -d "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}"
 install -m 0644 "${BUNDLE_DIR}/${NOTICE_DIR}/LICENSE" \
     "${BUNDLE_DIR}/${NOTICE_DIR}/THIRD_PARTY_NOTICES.md" "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}/"
+NOTICE_DIR="notices/syom-0.10.3"
+install -d "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}"
+install -m 0644 "${BUNDLE_DIR}/${NOTICE_DIR}/LICENSE" \
+    "${BUNDLE_DIR}/${NOTICE_DIR}/NOTICE" "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}/"
+
+NOTICE_DIR="notices/unlace-0.2.5"
+install -d "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}"
+install -m 0644 "${BUNDLE_DIR}/${NOTICE_DIR}/LICENSE" "${PREFIX}/share/doc/gigastt/${NOTICE_DIR}/"
 
 # 2. Binary.
 echo ">> installing binary to ${PREFIX}/bin/gigastt"

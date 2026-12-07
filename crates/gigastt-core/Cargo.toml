@@ -54,10 +54,10 @@ diarization = ["dep:polyvoice"]
 # side-load models and feed raw PCM).
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
-unlace = ["file-decode", "dep:unlace"]
-file-decode = ["dep:symphonia", "dep:ryf", "dep:opura"] # file transcription; raw-PCM streaming does not need it
-# Opt-in AAC transport/profile expansion.
-extended-aac = ["file-decode", "dep:syom"]
+unlace = ["file-decode"]
+# Deprecated compatibility alias; AAC is included in file-decode.
+extended-aac = ["file-decode"]
+file-decode = ["dep:symphonia", "dep:ryf", "dep:opura", "dep:syom", "dep:unlace"] # file transcription; raw-PCM streaming does not need it
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
 # Explicit side-loaded oneMKL frontend for qualified v4 packs (GNU Linux x86-64 only).
@@ -92,7 +92,8 @@ rustfft = "6"
 sentencepiece-rs = "=0.2.2"
 rubato = "5.0"
 # 0.6.1 fixes APEv2 size overflow and unknown-size WebM Cluster termination.
-symphonia = { version = "0.6.1", features = ["aac", "isomp4", "mkv", "mp3", "ogg", "flac", "pcm", "wav"], optional = true }
+# AAC codecs are decoded by Syom; Symphonia retains codec identification.
+symphonia = { version = "0.6.1", features = ["isomp4", "mkv", "mp3", "ogg", "flac", "pcm", "wav"], optional = true }
 # AAC-LC, HE-AAC, and AAC-LD from ADTS, M4A, LATM/LOAS, and bounded fMP4.
 # Zero runtime dependencies, Rust 1.89 minimum.
 syom = { version = "=0.10.3", optional = true }
@@ -103,7 +104,7 @@ ryf = { version = "0.7", optional = true }
 # Pure-Rust Opus packet decoder. Symphonia demuxes the containers but
 # does not provide an Opus decoder.
 opura = { version = "=0.2.14", optional = true }
-unlace = { version = "=0.2.4", optional = true }
+unlace = { version = "=0.2.5", optional = true }
 bytes = "1"
 gigastt-quantize = { version = "2.24.0", path = "../gigastt-quantize", optional = true }
 # VAD, fbank and clustering only in production: speaker inference uses our CPU

@@ -45,3 +45,17 @@ The MP4 edit list presents 123 ticks at a 1000 Hz movie timescale, starting
 at media sample 1024. FFprobe reports 5424 samples at 44100 Hz (rounded down
 from 5424.3 samples). The committed bytes SHA-256 is
 `6a391094cbbc0911065a26787ad2ca8905de2bbd7fc3a4fb4bcb30ca392e3fd5`.
+
+`speech-unlace.mka` is a stream-copy remux of `speech.mka` (same source
+licensing and attribution), with CRC-free Matroska metadata for comparison with the original
+checksummed fixture. FFmpeg 7.0.2-static command:
+`ffmpeg -v error -nostdin -i speech.mka -map 0:a:0 -c:a copy -fflags +bitexact -write_crc32 0 -map_metadata -1 speech-unlace.mka`.
+SHA-256: `71c5e92db9b7fe22f47b450c7a82cdd32ecb0480bbfae681ff4e13f52fd24679`.
+The original producer fixture retains its CRC; it is not replaced by this
+controlled remux.
+
+Independent FFprobe/FFmpeg packet and presentation audit: all 189 compressed
+packets match in payload and timestamps, duration, size and side data. Both
+files decode to 193536 native mono frames at 48 kHz (f32le SHA-256
+`fc58eabfc0a5964737928c16e0cbcb60d18a62f18fb1943a4a9a5ef9c5764c68`).
+The project's existing resampler fence yields 64511 frames at 16 kHz.

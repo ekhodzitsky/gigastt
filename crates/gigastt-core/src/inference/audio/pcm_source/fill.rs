@@ -19,7 +19,6 @@ impl PcmSource {
             Source::Streaming { .. } => self.fill_streaming(target, abort),
             Source::Opus { .. } => self.fill_opus(target, abort),
             Source::Wave(_) => self.fill_wave(target, abort),
-            #[cfg(feature = "extended-aac")]
             Source::Aac(_) => self.fill_aac(target, abort),
             #[cfg(feature = "unlace")]
             Source::Unlace { .. } => self.fill_unlace(target, abort),
@@ -256,7 +255,6 @@ impl PcmSource {
     }
 
     /// [`PcmSource::fill_to`] for AAC decoded by syom.
-    #[cfg(feature = "extended-aac")]
     fn fill_aac(&mut self, target: usize, abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<()> {
         let Source::Aac(aac) = &mut self.src else {
             return Ok(());
@@ -264,7 +262,7 @@ impl PcmSource {
 
         while !self.eof && self.decoded_16k_total < target {
             check_decode_abort(abort)?;
-            let block = aac.recv_block()?;
+            let block = aac.recv_block(abort)?;
             check_decode_abort(abort)?;
             match block {
                 super::super::aac::AacRecv::Block(block) => {

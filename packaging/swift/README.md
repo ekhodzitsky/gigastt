@@ -168,7 +168,7 @@ gh workflow run ios-xcframework.yml --ref main -f qualification_only=true
 
 The workflow builds the exact dispatch commit, assembles the XCFramework
 slices, links actual arm64 iOS device and simulator consumers against their
-SDKs, runs the macOS local consumer smoke, checks packaged Opura notices
+SDKs, runs the macOS local consumer smoke, checks packaged decoder notices
 when present, and uploads `gigastt-xcframework-qualification` with its ZIP and
 source/checksum receipt to the workflow run. This mode performs no release
 attachment, signing, SwiftPM manifest update or mirror push. It verifies source

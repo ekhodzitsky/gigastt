@@ -42,7 +42,7 @@ gigastt is a **6-crate** Cargo workspace:
 | [`gigastt-uniffi`](../crates/gigastt-uniffi) | lib (cdylib) | UniFFI bindings (Python wheels / Swift / Kotlin path) |
 | [`gigastt-node`](../crates/gigastt-node) | lib (cdylib) | napi-rs Node.js / Electron binding |
 
-For the APIs in v2.24.0, use the matching source workspace, or the registry pin `gigastt-core = "2.24"` once that crate version is available. Registry package versions and features can differ from the GitHub application release. For a lean embedded build, disable defaults (`default-features = false`) to drop `tokio` / `reqwest` / `symphonia` / `ryf` / polyvoice; opt capabilities back in via the `net`, `async-pool`, `file-decode`, `diarization`, and `quantize` features (`quantize` is packaging-only — the INT8 quantizer, not a runtime path).
+For the APIs in v2.24.0, use the matching source workspace, or the registry pin `gigastt-core = "2.24"` once that crate version is available. Registry package versions and features can differ from the GitHub application release. For a lean embedded build, disable defaults (`default-features = false`) to drop `tokio` / `reqwest` / `symphonia` / `ryf` / `syom` / `unlace` / `opura` / polyvoice; opt capabilities back in via the `net`, `async-pool`, `file-decode`, `diarization`, and `quantize` features (`quantize` is packaging-only — the INT8 quantizer, not a runtime path).
 
 The core's `transcript` module owns transcript value types independently of
 inference state, the wire protocol and export formatting. Existing
@@ -52,16 +52,30 @@ inference. This is a source-module boundary, **not** a separate Cargo crate:
 `cargo test -p gigastt-core --lib transcript::` exercises model-free value
 contracts, but compiles the core package and its selected runtime dependencies.
 
-The optional `extended-aac` feature implies `file-decode` and enables syom
-0.10.3 for AAC/ADTS, LATM/LOAS, seekable M4A and bounded fragmented MP4.
-It is disabled by default. Symphonia retains non-AAC MP4 and AAC in Matroska.
+With `file-decode` (on by default), syom 0.10.3 handles AAC/ADTS,
+LATM/LOAS, seekable M4A and bounded fragmented MP4. Symphonia retains
+non-AAC MP4 and other Matroska codecs. Symphonia identifies the default
+Matroska audio track with the existing generic probe (not subject to the
+strict reader's header cap). Supported AAC tracks then use the strict Unlace
+reader and Syom. Full decode verifies supported finite CRC scopes, and invalid
+or unsupported container structure is rejected rather than retried.
+A layout-only mono scan may stop early; it does not certify trailing CRCs.
+Modern AAC requires explicit AudioSpecificConfig; the deprecated
+MPEG2/LC and MPEG4/LC CodecIDs may instead specify a standard indexed
+sample rate and mono/stereo layout. The existing opt-in `unlace` feature
+still controls WebM/Matroska Opus demuxing. The deprecated `extended-aac`
+feature remains a compatibility alias for `file-decode`. Prefer enabling
+`file-decode` directly when using the core without its default features.
 The shared PCM source uses bounded synchronous pull for ordinary seekable
 M4A and bare ADTS; other AAC transports use a bounded worker. Bare ADTS can
 feed complete contiguous access units together within its existing read buffer,
 without decoding beyond the current logical block. Buffered ADTS
 duration probing validates tags against the complete coded frame grid; path
 probing leaves the duration unknown instead of reading the entire file.
-Broader concurrent-load performance and platform qualification remains open.
+Earlier opt-in decoder and balanced HTTP load comparisons were run on Linux
+x86-64; broader platform and workload performance remain unqualified. That
+decoder comparison measured higher peak RSS when splitting long stereo AAC
+recordings.
 
 Server surfaces (single process, one primary port unless metrics is enabled):
 

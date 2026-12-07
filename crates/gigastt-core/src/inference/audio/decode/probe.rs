@@ -12,7 +12,6 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
 use super::super::MAX_SAMPLE_RATE;
-#[cfg(feature = "extended-aac")]
 use super::super::aac;
 use super::super::wave;
 use super::BytesMediaSource;
@@ -42,7 +41,6 @@ pub fn probe_duration_bytes(data: Bytes) -> Result<Option<f64>> {
     if ryf::sniff_wav(data.as_ref()) {
         return wave::probe_duration(data.as_ref());
     }
-    #[cfg(feature = "extended-aac")]
     if let aac::ProbeHit::Duration(duration) = aac::probe_bytes(data.as_ref())? {
         return Ok(duration);
     }
@@ -67,7 +65,6 @@ pub fn probe_duration_file(path: &str) -> Result<Option<f64>> {
             .with_context(|| format!("Failed to read audio file: {path}"))?;
         return wave::probe_duration_file(file);
     }
-    #[cfg(feature = "extended-aac")]
     if aac::sniff_file(&mut file).with_context(|| format!("Failed to read audio file: {path}"))? {
         match aac::probe_file(file)? {
             aac::ProbeHit::Duration(duration) => return Ok(duration),

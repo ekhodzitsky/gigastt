@@ -16,6 +16,19 @@ DIGESTS = {
     "LICENSE": "36a17a657e71cac2a86e46bea3957b3a3fac4ada2e3c918de4d2253b2b52db12",
     "THIRD_PARTY_NOTICES.md": "7e382e1c7dcc128a693f4b5fb9d82b93828864f05d29fb5db548b5edb2457e57",
 }
+SYOM_NOTICES = Path("notices/syom-0.10.3")
+SYOM_DIGESTS = {
+    "LICENSE": "a708941648b86e87f6952dd0c3c95d68cfdb3eded139b6e7ac2a3fc822a815c4",
+    "NOTICE": "805cbd0fec63300eae0ae840b9b2d901b864582d78365b69579a469c406982aa",
+}
+UNLACE_NOTICES = Path("notices/unlace-0.2.5")
+UNLACE_DIGESTS = {
+    "LICENSE": "6fe69a291ac51ce0bd3e3db5bdac713a2546071508a7ee6eb012397c83587f3a",
+}
+PAYLOAD = {directory / name: digest
+           for directory, digests in ((NOTICES, DIGESTS), (SYOM_NOTICES, SYOM_DIGESTS),
+                                      (UNLACE_NOTICES, UNLACE_DIGESTS))
+           for name, digest in digests.items()}
 
 
 def archive_step(name="Package tarball"):
@@ -41,8 +54,8 @@ class ArchiveNotices(unittest.TestCase):
                 shutil.copy(path, self.src / "scripts")
 
     def check_notices(self, folder):
-        for name, expected in DIGESTS.items():
-            self.assertEqual(hashlib.sha256((folder / NOTICES / name).read_bytes()).hexdigest(), expected)
+        for name, expected in PAYLOAD.items():
+            self.assertEqual(hashlib.sha256((folder / name).read_bytes()).hexdigest(), expected)
 
     def package_cli(self, runner):
         target = self.src / "target/test/release"
@@ -60,8 +73,8 @@ class ArchiveNotices(unittest.TestCase):
                 result = self.package_cli(runner)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 with tarfile.open(self.src / "gigastt-0-test.tar.gz") as archive:
-                    for name, expected in DIGESTS.items():
-                        data = archive.extractfile("./" + (NOTICES / name).as_posix()).read()
+                    for name, expected in PAYLOAD.items():
+                        data = archive.extractfile("./" + name.as_posix()).read()
                         self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
 
     def test_older_source_checkout(self):
@@ -73,10 +86,28 @@ class ArchiveNotices(unittest.TestCase):
         with tarfile.open(self.src / "gigastt-0-test.tar.gz") as archive:
             self.assertFalse(any("opura" in name for name in archive.getnames()))
 
+    def test_opura_only_older_source_checkout(self):
+        lock = self.src / "Cargo.lock"
+        entries = lock.read_text().split("[[package]]")
+        lock.write_text("[[package]]".join(
+            entry for entry in entries if not {'name = "syom"', 'name = "unlace"'}.intersection(entry.splitlines())))
+        # An older release source has neither the Syom package nor its notices.
+        shutil.rmtree(self.src / "packaging" / SYOM_NOTICES)
+        shutil.rmtree(self.src / "packaging" / UNLACE_NOTICES)
+        result = self.package_cli("Linux")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with tarfile.open(self.src / "gigastt-0-test.tar.gz") as archive:
+            self.assertFalse(any("syom" in name or "unlace" in name for name in archive.getnames()))
+            for name, expected in DIGESTS.items():
+                data = archive.extractfile("./" + (NOTICES / name).as_posix()).read()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
+
     def test_missing_or_corrupt_source(self):
-        for name, data in (("LICENSE", b"damaged"), ("THIRD_PARTY_NOTICES.md", None)):
+        for name, data in ((NOTICES / "LICENSE", b"damaged"), (NOTICES / "THIRD_PARTY_NOTICES.md", None),
+                           (SYOM_NOTICES / "LICENSE", b"damaged"), (SYOM_NOTICES / "NOTICE", None),
+                           (UNLACE_NOTICES / "LICENSE", b"damaged"), (UNLACE_NOTICES / "LICENSE", None)):
             with self.subTest(name=name):
-                source = self.src / "packaging" / NOTICES / name
+                source = self.src / "packaging" / name
                 original = source.read_bytes()
                 if data is None:
                     source.unlink()
@@ -112,8 +143,8 @@ class ArchiveNotices(unittest.TestCase):
         result = self.package_ffi()
         self.assertEqual(result.returncode, 0, result.stderr)
         with tarfile.open(self.src / "gigastt-ffi-0-test.tar.gz") as archive:
-            for name, expected in DIGESTS.items():
-                data = archive.extractfile("./" + (NOTICES / name).as_posix()).read()
+            for name, expected in PAYLOAD.items():
+                data = archive.extractfile("./" + name.as_posix()).read()
                 self.assertEqual(hashlib.sha256(data).hexdigest(), expected)
             for name in ("lib/libgigastt_ffi.so", "lib/libgigastt_ffi.a", "include/gigastt.h"):
                 self.assertEqual(archive.extractfile("./" + name).read(), Path(name).name.encode())
@@ -127,9 +158,11 @@ class ArchiveNotices(unittest.TestCase):
             self.assertFalse(any("opura" in name for name in archive.getnames()))
 
     def test_ffi_missing_or_corrupt_source(self):
-        for name, data in (("LICENSE", b"damaged"), ("THIRD_PARTY_NOTICES.md", None)):
+        for name, data in ((NOTICES / "LICENSE", b"damaged"), (NOTICES / "THIRD_PARTY_NOTICES.md", None),
+                           (SYOM_NOTICES / "LICENSE", b"damaged"), (SYOM_NOTICES / "NOTICE", None),
+                           (UNLACE_NOTICES / "LICENSE", b"damaged"), (UNLACE_NOTICES / "LICENSE", None)):
             with self.subTest(name=name):
-                source = self.src / "packaging" / NOTICES / name
+                source = self.src / "packaging" / name
                 original = source.read_bytes()
                 if data is None:
                     source.unlink()
@@ -160,9 +193,9 @@ class ArchiveNotices(unittest.TestCase):
     def test_deb_notice_assets(self):
         manifest = ROOT / "crates/gigastt/Cargo.toml"
         assets = tomllib.loads(manifest.read_text())["package"]["metadata"]["deb"]["assets"]
-        for name, digest in DIGESTS.items():
+        for name, digest in PAYLOAD.items():
             with self.subTest(name=name):
-                relative = (NOTICES / name).as_posix()
+                relative = name.as_posix()
                 target = "usr/share/doc/gigastt/" + relative
                 matches = [asset for asset in assets if asset[1] == target]
                 self.assertEqual(matches, [["../../packaging/" + relative, target, "644"]])
@@ -172,9 +205,11 @@ class ArchiveNotices(unittest.TestCase):
     def test_deb_preflight(self):
         result = self.deb_preflight()
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name, data in (("LICENSE", b"damaged"), ("THIRD_PARTY_NOTICES.md", None)):
+        for name, data in ((NOTICES / "LICENSE", b"damaged"), (NOTICES / "THIRD_PARTY_NOTICES.md", None),
+                           (SYOM_NOTICES / "LICENSE", b"damaged"), (SYOM_NOTICES / "NOTICE", None),
+                           (UNLACE_NOTICES / "LICENSE", b"damaged"), (UNLACE_NOTICES / "LICENSE", None)):
             with self.subTest(name=name):
-                source = self.src / "packaging" / NOTICES / name
+                source = self.src / "packaging" / name
                 original = source.read_bytes()
                 if data is None:
                     source.unlink()
@@ -192,6 +227,22 @@ class ArchiveNotices(unittest.TestCase):
         (self.src / "scripts/stage-opura-notices.py").unlink()
         result = self.deb_preflight()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_changed_unlace_package_pin(self):
+        lock = self.src / "Cargo.lock"
+        lock.write_text(lock.read_text().replace(
+            'name = "unlace"\nversion = "0.2.5"', 'name = "unlace"\nversion = "0.2.6"'))
+        for result in (self.package_cli("Linux"), self.package_ffi(), self.deb_preflight()):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Unlace package pin differs", result.stderr)
+
+    def test_changed_syom_package_pin(self):
+        lock = self.src / "Cargo.lock"
+        lock.write_text(lock.read_text().replace(
+            'name = "syom"\nversion = "0.10.3"', 'name = "syom"\nversion = "0.10.4"'))
+        for result in (self.package_cli("Linux"), self.package_ffi(), self.deb_preflight()):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Syom package pin differs", result.stderr)
 
     def test_offline_bundle_and_installer(self):
         models = self.tmp / "models"
@@ -216,8 +267,10 @@ class ArchiveNotices(unittest.TestCase):
         prefix = self.tmp / "prefix"
         install = ["bash", root / "install.sh", "--no-systemd", "--prefix", prefix,
                    "--model-root", self.tmp / "installed-models"]
-        for name, data in (("LICENSE", b"damaged"), ("THIRD_PARTY_NOTICES.md", None)):
-            path = root / NOTICES / name
+        for name, data in ((NOTICES / "LICENSE", b"damaged"), (NOTICES / "THIRD_PARTY_NOTICES.md", None),
+                           (SYOM_NOTICES / "LICENSE", b"damaged"), (SYOM_NOTICES / "NOTICE", None),
+                           (UNLACE_NOTICES / "LICENSE", b"damaged"), (UNLACE_NOTICES / "LICENSE", None)):
+            path = root / name
             original = path.read_bytes()
             if data is None:
                 path.unlink()

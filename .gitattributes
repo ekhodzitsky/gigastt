@@ -3,6 +3,8 @@ benchmark/results/multilingual_public_20261001/upstream_scoring/*.csv -text whit
 
 # Preserve byte-for-byte copies of published third-party notices on Windows.
 packaging/notices/opura-0.2.14/* -text
+packaging/notices/syom-0.10.3/* -text
+packaging/notices/unlace-0.2.5/* -text
 
 # Preserve generated aggregate TSV bytes, including empty trailing fields.
 docs/benchmarks/v4-2026-11-28/*.tsv -text whitespace=-blank-at-eol

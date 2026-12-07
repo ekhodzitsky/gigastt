@@ -84,6 +84,8 @@ RUN find crates -name '*.rs' -exec touch {} + && \
 # Stage the pinned redistribution notices only after compiling the application.
 COPY scripts/stage-opura-notices.py scripts/
 COPY packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md packaging/notices/opura-0.2.14/
+COPY packaging/notices/syom-0.10.3/LICENSE packaging/notices/syom-0.10.3/NOTICE packaging/notices/syom-0.10.3/
+COPY packaging/notices/unlace-0.2.5/LICENSE packaging/notices/unlace-0.2.5/
 RUN python3 scripts/stage-opura-notices.py opura-distribution
 
 # --- Explicit v4 CPU target (select with BuildKit --platform linux/amd64 --target v4-cpu) ---

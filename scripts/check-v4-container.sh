@@ -47,7 +47,9 @@ test "$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Config.User}
 test "$(docker run --rm --network none "$image" --version)" = "gigastt $application_version"
 docker run --rm --network none --entrypoint sha256sum "$image" /usr/local/bin/gigastt
 # Check complete notice bytes in the built image, not just the source COPY lines.
-for path in packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md; do
+for path in packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md \
+    packaging/notices/syom-0.10.3/LICENSE packaging/notices/syom-0.10.3/NOTICE \
+    packaging/notices/unlace-0.2.5/LICENSE; do
     docker run --rm --network none --entrypoint cat "$image" "/usr/local/share/doc/gigastt/${path#packaging/}" > "$work/notice"
     cmp "$path" "$work/notice"
 done

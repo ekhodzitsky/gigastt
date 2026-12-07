@@ -16,6 +16,19 @@ DIGESTS = {
     "LICENSE": "36a17a657e71cac2a86e46bea3957b3a3fac4ada2e3c918de4d2253b2b52db12",
     "THIRD_PARTY_NOTICES.md": "7e382e1c7dcc128a693f4b5fb9d82b93828864f05d29fb5db548b5edb2457e57",
 }
+SYOM_NOTICES = Path("notices/syom-0.10.3")
+SYOM_DIGESTS = {
+    "LICENSE": "a708941648b86e87f6952dd0c3c95d68cfdb3eded139b6e7ac2a3fc822a815c4",
+    "NOTICE": "805cbd0fec63300eae0ae840b9b2d901b864582d78365b69579a469c406982aa",
+}
+UNLACE_NOTICES = Path("notices/unlace-0.2.5")
+UNLACE_DIGESTS = {
+    "LICENSE": "6fe69a291ac51ce0bd3e3db5bdac713a2546071508a7ee6eb012397c83587f3a",
+}
+PAYLOAD = {directory / name: digest
+           for directory, digests in ((NOTICES, DIGESTS), (SYOM_NOTICES, SYOM_DIGESTS),
+                                      (UNLACE_NOTICES, UNLACE_DIGESTS))
+           for name, digest in digests.items()}
 
 
 def stage_step(name):
@@ -36,6 +49,8 @@ class NodeNotices(unittest.TestCase):
         shutil.copy(ROOT / "Cargo.lock", self.src)
         self.notice = self.src / "packaging" / NOTICES
         shutil.copytree(ROOT / "packaging" / NOTICES, self.notice)
+        shutil.copytree(ROOT / "packaging" / SYOM_NOTICES, self.src / "packaging" / SYOM_NOTICES)
+        shutil.copytree(ROOT / "packaging" / UNLACE_NOTICES, self.src / "packaging" / UNLACE_NOTICES)
         (self.src / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/stage-opura-notices.py", self.src / "scripts")
         (self.node / "gigastt.test.node").write_bytes(b"native fixture")
@@ -45,8 +60,8 @@ class NodeNotices(unittest.TestCase):
                               capture_output=True, text=True, env=dict(os.environ, RUNNER_OS="Linux", TARGET="test"))
 
     def check_archive(self, archive, prefix=""):
-        for name, expected in DIGESTS.items():
-            member = prefix + (NOTICES / name).as_posix()
+        for name, expected in PAYLOAD.items():
+            member = prefix + name.as_posix()
             self.assertEqual(hashlib.sha256(archive.extractfile(member).read()).hexdigest(), expected)
 
     def test_actual_npm_pack(self):
@@ -95,6 +110,28 @@ class NodeNotices(unittest.TestCase):
                 original_lock = lock.read_text()
                 lock.write_text(original_lock.replace('name = "opura"\nversion = "0.2.14"',
                                                       'name = "opura"\nversion = "0.2.15"'))
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                lock.write_text(original_lock)
+                syom_license = self.src / "packaging" / SYOM_NOTICES / "LICENSE"
+                syom_original = syom_license.read_bytes()
+                syom_license.write_bytes(b"corrupt")
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                syom_license.unlink()
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                syom_license.write_bytes(syom_original)
+                lock.write_text(original_lock.replace('name = "syom"\nversion = "0.10.3"',
+                                                      'name = "syom"\nversion = "0.10.4"'))
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                lock.write_text(original_lock)
+                unlace_license = self.src / "packaging" / UNLACE_NOTICES / "LICENSE"
+                unlace_original = unlace_license.read_bytes()
+                unlace_license.write_bytes(b"corrupt")
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                unlace_license.unlink()
+                self.assertNotEqual(self.stage(step).returncode, 0)
+                unlace_license.write_bytes(unlace_original)
+                lock.write_text(original_lock.replace('name = "unlace"\nversion = "0.2.5"',
+                                                      'name = "unlace"\nversion = "0.2.6"'))
                 self.assertNotEqual(self.stage(step).returncode, 0)
                 lock.write_text(original_lock)
                 self.assertFalse(list(self.node.glob("opura-notices*.tar.gz")))

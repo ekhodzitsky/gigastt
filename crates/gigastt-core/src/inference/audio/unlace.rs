@@ -622,11 +622,14 @@ mod tests {
     }
 
     #[test]
-    fn nonopus_matroska_with_legacy_metadata_uses_legacy_decoder() {
+    fn nonopus_matroska_with_late_tracks_uses_legacy_decoder() {
         use super::super::decode::{decode_audio_bytes, decode_audio_file};
         let data = include_bytes!("../../../tests/fixtures/unlace/nonopus-vorbis.mka");
+        // Checksummed metadata is now supported. Late Tracks still require
+        // the existing generic demux for non-Opus codecs.
+        let late = include_bytes!("../../../tests/fixtures/unlace/nonopus-late-tracks.mka");
         let mut demux = Demuxer::new(
-            std::io::Cursor::new(data),
+            std::io::Cursor::new(late),
             AudioSelection::First,
             DemuxLimits::default(),
         )
@@ -645,7 +648,6 @@ mod tests {
         assert!(refused, "fixture must exercise an admission difference");
         let pcm = decode_audio_bytes(data).unwrap();
         assert!(!pcm.is_empty());
-        let late = include_bytes!("../../../tests/fixtures/unlace/nonopus-late-tracks.mka");
         assert_eq!(decode_audio_bytes(late).unwrap(), pcm);
         let mut file = tempfile::NamedTempFile::with_suffix(".mka").unwrap();
         std::io::Write::write_all(&mut file, data).unwrap();

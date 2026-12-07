@@ -73,7 +73,6 @@ fn scan_channels_inner(
     abort: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<PreparedChannels> {
     check_decode_abort(abort)?;
-    #[cfg(feature = "extended-aac")]
     if let Some(scan) = super::super::aac::try_scan_bytes(data.clone(), max_audio_secs, abort)? {
         return Ok(PreparedChannels {
             scan,
