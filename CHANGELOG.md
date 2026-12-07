@@ -15,6 +15,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
+- Add opt-in `extended-aac` source builds using syom 0.10.3 for enhanced
+  AAC transport/profile decoding and presentation trimming. Preserve the
+  default Symphonia path while broader load and platform qualification remains open.
+
 - Add an explicit source-build XCFramework qualification mode that uploads
   an unsigned CI artifact and source receipt without release publication.
 

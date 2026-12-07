@@ -53,6 +53,7 @@ maintainer-scripts = "../../packaging/debian/"
 
 [features]
 unlace = ["gigastt-core/unlace"]
+extended-aac = ["gigastt-core/extended-aac"]
 default = ["diarization", "quantize"]
 coreml = ["gigastt-core/coreml"]
 cuda = ["gigastt-core/cuda"]
