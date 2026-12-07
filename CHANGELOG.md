@@ -20,8 +20,8 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   other codecs. Supported Matroska AAC uses strict Unlace 0.2.5 demux with finite
   CRC verification and explicit legacy LC metadata support; raw AAC access
   units are decoded by Syom. The opt-in Unlace Opus path is unchanged.
-  Remove the separate `extended-aac`
-  build feature; core consumers can enable `file-decode` instead.
+  Keep `extended-aac` only as a deprecated compatibility alias for
+  `file-decode`; AAC is no longer a separate decoder feature.
 
 - Add an explicit source-build XCFramework qualification mode that uploads
   an unsigned CI artifact and source receipt without release publication.

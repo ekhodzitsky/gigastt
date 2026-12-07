@@ -63,9 +63,9 @@ A layout-only mono scan may stop early; it does not certify trailing CRCs.
 Modern AAC requires explicit AudioSpecificConfig; the deprecated
 MPEG2/LC and MPEG4/LC CodecIDs may instead specify a standard indexed
 sample rate and mono/stereo layout. The existing opt-in `unlace` feature
-still controls WebM/Matroska Opus demuxing. The former
-`extended-aac` feature has been removed: enable `file-decode` instead
-when using the core without its default features.
+still controls WebM/Matroska Opus demuxing. The deprecated `extended-aac`
+feature remains a compatibility alias for `file-decode`. Prefer enabling
+`file-decode` directly when using the core without its default features.
 The shared PCM source uses bounded synchronous pull for ordinary seekable
 M4A and bare ADTS; other AAC transports use a bounded worker. Bare ADTS can
 feed complete contiguous access units together within its existing read buffer,

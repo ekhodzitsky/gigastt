@@ -55,6 +55,8 @@ diarization = ["dep:polyvoice"]
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
 unlace = ["file-decode"]
+# Deprecated compatibility alias; AAC is included in file-decode.
+extended-aac = ["file-decode"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura", "dep:syom", "dep:unlace"] # file transcription; raw-PCM streaming does not need it
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]

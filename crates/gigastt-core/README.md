@@ -97,8 +97,11 @@ from the dependency graph. Opt features back in as needed.
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |
 | `ane` / `candle` | off | non-ORT backends (Apple Neural Engine `.mlpackage` / Candle+Metal) |
 
-The former `extended-aac` feature is no longer needed. For lean builds,
-enable `file-decode` to include syom AAC; omitting it excludes syom.
+The deprecated `extended-aac` feature remains a compatibility alias for
+`file-decode`. AAC decoding is already included in standard file builds.
+For lean builds, enable `file-decode` or its legacy alias to include Syom AAC.
+With neither `file-decode` nor features that enable it selected, Syom stays
+out of the build.
 
 File decoding uses Opura for 48 kHz mono/stereo Opus packets. The shared
 container reader, frame splitter and 16 kHz resampler are unchanged.
