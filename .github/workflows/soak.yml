@@ -1,4 +1,4 @@
-name: Syom HTTP qualification
+name: Syom balanced HTTP measurement
 
 # Diagnostic branch only. Never merge this replacement of the soak workflow.
 on:
@@ -8,14 +8,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: syom-http-qualification
+  group: syom-http-balanced
   cancel-in-progress: false
 
 jobs:
-  qualify:
-    if: github.ref == 'refs/heads/verify/syom-http-qualification'
+  measure:
+    if: github.ref == 'refs/heads/verify/syom-http-balanced'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
@@ -28,20 +28,20 @@ jobs:
           bash scripts/install-ci-prerequisites.sh
           command -v cmake
           command -v g++
-      - name: Offline qualification contract controls
+      - name: Offline qualification and measurement controls
         working-directory: scripts/verify-syom-http
-        run: python3 -m unittest -v test_qualification test_baseline_he_witness test_hosted
+        run: python3 -m unittest -v test_qualification test_baseline_he_witness test_hosted test_latency_protocol test_balanced_qualification
       - name: Exact public inputs, independent release builds and model pins
         timeout-minutes: 45
         run: bash scripts/verify-syom-http/prepare.sh
-      - name: Frozen paired HTTP qualification
-        timeout-minutes: 20
-        run: bash scripts/verify-syom-http/run.sh
+      - name: Fresh reference and conditional balanced measurement
+        timeout-minutes: 25
+        run: bash scripts/verify-syom-http/run_balanced.sh
       - name: Retain sanitized measurement evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: syom-http-qualification
+          name: syom-http-balanced
           path: ${{ runner.temp }}/syom-http-qualification/evidence/*.json
           if-no-files-found: ignore
           retention-days: 7
