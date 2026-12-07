@@ -1,4 +1,4 @@
-//! Optional bounded sequential WebM/Matroska Opus source.
+//! Bounded sequential WebM/Matroska Opus source.
 //!
 //! This strict path deliberately applies container trim metadata that the
 //! legacy path ignores. It is not a transparent decoder replacement.
@@ -82,12 +82,57 @@ pub(super) struct UnlaceSource {
     ended: bool,
 }
 
+/// Only failure to identify the codec is eligible for generic re-identification.
+#[derive(Debug, thiserror::Error)]
+#[error("Cannot identify WebM audio codec")]
+pub(super) struct CodecIdentificationError(#[source] symphonia::core::errors::Error);
+
+/// If the bounded probe could not identify a codec, preserve the existing
+/// non-Opus decoder only when the ordinary probe positively identifies a
+/// different Matroska audio codec. Recognized Opus failures never reach here.
+pub(super) fn require_non_opus_after_identification_error(
+    format: &dyn symphonia::core::formats::FormatReader,
+    error: Option<anyhow::Error>,
+) -> Result<()> {
+    use symphonia::core::{
+        codecs::audio::{CODEC_ID_NULL_AUDIO, well_known::CODEC_ID_OPUS},
+        formats::{TrackType, well_known::FORMAT_ID_MKV},
+    };
+    let selected = format
+        .default_track(TrackType::Audio)
+        .and_then(|track| track.codec_params.as_ref())
+        .and_then(|params| params.audio())
+        .map(|params| params.codec);
+    let matroska = format.format_info().format == FORMAT_ID_MKV;
+    if let Some(error) = error
+        && (!matroska
+            || selected.is_none_or(|codec| codec == CODEC_ID_OPUS || codec == CODEC_ID_NULL_AUDIO))
+    {
+        return Err(error);
+    }
+    // A generic probe must never admit Matroska Opus when the strict
+    // probe did not select it, including a change in selected track.
+    ensure!(
+        !matroska || selected != Some(CODEC_ID_OPUS),
+        "WebM Opus classification mismatch"
+    );
+    Ok(())
+}
+
 impl UnlaceSource {
     /// Probe without emitting PCM. Non-EBML/non-Opus callers may reopen their
     /// source for the legacy demuxer; recognized malformed input is an error.
     pub(super) fn probe<R: Read + Seek + Send + Sync + 'static>(
         input: R,
         max_audio_secs: Option<f64>,
+    ) -> Result<Option<Self>> {
+        Self::probe_with_budget(input, max_audio_secs, MAX_HEADER_BYTES)
+    }
+
+    fn probe_with_budget<R: Read + Seek + Send + Sync + 'static>(
+        input: R,
+        max_audio_secs: Option<f64>,
+        header_bytes: u64,
     ) -> Result<Option<Self>> {
         use symphonia::core::{
             codecs::audio::well_known::CODEC_ID_OPUS,
@@ -98,7 +143,7 @@ impl UnlaceSource {
         let bounded = Arc::new(AtomicBool::new(true));
         let mut input = ProbeInput {
             inner: input,
-            remaining: MAX_HEADER_BYTES as usize,
+            remaining: header_bytes as usize,
             bounded: Arc::clone(&bounded),
         };
         let mut signature = [0; 4];
@@ -122,7 +167,7 @@ impl UnlaceSource {
                 FormatOptions::default(),
                 MetadataOptions::default(),
             )
-            .context("Cannot identify WebM audio codec")?;
+            .map_err(CodecIdentificationError)?;
         let Some(track) = format.default_track(TrackType::Audio) else {
             return Ok(None);
         };
@@ -144,13 +189,13 @@ impl UnlaceSource {
         let mut demux = Demuxer::new(Box::new(input) as Input, AudioSelection::First, limits)?;
         loop {
             ensure!(
-                demux.position() <= MAX_HEADER_BYTES,
+                demux.position() <= header_bytes,
                 "WebM header exceeds probe budget"
             );
             match demux.poll().context("Invalid WebM header")? {
                 DemuxEvent::TracksReady => {
                     ensure!(
-                        demux.position() <= MAX_HEADER_BYTES,
+                        demux.position() <= header_bytes,
                         "WebM header exceeds probe budget"
                     );
                     break;
@@ -655,6 +700,53 @@ mod tests {
             decode_audio_file(file.path().to_str().unwrap()).unwrap(),
             pcm
         );
+    }
+
+    #[test]
+    fn unidentified_codec_requires_positive_non_opus_selection() {
+        use symphonia::core::{
+            formats::{FormatOptions, probe::Hint},
+            io::MediaSourceStream,
+            meta::MetadataOptions,
+        };
+        let vorbis = include_bytes!("../../../tests/fixtures/unlace/nonopus-vorbis.mka");
+        let opus = include_bytes!("../../../tests/fixtures/opus/opus_rate48.webm");
+        for (data, should_allow) in [(vorbis.as_slice(), true), (opus.as_slice(), false)] {
+            // Exhaust the test probe budget after the EBML signature, before
+            // codec selection. The ordinary classifier still identifies both.
+            let result = UnlaceSource::probe_with_budget(std::io::Cursor::new(data), None, 4);
+            let error = result
+                .err()
+                .expect("bounded codec identification must fail");
+            assert!(error.is::<CodecIdentificationError>());
+            let format = symphonia::default::get_probe()
+                .probe(
+                    &Hint::new(),
+                    MediaSourceStream::new(
+                        Box::new(super::super::decode::BytesMediaSource::new(
+                            bytes::Bytes::from_static(data),
+                        )),
+                        Default::default(),
+                    ),
+                    FormatOptions::default(),
+                    MetadataOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                require_non_opus_after_identification_error(&*format, Some(error)).is_ok(),
+                should_allow
+            );
+            assert_eq!(
+                require_non_opus_after_identification_error(&*format, None).is_ok(),
+                should_allow
+            );
+        }
+        let conflict = include_bytes!("../../../tests/fixtures/opus/opus_sf16.webm");
+        let error = UnlaceSource::probe(std::io::Cursor::new(conflict.as_slice()), None)
+            .err()
+            .unwrap();
+        assert!(!error.is::<CodecIdentificationError>());
+        assert!(format!("{error:#}").contains("InputRateMismatch"));
     }
 
     #[test]

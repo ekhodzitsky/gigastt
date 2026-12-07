@@ -27,12 +27,18 @@ impl PcmSource {
         if let Some(aac) = super::super::aac::try_open_path(path, channel, max_audio_secs)? {
             return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
         }
-        #[cfg(feature = "unlace")]
-        if let Some(stream) =
-            super::super::unlace::UnlaceSource::probe(std::fs::File::open(path)?, max_audio_secs)?
-        {
-            return Ok(Self::from_unlace(stream, channel));
-        }
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        let unidentified = match super::super::unlace::UnlaceSource::probe(
+            std::fs::File::open(path)?,
+            max_audio_secs,
+        ) {
+            Ok(Some(stream)) => return Ok(Self::from_unlace(stream, channel)),
+            Ok(None) => None,
+            Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => {
+                Some(error)
+            }
+            Err(error) => return Err(error),
+        };
         let file = std::fs::File::open(path)
             .with_context(|| format!("Failed to open audio file: {path}"))?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -43,7 +49,14 @@ impl PcmSource {
         {
             hint.with_extension(ext);
         }
-        Self::from_mss(mss, hint, max_audio_secs, channel)
+        Self::from_mss(
+            mss,
+            hint,
+            max_audio_secs,
+            channel,
+            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+            unidentified,
+        )
     }
 
     /// Open a shared, seekable bytes buffer without copying the container.
@@ -59,19 +72,31 @@ impl PcmSource {
         {
             return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
         }
-        #[cfg(feature = "unlace")]
-        if let Some(stream) = super::super::unlace::UnlaceSource::probe(
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        let unidentified = match super::super::unlace::UnlaceSource::probe(
             std::io::Cursor::new(data.clone()),
             max_audio_secs,
-        )? {
-            return Ok(Self::from_unlace(stream, channel));
-        }
+        ) {
+            Ok(Some(stream)) => return Ok(Self::from_unlace(stream, channel)),
+            Ok(None) => None,
+            Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => {
+                Some(error)
+            }
+            Err(error) => return Err(error),
+        };
         let source = BytesMediaSource::new(data);
         let mss = MediaSourceStream::new(Box::new(source), Default::default());
-        Self::from_mss(mss, Hint::new(), max_audio_secs, channel)
+        Self::from_mss(
+            mss,
+            Hint::new(),
+            max_audio_secs,
+            channel,
+            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+            unidentified,
+        )
     }
 
-    #[cfg(feature = "unlace")]
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     fn from_unlace(stream: super::super::unlace::UnlaceSource, channel: ChannelSelect) -> Self {
         Self::new(
             Source::Unlace {
@@ -94,6 +119,8 @@ impl PcmSource {
         hint: Hint,
         max_audio_secs: Option<f64>,
         channel: ChannelSelect,
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        unidentified: Option<anyhow::Error>,
     ) -> Result<Self> {
         let format = symphonia::default::get_probe()
             .probe(
@@ -104,6 +131,8 @@ impl PcmSource {
             )
             .context("Unsupported audio format")?;
 
+        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+        super::super::unlace::require_non_opus_after_identification_error(&*format, unidentified)?;
         let (track_id, sample_rate, channels, decoder_opt) = {
             let track = format
                 .default_track(TrackType::Audio)

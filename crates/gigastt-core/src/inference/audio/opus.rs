@@ -144,12 +144,12 @@ impl OpusStream {
         })
     }
 
-    #[cfg(feature = "unlace")]
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     pub(super) fn packet_frames(data: &[u8]) -> Result<usize> {
         Ok(split_opus_packet(data)?.packet_samples())
     }
 
-    #[cfg(feature = "unlace")]
+    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     pub(super) fn decode_interleaved_packet(&mut self, data: &[u8]) -> Result<&[f32]> {
         let frames = decode_packet_interleaved(
             &mut self.decoder,

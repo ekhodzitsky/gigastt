@@ -54,7 +54,10 @@ diarization = ["dep:polyvoice"]
 # side-load models and feed raw PCM).
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
 async-pool = ["dep:tokio"]                              # async Pool::checkout; blocking path needs neither
+# Historical alias for file-decode. Explicit legacy-webm-opus takes precedence.
 unlace = ["file-decode"]
+# Compatibility build: use Symphonia for WebM/Matroska Opus only.
+legacy-webm-opus = ["file-decode"]
 # Deprecated compatibility alias; AAC is included in file-decode.
 extended-aac = ["file-decode"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura", "dep:syom", "dep:unlace"] # file transcription; raw-PCM streaming does not need it

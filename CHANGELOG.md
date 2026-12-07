@@ -19,7 +19,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   in standard file builds, with presentation trimming. Keep Symphonia for
   other codecs. Supported Matroska AAC uses strict Unlace 0.2.5 demux with finite
   CRC verification and explicit legacy LC metadata support; raw AAC access
-  units are decoded by Syom. The opt-in Unlace Opus path is unchanged.
+  units are decoded by Syom.
   Keep `extended-aac` only as a deprecated compatibility alias for
   `file-decode`; AAC is no longer a separate decoder feature.
 
@@ -81,9 +81,12 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   The sidecar preserves source timing, accepts files up to 120 seconds and
   requires keeping or archiving the input file.
 
-- Optional, default-off `unlace` feature for bounded sequential WebM/Matroska
-  Opus demuxing with block padding and pre-skip; experimental strict admission
-  differs from the default route. See [experimental demuxing](docs/unlace.md).
+- Use strict Unlace WebM/Matroska Opus demuxing by default for file-enabled
+  builds, with block padding and pre-skip. Strict admission and PCM trimming
+  differ from the previous route. The explicit `legacy-webm-opus` compatibility
+  build retains that route; the historical `unlace` feature remains a
+  `file-decode` alias. No automatic fallback occurs. See
+  [Opus demuxing and migration](docs/unlace.md).
 
 - Add an explicit Multilingual-v2 native protocol 1.5 option to the Go SDK,
   validating language conditioning and the selected FP32 profile during

@@ -37,7 +37,7 @@ info:
     WAVE-family containers are decoded via [ryf](https://crates.io/crates/ryf);
     AAC/ADTS, LATM/LOAS and M4A via [syom](https://crates.io/crates/syom);
     other containers via [symphonia](https://github.com/pdeljanov/Symphonia)
-    (Opus packets via pure-Rust `opura`; supported Matroska AAC via Unlace and Syom). Audio is resampled to 16 kHz mono.
+    (Opus packets via pure-Rust `opura`; strict WebM/Matroska Opus demux and supported Matroska AAC via Unlace, AAC via Syom). Audio is resampled to 16 kHz mono.
 
     ## Limits
 

@@ -20,6 +20,7 @@ crate-type = ["cdylib", "lib"]
 name = "gigastt_uniffi"
 
 [features]
+legacy-webm-opus = ["gigastt-core/legacy-webm-opus"]
 default = []
 coreml = ["gigastt-core/coreml"]
 cuda = ["gigastt-core/cuda"]

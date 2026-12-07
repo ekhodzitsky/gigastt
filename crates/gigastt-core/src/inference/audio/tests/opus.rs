@@ -349,7 +349,10 @@ fn test_decode_audio_bytes_webm_opus_live_matches_ffmpeg_reference() {
     let reference_pcm =
         include_bytes!("../../../../tests/fixtures/opus/opus_tone_webm_live_ffmpeg.pcm");
     let result = decode_audio_bytes(webm);
-    if cfg!(feature = "unlace") {
+    if cfg!(all(
+        feature = "file-decode",
+        not(feature = "legacy-webm-opus")
+    )) {
         assert!(result.is_err_and(|e| format!("{e:#}").contains("PaddingExceedsDuration")));
         return;
     }
@@ -383,7 +386,10 @@ fn test_decode_audio_file_webm_extension_matches_bytes() {
     std::io::Write::write_all(&mut tmp, webm).expect("write temp file");
     let via_file = decode_audio_file(tmp.path().to_str().expect("utf-8 path"));
     let via_bytes = decode_audio_bytes(webm);
-    if cfg!(feature = "unlace") {
+    if cfg!(all(
+        feature = "file-decode",
+        not(feature = "legacy-webm-opus")
+    )) {
         for result in [via_file, via_bytes] {
             assert!(result.is_err_and(|e| format!("{e:#}").contains("PaddingExceedsDuration")));
         }
@@ -426,7 +432,11 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     ];
     let mut flat = Vec::with_capacity(cases.len());
     for (name, bytes) in cases {
-        if cfg!(feature = "unlace") && *name == "webm sampling 16 kHz" {
+        if cfg!(all(
+            feature = "file-decode",
+            not(feature = "legacy-webm-opus")
+        )) && *name == "webm sampling 16 kHz"
+        {
             assert!(
                 decode_audio_bytes(bytes)
                     .is_err_and(|e| format!("{e:#}").contains("InputRateMismatch"))
@@ -483,7 +493,10 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     }
     // Identical packets: a rate tag must not move the samples.
     assert_eq!(flat[0], flat[1], "OpusHead input rate changed the PCM");
-    if !cfg!(feature = "unlace") {
+    if !cfg!(all(
+        feature = "file-decode",
+        not(feature = "legacy-webm-opus")
+    )) {
         assert_eq!(flat[2], flat[3], "WebM SamplingFrequency changed the PCM");
     }
 }

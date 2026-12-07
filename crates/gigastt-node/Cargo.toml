@@ -18,6 +18,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
+legacy-webm-opus = ["gigastt-core/legacy-webm-opus"]
 default = []
 coreml = ["gigastt-core/coreml"]
 cuda = ["gigastt-core/cuda"]
