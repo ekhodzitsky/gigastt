@@ -1,9 +1,11 @@
 # Experimental WebM/Matroska demuxing
 
 Build with `cargo build --release --features unlace` to opt into the published
-`unlace` 0.2.4 sequential demuxer for WebM/Matroska Opus files. This feature is
+`unlace` 0.2.5 sequential demuxer for WebM/Matroska Opus files. This feature is
 **off by default**. It enables file decoding and is forwarded by the server crate
 to the core crate. It does not change raw PCM WebSocket recognition.
+Standard file-enabled builds already use Unlace for supported Matroska AAC;
+the opt-in feature only changes the Opus route.
 
 The adapter keeps the existing shared Opus packet splitter and Opura 0.2.14 decoder. It supports
 one enabled mono/stereo Opus audio track with mapping family zero and zero output
@@ -50,8 +52,8 @@ the original normalized RMSE limit of 0.0001 (range 0.000215–0.003826); maximu
 absolute error remains below the original 0.001 limit. The previous codec
 met both limits on 2 of 16. These comparisons hold the demuxer-independent
 codec fixed within each run and do not attribute the codec/reference mismatch
-to container parsing. Custom binary distributions enabling `unlace` must include the full MIT
+to container parsing. Custom binary distributions enabling `file-decode` must include the full MIT
 license from the pinned registry package, preserved in
-`packaging/notices/unlace-0.2.4/LICENSE`. This feature
+`packaging/notices/unlace-0.2.5/LICENSE`. This feature
 is experimental: no ASR quality, performance superiority or transparent migration
 guarantee is implied.

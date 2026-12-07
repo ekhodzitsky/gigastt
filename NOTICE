@@ -11,10 +11,15 @@ decoding in file transcription. The complete published license and third-party
 notices are in `packaging/notices/opura-0.2.14/` in the source tree and accompany
 native binary distributions.
 
-The optional `unlace` feature uses the MIT-licensed unlace 0.2.4
-WebM/Matroska demuxer (https://crates.io/crates/unlace). Custom binary
-distributions that enable it must include
-`packaging/notices/unlace-0.2.4/LICENSE`.
+gigastt uses Syom (https://crates.io/crates/syom) for AAC file decoding. Its
+published MIT license and NOTICE accompany native binary distributions in
+`notices/syom-0.10.3/` (source: `packaging/notices/syom-0.10.3/`). The MIT
+license grants no AAC patent rights; see the upstream NOTICE.
+
+File decoding uses the MIT-licensed Unlace 0.2.5 WebM/Matroska demuxer
+(https://crates.io/crates/unlace) for supported Matroska AAC and optionally
+Opus. Its complete published license accompanies native binary distributions in
+`notices/unlace-0.2.5/LICENSE` (source: `packaging/notices/unlace-0.2.5/LICENSE`).
 
 Opus is subject to the royalty-free patent licenses specified at:
 Xiph.Org Foundation (https://datatracker.ietf.org/ipr/1524/), Microsoft

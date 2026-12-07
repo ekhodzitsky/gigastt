@@ -133,8 +133,16 @@ class DockerCacheTests(unittest.TestCase):
             'LICENSE': '36a17a657e71cac2a86e46bea3957b3a3fac4ada2e3c918de4d2253b2b52db12',
             'THIRD_PARTY_NOTICES.md': '7e382e1c7dcc128a693f4b5fb9d82b93828864f05d29fb5db548b5edb2457e57',
         }
+        syom_dir = 'packaging/notices/syom-0.10.3'
+        syom_expected = {
+            'LICENSE': 'a708941648b86e87f6952dd0c3c95d68cfdb3eded139b6e7ac2a3fc822a815c4',
+            'NOTICE': '805cbd0fec63300eae0ae840b9b2d901b864582d78365b69579a469c406982aa',
+        }
+        unlace_dir = 'packaging/notices/unlace-0.2.5'
+        unlace_digest = '6fe69a291ac51ce0bd3e3db5bdac713a2546071508a7ee6eb012397c83587f3a'
         context = (ROOT / '.dockerignore').read_text().splitlines()
-        for source in ['scripts/stage-opura-notices.py', *(f'{notice_dir}/{name}' for name in expected)]:
+        for source in ['scripts/stage-opura-notices.py', *(f'{notice_dir}/{name}' for name in expected),
+                       *(f'{syom_dir}/{name}' for name in syom_expected), f'{unlace_dir}/LICENSE']:
             self.assertIn(f'!{source}', context)
         for dockerfile in ('Dockerfile', 'Dockerfile.cuda'):
             with self.subTest(dockerfile=dockerfile), tempfile.TemporaryDirectory() as temp:
@@ -147,7 +155,7 @@ class DockerCacheTests(unittest.TestCase):
                 self.assertEqual(len(staging), 1)
                 staging_index = lines.index(staging[0])
                 for line in lines[:staging_index]:
-                    if line.startswith(('COPY scripts/stage-opura-notices.py ', f'COPY {notice_dir}/')):
+                    if line.startswith(('COPY scripts/stage-opura-notices.py ', f'COPY {notice_dir}/', f'COPY {syom_dir}/', f'COPY {unlace_dir}/')):
                         sources = shlex.split(line)[1:]
                         destination = build / sources.pop()
                         destination.mkdir(parents=True, exist_ok=True)
@@ -165,6 +173,13 @@ class DockerCacheTests(unittest.TestCase):
                 self.assertEqual({file.name for file in copied.iterdir()}, set(expected))
                 for name, digest in expected.items():
                     self.assertEqual(hashlib.sha256((copied / name).read_bytes()).hexdigest(), digest)
+                syom_copied = runtime_dir / 'syom-0.10.3'
+                self.assertEqual({file.name for file in syom_copied.iterdir()}, set(syom_expected))
+                for name, digest in syom_expected.items():
+                    self.assertEqual(hashlib.sha256((syom_copied / name).read_bytes()).hexdigest(), digest)
+                unlace_copied = runtime_dir / 'unlace-0.2.5'
+                self.assertEqual({file.name for file in unlace_copied.iterdir()}, {'LICENSE'})
+                self.assertEqual(hashlib.sha256((unlace_copied / 'LICENSE').read_bytes()).hexdigest(), unlace_digest)
                 license_path = build / notice_dir / 'LICENSE'
                 license_path.write_text('corrupted notice')
                 result = subprocess.run(shlex.split(staging[0])[1:], cwd=build, capture_output=True)

@@ -287,8 +287,6 @@ jobs:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Lint optional AAC integration
-        run: cargo clippy --locked -p gigastt-core --all-targets --features extended-aac -- -D warnings
       - name: Check Android runtime API compatibility
         run: |
           cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu --format-version 1 > "$RUNNER_TEMP/android-cargo-metadata.json"
@@ -313,8 +311,6 @@ jobs:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --lib --bins
-      - name: Optional AAC audio tests
-        run: 'cargo test --locked -p gigastt-core --lib --features extended-aac inference::audio::'
       - name: Experimental Unlace audio tests
         run: 'cargo test --locked -p gigastt-core --lib --features unlace inference::audio::'
       - name: Model-free CLI integration tests

@@ -9,8 +9,9 @@ ffmpeg -v error -f lavfi -i sine=frequency=997:sample_rate=48000:duration=0.12 \
 ```
 
 Its Matroska metadata includes CRC-32 elements accepted by the existing
-Symphonia route but unsupported by unlace 0.2.4. It verifies that enabling the
-optional Opus demuxer does not apply its stricter admission to non-Opus files.
+Symphonia route but historically unsupported by Unlace 0.2.4.
+It verifies that enabling the optional Opus demuxer does not alter the
+generic non-Opus decode path. Late Tracks remain an admission difference.
 The fixture is checked in; regeneration can vary container metadata and bytes.
 
 `nonopus-late-tracks.mka` retains the same Info, Cluster and Tracks elements,

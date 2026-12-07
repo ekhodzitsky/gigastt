@@ -1,6 +1,6 @@
 //! Audio decoding, resampling, and buffer management utilities.
 
-#[cfg(feature = "extended-aac")]
+#[cfg(feature = "file-decode")]
 mod aac;
 #[cfg(feature = "file-decode")]
 mod chunks;

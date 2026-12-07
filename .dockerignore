@@ -33,6 +33,13 @@ packaging/notices/*
 packaging/notices/opura-0.2.14/*
 !packaging/notices/opura-0.2.14/LICENSE
 !packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md
+!packaging/notices/syom-0.10.3/
+packaging/notices/syom-0.10.3/*
+!packaging/notices/syom-0.10.3/LICENSE
+!packaging/notices/syom-0.10.3/NOTICE
+!packaging/notices/unlace-0.2.5/
+packaging/notices/unlace-0.2.5/*
+!packaging/notices/unlace-0.2.5/LICENSE
 ffi/
 Formula/
 train/

@@ -1,21 +1,22 @@
-"""Verify that a binding archive preserves the complete Opura notices."""
+"""Verify that a binding archive preserves the complete decoder notices."""
 import argparse
 from pathlib import Path, PurePosixPath
 import runpy
 import zipfile
 
 
-verified_payload = runpy.run_path(Path(__file__).with_name("stage-opura-notices.py"))["verified_payload"]
+verified_payloads = runpy.run_path(Path(__file__).with_name("stage-opura-notices.py"))["verified_payloads"]
 
 
 def check_archive(path, prefix):
-    relative, payload = verified_payload()
+    payloads = verified_payloads()
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
-        for name, expected in payload.items():
-            member = str(PurePosixPath(prefix) / relative / name)
-            if names.count(member) != 1 or archive.read(member) != expected:
-                raise ValueError(f"Missing, duplicate or damaged Opura notice: {member}")
+        for relative, payload in payloads:
+            for name, expected in payload.items():
+                member = str(PurePosixPath(prefix) / relative / name)
+                if names.count(member) != 1 or archive.read(member) != expected:
+                    raise ValueError(f"Missing, duplicate or damaged decoder notice: {member}")
 
 
 if __name__ == "__main__":

@@ -15,9 +15,13 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Added
 
-- Add opt-in `extended-aac` source builds using syom 0.10.3 for enhanced
-  AAC transport/profile decoding and presentation trimming. Preserve the
-  default Symphonia path while broader load and platform qualification remains open.
+- Decode AAC-LC, HE-AAC, AAC-LD, ADTS, LATM/LOAS and M4A using syom 0.10.3
+  in standard file builds, with presentation trimming. Keep Symphonia for
+  other codecs. Supported Matroska AAC uses strict Unlace 0.2.5 demux with finite
+  CRC verification and explicit legacy LC metadata support; raw AAC access
+  units are decoded by Syom. The opt-in Unlace Opus path is unchanged.
+  Remove the separate `extended-aac`
+  build feature; core consumers can enable `file-decode` instead.
 
 - Add an explicit source-build XCFramework qualification mode that uploads
   an unsigned CI artifact and source receipt without release publication.

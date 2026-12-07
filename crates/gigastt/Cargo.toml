@@ -46,6 +46,9 @@ assets = [
     ["../../README.md", "usr/share/doc/gigastt/README.md", "644"],
     ["../../packaging/notices/opura-0.2.14/LICENSE", "usr/share/doc/gigastt/notices/opura-0.2.14/LICENSE", "644"],
     ["../../packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md", "usr/share/doc/gigastt/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md", "644"],
+    ["../../packaging/notices/syom-0.10.3/LICENSE", "usr/share/doc/gigastt/notices/syom-0.10.3/LICENSE", "644"],
+    ["../../packaging/notices/syom-0.10.3/NOTICE", "usr/share/doc/gigastt/notices/syom-0.10.3/NOTICE", "644"],
+    ["../../packaging/notices/unlace-0.2.5/LICENSE", "usr/share/doc/gigastt/notices/unlace-0.2.5/LICENSE", "644"],
     ["../gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE", "usr/share/doc/gigastt/LICENSE-GigaAM-frontend", "644"],
 ]
 conf-files = ["/etc/gigastt/gigastt.env"]
@@ -53,7 +56,6 @@ maintainer-scripts = "../../packaging/debian/"
 
 [features]
 unlace = ["gigastt-core/unlace"]
-extended-aac = ["gigastt-core/extended-aac"]
 default = ["diarization", "quantize"]
 coreml = ["gigastt-core/coreml"]
 cuda = ["gigastt-core/cuda"]

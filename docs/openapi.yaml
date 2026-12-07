@@ -35,8 +35,9 @@ info:
     telephony streams are accepted with
     `?codec=pcmu|pcma|g722&sample_rate=N` (see the transcribe parameters).
     WAVE-family containers are decoded via [ryf](https://crates.io/crates/ryf);
+    AAC/ADTS, LATM/LOAS and M4A via [syom](https://crates.io/crates/syom);
     other containers via [symphonia](https://github.com/pdeljanov/Symphonia)
-    (Opus packets via pure-Rust `opura`) and resampled to 16 kHz mono.
+    (Opus packets via pure-Rust `opura`; supported Matroska AAC via Unlace and Syom). Audio is resampled to 16 kHz mono.
 
     ## Limits
 

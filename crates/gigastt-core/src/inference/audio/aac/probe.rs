@@ -12,6 +12,7 @@ pub(super) enum Transport {
     BareAdts,
     Streaming,
     SeekableM4a,
+    Matroska,
 }
 /// Header duration for a buffer already in memory. Does not decode PCM.
 pub(crate) fn probe_bytes(data: &[u8]) -> Result<ProbeHit> {
@@ -99,11 +100,13 @@ fn duration_of(rate: u32, duration: syom::ProbeDuration) -> Option<f64> {
 /// not look past it. The tag stays in the buffer: syom peels it while decoding
 /// so the priming edit is not lost.
 pub(super) fn sniff_slice(data: &[u8]) -> bool {
-    classify_slice(data).is_some()
+    classify_slice(data).is_some_and(|t| t != Transport::Matroska)
 }
 
 fn classify_prefix(data: &[u8]) -> Option<Transport> {
-    if syom::sniff_aac(data) {
+    if super::matroska::sniff(data) {
+        Some(Transport::Matroska)
+    } else if syom::sniff_aac(data) {
         Some(if syom::sniff_is_isobmff(data) {
             Transport::SeekableM4a
         } else if syom::sniff_is_adts(data) {
@@ -127,9 +130,9 @@ pub(super) fn classify_slice(data: &[u8]) -> Option<Transport> {
 }
 
 /// File twin of [`sniff_slice`]. Rewinds to offset 0 either way. A tag that
-/// runs past the first 64 bytes is seeked to, not read in full.
+/// runs past the first 64 bytes is sought to, not read in full.
 pub(crate) fn sniff_file(file: &mut std::fs::File) -> std::io::Result<bool> {
-    classify_file(file).map(|kind| kind.is_some())
+    classify_file(file).map(|kind| kind.is_some_and(|t| t != Transport::Matroska))
 }
 
 pub(super) fn classify_file<R: Read + Seek>(file: &mut R) -> std::io::Result<Option<Transport>> {

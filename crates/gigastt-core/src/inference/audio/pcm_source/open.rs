@@ -24,7 +24,6 @@ impl PcmSource {
         if let Some(wave) = try_open_path(path, channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
         }
-        #[cfg(feature = "extended-aac")]
         if let Some(aac) = super::super::aac::try_open_path(path, channel, max_audio_secs)? {
             return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
         }
@@ -56,7 +55,6 @@ impl PcmSource {
         if let Some(wave) = try_open_bytes(data.clone(), channel, max_audio_secs)? {
             return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
         }
-        #[cfg(feature = "extended-aac")]
         if let Some(aac) = super::super::aac::try_open_bytes(data.clone(), channel, max_audio_secs)?
         {
             return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
@@ -85,7 +83,8 @@ impl PcmSource {
         )
     }
 
-    /// Probe a non-WAVE container and set up the streaming decoder (or the
+    /// Probe a container not handled by the preceding dedicated decoders and
+    /// set up the streaming decoder (or the
     /// Opus `opura` fallback). Scalar params are copied out (and the non-Opus
     /// decoder built) inside one borrow scope so the `FormatReader` is free to
     /// move or be driven afterwards — the same shape as the whole-buffer

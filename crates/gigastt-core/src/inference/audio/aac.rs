@@ -1,5 +1,5 @@
-//! Bounded AAC ingest. syom handles AAC transports; Symphonia retains AAC in
-//! Matroska and non-AAC MP4 tracks. The callback codec feeds windowed consumers
+//! Bounded AAC ingest. syom handles AAC transports and raw Matroska access units;
+//! Symphonia retains generic container demux and non-AAC MP4 tracks. The callback codec feeds windowed consumers
 //! in bounded batches, while channel processing stays synchronous and incremental.
 
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -18,6 +18,7 @@ mod adts_pull;
 mod buffered;
 mod channels;
 mod input;
+mod matroska;
 mod probe;
 mod pull;
 pub(super) use channels::{try_decode_planes_bytes, try_decode_planes_path, try_scan_bytes};
@@ -144,10 +145,13 @@ pub(super) struct AacSource {
 }
 
 impl AacSource {
-    pub(super) fn recv_block(&mut self) -> Result<AacRecv> {
+    pub(super) fn recv_block(
+        &mut self,
+        abort: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<AacRecv> {
         let next = match self.pending.take() {
             Some(block) => Some(block),
-            None => self.producer.recv()?,
+            None => self.producer.recv(abort)?,
         };
         Ok(match next {
             Some(block) => AacRecv::Block(block),
@@ -172,12 +176,13 @@ pub(super) fn try_open_path(
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
 ) -> Result<Option<AacSource>> {
-    let mut file =
+    let file =
         std::fs::File::open(path).with_context(|| format!("Failed to open audio file: {path}"))?;
-    let Some(transport) = classify_file(&mut file)? else {
+    let mut input = Reader::File(file);
+    let Some(transport) = classify_file(&mut input)? else {
         return Ok(None);
     };
-    open_input(Reader::File(file), transport, channel, max_audio_secs)
+    open_input(input, transport, channel, max_audio_secs)
 }
 
 fn open_input(
@@ -186,6 +191,9 @@ fn open_input(
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
 ) -> Result<Option<AacSource>> {
+    if transport == Transport::Matroska {
+        return open_matroska(input, channel, max_audio_secs);
+    }
     let pull = match if transport == Transport::SeekableM4a {
         pull::try_open(&mut input, channel, max_audio_secs)
     } else {
@@ -196,7 +204,7 @@ fn open_input(
         }
         other => other?,
     };
-    let mut producer = match pull {
+    let producer = match pull {
         Some(source) => Producer::Pull(Box::new(source)),
         None if transport == Transport::BareAdts => Producer::Adts(Box::new(
             adts_pull::AdtsPull::new(input, channel, max_audio_secs),
@@ -208,7 +216,22 @@ fn open_input(
             true,
         )?),
     };
-    let first = match producer.recv() {
+    finish_open(producer, max_audio_secs)
+}
+
+fn open_matroska(
+    input: Reader,
+    channel: ChannelSelect,
+    limit: Option<f64>,
+) -> Result<Option<AacSource>> {
+    let Some(source) = matroska::MatroskaSource::open(input, limit)? else {
+        return Ok(None);
+    };
+    finish_open(Producer::Matroska(Box::new(source), channel), limit)
+}
+
+fn finish_open(mut producer: Producer, max_audio_secs: Option<f64>) -> Result<Option<AacSource>> {
+    let first = match producer.recv(None) {
         Ok(Some(block)) => block,
         Ok(None) => anyhow::bail!("No audio track found"),
         Err(error) if matches!(error.downcast_ref::<AacError>(), Some(AacError::NotAac)) => {
@@ -244,13 +267,17 @@ enum Producer {
     Worker(Worker),
     Pull(Box<pull::Pull>),
     Adts(Box<adts_pull::AdtsPull<Reader>>),
+    Matroska(Box<matroska::MatroskaSource>, ChannelSelect),
 }
 impl Producer {
-    fn recv(&mut self) -> Result<Option<AacBlock>> {
+    fn recv(&mut self, abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<Option<AacBlock>> {
         match self {
             Self::Worker(worker) => worker.recv(),
             Self::Pull(source) => source.recv(),
             Self::Adts(source) => source.recv(),
+            Self::Matroska(source, channel) => source
+                .next_block(abort)
+                .map(|block| block.map(|b| b.into_selected(*channel))),
         }
     }
 }

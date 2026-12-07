@@ -161,8 +161,8 @@ jobs:
             Per-platform native addons for the `gigastt` npm package. The package
             is a single JS-only package; its postinstall downloads exactly one of
             these `.node` files (the one matching the install platform).
-            Where included, `opura-notices.tar.gz` contains the complete Opura
-            license and third-party notices for the native addons.
+            Where included, `opura-notices.tar.gz` contains the complete decoder
+            notices (Opura, and when present, Syom and Unlace) for the native addons.
           files: |
             crates/gigastt-node/artifacts/*.node
             crates/gigastt-node/opura-notices.tar.gz

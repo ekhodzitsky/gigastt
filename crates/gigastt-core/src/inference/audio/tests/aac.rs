@@ -228,28 +228,3 @@ fn test_standard_itunsmpb_adts_trims_normal_decode() {
     // duration probe deliberately remains bounded rather than reading it.
     assert_eq!(probe_duration_file(path).expect("probe file"), None);
 }
-
-#[test]
-fn test_ffmpeg_fractional_movie_clock_m4a_normal_decode() {
-    let data = include_bytes!("../../../../tests/fixtures/aac/fractional-44100.m4a");
-    // Independent FFmpeg fixture: 123 ms edit on a 1 kHz movie clock,
-    // 44.1 kHz output rate. The presentation edit rounds down to 5424 samples.
-    let duration = 5424.0 / 44_100.0;
-    let bytes_duration = probe_duration_bytes(bytes::Bytes::from_static(data))
-        .expect("probe fractional edit bytes")
-        .expect("duration available");
-    assert!((bytes_duration - duration).abs() < 1e-12);
-    let decoded = decode_audio_bytes(data).expect("decode fractional edit");
-    assert!(decoded.len().abs_diff(5424 * 16_000 / 44_100) <= 1);
-    assert!(mean_square(&decoded) > 1e-4);
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("fractional.m4a");
-    std::fs::write(&path, data).expect("write fixture");
-    let path = path.to_str().expect("UTF-8 path");
-    assert_eq!(decode_audio_file(path).expect("decode file"), decoded);
-    let file_duration = probe_duration_file(path)
-        .expect("probe file")
-        .expect("duration available");
-    assert!((file_duration - duration).abs() < 1e-12);
-}

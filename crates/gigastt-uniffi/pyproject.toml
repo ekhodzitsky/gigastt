@@ -43,5 +43,9 @@ Homepage = "https://github.com/ekhodzitsky/gigastt"
 # UniFFI bindings: maturin invokes this crate's [[bin]] uniffi-bindgen in
 # library mode (proc-macro / setup_scaffolding, no .udl).
 bindings = "uniffi"
-include = [{ path = "notices/opura-0.2.14/*", format = "wheel" }]
+include = [
+    { path = "notices/opura-0.2.14/*", format = "wheel" },
+    { path = "notices/syom-0.10.3/*", format = "wheel" },
+    { path = "notices/unlace-0.2.5/*", format = "wheel" },
+]
 # Pull the version from the crate's inherited workspace Cargo metadata.

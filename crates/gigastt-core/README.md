@@ -82,14 +82,14 @@ INT8 models and feeds raw PCM, disable defaults:
 gigastt-core = { version = "2.24", default-features = false }
 ```
 
-That drops `tokio`, `reqwest`/HTTP, `symphonia`, `ryf`, and the quantizer (`protoc`)
+That drops `tokio`, `reqwest`/HTTP, `symphonia`, `ryf`, `syom`, `unlace`, and the quantizer (`protoc`)
 from the dependency graph. Opt features back in as needed.
 
 | Feature | Default | Description |
 |---|---|---|
 | `net` | on | HTTP model download (`reqwest` + async fs); off → side-loaded models only |
 | `async-pool` | on | async `Pool::checkout`; off → synchronous `checkout_blocking` only (no tokio runtime) |
-| `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `symphonia` (MP3/M4A/OGG/FLAC, WebM/MKV) + Opura (Opus packets); off → raw-PCM streaming only |
+| `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `syom` (AAC/ADTS, LATM/LOAS, M4A) + `symphonia` (MP3/OGG/FLAC, WebM/MKV demux) + `unlace` (supported Matroska AAC demux via Syom) + Opura (Opus packets); off → raw-PCM streaming only |
 | `unlace` | off | strict bounded sequential WebM/Matroska Opus demuxing (different admission and trim behavior), enables `file-decode` |
 | `diarization` | on | speaker identification via polyvoice |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
@@ -97,14 +97,18 @@ from the dependency graph. Opt features back in as needed.
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |
 | `ane` / `candle` | off | non-ORT backends (Apple Neural Engine `.mlpackage` / Candle+Metal) |
 
+The former `extended-aac` feature is no longer needed. For lean builds,
+enable `file-decode` to include syom AAC; omitting it excludes syom.
+
 File decoding uses Opura for 48 kHz mono/stereo Opus packets. The shared
 container reader, frame splitter and 16 kHz resampler are unchanged.
 Disabling `file-decode` excludes Opura. The previous decoder remains available
 by rebuilding the previous release from its original lockfile.
 
-CLI release archives and offline bundles include the complete Opura notices in
-`notices/opura-0.2.14/`. The offline installer copies them to
-`<prefix>/share/doc/gigastt/notices/opura-0.2.14/`. To stage the same files
+CLI release archives and offline bundles include the complete Opura, Syom and
+Unlace notices in `notices/opura-0.2.14/`, `notices/syom-0.10.3/` and
+`notices/unlace-0.2.5/`. The offline
+installer copies them under `<prefix>/share/doc/gigastt/notices/`. To stage the same files
 for a custom distribution, run `python3 scripts/stage-opura-notices.py "$STAGE"`
 from the source checkout.
 
@@ -113,7 +117,7 @@ from the source checkout.
 - **Inference engine** — ONNX Runtime session pool, Conformer encoder, RNN-T decoder + joiner (or greedy CTC on the multilingual heads)
 - **Mel spectrogram** — 64 bins, FFT=320, hop=160, HTK scale
 - **Tokenizer** — char vocab 34 (`rnnt`), BPE 1025 (`e2e_rnnt`), multilingual char 71 (`ml_ctc` / `ml_ctc_large`)
-- **Audio loading** — WAVE family via `ryf` (PCM/IEEE, G.711, G.722, GSM 06.10, MS/IMA ADPCM, RF64/RIFX/Wave64); M4A, MP3, OGG, FLAC, Opus, WebM/MKV via symphonia; resampling via rubato
+- **Audio loading** — WAVE family via `ryf` (PCM/IEEE, G.711, G.722, GSM 06.10, MS/IMA ADPCM, RF64/RIFX/Wave64); AAC/ADTS, LATM/LOAS, M4A via `syom`; MP3, OGG, FLAC and WebM/MKV via symphonia (Opus via Opura, supported Matroska AAC via Unlace + Syom); resampling via rubato
 - **Model download** — streaming fetch with SHA-256 verification + atomic rename (Releases for default INT8; HuggingFace for CTC / sidecars)
 - **Protocol types** — `ClientMessage`, `ServerMessage`, `TranscriptSegment` for WebSocket/REST
 

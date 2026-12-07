@@ -17,6 +17,8 @@ systemd/gigastt.service              hardened systemd unit (systemd 241-compatib
 systemd/gigastt.env                  environment overrides example (all defaults commented)
 install.sh                           offline installer (verifies checksums, installs everything)
 notices/opura-0.2.14/                complete Opura license and third-party notices
+notices/syom-0.10.3/                 complete Syom license and NOTICE
+notices/unlace-0.2.5/                complete Unlace license
 SHA256SUMS.txt                       SHA-256 of the binary, models and decoder notices (checked by install.sh)
 LICENSE / README.md / CHANGELOG.md
 ```

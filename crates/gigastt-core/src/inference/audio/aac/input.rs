@@ -53,12 +53,14 @@ impl Seek for Reader {
     }
 }
 
+/// The channel consumer may use an already-parsed seekable M4A presentation
+/// length as a reservation hint. Push transports have no such hint.
 pub(super) fn decode_reader<R: Read + Seek>(
     reader: &mut R,
     opts: DecodeOptions,
-    emit: impl FnMut(Frame<'_>) -> syom::Result<()>,
+    emit: impl FnMut(Frame<'_>, Option<u64>) -> syom::Result<()>,
 ) -> syom::Result<()> {
-    decode_reader_with_mode(reader, opts, false, emit)
+    decode_reader_inner(reader, opts, false, emit)
 }
 
 pub(super) fn decode_reader_with_mode<R: Read + Seek>(
@@ -67,13 +69,27 @@ pub(super) fn decode_reader_with_mode<R: Read + Seek>(
     known_push: bool,
     mut emit: impl FnMut(Frame<'_>) -> syom::Result<()>,
 ) -> syom::Result<()> {
+    decode_reader_inner(reader, opts, known_push, |frame, _| emit(frame))
+}
+
+fn decode_reader_inner<R: Read + Seek>(
+    reader: &mut R,
+    opts: DecodeOptions,
+    known_push: bool,
+    mut emit: impl FnMut(Frame<'_>, Option<u64>) -> syom::Result<()>,
+) -> syom::Result<()> {
     if !known_push {
         let mut prefix = [0; 64];
         let n = reader.read(&mut prefix)?;
         reader.seek(SeekFrom::Start(0))?;
         if syom::sniff_is_isobmff(&prefix[..n]) {
             match M4aSeek::open(&mut *reader, opts.clone()) {
-                Ok(mut seek) => return seek.decode(&mut emit).map(|_| ()),
+                Ok(mut seek) => {
+                    let presentation = seek.presentation_len();
+                    return seek
+                        .decode(|frame| emit(frame, Some(presentation)))
+                        .map(|_| ());
+                }
                 Err(AacError::Unsupported(_)) => {} // Bounded fragmented MP4 uses the push decoder.
                 Err(error) => return Err(error),
             }
@@ -81,6 +97,7 @@ pub(super) fn decode_reader_with_mode<R: Read + Seek>(
         }
     }
     let mut decoder = Decoder::new(opts);
+    let mut emit = |frame: Frame<'_>| emit(frame, None);
     decoder.feed_read(reader, &mut emit)?;
     decoder.finish(emit).map(|_| ())
 }
@@ -143,7 +160,7 @@ mod transport_tests {
         assert_eq!(reader.read(&mut prefix).unwrap(), prefix.len());
         reader.seek(SeekFrom::Start(0)).unwrap();
         let mut old = Vec::new();
-        decode_reader(&mut reader, DecodeOptions::unbounded(), |frame| {
+        decode_reader(&mut reader, DecodeOptions::unbounded(), |frame, _| {
             old.extend(frame.planar[0].iter().map(|v| v.to_bits()));
             Ok(())
         })
@@ -228,7 +245,7 @@ mod transport_tests {
             reader.reads = 0;
             reader.seeks = 0;
             let old =
-                decode_reader(&mut reader, DecodeOptions::unbounded(), |_| Ok(())).unwrap_err();
+                decode_reader(&mut reader, DecodeOptions::unbounded(), |_, _| Ok(())).unwrap_err();
             assert!(matches!(fast, AacError::Unsupported(_)));
             assert_eq!(fast.to_string(), old.to_string());
             assert!(reader.reads > fast_calls.0 && reader.seeks > fast_calls.1);
