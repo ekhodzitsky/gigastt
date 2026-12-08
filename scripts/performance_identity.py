@@ -15,6 +15,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 import zipfile
 
 WORKFLOW = ".github/workflows/ci.yml"
@@ -33,6 +34,9 @@ PHYSICAL_STEPS = {
     "smoke": ("Model smoke", ("Require performance, bridge and recognition checks",)),
 }
 MAX_RECEIPT = 16384
+MAX_ACCEPTED_ANCHORS = 8
+MAX_CANDIDATE_COMMITS = 32
+ANCHOR_SEARCH_SECONDS = 90
 
 
 class NotIdentical(Exception):
@@ -55,8 +59,16 @@ def require(ok, reason):
         raise NotIdentical(reason)
 
 
-def command(*argv):
-    return subprocess.check_output(argv, stderr=subprocess.DEVNULL, timeout=45)
+def command(*argv, timeout=45):
+    return subprocess.check_output(argv, stderr=subprocess.DEVNULL, timeout=timeout)
+
+
+def search_timeout(deadline):
+    if deadline is None:
+        return 45
+    remaining = deadline - time.monotonic()
+    require(remaining > 0, "physical anchor search time limit reached")
+    return min(45, remaining)
 
 
 def git(*argv):
@@ -78,32 +90,69 @@ def check_paths(changes):
             "changed path outside the reviewed performance-independent set")
 
 
+def check_transition(base, head):
+    raw = command("git", "diff", "--name-status", "--no-renames", "-z", base, head).decode().split("\0")
+    require(raw[-1] == "" and len(raw[:-1]) % 2 == 0, "unexpected diff format")
+    check_paths(list(zip(raw[:-1:2], raw[1:-1:2])))
+
+
+def accepted_merge(merge):
+    # Only the exact tested second parent of an accepted merge can supply a
+    # physical anchor. Its comparison base must be the accepted first parent.
+    parents = git("rev-list", "--parents", "-n", "1", merge).split()
+    require(len(parents) == 3 and parents[0] == merge, "accepted baseline is not a two-parent merge")
+    measured = parents[2]
+    require(git("rev-parse", merge + "^{tree}") == git("rev-parse", measured + "^{tree}"),
+            "accepted merge tree differs from measured head")
+    git("merge-base", "--is-ancestor", parents[1], measured)
+    return measured, parents[1]
+
+
 def source_identity(base, head):
     require(re.fullmatch(r"[0-9a-f]{40}", base) and re.fullmatch(r"[0-9a-f]{40}", head)
             and base != head, "invalid exact revision identity")
     require(git("rev-parse", "HEAD") == head, "candidate checkout differs")
     require(not git("status", "--porcelain", "--untracked-files=normal"), "checkout not clean")
-    git("merge-base", "--is-ancestor", base, head)
     require(command("git", "show", f"{base}:{SELF}") == command("git", "show", f"{head}:{SELF}"),
             "identity policy differs from accepted baseline")
-    raw = command("git", "diff", "--name-status", "--no-renames", "-z", base, head).decode().split("\0")
-    require(raw[-1] == "" and len(raw[:-1]) % 2 == 0, "unexpected diff format")
-    changes = list(zip(raw[:-1:2], raw[1:-1:2]))
-    check_paths(changes)
     require(command("git", "show", f"{base}:{WORKFLOW}")
             == command("git", "show", f"{head}:{WORKFLOW}"), "workflow differs")
-    # Merge-only accepted baseline. The tested PR head must be the second
-    # parent, with exact accepted source tree, not just an ancestor.
-    parents = git("rev-list", "--parents", "-n", "1", base).split()
-    require(len(parents) == 3, "accepted baseline is not a two-parent merge")
-    measured = parents[2]
-    require(git("rev-parse", base + "^{tree}") == git("rev-parse", measured + "^{tree}"),
-            "accepted merge tree differs from measured head")
-    return measured, parents[1]
+    check_linear_chain(base, head)
+    return accepted_merge(base)
 
 
-def api(repo, suffix):
-    return json.loads(command("gh", "api", f"repos/{repo}/{suffix}"))
+def check_linear_chain(base, head):
+    chain = git("rev-list", "--first-parent", f"--max-count={MAX_CANDIDATE_COMMITS + 1}", head).splitlines()
+    require(chain and chain[0] == head and base in chain, "accepted baseline not on bounded candidate first-parent chain")
+    # A net diff alone cannot distinguish temporary changes subsequently
+    # reverted before the candidate was tested. Reject side ancestry rather
+    # than assume that a merge's unseen intermediate inputs were unchanged.
+    for newer, older in zip(chain[:chain.index(base)], chain[1:]):
+        require(git("rev-list", "--parents", "-n", "1", newer).split() == [newer, older],
+                "candidate history is not linear")
+        check_transition(older, newer)
+
+
+def accepted_anchors(base, head):
+    measured, previous = source_identity(base, head)
+    for index in range(MAX_ACCEPTED_ANCHORS):
+        yield measured, previous
+        if index + 1 == MAX_ACCEPTED_ANCHORS:
+            return
+        # The immediately preceding accepted revision is eligible only when
+        # this entire first-parent transition preserved the reviewed inputs.
+        # A changed input is a hard boundary, never skipped by a later revert.
+        try:
+            check_transition(previous, base)
+            check_linear_chain(previous, measured)
+        except NotIdentical:
+            return
+        base = previous
+        measured, previous = accepted_merge(base)
+
+
+def api(repo, suffix, deadline=None):
+    return json.loads(command("gh", "api", f"repos/{repo}/{suffix}", timeout=search_timeout(deadline)))
 
 
 def check_run(run, repo, workflow_id, measured):
@@ -115,46 +164,63 @@ def check_run(run, repo, workflow_id, measured):
             and type(run["id"]) is int and run["id"] > 0, "physical run identity invalid")
 
 
-def check_jobs(jobs):
-    for name, steps in PHYSICAL_STEPS.values():
+def check_jobs(jobs, role):
+    physical = {}
+    for key, (name, steps) in PHYSICAL_STEPS.items():
         matching = [job for job in jobs if job["name"] == name]
         require(len(matching) == 1 and matching[0]["status"] == "completed"
                 and matching[0]["conclusion"] == "success", "physical job unavailable")
-        enrolled = steps if name == "Model smoke" else (*steps, "Record physical performance identity", "Upload physical performance identity")
-        for required in enrolled:
+
+        def conclusion(required):
             actual = [step for step in matching[0]["steps"] if step["name"] == required]
-            require(len(actual) == 1 and actual[0]["status"] == "completed"
-                    and actual[0]["conclusion"] == "success", "physical step unavailable")
+            require(len(actual) == 1 and actual[0]["status"] == "completed", "physical step unavailable")
+            return actual[0]["conclusion"]
+
+        if key == "smoke":
+            require(all(conclusion(step) == "success" for step in steps), "model smoke unavailable")
+            continue
+        require(conclusion("Check accepted physical performance identity") == "success",
+                "identity check unavailable")
+        # ASR model provisioning precedes the identity decision regardless of
+        # whether the actual comparison is reused.
+        if key == "asr":
+            require(conclusion(steps[0]) == "success", "ASR model provisioning unavailable")
+            steps = steps[1:]
+        enrolled = (*steps, "Record physical performance identity", "Upload physical performance identity")
+        states = {conclusion(step) for step in enrolled}
+        require(states in ({"success"}, {"skipped"}), "ambiguous physical step history")
+        physical[key] = states == {"success"}
+    return physical[role]
 
 
-def find_run(repo, measured):
-    workflow = api(repo, f"actions/workflows/ci.yml")
+def find_run(repo, measured, role, deadline=None):
+    workflow = api(repo, "actions/workflows/ci.yml", deadline)
     require(workflow["path"] == WORKFLOW and workflow["state"] == "active", "unexpected workflow")
-    runs = api(repo, f"actions/workflows/{workflow['id']}/runs?head_sha={measured}&event=workflow_dispatch&per_page=100")
+    runs = api(repo, f"actions/workflows/{workflow['id']}/runs?head_sha={measured}&event=workflow_dispatch&per_page=100", deadline)
     require(0 < runs["total_count"] <= 100 and runs["total_count"] == len(runs["workflow_runs"]), "no unambiguous physical run history")
     latest = max(runs["workflow_runs"], key=lambda row: row["created_at"])
     require(sum(row["created_at"] == latest["created_at"] for row in runs["workflow_runs"]) == 1,
             "ambiguous latest physical run")
-    run = api(repo, f"actions/runs/{latest['id']}")
+    run = api(repo, f"actions/runs/{latest['id']}", deadline)
+    require(run["id"] == latest["id"], "physical run differs from selected run")
     check_run(run, repo, workflow["id"], measured)
-    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    jobs = api(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100", deadline)
     require(jobs["total_count"] <= 100 and jobs["total_count"] == len(jobs["jobs"]), "incomplete job inventory")
-    check_jobs(jobs["jobs"])
-    return run
+    return run, check_jobs(jobs["jobs"], role)
 
 
 def artifact_name(role, attempt):
     return f"performance-identity-{role}-{attempt}"
 
 
-def load_receipt(repo, run, role):
-    artifacts = api(repo, f"actions/runs/{run['id']}/artifacts?per_page=100")
+def load_receipt(repo, run, role, deadline=None):
+    artifacts = api(repo, f"actions/runs/{run['id']}/artifacts?per_page=100", deadline)
     require(artifacts["total_count"] <= 100 and artifacts["total_count"] == len(artifacts["artifacts"]),
             "incomplete receipt inventory")
     named = [row for row in artifacts["artifacts"] if row["name"] == artifact_name(role, run["run_attempt"])]
     require(len(named) == 1 and named[0]["expired"] is False
             and 0 < named[0]["size_in_bytes"] < MAX_RECEIPT, "receipt unavailable")
-    archive = command("gh", "api", f"repos/{repo}/actions/artifacts/{named[0]['id']}/zip")
+    archive = command("gh", "api", f"repos/{repo}/actions/artifacts/{named[0]['id']}/zip", timeout=search_timeout(deadline))
     require(len(archive) <= MAX_RECEIPT and named[0].get("digest") == "sha256:" + digest(archive),
             "receipt archive integrity or size differs")
     with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
@@ -350,20 +416,56 @@ def receipt(role, head, base, software, run, attempt):
             "run": run, "attempt": attempt, "software": software}
 
 
+def same_structure(previous, current):
+    """Reject malformed receipts before considering another physical anchor."""
+    if type(previous) is not type(current):
+        return False
+    if isinstance(current, dict):
+        return previous.keys() == current.keys() and all(
+            same_structure(previous[key], value) for key, value in current.items())
+    if isinstance(current, list):
+        return len(previous) == len(current) and all(
+            same_structure(old, new) for old, new in zip(previous, current))
+    if isinstance(current, str) and re.fullmatch(r"[0-9a-f]{64}", current):
+        return re.fullmatch(r"[0-9a-f]{64}", previous) is not None
+    return True
+
+
 def check(role, base, force):
     if force:
         raise NotIdentical("explicit full or pilot run")
     env = os.environ
     repo, head = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
+    deadline = time.monotonic() + ANCHOR_SEARCH_SECONDS
     with stage("accepted source"):
-        require(api(repo, "branches/main")["commit"]["sha"] == base, "accepted main changed")
-        measured, measured_base = source_identity(base, head)
-    with stage("physical run"):
-        run = find_run(repo, measured)
-        previous = load_receipt(repo, run, role)
-    expected = receipt(role, measured, measured_base, software_identity(role, False), run["id"], run["run_attempt"])
-    require(previous == expected, "accepted physical software/input receipt differs")
-    print(f"Performance input identity proven for {role}: physical run {run['id']} attempt {run['run_attempt']}.")
+        require(api(repo, "branches/main", deadline)["commit"]["sha"] == base, "accepted main changed")
+    software = None
+    # Iterate lazily: an older anchor is reached only through individually
+    # verified unchanged accepted merges and only after concrete misses.
+    with stage("accepted physical anchor search"):
+        for measured, measured_base in accepted_anchors(base, head):
+            run, physical = find_run(repo, measured, role, deadline)
+            if not physical:
+                # A successful inherited role has no new physical witness.
+                # Never load its artifact, even if one exists.
+                continue
+            previous = load_receipt(repo, run, role, deadline)
+            if software is None:
+                software = software_identity(role, False)
+            expected = receipt(role, measured, measured_base, software, run["id"], run["run_attempt"])
+            require(same_structure(previous, expected), "physical receipt structure differs")
+            require({**previous, "software": software} == expected, "physical receipt source or run differs")
+            if previous != expected:
+                # The observed mismatch was CPU fingerprint alone. Other
+                # software/input changes retain the conservative physical path.
+                mismatched = {key for key, value in software.items()
+                              if previous["software"][key] != value}
+                require(mismatched == {"cpu"}, "accepted physical input differs outside CPU fingerprint")
+                continue
+            require(api(repo, "branches/main", deadline)["commit"]["sha"] == base, "accepted main changed")
+            print(f"Performance input identity proven for {role}: physical run {run['id']} attempt {run['run_attempt']}.")
+            return
+    raise NotIdentical("no matching accepted physical role receipt in bounded history")
 
 
 def main():

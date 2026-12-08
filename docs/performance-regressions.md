@@ -160,14 +160,27 @@ All workflow changes and other changes run the ordinary physical
 comparisons, as do explicit full, container and measurement-pilot runs. The
 first ordinary CI adopting the identity policy must run all comparisons.
 
-Reuse requires the current accepted main merge's tested parent to have the
-same tree, a successful exact CI run/attempt with actual physical
-measurements, and a matching per-role receipt from that run. The proof
-checks the trusted policy bytes, the exact workflow,
+Reuse searches at most eight accepted first-parent merges for an exact
+physical receipt for the requested performance role. The current main merge
+and each visited anchor must have the exact tested second-parent tree and a
+successful latest, unambiguous CI run/attempt with successful Model smoke.
+The candidate and each intervening accepted tested branch crossed toward
+an older anchor must have linear history from its accepted base, bounded
+to 32 commits; every transition is checked
+against the reviewed modified-path allowlist. A changed input stops the
+search at that boundary, even when a later commit reverts it. A changed
+identity policy or workflow always requires fresh physical measurements.
+The proof also checks
 software/native tool and compiler identities, runner image and visible
 hardware identity, locked build inputs, and verified pinned model and ORT
-inputs. The small receipt is recorded only after successful physical checks;
-missing, expired or mismatched evidence invokes the original comparison.
+inputs. The small receipt is recorded only after successful physical checks.
+A known inherited role is not a physical anchor: no receipt is read for that
+role. Search may continue after a complete physical receipt differs only in
+CPU fingerprint; the selected older physical receipt must still match every
+software and hardware identity field exactly. Other mismatches, missing or
+expired evidence, ambiguous or failed runs, and malformed proofs invoke the
+original comparison. The API search shares a 90-second deadline; exceeding
+the bound also requires physical measurements.
 The performance setup actions are pinned to the reviewed commits, except
 the existing Rust cache action tag. Its actual bounded runner-extracted
 source tree is hashed in both the physical receipt and the identity check;
@@ -176,8 +189,9 @@ a changed or unavailable action source requires physical measurements.
 An identity result is not a fresh performance measurement or a guarantee
 of identical scheduling or noise. Recognition smoke and ANE checks still
 run. A prior identity-only run does not become a new physical receipt;
-without a directly measured accepted baseline, the next run measures
-again. No regression limit or protected status is removed.
+without an exact physical anchor in the verified bounded accepted history,
+the next run measures again. No regression limit or protected status is
+removed.
 
 ### Observed CI optimization results
 

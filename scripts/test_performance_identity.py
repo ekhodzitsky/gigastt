@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import performance_identity as p
 
@@ -37,18 +37,45 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(p.NotIdentical):
                 p.check_run({**run, key: changed}, "owner/repo", 9, "a"*40)
 
-    def test_physical_jobs_not_inherited(self):
-        jobs = [{"name": name, "status": "completed", "conclusion": "success",
-                 "steps": [{"name": step, "status": "completed", "conclusion": "success"} for step in (steps if name == "Model smoke" else (*steps, "Record physical performance identity", "Upload physical performance identity"))]}
-                for name, steps in p.PHYSICAL_STEPS.values()]
-        p.check_jobs(jobs)
-        for job in jobs:
-            if job["steps"]:
-                job["steps"][0]["conclusion"] = "skipped"
-                with self.assertRaises(p.NotIdentical):
-                    p.check_jobs(jobs)
-                job["steps"][0]["conclusion"] = "success"
+    def physical_jobs(self):
+        jobs = []
+        for role, (name, steps) in p.PHYSICAL_STEPS.items():
+            enrolled = steps if role == "smoke" else (
+                *steps, "Check accepted physical performance identity",
+                "Record physical performance identity", "Upload physical performance identity")
+            jobs.append({"name": name, "status": "completed", "conclusion": "success",
+                         "steps": [{"name": step, "status": "completed", "conclusion": "success"}
+                                   for step in enrolled]})
+        return jobs
 
+    def test_physical_jobs_not_inherited(self):
+        jobs = self.physical_jobs()
+        for role in ("bench", "speaker", "asr"):
+            self.assertTrue(p.check_jobs(jobs, role))
+        bench = jobs[0]
+        for step in bench["steps"]:
+            if step["name"] != "Check accepted physical performance identity":
+                step["conclusion"] = "skipped"
+        # The accepted run contains an inherited benchmark but still provides
+        # independently verified physical speaker/ASR witnesses.
+        self.assertFalse(p.check_jobs(jobs, "bench"))
+        self.assertTrue(p.check_jobs(jobs, "speaker"))
+        self.assertTrue(p.check_jobs(jobs, "asr"))
+        bench["steps"][0]["conclusion"] = "success"
+        with self.assertRaises(p.NotIdentical):
+            p.check_jobs(jobs, "speaker")
+
+    def test_failed_or_duplicate_physical_step_requires_full(self):
+        for role in ("bench", "speaker", "asr", "smoke"):
+            jobs = self.physical_jobs()
+            job = next(job for job in jobs if job["name"] == p.PHYSICAL_STEPS[role][0])
+            job["steps"][0]["conclusion"] = "failure"
+            with self.assertRaises(p.NotIdentical):
+                p.check_jobs(jobs, "bench")
+            job["steps"][0]["conclusion"] = "success"
+            job["steps"].append(job["steps"][0])
+            with self.assertRaises(p.NotIdentical):
+                p.check_jobs(jobs, "bench")
 
     def test_exact_accepted_merge_tree_and_trust_source(self):
         # Actual Git ancestry and changes, not a mocked diff shape.
@@ -62,7 +89,7 @@ class IdentityTests(unittest.TestCase):
                 git("config", "user.name", "Test")
                 git("config", "user.email", "test@example.invalid")
                 for name, value in {p.SELF: "trusted policy", p.WORKFLOW: "name: CI\njobs:\n  hack:\n    run: old\n  bench:\n    run: actual\n",
-                                    "scripts/feature_powerset.py": "before", "Cargo.lock": "original"}.items():
+                                    "scripts/feature_powerset.py": "before", "docs/performance-regressions.md": "old", "Cargo.lock": "original"}.items():
                     path = Path(name)
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(value)
@@ -81,12 +108,110 @@ class IdentityTests(unittest.TestCase):
                 git("commit", "-am", "alias change")
                 head = git("rev-parse", "HEAD")
                 self.assertEqual(p.source_identity(base, head), (measured, previous))
+                git("switch", "main")
+                git("merge", "--no-ff", "candidate", "-m", "accepted docs")
+                accepted_docs = git("rev-parse", "HEAD")
+                git("switch", "-c", "followup")
+                Path("scripts/feature_powerset.py").write_text("next")
+                git("commit", "-am", "followup alias change")
+                followup = git("rev-parse", "HEAD")
+                self.assertEqual(list(p.accepted_anchors(accepted_docs, followup)),
+                                 [(head, base), (measured, previous)])
+                # Temporary changes to the protected policy may not disappear
+                # from the proof just because the net tree delta is harmless.
+                Path(p.SELF).write_text("temporary change")
+                git("commit", "-am", "changed trust")
+                Path(p.SELF).write_text("trusted policy")
+                git("commit", "-am", "restored trust")
+                with self.assertRaises(p.NotIdentical):
+                    list(p.accepted_anchors(accepted_docs, git("rev-parse", "HEAD")))
+                # An accepted revision reached through a second parent is
+                # not on the candidate's reviewed first-parent history.
+                git("switch", "-c", "outside", base)
+                Path("docs/performance-regressions.md").write_text("unrelated")
+                git("commit", "-am", "outside docs")
+                git("merge", "--no-ff", accepted_docs, "-m", "second-parent baseline")
+                with self.assertRaises(p.NotIdentical):
+                    p.source_identity(accepted_docs, git("rev-parse", "HEAD"))
+
+                # Even with the accepted base on first-parent ancestry,
+                # a side branch can conceal reverted disallowed changes.
+                git("switch", "-c", "side", accepted_docs)
+                Path("Cargo.lock").write_text("temporary lock")
+                git("commit", "-am", "side lock")
+                Path("Cargo.lock").write_text("accepted")
+                git("commit", "-am", "restored side lock")
+                Path("docs/performance-regressions.md").write_text("side docs")
+                git("commit", "-am", "side docs")
+                git("switch", "-c", "merge-candidate", accepted_docs)
+                git("merge", "--no-ff", "side", "-m", "hidden side history")
+                with self.assertRaises(p.NotIdentical):
+                    p.source_identity(accepted_docs, git("rev-parse", "HEAD"))
+
+                # An intervening accepted nonallowed change and its revert
+                # may not disappear from an ancestor-to-candidate proof.
+                git("switch", "main")
+                git("switch", "-c", "lock-change")
+                Path("Cargo.lock").write_text("different")
+                git("commit", "-am", "changed lock")
+                git("switch", "main")
+                git("merge", "--no-ff", "lock-change", "-m", "accepted changed lock")
+                changed_lock = git("rev-parse", "HEAD")
+                git("switch", "-c", "lock-revert")
+                Path("Cargo.lock").write_text("accepted")
+                git("commit", "-am", "reverted lock")
+                reverted = git("rev-parse", "HEAD")
+                git("switch", "main")
+                git("merge", "--no-ff", "lock-revert", "-m", "accepted revert")
+                reverted_base = git("rev-parse", "HEAD")
+                git("switch", "-c", "after-revert")
+                Path("docs/performance-regressions.md").write_text("allowed")
+                git("commit", "-am", "docs")
+                self.assertEqual(list(p.accepted_anchors(reverted_base, git("rev-parse", "HEAD"))),
+                                 [(reverted, changed_lock)])
+
+                git("switch", "candidate")
                 Path(p.SELF).write_text("changed trust")
                 git("commit", "-am", "policy change")
                 with self.assertRaises(p.NotIdentical):
                     p.source_identity(base, git("rev-parse", "HEAD"))
             finally:
                 os.chdir(old_cwd)
+
+    def test_anchor_inventory_is_bounded(self):
+        with patch.object(p, "source_identity", return_value=("m", "p")), \
+             patch.object(p, "check_transition") as transition, \
+             patch.object(p, "check_linear_chain") as linear, \
+             patch.object(p, "accepted_merge", return_value=("m", "p")) as merge:
+            self.assertEqual(len(list(p.accepted_anchors("base", "head"))), p.MAX_ACCEPTED_ANCHORS)
+            self.assertEqual(transition.call_count, p.MAX_ACCEPTED_ANCHORS - 1)
+            self.assertEqual(linear.call_count, p.MAX_ACCEPTED_ANCHORS - 1)
+            self.assertEqual(merge.call_count, p.MAX_ACCEPTED_ANCHORS - 1)
+
+    def test_search_api_timeout_is_bounded(self):
+        with patch.object(p.time, "monotonic", return_value=100):
+            self.assertEqual(p.search_timeout(200), 45)
+            self.assertEqual(p.search_timeout(101), 1)
+            with self.assertRaises(p.NotIdentical):
+                p.search_timeout(100)
+
+    def test_latest_failed_or_ambiguous_run_never_falls_back(self):
+        workflow = {"path": p.WORKFLOW, "state": "active", "id": 9}
+        rows = [{"id": 1, "created_at": "2026-01-01T00:00:00Z"},
+                {"id": 2, "created_at": "2026-01-02T00:00:00Z"}]
+        run = {"id": 2, "workflow_id": 9, "path": p.WORKFLOW, "event": "workflow_dispatch",
+               "status": "completed", "conclusion": "failure", "run_attempt": 1,
+               "head_sha": "a"*40, "repository": {"full_name": "owner/repo"},
+               "head_repository": {"full_name": "owner/repo"}}
+        with patch.object(p, "api", side_effect=[workflow, {"total_count": 2, "workflow_runs": rows}, run]) as api:
+            with self.assertRaises(p.NotIdentical):
+                p.find_run("owner/repo", "a"*40, "bench")
+            self.assertEqual(api.call_count, 3)
+        rows[1]["created_at"] = rows[0]["created_at"]
+        with patch.object(p, "api", side_effect=[workflow, {"total_count": 2, "workflow_runs": rows}]) as api:
+            with self.assertRaises(p.NotIdentical):
+                p.find_run("owner/repo", "a"*40, "bench")
+            self.assertEqual(api.call_count, 2)
 
     def test_identity_conditionals_confined_to_performance_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / p.WORKFLOW).read_text()
@@ -205,15 +330,95 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(p.NotIdentical):
                 read({**row, **changed})
 
+    def test_bounded_search_never_loads_skipped_role_receipts(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
+        skipped = {"id": 1, "run_attempt": 1}
+        measured = {"id": 2, "run_attempt": 1}
+        software = {"cpu": "same"}
+        with patch.dict(os.environ, env), \
+             patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
+             patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40), ("e"*40, "f"*40)])), \
+             patch.object(p, "find_run", side_effect=[(skipped, False), (measured, True)]), \
+             patch.object(p, "load_receipt", return_value={"software": software, "head": "e"*40}) as read, \
+             patch.object(p, "software_identity", return_value=software) as identity, \
+             patch.object(p, "receipt", return_value={"software": software, "head": "e"*40}):
+            p.check("bench", "a"*40, False)
+        read.assert_called_once_with("owner/repo", measured, "bench", ANY)
+        identity.assert_called_once_with("bench", False)
+
     def test_mismatched_accepted_receipt_requires_physical(self):
         env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
         run = {"id": 1, "run_attempt": 1}
         with patch.dict(os.environ, env), patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
-             patch.object(p, "source_identity", return_value=("b"*40, "d"*40)), \
-             patch.object(p, "find_run", return_value=run), patch.object(p, "load_receipt", return_value={"different": True}), \
-             patch.object(p, "software_identity", return_value={}), patch.object(p, "receipt", return_value={"expected": True}):
+             patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40)])), \
+             patch.object(p, "find_run", return_value=(run, True)), \
+             patch.object(p, "load_receipt", return_value={"software": {"cpu": "different"}}), \
+             patch.object(p, "software_identity", return_value={"cpu": "same"}), \
+             patch.object(p, "receipt", return_value={"software": {"cpu": "same"}}):
             with self.assertRaises(p.NotIdentical):
                 p.check("bench", "a"*40, False)
+
+    def test_software_mismatch_may_find_an_older_exact_physical_role(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
+        run1 = {"id": 1, "run_attempt": 1}
+        run2 = {"id": 2, "run_attempt": 1}
+        with patch.dict(os.environ, env), patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
+             patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40), ("e"*40, "f"*40)])), \
+             patch.object(p, "find_run", side_effect=[(run1, True), (run2, True)]), \
+             patch.object(p, "load_receipt", side_effect=[{"software": {"cpu": "other"}}, {"software": {"cpu": "same"}}]), \
+             patch.object(p, "software_identity", return_value={"cpu": "same"}) as identity, \
+             patch.object(p, "receipt", return_value={"software": {"cpu": "same"}}):
+            p.check("asr", "a"*40, False)
+        identity.assert_called_once_with("asr", False)
+
+    def test_non_cpu_input_mismatch_never_tries_older_role(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
+        software = {"cpu": "a"*64, "native_ort": "b"*64, "models": {"speaker": "c"*64},
+                    "tools": [["d"*64, "e"*64]], "packages": "f"*64}
+        run = {"id": 1, "run_attempt": 1}
+        for field, value in (("native_ort", "0"*64), ("models", {"speaker": "0"*64}),
+                             ("tools", [["0"*64, "e"*64]]), ("packages", "0"*64),
+                             ("cpu", "malformed")):
+            with self.subTest(field=field), patch.dict(os.environ, env), \
+                 patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
+                 patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40), ("e"*40, "f"*40)])), \
+                 patch.object(p, "find_run", return_value=(run, True)) as find, \
+                 patch.object(p, "load_receipt", return_value={"software": {**software, field: value}}), \
+                 patch.object(p, "software_identity", return_value=software), \
+                 patch.object(p, "receipt", return_value={"software": software}):
+                with self.assertRaises(p.NotIdentical):
+                    p.check("speaker", "a"*40, False)
+                find.assert_called_once()
+
+    def test_missing_expired_or_unavailable_evidence_stops_search(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
+        run = {"id": 1, "run_attempt": 1}
+        for missing in ("receipt unavailable", "receipt archive integrity or size differs"):
+            with self.subTest(missing=missing), patch.dict(os.environ, env), \
+                 patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
+                 patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40), ("e"*40, "f"*40)])), \
+                 patch.object(p, "find_run", return_value=(run, True)) as find, \
+                 patch.object(p, "load_receipt", side_effect=p.NotIdentical(missing)), \
+                 patch.object(p, "software_identity") as identity:
+                with self.assertRaises(p.NotIdentical):
+                    p.check("asr", "a"*40, False)
+                find.assert_called_once()
+                identity.assert_not_called()
+
+    def test_uncertain_receipt_never_tries_older_role(self):
+        env = {"GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "c"*40}
+        run = {"id": 1, "run_attempt": 1}
+        for old in ({"software": {"cpu": "same"}, "head": "wrong"},
+                    {"software": {"cpu": []}, "head": "b"*40}):
+            with patch.dict(os.environ, env), patch.object(p, "api", return_value={"commit": {"sha": "a"*40}}), \
+                 patch.object(p, "accepted_anchors", return_value=iter([("b"*40, "d"*40), ("e"*40, "f"*40)])), \
+                 patch.object(p, "find_run", return_value=(run, True)) as find, \
+                 patch.object(p, "load_receipt", return_value=old), \
+                 patch.object(p, "software_identity", return_value={"cpu": "same"}), \
+                 patch.object(p, "receipt", return_value={"software": {"cpu": "same"}, "head": "b"*40}):
+                with self.assertRaises(p.NotIdentical):
+                    p.check("bench", "a"*40, False)
+                find.assert_called_once()
 
 
 if __name__ == "__main__":
