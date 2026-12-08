@@ -109,8 +109,11 @@ below +5%. Missing, malformed, nonfinite, misidentified or incomplete
 measurements, an invalid control or a resource/build failure fail closed.
 
 The production checker is explicitly invoked as
-`performance-gates.py criterion-paired`. It requires the ordinary
-non-tokenizer Criterion results and the separate paired tokenizer report
+`performance-gates.py criterion-paired`. The default no-shadow CI route
+passes `--retained-only` to require exactly the seven independent benchmark
+executables in each role. The optional shadow route and archived full-inventory
+checks retain the legacy tokenizer build requirement. In either mode the
+checker requires the ordinary non-tokenizer Criterion results and the separate paired tokenizer report
 for the exact base and candidate. Raw measurements, provenance and
 qualification controls are retained in separate CI artifacts. Reports retain
 wall durations for the measurement child and the first raw recomputation, plus

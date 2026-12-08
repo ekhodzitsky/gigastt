@@ -1215,10 +1215,14 @@ jobs:
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: >-
-          python3 scripts/performance-gates.py criterion-paired
-          target/criterion target/tokenizer-paired
-          --base "$BASE_SHA" --candidate "$GITHUB_SHA"
+          MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
+        run: |
+          set -euo pipefail
+          args=(--base "$BASE_SHA" --candidate "$GITHUB_SHA")
+          if [[ "$MEASUREMENT_PILOT" != "true" ]]; then
+            args+=(--retained-only)
+          fi
+          python3 scripts/performance-gates.py criterion-paired target/criterion target/tokenizer-paired "${args[@]}"
 
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'

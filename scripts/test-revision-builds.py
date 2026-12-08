@@ -106,7 +106,10 @@ class RevisionBuildTests(unittest.TestCase):
         self.assertIn('id: identity', proof)
         self.assertIn('scripts/performance_identity.py check bench', proof)
         self.assertNotRegex(proof, r'(?m)^\s*(?:if|continue-on-error):')
-        self.assertIn('--base "$BASE_SHA" --candidate "$GITHUB_SHA"', gate)
+        self.assertIn('args=(--base "$BASE_SHA" --candidate "$GITHUB_SHA")', gate)
+        self.assertIn('MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}', gate)
+        self.assertIn('if [[ "$MEASUREMENT_PILOT" != "true" ]]; then', gate)
+        self.assertIn('args+=(--retained-only)', gate)
         self.assertIn('name: tokenizer-paired-report', bench)
         self.assertIn('path: target/tokenizer-paired/', bench)
 
