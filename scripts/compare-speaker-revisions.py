@@ -27,7 +27,12 @@ def main():
     parser.add_argument('--base', required=True)
     parser.add_argument('--candidate', default='HEAD')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/speaker-revisions')
+    parser.add_argument('--reuse-qualification-receipt', type=Path)
+    parser.add_argument('--reuse-qualification-witness', type=Path)
     args = parser.parse_args()
+    if bool(args.reuse_qualification_receipt) != bool(args.reuse_qualification_witness):
+        parser.error('speaker reuse qualification requires both ordinary inputs')
+    diagnostic = args.reuse_qualification_receipt is not None
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     harness = (ROOT / 'scripts/speaker-revision-probe.rs').read_bytes()
@@ -54,9 +59,14 @@ def main():
                                  '#[path = "speaker_revision_probe.rs"]\nmod revision_probe;\n')
                 target_dir = target_directory(ROOT / 'target/speaker-builds', label,
                                               report[f'{label}_revision']) / report['harness_sha256']
-                provenance = build(tree, target_dir,
-                                   ['test', '-p', 'gigastt-core', '--release', '--locked',
-                                    '--lib', '--no-run'], output / f'{label}-build.jsonl')
+                if diagnostic and label == 'candidate':
+                    from speaker_reuse_provenance import build_speaker_role
+                    provenance = build_speaker_role(tree, target_dir,
+                                                    output / f'{label}-build.jsonl', injected=True)
+                else:
+                    provenance = build(tree, target_dir,
+                                       ['test', '-p', 'gigastt-core', '--release', '--locked',
+                                        '--lib', '--no-run'], output / f'{label}-build.jsonl')
                 if provenance['source_revision'] != report[f'{label}_revision']:
                     raise ValueError('source revision changed during comparison')
                 provenance['injected_harness_sha256'] = report['harness_sha256']
@@ -96,6 +106,19 @@ def main():
                     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
             run('python3', str(ROOT / 'scripts/performance-gates.py'), 'speaker-revisions',
                 str(output / 'report.json'))
+            if diagnostic:
+                # Run extra processes only after the original measurement and gate,
+                # while both exact revision worktrees and executable copies exist.
+                (output / 'original-gate-passed.json').write_text(json.dumps({
+                    'base_revision': report['base_revision'],
+                    'candidate_revision': report['candidate_revision'],
+                    'report_sha256': hashlib.sha256((output / 'report.json').read_bytes()).hexdigest(),
+                }, indent=2) + '\n')
+                from speaker_reuse_diagnostic import qualify
+                qualify(json.loads(args.reuse_qualification_receipt.read_text()),
+                        report['builds']['candidate'], binaries['candidate'],
+                        json.loads(args.reuse_qualification_witness.read_text()),
+                        output / 'reuse-qualification')
         finally:
             for tree in reversed(worktrees):
                 run('git', 'worktree', 'remove', '--force', str(tree))
