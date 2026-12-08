@@ -166,7 +166,7 @@ def inventory(command, features):
 
 def tree(manifest, selected):
     command = ["cargo", "tree", "--locked", "--manifest-path", str(manifest),
-               "--no-default-features", "--prefix", "depth", "--format", "{p}|{f}"]
+               "--no-default-features", "--color", "never", "--prefix", "depth", "--format", "{p}|{f}"]
     if selected:
         command.extend(["--features", selected])
     rows = []
