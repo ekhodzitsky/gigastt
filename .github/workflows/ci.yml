@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      asr_baseline_capture:
+        description: 'Capture one exact candidate ASR executable after a successful physical gate (research only)'
+        required: false
+        default: false
+        type: boolean
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -94,6 +99,7 @@ jobs:
       - run: python3 scripts/test_tokenizer_comparison.py
       - run: python3 scripts/test_criterion_pilot.py
       - run: python3 scripts/test-asr-performance.py
+      - run: python3 scripts/test_asr_baseline_capture.py
       - run: python3 scripts/test-recognition-models.py
       - run: python3 scripts/test-ci-prerequisites.py
       - run: python3 scripts/test-resolve-release.py
@@ -641,6 +647,7 @@ jobs:
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
         run: python3 scripts/performance_identity.py check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare full ASR revisions
+        id: physical_compare
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
@@ -657,6 +664,28 @@ jobs:
           name: performance-identity-asr-${{ github.run_attempt }}
           path: target/performance-identity/asr.json
           if-no-files-found: ignore
+      - name: Capture exact ASR candidate for transport research
+        id: asr_capture
+        if: inputs.asr_baseline_capture && success() && steps.physical_compare.outcome == 'success' && steps.identity.outputs.reused != 'true'
+        # Optional capture cannot change the outcome of the original gate.
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          ASR_CAPTURE_REQUESTED: ${{ inputs.asr_baseline_capture }}
+          ASR_COMPARE_OUTCOME: ${{ steps.physical_compare.outcome }}
+        run: python3 scripts/capture_asr_baseline.py --base "$BASE_SHA"
+      - name: Upload optional ASR candidate capture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: success() && steps.asr_capture.outcome == 'success' && steps.asr_capture.outputs.captured == 'true'
+        # This optional research upload is not a performance or quality gate.
+        continue-on-error: true
+        with:
+          name: asr-baseline-candidate-${{ github.run_attempt }}
+          path: target/asr-baseline-capture/${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+          overwrite: false
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always() && steps.identity.outputs.reused != 'true'
         with:
