@@ -59,6 +59,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - name: Verify performance identity controls
+        run: python3 scripts/test_performance_identity.py
       - id: resolve
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -539,21 +541,24 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: speaker-performance
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache speaker model
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gigastt/models/wespeaker_resnet34.onnx
           key: gigastt-speaker-${{ hashFiles('crates/gigastt-core/src/model/variant.rs') }}
@@ -565,26 +570,32 @@ jobs:
             curl --fail --location --retry 3 'https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM/resolve/main/onnx/model.onnx' -o "$model"
           fi
           echo "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb  $model" | sha256sum -c -
-      - name: Compare speaker quality and latency against CPU oracle
-        run: |
-          set -euo pipefail
-          test_name=inference::diarization::model_tests::test_speaker_quality_and_latency_against_cpu_oracle
-          cargo test -p gigastt-core --release --locked --lib "$test_name" -- --ignored --exact --list | grep -Fx "$test_name: test"
-          cargo test -p gigastt-core --release --locked --lib "$test_name" -- --ignored --exact --test-threads=1 --nocapture 2>&1 | tee speaker-performance.log
-      - name: Record speaker resource use in separate processes
-        run: |
-          set -euo pipefail
-          test_name=inference::diarization::model_tests::test_speaker_resource_probe
-          cargo test -p gigastt-core --release --locked --lib "$test_name" -- --ignored --exact --list | grep -Fx "$test_name: test"
-          for backend in production legacy-tract; do
-            GIGASTT_SPEAKER_RESOURCE_BACKEND="$backend" cargo test -p gigastt-core --release --locked --lib "$test_name" -- --ignored --exact --test-threads=1 --nocapture 2>&1 | tee "speaker-resources-$backend.log"
-          done
+      - name: Check accepted physical performance identity
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
+        run: python3 scripts/performance_identity.py check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare actual base and candidate speaker resources and quality
+        if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/compare-speaker-revisions.py --base "$BASE_SHA"
-      - uses: actions/upload-artifact@v4
-        if: always()
+        run: python3 scripts/compare-speaker-revisions.py --base "$BASE_SHA" --candidate-model-checks
+      - name: Record physical performance identity
+        if: steps.identity.outputs.reused != 'true'
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: python3 scripts/performance_identity.py record speaker --base "$BASE_SHA"
+      - name: Upload physical performance identity
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.identity.outputs.reused != 'true'
+        with:
+          name: performance-identity-speaker-${{ github.run_attempt }}
+          path: target/performance-identity/speaker.json
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && steps.identity.outputs.reused != 'true'
         with:
           name: speaker-performance
           path: |
@@ -600,31 +611,54 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: asr-performance
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gigastt/asr-performance-models
           key: asr-performance-${{ hashFiles('scripts/asr-performance-assets.json') }}
       - name: Provision both pinned ASR heads
         run: python3 scripts/asr-performance.py --provision-models "$HOME/.gigastt/asr-performance-models"
+      - name: Check accepted physical performance identity
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
+        run: python3 scripts/performance_identity.py check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare full ASR revisions
+        if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" python3 scripts/asr-performance.py --base "$BASE_SHA"
-      - uses: actions/upload-artifact@v6
-        if: always()
+      - name: Record physical performance identity
+        if: steps.identity.outputs.reused != 'true'
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: python3 scripts/performance_identity.py record asr --base "$BASE_SHA"
+      - name: Upload physical performance identity
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.identity.outputs.reused != 'true'
+        with:
+          name: performance-identity-asr-${{ github.run_attempt }}
+          path: target/performance-identity/asr.json
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always() && steps.identity.outputs.reused != 'true'
         with:
           name: asr-performance
           path: target/asr-revisions/
@@ -1126,17 +1160,20 @@ jobs:
     runs-on: ubuntu-latest
     name: Benchmarks (regression gate)
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     env:
       # Cargo's --target-dir is not exported to the benchmark process;
       # Criterion otherwise discovers a different report directory per worktree.
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       # The paired tokenizer comparator was qualified with this exact compiler.
       # Requalification is required before changing the benchmark toolchain.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
       - name: Verify revision build isolation
@@ -1144,12 +1181,21 @@ jobs:
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Check accepted physical performance identity
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: python3 scripts/performance_identity.py check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare independently built revisions
+        if: steps.identity.outputs.reused != 'true'
         id: compare
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
@@ -1165,6 +1211,7 @@ jobs:
           python3 scripts/compare-benchmark-revisions.py "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
+        if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
@@ -1173,6 +1220,19 @@ jobs:
           target/criterion target/tokenizer-paired
           --base "$BASE_SHA" --candidate "$GITHUB_SHA"
 
+      - name: Record physical performance identity
+        if: steps.identity.outputs.reused != 'true'
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: python3 scripts/performance_identity.py record bench --base "$BASE_SHA"
+      - name: Upload physical performance identity
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.identity.outputs.reused != 'true'
+        with:
+          name: performance-identity-bench-${{ github.run_attempt }}
+          path: target/performance-identity/bench.json
+          if-no-files-found: ignore
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         run: >-
@@ -1182,23 +1242,23 @@ jobs:
 
       - name: Upload paired Criterion pilot evidence
         if: always() && inputs.measurement_pilot
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: criterion-pilot
           path: target/criterion-pilot/
           if-no-files-found: warn
 
       - name: Upload criterion report
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && steps.identity.outputs.reused != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: criterion-report
           path: target/criterion/
           if-no-files-found: ignore
 
       - name: Upload required paired tokenizer report
-        if: always()
-        uses: actions/upload-artifact@v4
+        if: always() && steps.identity.outputs.reused != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tokenizer-paired-report
           path: target/tokenizer-paired/
@@ -1206,7 +1266,7 @@ jobs:
 
       - name: Upload historical tokenizer shadow evidence
         if: always() && inputs.measurement_pilot
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tokenizer-shadow-report
           path: target/tokenizer-shadow/
@@ -1220,22 +1280,22 @@ jobs:
     runs-on: ubuntu-latest
     name: Coverage (E2E)
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache model
         id: cache-model
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gigastt/models
           key: gigastt-model-v3-onnx-${{ hashFiles('crates/gigastt-core/src/model/**') }}

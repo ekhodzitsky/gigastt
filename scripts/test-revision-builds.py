@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -91,16 +92,136 @@ class RevisionBuildTests(unittest.TestCase):
         self.assertIn('toolchain: 1.100.1', bench)
         compare = bench.split('- name: Compare independently built revisions', 1)[1]
         compare, gate = compare.split('- name: Require complete measurements and reject regressions', 1)
-        gate = gate.split('- name: Collect paired Criterion pilot evidence', 1)[0]
+        gate = gate.split('- name: Record physical performance identity', 1)[0]
         self.assertIn('args=(--base "$BASE_SHA" --tokenizer-paired-dir target/tokenizer-paired)',
                       compare)
         self.assertIn('if [[ "$MEASUREMENT_PILOT" == "true" ]]; then', compare)
         self.assertIn('args+=(--tokenizer-shadow-dir target/tokenizer-shadow)', compare)
-        self.assertNotRegex(compare, r'(?m)^\s*(?:if|continue-on-error):')
-        self.assertNotRegex(gate, r'(?m)^\s*(?:if|continue-on-error):')
+        for step in (compare, gate):
+            self.assertEqual(re.findall(r'(?m)^\s*if: (.+)$', step),
+                             ["steps.identity.outputs.reused != 'true'"])
+            self.assertNotRegex(step, r'(?m)^\s*continue-on-error:')
+        proof = bench.split('- name: Check accepted physical performance identity', 1)[1]
+        proof = proof.split('- name: Compare independently built revisions', 1)[0]
+        self.assertIn('id: identity', proof)
+        self.assertIn('scripts/performance_identity.py check bench', proof)
+        self.assertNotRegex(proof, r'(?m)^\s*(?:if|continue-on-error):')
         self.assertIn('--base "$BASE_SHA" --candidate "$GITHUB_SHA"', gate)
         self.assertIn('name: tokenizer-paired-report', bench)
         self.assertIn('path: target/tokenizer-paired/', bench)
+
+
+class SpeakerCandidateCheckTests(unittest.TestCase):
+    def setUp(self):
+        script = Path(__file__).with_name('compare-speaker-revisions.py')
+        spec = importlib.util.spec_from_file_location('compare_speaker', script)
+        self.comparator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.comparator)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.binary = self.root / 'candidate-probe'
+        self.binary.write_bytes(b'candidate')
+        self.sha = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        root_patch = mock.patch.object(self.comparator, 'ROOT', self.root)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
+
+    def child(self, args, **kwargs):
+        name = args[1]
+        if '--list' in args:
+            return subprocess.CompletedProcess(args, 0, f'{name}: test\n\n1 test, 0 benchmarks\n')
+        return subprocess.CompletedProcess(args, 0,
+            f'running 1 test\ntest {name} ... ok\n'
+            'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out')
+
+    def test_exact_three_candidate_processes_and_existing_logs(self):
+        with mock.patch.object(self.comparator.subprocess, 'run', side_effect=self.child) as run:
+            records = self.comparator.run_candidate_model_checks(self.binary, self.sha)
+        executions = [c for c in run.call_args_list if '--nocapture' in c.args[0]]
+        self.assertEqual(len(executions), 3)
+        expected_names = [
+            'inference::diarization::model_tests::test_speaker_quality_and_latency_against_cpu_oracle',
+            'inference::diarization::model_tests::test_speaker_resource_probe',
+            'inference::diarization::model_tests::test_speaker_resource_probe',
+        ]
+        self.assertEqual([c.args[0][1] for c in executions], expected_names)
+        self.assertEqual([c.kwargs['env'].get('GIGASTT_SPEAKER_RESOURCE_BACKEND')
+                          for c in executions], [None, 'production', 'legacy-tract'])
+        for call in executions:
+            self.assertEqual(call.args[0][2:],
+                             ['--ignored', '--exact', '--test-threads=1', '--nocapture'])
+            self.assertEqual(call.kwargs['cwd'], self.root)
+        self.assertEqual({p.name for p in self.root.glob('*.log')},
+                         {'speaker-performance.log', 'speaker-resources-production.log',
+                          'speaker-resources-legacy-tract.log'})
+        self.assertEqual(len(records), 3)
+        self.assertTrue(all(r['binary_sha256'] == self.sha for r in records))
+
+    def test_missing_listing_and_empty_test_fail_closed(self):
+        for response in ('0 tests, 0 benchmarks', 'wrong: test\n1 test, 0 benchmarks',
+                         'wrong: test\nwrong: test\n2 tests, 0 benchmarks'):
+            with self.subTest(response=response), mock.patch.object(
+                    self.comparator.subprocess, 'run',
+                    return_value=subprocess.CompletedProcess([], 0, response)) as run:
+                with self.assertRaises(ValueError):
+                    self.comparator.run_candidate_model_checks(self.binary, self.sha)
+                self.assertEqual(run.call_count, 1)
+        def no_test(args, **kwargs):
+            if '--list' in args:
+                return self.child(args, **kwargs)
+            return subprocess.CompletedProcess(args, 0, 'test result: ok. 0 passed')
+        with mock.patch.object(self.comparator.subprocess, 'run', side_effect=no_test) as run:
+            with self.assertRaises(ValueError):
+                self.comparator.run_candidate_model_checks(self.binary, self.sha)
+            self.assertEqual(run.call_count, 2)
+
+    def test_failure_log_retained_and_modified_binary_rejected(self):
+        def failed(args, **kwargs):
+            if '--list' in args:
+                return self.child(args, **kwargs)
+            return subprocess.CompletedProcess(args, 1, 'failed candidate test')
+        with mock.patch.object(self.comparator.subprocess, 'run', side_effect=failed):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.comparator.run_candidate_model_checks(self.binary, self.sha)
+        self.assertEqual((self.root / 'speaker-performance.log').read_text(),
+                         'failed candidate test')
+        self.binary.write_bytes(b'wrong executable')
+        with mock.patch.object(self.comparator.subprocess, 'run') as run:
+            with self.assertRaises(ValueError):
+                self.comparator.run_candidate_model_checks(self.binary, self.sha)
+            run.assert_not_called()
+
+    def test_timeout_and_mutation_after_listing_stop(self):
+        def timeout(args, **kwargs):
+            if '--list' in args:
+                return self.child(args, **kwargs)
+            raise subprocess.TimeoutExpired(args, 180, output=b'partial test')
+        with mock.patch.object(self.comparator.subprocess, 'run', side_effect=timeout) as run:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.comparator.run_candidate_model_checks(self.binary, self.sha)
+            self.assertEqual(run.call_count, 2)
+        self.assertEqual((self.root / 'speaker-performance.log').read_bytes(), b'partial test')
+        def mutate(args, **kwargs):
+            self.binary.write_bytes(b'changed after exact listing')
+            return self.child(args, **kwargs)
+        with mock.patch.object(self.comparator.subprocess, 'run', side_effect=mutate) as run:
+            with self.assertRaises(ValueError):
+                self.comparator.run_candidate_model_checks(self.binary, self.sha)
+            self.assertEqual(run.call_count, 1)
+
+    def test_workflow_requires_candidate_checks_before_existing_pairs(self):
+        # Inspect tracked workflow from the test module, not the synthetic cwd.
+        workflow = (Path(__file__).resolve().parent.parent / '.github/workflows/ci.yml').read_text()
+        speaker = workflow.split('  speaker-performance:\n', 1)[1].split('  asr-performance:', 1)[0]
+        self.assertIn('--candidate-model-checks', speaker)
+        self.assertNotIn('cargo test -p gigastt-core --release', speaker)
+        for name in ('speaker-performance.log', 'speaker-resources-*.log',
+                     'target/speaker-revisions/'):
+            self.assertIn(name, speaker)
+        source = Path(__file__).with_name('compare-speaker-revisions.py').read_text()
+        self.assertLess(source.index("report['candidate_model_checks'] ="),
+                        source.index('for round_index in range(7):'))
 
 
 class PairedBenchmarkRoutingTests(unittest.TestCase):

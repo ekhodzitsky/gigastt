@@ -35,6 +35,11 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Expose explicit speaker diarization for legacy encoded files through
   `transcribe --diarization` and `GIGASTT_DIARIZATION`.
 
+### Changed
+
+- Reuse the candidate speaker test executable for the existing oracle and
+  resource checks in CI, preserving separate processes and all comparison gates.
+
 ### Documentation
 
 - Document the verified source-built Multilingual-v2 RNNT raw FP32 CPU

@@ -154,6 +154,28 @@ invalidate the proof, it runs the original full matrix. Compilation failures
 remain fatal. This is a conservative check for the existing alias structure,
 not a general equivalence analyzer for arbitrary generated Rust or build code.
 
+The Linux performance jobs also support a narrow, proof-gated identity lane
+for changes confined to the reviewed feature-matrix scripts and this document.
+All workflow changes and other changes run the ordinary physical
+comparisons, as do explicit full, container and measurement-pilot runs. The
+first ordinary CI adopting the identity policy must run all comparisons.
+
+Reuse requires the current accepted main merge's tested parent to have the
+same tree, a successful exact CI run/attempt with actual physical
+measurements, and a matching per-role receipt from that run. The proof
+checks the trusted policy bytes, the exact workflow,
+software/native tool and compiler identities, runner image and visible
+hardware identity, locked build inputs, and verified pinned model and ORT
+inputs. The small receipt is recorded only after successful physical checks;
+missing, expired or mismatched evidence invokes the original comparison.
+The performance setup actions are pinned to the reviewed commits.
+
+An identity result is not a fresh performance measurement or a guarantee
+of identical scheduling or noise. Recognition smoke and ANE checks still
+run. A prior identity-only run does not become a new physical receipt;
+without a directly measured accepted baseline, the next run measures
+again. No regression limit or protected status is removed.
+
 For a PR from a fork, a maintainer may push its reviewed head to a temporary
 branch in the destination repository and dispatch on that branch. The mirrored
 commit must match the PR head exactly; do not merge or rebase it onto another
@@ -303,7 +325,7 @@ Changes affecting excluded workloads require additional representative evidence.
 ## Running the speaker check locally
 
 Provision the default model directory with `gigastt download` (without
-`--skip-diarization`), then run:
+`--skip-diarization`). For a standalone oracle check, run:
 
 ```sh
 cargo test -p gigastt-core --release --locked --lib \
@@ -315,8 +337,16 @@ python3 scripts/test-performance-gates.py
 On Linux, run the mandatory comparison with an immutable base commit:
 
 ```sh
-python3 scripts/compare-speaker-revisions.py --base <base-commit-sha>
+python3 scripts/compare-speaker-revisions.py --base <base-commit-sha> --candidate-model-checks
 ```
+
+The CI command runs the same candidate oracle and both resource tests in separate
+processes using the already-built candidate revision probe executable. Each
+test has an exact listing and result check; binary identity is verified against
+the build receipt. The oracle and resource checks run before the seven revision
+pairs, retaining `speaker-performance.log` and `speaker-resources-*.log`.
+Without `--candidate-model-checks`, the script runs only the revision comparison;
+the standalone commands remain available.
 
 Both builds complete before timing. The script adds the identical test-only
 probe to temporary checkouts, without replacing either production implementation,
