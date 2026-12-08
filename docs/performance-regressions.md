@@ -216,13 +216,27 @@ The reduced feature inventory removes redundant alias combinations only;
 all existing effective feature classes and explicit compatibility witnesses
 remain required.
 
+A subsequent [documentation-only run (PR 585)](https://github.com/ekhodzitsky/gigastt/actions/runs/48037523650)
+under the original direct-baseline identity policy reused the accepted
+Criterion result (34 seconds for the job, rather than another physical
+comparison). Speaker and ASR receipts differed only in the CPU fingerprint,
+so those roles performed their physical checks successfully. This is an
+observed role-specific reuse result, not a claim that every runner will match.
+
+The [bounded role-anchor policy bootstrap (PR 586)](https://github.com/ekhodzitsky/gigastt/actions/runs/48058060567)
+then ran all three physical comparisons and recorded their receipts because
+the identity policy had changed. The successful job durations were 30m 35s
+for Criterion, 23m 51s for Speaker and 27m 00s for ASR; Feature Powerset
+completed in 38m 33s. No comparison reused an older anchor in this bootstrap.
+The run establishes physical evidence for the new policy, not a measured
+older-anchor reuse result.
+
 The remaining ordinary physical critical path is roughly half an hour.
 Identity reuse can avoid repeated physical comparisons only for the narrow
-reviewed changes and matching evidence described above; the successful
-bootstrap does not establish a measured identity-lane speedup. Missing,
-expired or mismatched receipts, changes to the workflow itself, or unknown
-software and native inputs require the original physical checks. A fast-path
-run therefore never provides a new physical measurement anchor.
+reviewed changes and matching evidence described above. Missing, expired
+or mismatched receipts, changes to the workflow itself, or unknown software
+and native inputs require the original physical checks. An inherited role
+never provides a new physical measurement anchor.
 
 For a PR from a fork, a maintainer may push its reviewed head to a temporary
 branch in the destination repository and dispatch on that branch. The mirrored
