@@ -8,11 +8,16 @@
 //! ```
 
 use bytes::Bytes;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{Criterion, criterion_group};
 use gigastt_core::inference::audio::{
     TelephonyCodec, decode_audio_bytes_shared, decode_telephony_raw,
 };
 use std::hint::black_box;
+
+#[path = "support/audio_group.rs"]
+mod audio_group;
+#[path = "support/resample_workload.rs"]
+mod resample_workload;
 
 const TONE_SRC: &[u8] = include_bytes!("../tests/fixtures/telephony/tone_src.wav");
 const G722_WAV: &[u8] = include_bytes!("../tests/fixtures/telephony/g722_tone.wav");
@@ -128,5 +133,17 @@ fn bench_decode(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_decode);
-criterion_main!(benches);
+criterion_group!(decode_benches, bench_decode);
+criterion_group!(resample_benches, resample_workload::bench_resample);
+
+fn main() -> Result<(), &'static str> {
+    // Match the standalone Criterion macros exactly: configure a fresh
+    // Criterion instance for the selected group, then emit its final summary.
+    let selection = std::env::var_os("GIGASTT_BENCH_GROUP");
+    match audio_group::AudioGroup::parse(selection.as_deref())? {
+        audio_group::AudioGroup::Decode => decode_benches(),
+        audio_group::AudioGroup::Resample => resample_benches(),
+    }
+    Criterion::default().configure_from_args().final_summary();
+    Ok(())
+}
