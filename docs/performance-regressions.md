@@ -163,6 +163,19 @@ invalidate the proof, it runs the original full matrix. Compilation failures
 remain fatal. This is a conservative check for the existing alias structure,
 not a general equivalence analyzer for arbitrary generated Rust or build code.
 
+The compiler checks run as three independent native Cargo Hack partitions.
+Each checks the full native inventory before compiling and records the actual
+ordered commands of its successful child process. The final Feature Powerset
+job requires all three same-attempt receipts, identical inventory, toolchain
+and alias-proof mode, exact nonoverlapping coverage, and the five explicit
+alias witnesses once when the proof succeeds. Otherwise the original full
+inventory is partitioned, with no alias omissions. A mixed proof result,
+compiler failure, cancelled or missing partition, or incompatible receipt
+fails the aggregate. If retrying a feature partition is necessary, rerun all
+feature partitions in the same attempt; previous-attempt receipts are not
+accepted. The standalone unpartitioned script remains available for local
+full-matrix checks.
+
 The Linux performance jobs also support a narrow, proof-gated identity lane
 for changes confined to the reviewed feature-matrix scripts and this document.
 All workflow changes and other changes run the ordinary physical

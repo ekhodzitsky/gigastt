@@ -1023,11 +1023,19 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  hack:
+  hack-shards:
     runs-on: ubuntu-latest
-    name: Feature Powerset
+    name: Feature Powerset (${{ matrix.partition }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
@@ -1038,14 +1046,54 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Preserve one potential main cache writer, not one per partition.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.partition == 1 }}
       # coreml+cuda is a hard compile_error, nnapi is Android-only, and ane is
       # Apple-only (the objc2 base crate hard compile_errors on non-Apple targets),
       # so the platform execution-provider features are excluded from the powerset.
-      - name: Verify alias coverage and check feature powerset
+      - name: Verify alias coverage and check native feature partition
+        env:
+          PARTITION: ${{ matrix.partition }}
         run: |
-          python3 scripts/test_feature_powerset.py
-          python3 scripts/feature_powerset.py
+          python3 -B scripts/test_feature_powerset.py
+          python3 -B scripts/feature_powerset_shards.py shard "$PARTITION" "$RUNNER_TEMP/feature-powerset-receipt.json"
+      - name: Retain completed partition coverage
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: feature-powerset-${{ github.run_id }}-attempt-${{ github.run_attempt }}-${{ matrix.partition }}
+          path: ${{ runner.temp }}/feature-powerset-receipt.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 7
+
+  hack:
+    runs-on: ubuntu-latest
+    name: Feature Powerset
+    needs: hack-shards
+    if: ${{ always() }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Reject any unsuccessful partition
+        env:
+          MATRIX_RESULT: ${{ needs.hack-shards.result }}
+        run: test "$MATRIX_RESULT" = success
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 -B scripts/test_feature_powerset_shards.py
+      - name: Obtain same-attempt native coverage receipts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: feature-powerset-${{ github.run_id }}-attempt-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/feature-powerset-receipts
+          merge-multiple: false
+      - name: Require complete native feature coverage
+        env:
+          MATRIX_RESULT: ${{ needs.hack-shards.result }}
+        run: python3 -B scripts/feature_powerset_shards.py aggregate "$RUNNER_TEMP/feature-powerset-receipts"
 
   publish-dry-run:
     runs-on: ubuntu-latest
