@@ -1,4 +1,4 @@
-# Research-only replacement on research/speaker-reuse; never merge into main.
+# Research-only replacement on research/speaker-reuse-rlib; never merge into main.
 name: Speaker reuse research
 
 on:
@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = ekhodzitsky/gigastt
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_REF" = refs/heads/research/speaker-reuse
+          test "$GITHUB_REF" = refs/heads/research/speaker-reuse-rlib
           test "$BASE_SHA" = b5eca4e5da0ef16df89cfbadda5def3fed4c34db
           test "$GITHUB_SHA" = "$EXPECTED_HEAD_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"

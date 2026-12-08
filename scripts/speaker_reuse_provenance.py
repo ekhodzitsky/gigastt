@@ -38,8 +38,10 @@ def file_digest(path):
 
 
 def test_artifact(receipt):
+    # The package explicitly declares [lib] crate-type = ["rlib"]. Cargo
+    # reports this in target.kind even for its executable test harness.
     tests = [a for a in receipt["executables"] if a["test"] is True]
-    if len(tests) != 1 or tests[0]["target"] != "gigastt_core" or tests[0]["kind"] != ["lib"]:
+    if len(tests) != 1 or tests[0]["target"] != "gigastt_core" or tests[0]["kind"] != ["rlib"]:
         raise ValueError("expected exactly one core library test executable")
     item = tests[0]
     if executable_record(item["path"], receipt["target_dir"])["sha256"] != item["sha256"]:
@@ -137,7 +139,7 @@ def cargo_test_signature(log, executable, *, expected_fresh=False):
         raise ValueError("expected one executable libtest in Cargo JSON")
     event = events[0]
     if (Path(event["executable"]).resolve(strict=True) != executable
-            or event["target"]["name"] != "gigastt_core" or event["target"]["kind"] != ["lib"]
+            or event["target"]["name"] != "gigastt_core" or event["target"]["kind"] != ["rlib"]
             or event["fresh"] is not expected_fresh):
         raise ValueError("Cargo JSON test executable identity differs")
     return {"features": sorted(event["features"]), "profile": event["profile"]}

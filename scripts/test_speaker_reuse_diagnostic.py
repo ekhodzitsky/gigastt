@@ -121,6 +121,38 @@ class ResultTests(unittest.TestCase):
 
 
 class ProvenanceTests(unittest.TestCase):
+    def test_actual_core_rlib_cargo_artifact_shape(self):
+        # Cargo reports the explicitly declared rlib crate type as target.kind
+        # (not "lib"), even though this executable is a libtest harness.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "gigastt_core-test"
+            binary.write_bytes(b"synthetic executable")
+            profile = {"debug_assertions": False, "debuginfo": 0, "opt_level": "3",
+                       "overflow_checks": False, "test": True}
+            features = ["async-pool", "default", "diarization", "file-decode", "net", "quantize"]
+            artifact = {"reason": "compiler-artifact", "executable": str(binary),
+                        "target": {"name": "gigastt_core", "kind": ["rlib"],
+                                   "crate_types": ["rlib"], "edition": "2024",
+                                   "doc": True, "doctest": True, "test": True},
+                        "fresh": False, "features": features, "profile": profile}
+            log = root / "cargo.jsonl"
+            log.write_text(json.dumps(artifact) + "\n")
+            receipt = {"target_dir": str(root), "executables": [{
+                "path": str(binary), "sha256": provenance.file_digest(binary),
+                "test": True, "kind": ["rlib"], "target": "gigastt_core",
+            }]}
+            self.assertEqual(provenance.test_artifact(receipt), binary)
+            self.assertEqual(provenance.cargo_test_signature(log, binary),
+                             {"features": features, "profile": profile})
+            receipt["executables"][0]["kind"] = ["lib"]
+            with self.assertRaises(ValueError):
+                provenance.test_artifact(receipt)
+            artifact["target"]["kind"] = ["lib"]
+            log.write_text(json.dumps(artifact) + "\n")
+            with self.assertRaises(ValueError):
+                provenance.cargo_test_signature(log, binary)
+
     def test_artifact_is_exact_test_and_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
@@ -128,7 +160,7 @@ class ProvenanceTests(unittest.TestCase):
             binary.write_bytes(b"ELF fixture")
             receipt = {"target_dir": str(target), "executables": [{
                 "path": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                "test": True, "kind": ["lib"], "target": "gigastt_core",
+                "test": True, "kind": ["rlib"], "target": "gigastt_core",
             }]}
             self.assertEqual(diag.test_artifact(receipt), binary)
             binary.write_bytes(b"altered")
@@ -178,7 +210,7 @@ class ProvenanceTests(unittest.TestCase):
                             "inputs": {str(provenance.HARNESS): harness_sha},
                             "tracked_diff_sha256": "d" * 64 if injected else "e" * 64}
                 artifact = {"reason": "compiler-artifact", "executable": str(binary),
-                            "target": {"name": "gigastt_core", "kind": ["lib"]},
+                            "target": {"name": "gigastt_core", "kind": ["rlib"]},
                             "fresh": False, "features": ["file-decode"], "profile": {"test": True}}
                 event = {"reason": "build-script-executed",
                          "package_id": "registry+https://example.invalid#ort-sys@2.0.0-rc.15",
@@ -192,7 +224,7 @@ class ProvenanceTests(unittest.TestCase):
                     "build_identity": {"cargo_args": provenance.BUILD_ARGS},
                     "target_dir": str(target),
                     "executables": [{"path": str(binary), "sha256": provenance.file_digest(binary),
-                                     "test": True, "target": "gigastt_core", "kind": ["lib"],
+                                     "test": True, "target": "gigastt_core", "kind": ["rlib"],
                                      "fresh": False}],
                     "cargo_jsonl": str(log), "cargo_jsonl_sha256": provenance.file_digest(log),
                     "ort_archive": provenance.ort_archive(log),
@@ -374,7 +406,7 @@ class ResearchIntegrationTests(unittest.TestCase):
         self.assertNotIn("push:", workflow)
         self.assertNotIn("pull_request:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn('test "$GITHUB_REF" = refs/heads/research/speaker-reuse', workflow)
+        self.assertIn('test "$GITHUB_REF" = refs/heads/research/speaker-reuse-rlib', workflow)
         self.assertIn('test "$GITHUB_SHA" = "$EXPECTED_HEAD_SHA"', workflow)
         self.assertIn("timeout-minutes: 60", workflow)
         self.assertIn("save-if: false", workflow)
@@ -419,11 +451,11 @@ class ResearchIntegrationTests(unittest.TestCase):
             binary = root / "libtest"
             binary.write_bytes(b"fixture")
             artifact = {"reason": "compiler-artifact", "executable": str(binary),
-                        "target": {"name": "gigastt_core", "kind": ["lib"]},
+                        "target": {"name": "gigastt_core", "kind": ["rlib"]},
                         "fresh": True, "features": ["file-decode"], "profile": {"test": True}}
             receipt = {"target_dir": str(root), "executables": [{
                 "path": str(binary), "sha256": provenance.file_digest(binary),
-                "test": True, "kind": ["lib"], "target": "gigastt_core",
+                "test": True, "kind": ["rlib"], "target": "gigastt_core",
             }], "cargo_test_signature": {"features": ["file-decode"], "profile": {"test": True}}}
             receipt_path, log = root / "receipt.json", root / "cargo.jsonl"
             receipt_path.write_text(json.dumps(receipt))
