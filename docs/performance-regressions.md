@@ -179,6 +179,37 @@ run. A prior identity-only run does not become a new physical receipt;
 without a directly measured accepted baseline, the next run measures
 again. No regression limit or protected status is removed.
 
+### Observed CI optimization results
+
+Two successful ordinary manual CI runs provide a descriptive comparison.
+The first used the full 2,625-command feature inventory and separate candidate
+speaker check builds; the second verified 873 effective feature classes plus
+five explicit alias witnesses and reused the candidate speaker executable.
+
+| Hosted job | [Before (PR 583)](https://github.com/ekhodzitsky/gigastt/actions/runs/47916197113) | [After (PR 584)](https://github.com/ekhodzitsky/gigastt/actions/runs/48029828926) |
+| --- | ---: | ---: |
+| Feature Powerset | 121m 24s | 30m 00s |
+| Speaker performance | 33m 55s | 16m 38s |
+| Benchmarks (regression gate) | 37m 14s | 30m 24s |
+| ASR performance | 30m 37s | 30m 47s |
+| Dispatch to workflow completion | 121m 29s | 31m 41s |
+
+The second run was a physical bootstrap: all three performance comparisons
+actually ran and produced identity receipts. No comparison was skipped.
+These durations are observations from separate hosted runs, not a controlled
+same-runner measurement or a promise of these timings on another revision.
+The reduced feature inventory removes redundant alias combinations only;
+all existing effective feature classes and explicit compatibility witnesses
+remain required.
+
+The remaining ordinary physical critical path is roughly half an hour.
+Identity reuse can avoid repeated physical comparisons only for the narrow
+reviewed changes and matching evidence described above; the successful
+bootstrap does not establish a measured identity-lane speedup. Missing,
+expired or mismatched receipts, changes to the workflow itself, or unknown
+software and native inputs require the original physical checks. A fast-path
+run therefore never provides a new physical measurement anchor.
+
 For a PR from a fork, a maintainer may push its reviewed head to a temporary
 branch in the destination repository and dispatch on that branch. The mirrored
 commit must match the PR head exactly; do not merge or rebase it onto another
