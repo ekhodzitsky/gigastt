@@ -21,6 +21,27 @@ class IdentityTests(unittest.TestCase):
             with self.subTest(item=item), self.assertRaises(p.NotIdentical):
                 p.check_paths([item])
 
+    def test_performance_role_caches_exclude_revision_targets(self):
+        workflow = (Path(__file__).resolve().parents[1] / p.WORKFLOW).read_text()
+        sections = re.split(r"(?m)^  ([a-z0-9-]+):\n", workflow)[1:]
+        jobs = dict(zip(sections[::2], sections[1::2], strict=True))
+        pattern = r"(?m)^      - uses: Swatinem/rust-cache@v2\n        with:\n((?:          [^\n]+\n)+)"
+        for role in ("speaker-performance", "asr-performance"):
+            with self.subTest(role=role):
+                cache, = re.findall(pattern, jobs[role])
+                self.assertEqual(cache.splitlines(), [
+                    f"          shared-key: {role}-sources-v1",
+                    "          cache-targets: false",
+                    "          save-if: ${{ github.ref == 'refs/heads/main' }}",
+                ])
+        # The ordinary Criterion cache is shared with other compile jobs and
+        # is intentionally unchanged by this narrowly scoped policy.
+        cache, = re.findall(pattern, jobs["bench"])
+        self.assertEqual(cache.splitlines(), [
+            "          shared-key: ci",
+            "          save-if: ${{ github.ref == 'refs/heads/main' }}",
+        ])
+
     def test_workflow_change_requires_physical(self):
         with self.assertRaises(p.NotIdentical):
             p.check_paths([("M", p.WORKFLOW)])
