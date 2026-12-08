@@ -256,7 +256,7 @@ def build_role_args(tree, target_dir, side, revision):
                     '--locked', '--test', 'asr_revision_probe', '--no-run', '--message-format=json']
 
 
-def dedicated_executable(artifacts, tree, target, *, manifest_tree=None):
+def dedicated_executable(artifacts, tree, target):
     """Accept only the completed, linked dedicated test of this exact package."""
     matches = [a for a in artifacts if a.get('reason') == 'compiler-artifact'
                and a.get('executable') and a.get('profile', {}).get('test')]
@@ -265,12 +265,11 @@ def dedicated_executable(artifacts, tree, target, *, manifest_tree=None):
         raise ValueError('missing/ambiguous ASR executable')
     row = matches[0]
     package = tree / 'crates/gigastt-core'
-    manifest_tree = tree if manifest_tree is None else manifest_tree
     try:
-        manifest = tomllib.loads((manifest_tree / 'crates/gigastt-core/Cargo.toml').read_text())
+        manifest = tomllib.loads((package / 'Cargo.toml').read_text())
         version = manifest['package']['version']
         if version == {'workspace': True}:
-            version = tomllib.loads((manifest_tree / 'Cargo.toml').read_text())['workspace']['package']['version']
+            version = tomllib.loads((tree / 'Cargo.toml').read_text())['workspace']['package']['version']
         # Traverse named features enabled by default in the exact revision.
         features = manifest['features']
         enabled = {'default'}
