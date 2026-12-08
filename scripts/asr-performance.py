@@ -13,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 from pinned_asr_models import ASSETS_FILE, digest, require_no_manifest, verify_model_file
@@ -226,6 +227,11 @@ def prepare_assets(models, audio):
 
 def compare(args):
     if sys.platform != 'linux': raise ValueError('RSS protocol requires Linux')
+    qualification = getattr(args, 'qualify_dedicated_probe', False)
+    if qualification:
+        import asr_probe_qualification as qual
+        if args.base != qual.SOURCE or args.candidate != qual.SOURCE:
+            raise ValueError('qualification requires the predeclared exact source twice')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     # A failed rerun must not leave a previous green report behind.
@@ -239,6 +245,14 @@ def compare(args):
     command('git', 'merge-base', '--is-ancestor', report['revisions']['base'], report['revisions']['candidate'])
     harness = (ROOT / 'scripts/asr-revision-probe.rs').read_bytes()
     report['harness_sha256'] = hashlib.sha256(harness).hexdigest()
+    if qualification:
+        if len(os.sched_getaffinity(0)) < 2:
+            raise ValueError('qualification needs at least two visible CPUs')
+        qual.external_probe(harness)
+        report['qualification_roles'] = {}
+        report['qualification_toolchain'] = {
+            'rustc': command('rustc', '-vV', capture_output=True).stdout,
+            'cargo': command('cargo', '-V', capture_output=True).stdout}
     report['rustc'] = command('rustc', '--version', capture_output=True).stdout.strip()
     report['platform'] = os.uname()._asdict() if hasattr(os.uname(), '_asdict') else list(os.uname())
     save()
@@ -253,28 +267,64 @@ def compare(args):
                 tree = temp / side
                 command('git', 'worktree', 'add', '--detach', str(tree), report['revisions'][side])
                 trees.append(tree)
-                module = tree / 'crates/gigastt-core/src/inference/engine/mod.rs'
-                (module.parent / 'asr_revision_probe.rs').write_bytes(harness)
-                with module.open('a') as stream:
-                    stream.write('\n#[cfg(all(test, target_os = "linux", feature = "file-decode"))]\nmod asr_revision_probe;\n')
+                if qualification:
+                    role = qual.role_overlay(tree, side, harness)
+                    target, role_command = qual.build_role_args(tree, args.target_dir, side)
+                    report['qualification_roles'][side] = role
+                    role['command'] = role_command
+                    save()
+                else:
+                    module = tree / 'crates/gigastt-core/src/inference/engine/mod.rs'
+                    (module.parent / 'asr_revision_probe.rs').write_bytes(harness)
+                    with module.open('a') as stream:
+                        stream.write('\n#[cfg(all(test, target_os = "linux", feature = "file-decode"))]\nmod asr_revision_probe;\n')
+                    role_command = ['cargo', 'test', '--manifest-path', str(tree / 'Cargo.toml'),
+                                    '--target-dir', str(args.target_dir.resolve() / 'asr-builds' / side),
+                                    '-p', 'gigastt-core', '--release', '--locked', '--lib',
+                                    '--no-run', '--message-format=json']
+                started = time.monotonic()
+                build_log = output / f'{side}-build.jsonl'
                 with (output / f'{side}-build.stderr').open('w') as errors:
-                    built = subprocess.run(['cargo', 'test', '--manifest-path', str(tree / 'Cargo.toml'),
-                             '--target-dir', str(args.target_dir.resolve() / 'asr-builds' / side), '-p', 'gigastt-core',
-                             '--release', '--locked', '--lib', '--no-run', '--message-format=json'],
-                             cwd=tree, text=True, stdout=subprocess.PIPE, stderr=errors, timeout=1800)
-                (output / f'{side}-build.jsonl').write_text(built.stdout)
+                    if qualification:
+                        # Stream research receipts so timeout/failure retains
+                        # partial Cargo evidence without printing public logs.
+                        with build_log.open('w') as messages:
+                            built = subprocess.run(role_command, cwd=tree, text=True, stdout=messages,
+                                                   stderr=errors, timeout=1800)
+                    else:
+                        built = subprocess.run(role_command, cwd=tree, text=True, stdout=subprocess.PIPE,
+                                               stderr=errors, timeout=1800)
+                if qualification:
+                    role['compile_seconds'] = time.monotonic() - started
+                    save()
+                else:
+                    build_log.write_text(built.stdout)
                 built.check_returncode()
-                artifacts = [json.loads(line) for line in built.stdout.splitlines() if line.startswith('{')]
+                artifacts = [json.loads(line) for line in build_log.read_text().splitlines() if line.startswith('{')]
                 executables = [a['executable'] for a in artifacts if a.get('reason') == 'compiler-artifact'
                                and a.get('executable') and a.get('profile', {}).get('test')]
                 if len(executables) != 1: raise ValueError('missing/ambiguous ASR executable')
-                binary = temp / f'{side}-probe'; shutil.copyfile(executables[0], binary); binary.chmod(0o700)
-                listing = command(str(binary), TEST, '--ignored', '--exact', '--list', capture_output=True)
-                if f'{TEST}: test' not in listing.stdout.splitlines(): raise ValueError('ASR probe not discovered')
+                executable = qual.executable(artifacts, tree, target, side) if qualification else executables[0]
+                binary = temp / f'{side}-probe'; shutil.copyfile(executable, binary); binary.chmod(0o700)
+                test_name = qual.FILTERS[side] if qualification else TEST
+                if qualification and digest(executable) != digest(binary):
+                    raise ValueError('ASR qualification copied executable differs')
+                listing = command(str(binary), test_name, '--ignored', '--exact', '--list', capture_output=True)
+                if qualification:
+                    (output / f'{side}-list.log').write_text(listing.stdout + listing.stderr)
+                    qual.check_listing(listing.stdout, side)
+                    role['native_ort_sha256'] = qual.native_ort(artifacts)
+                    role['binary_sha256'] = digest(binary)
+                    role['build_jsonl_sha256'] = digest(output / f'{side}-build.jsonl')
+                elif f'{TEST}: test' not in listing.stdout.splitlines(): raise ValueError('ASR probe not discovered')
                 binaries[side] = binary
                 report['binary_sha256'][side] = digest(binary)
+                if qualification:
+                    save()
             # Build both first; filesystem pages are warm, graph caches are cold.
             with pinned_cpus() as cpus:
+                if qualification and len(cpus) != 2:
+                    raise ValueError('qualification needs exactly two pinned CPUs')
                 report['cpu_affinity'] = cpus
                 environment = {k: v for k, v in os.environ.items() if not k.startswith(('GIGASTT_', 'ORT_', 'OMP_', 'POLYVOICE_'))}
                 for head in HEADS:
@@ -283,11 +333,18 @@ def compare(args):
                             env = {**environment, 'GIGASTT_ASR_PROBE_MODEL': str(models / head),
                                    'GIGASTT_ASR_PROBE_HEAD': head, 'GIGASTT_ASR_PROBE_AUDIO': str(temp / 'audio'),
                                    'GIGASTT_ASR_PROBE_CACHE': str(temp / f'cache-{head}-{side}-{index}')}
-                            result = subprocess.run([str(binaries[side]), TEST, '--ignored', '--exact', '--test-threads=1', '--nocapture'],
+                            test_name = qual.FILTERS[side] if qualification else TEST
+                            if qualification and digest(binaries[side]) != report['binary_sha256'][side]:
+                                raise ValueError('ASR qualification executable changed')
+                            result = subprocess.run([str(binaries[side]), test_name, '--ignored', '--exact', '--test-threads=1', '--nocapture'],
                                                     cwd=ROOT, env=env, text=True, capture_output=True, timeout=300)
                             log = result.stdout + result.stderr
                             (output / f'{head}-{side}-{index}.log').write_text(log)
                             result.check_returncode()
+                            if qualification:
+                                qual.check_invocation(result.stdout, side)
+                                if digest(binaries[side]) != report['binary_sha256'][side]:
+                                    raise ValueError('ASR qualification executable changed')
                             records = [json.loads(line.split('asr revision ', 1)[1]) for line in log.splitlines() if line.startswith('asr revision ')]
                             if len(records) != 1: raise ValueError('missing/duplicate ASR measurement')
                             report['heads'][head][side].append(records[0]); save()
@@ -305,6 +362,11 @@ def compare(args):
                 ratios = check(report)
             finally:
                 save()
+            if qualification:
+                report['qualification_compile_ratio'] = qual.check_qualification(report)
+                qual.verify_build_receipts(report, output)
+                report['qualification_passed'] = True
+                save()
             print(json.dumps({'ratios': ratios, 'applied_text_reviews': report['applied_text_reviews']}, indent=2))
         finally:
             for tree in reversed(trees): command('git', 'worktree', 'remove', '--force', str(tree))
@@ -316,6 +378,7 @@ def main():
     mode.add_argument('--check', type=Path, help='validate an existing complete report')
     mode.add_argument('--provision-models', type=Path, help='verify or download both pinned ASR heads')
     parser.add_argument('--base')
+    parser.add_argument('--qualify-dedicated-probe', action='store_true')
     parser.add_argument('--candidate', default='HEAD')
     parser.add_argument('--output', type=Path, default=ROOT / 'target/asr-revisions')
     parser.add_argument('--target-dir', type=Path, default=ROOT / 'target')
@@ -325,6 +388,10 @@ def main():
     elif args.check:
         report = json.loads(args.check.read_text())
         ratios = check(report)
+        if args.qualify_dedicated_probe:
+            import asr_probe_qualification as qual
+            qual.check_qualification(report)
+            qual.verify_build_receipts(report, args.check.resolve().parent)
         print(json.dumps({'ratios': ratios, 'applied_text_reviews': report.get('applied_text_reviews', [])}, indent=2))
     elif not args.base: parser.error('--base is required for measurement')
     else: compare(args)
