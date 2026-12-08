@@ -1,10 +1,12 @@
 """Model-free controls for the prospective speaker reuse qualification."""
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import tempfile
+import tarfile
 import subprocess
 import unittest
 from unittest.mock import Mock, patch
@@ -386,7 +388,16 @@ class ResearchIntegrationTests(unittest.TestCase):
         self.assertIn('for backend in production legacy-tract; do', workflow)
         self.assertIn("target/speaker-ordinary/", workflow)
         self.assertIn("target/speaker-revisions/", workflow)
-        self.assertIn("if: always()", workflow)
+        upload = workflow.split("- name: Upload ciphertext only", 1)[1]
+        self.assertIn("if: always() && steps.encrypt.outcome == 'success'", upload)
+        self.assertIn("path: ${{ runner.temp }}/speaker-encrypted/speaker-evidence.tar.gz.age", upload)
+        self.assertNotIn("speaker-performance.log", upload)
+        self.assertNotIn("target/speaker-ordinary", upload)
+        self.assertNotIn("target/speaker-revisions", upload)
+        self.assertNotIn("| tee", workflow)
+        self.assertIn("if: always() && steps.evidence_crypto.outcome == 'success'", workflow)
+        self.assertIn('test "$GITHUB_RUN_ATTEMPT" = 1', workflow)
+        self.assertIn("evidence_recipient:", workflow)
 
     def test_extra_diagnostics_after_original_gate_and_before_cleanup(self):
         comparator = (Path(__file__).resolve().parent / "compare-speaker-revisions.py").read_text()
@@ -422,6 +433,80 @@ class ResearchIntegrationTests(unittest.TestCase):
             log.write_text(json.dumps(artifact) + "\n")
             with self.assertRaises(ValueError):
                 provenance.verify_ordinary_reuse(receipt_path, log)
+
+
+class EncryptedEvidenceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).with_name("encrypt-speaker-research.py")
+        spec = importlib.util.spec_from_file_location("speaker_encryption", path)
+        cls.sealer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.sealer)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        directory = self.root / "target/speaker-revisions/reuse-qualification"
+        directory.mkdir(parents=True)
+        self.evidence = directory / "report.json"
+        self.evidence.write_text('{"synthetic": true}\n')
+        self.unrelated = self.root / "target/private-key.txt"
+        self.unrelated.write_text("synthetic unrelated file")
+        (self.root / "speaker-performance.log").write_text("test output")
+
+    def test_archive_allowlist_exact_and_manifest_matches(self):
+        records = self.sealer.inventory(self.root)
+        output = self.root / "archive.tar.gz"
+        self.sealer.archive(self.root, output, records)
+        with tarfile.open(output, "r:gz") as evidence:
+            self.assertEqual(set(evidence.getnames()), {record["path"] for record in records}
+                             | {"evidence-manifest.json"})
+            manifest = json.load(evidence.extractfile("evidence-manifest.json"))
+            self.assertEqual(manifest, records)
+            for item in manifest:
+                self.assertEqual(hashlib.sha256(evidence.extractfile(item["path"]).read()).hexdigest(),
+                                 item["sha256"])
+        self.assertNotIn(str(self.unrelated.relative_to(self.root)),
+                         {item["path"] for item in records})
+
+    def test_reject_nonregular_unexpected_and_excessive_evidence(self):
+        with patch.object(self.sealer, "LIMIT", 1):
+            with self.assertRaises(ValueError):
+                self.sealer.inventory(self.root)
+        link = self.evidence.with_name("escape.log")
+        link.symlink_to(self.unrelated)
+        with self.assertRaises(ValueError):
+            self.sealer.inventory(self.root)
+        link.unlink()
+        extra = self.evidence.with_name("unexpected.key")
+        extra.write_text("synthetic")
+        with self.assertRaises(ValueError):
+            self.sealer.inventory(self.root)
+        extra.unlink()
+        os.link(self.evidence, link)
+        with self.assertRaises(ValueError):
+            self.sealer.inventory(self.root)
+
+    def test_recipient_pin_and_encryption_failure_no_plaintext(self):
+        synthetic = "age1" + "q" * 58
+        executable = self.root / "age"
+        executable.write_bytes(b"synthetic executable")
+        with patch.dict(os.environ, {"EVIDENCE_RECIPIENT": synthetic}, clear=True):
+            with self.assertRaises(ValueError):
+                self.sealer.recipient()
+            with patch.object(self.sealer, "RECIPIENT_SHA256",
+                              hashlib.sha256(synthetic.encode()).hexdigest()), \
+                 patch.object(self.sealer, "AGE_SHA256",
+                              hashlib.sha256(executable.read_bytes()).hexdigest()), \
+                 patch.object(self.sealer.subprocess, "run",
+                              side_effect=subprocess.CalledProcessError(1, "age")), \
+                 patch.object(self.sealer.os, "umask"):
+                self.assertEqual(self.sealer.recipient(), synthetic)
+                destination = self.root / "sealed"
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.sealer.encrypt(self.root, destination, executable)
+                self.assertEqual(list(destination.iterdir()), [])
 
 
 if __name__ == "__main__":

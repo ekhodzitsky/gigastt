@@ -12,6 +12,10 @@ on:
         description: 'Exact reviewed research commit SHA'
         required: true
         type: string
+      evidence_recipient:
+        description: 'Established coordinator X25519 public age recipient'
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -30,6 +34,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      EVIDENCE_RECIPIENT: ${{ inputs.evidence_recipient }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,6 +47,8 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
         run: |
           set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ekhodzitsky/gigastt
+          test "$GITHUB_RUN_ATTEMPT" = 1
           test "$GITHUB_REF" = refs/heads/research/speaker-reuse
           test "$BASE_SHA" = b5eca4e5da0ef16df89cfbadda5def3fed4c34db
           test "$GITHUB_SHA" = "$EXPECTED_HEAD_SHA"
@@ -53,6 +61,8 @@ jobs:
           expected = {
               ".github/workflows/ci.yml",
               "scripts/compare-speaker-revisions.py",
+              "scripts/encrypt-speaker-research.py",
+              "scripts/install-speaker-research-age.sh",
               "scripts/speaker_reuse_diagnostic.py",
               "scripts/speaker_reuse_provenance.py",
               "scripts/test_speaker_reuse_diagnostic.py",
@@ -65,11 +75,23 @@ jobs:
           if subprocess.check_output(["git", "status", "--porcelain"]).strip():
               raise SystemExit("research checkout is not clean")
           PY
-          python3 scripts/test_speaker_reuse_diagnostic.py
+      - name: Verify established recipient and install pinned evidence encryption
+        id: evidence_crypto
+        run: |
+          set -euo pipefail
+          python3 scripts/encrypt-speaker-research.py --check-recipient
+          bash scripts/install-speaker-research-age.sh "$RUNNER_TEMP/speaker-age"
+          test "$(sha256sum "$RUNNER_TEMP/speaker-age/age" | cut -d' ' -f1)" = 6626cb0c408c915ed7a0142e07a372407b7026acc851ae9850bdfed17f5707af
+      - name: Run model-free research preflight
+        run: |
+          set -euo pipefail
+          mkdir -p target/speaker-research
+          python3 scripts/test_speaker_reuse_diagnostic.py >target/speaker-research/preflight.log 2>&1
+          echo 'model-free speaker research preflight passed'
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build prerequisites
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/install-ci-prerequisites.sh >target/speaker-research/prerequisites.log 2>&1
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: speaker-performance
@@ -81,6 +103,9 @@ jobs:
           key: gigastt-speaker-${{ hashFiles('crates/gigastt-core/src/model/variant.rs') }}
       - name: Provision and verify speaker model
         run: |
+          set -euo pipefail
+          mkdir -p target/speaker-research
+          exec >target/speaker-research/provision.log 2>&1
           mkdir -p "$HOME/.gigastt/models"
           model="$HOME/.gigastt/models/wespeaker_resnet34.onnx"
           if [ ! -f "$model" ]; then
@@ -91,7 +116,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/speaker-ordinary
-          python3 - <<'PY'
+          python3 - >target/speaker-research/ordinary-build.log 2>&1 <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -108,41 +133,61 @@ jobs:
           receipt = build_speaker_role(root, target, evidence / "build.jsonl", injected=False)
           (evidence / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
           PY
+          echo 'ordinary speaker artifact verified'
       - name: Compare speaker quality and latency against CPU oracle
         run: |
           set -euo pipefail
           test_name=inference::diarization::model_tests::test_speaker_quality_and_latency_against_cpu_oracle
           evidence="$GITHUB_WORKSPACE/target/speaker-ordinary"
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="python3 $GITHUB_WORKSPACE/scripts/speaker_reuse_provenance.py --witness $evidence/witness.json" \
-            cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --list 2>&1 | tee "$evidence/oracle-list.jsonl" | grep -Fx "$test_name: test"
-          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "$evidence/oracle-list.jsonl"
-          cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --test-threads=1 --nocapture 2>&1 | tee speaker-performance.log
-          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" speaker-performance.log
+            cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --list >"$evidence/oracle-list.jsonl" 2>&1
+          grep -qFx "$test_name: test" "$evidence/oracle-list.jsonl"
+          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "$evidence/oracle-list.jsonl" >>target/speaker-research/ordinary-verification.log 2>&1
+          cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --test-threads=1 --nocapture >speaker-performance.log 2>&1
+          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" speaker-performance.log >>target/speaker-research/ordinary-verification.log 2>&1
+          echo 'ordinary speaker oracle passed'
       - name: Record speaker resource use in separate processes
         run: |
           set -euo pipefail
           test_name=inference::diarization::model_tests::test_speaker_resource_probe
           evidence="$GITHUB_WORKSPACE/target/speaker-ordinary"
-          cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --list 2>&1 | tee "$evidence/resources-list.jsonl" | grep -Fx "$test_name: test"
-          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "$evidence/resources-list.jsonl"
+          cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --list >"$evidence/resources-list.jsonl" 2>&1
+          grep -qFx "$test_name: test" "$evidence/resources-list.jsonl"
+          python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "$evidence/resources-list.jsonl" >>target/speaker-research/ordinary-verification.log 2>&1
           for backend in production legacy-tract; do
-            GIGASTT_SPEAKER_RESOURCE_BACKEND="$backend" cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --test-threads=1 --nocapture 2>&1 | tee "speaker-resources-$backend.log"
-            python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "speaker-resources-$backend.log"
+            GIGASTT_SPEAKER_RESOURCE_BACKEND="$backend" cargo test -p gigastt-core --release --locked --lib --message-format=json "$test_name" -- --ignored --exact --test-threads=1 --nocapture >"speaker-resources-$backend.log" 2>&1
+            python3 scripts/speaker_reuse_provenance.py --verify-ordinary "$evidence/receipt.json" "speaker-resources-$backend.log" >>target/speaker-research/ordinary-verification.log 2>&1
           done
+          echo 'ordinary speaker resource tests passed'
       - name: Compare actual base and candidate speaker resources and quality
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
-        run: >-
-          python3 scripts/compare-speaker-revisions.py --base "$BASE_SHA"
-          --reuse-qualification-receipt target/speaker-ordinary/receipt.json
-          --reuse-qualification-witness target/speaker-ordinary/witness.json
-      - uses: actions/upload-artifact@v4
-        if: always()
+        run: |
+          set -euo pipefail
+          rc=0
+          python3 scripts/compare-speaker-revisions.py --base "$BASE_SHA" \
+            --reuse-qualification-receipt target/speaker-ordinary/receipt.json \
+            --reuse-qualification-witness target/speaker-ordinary/witness.json \
+            >target/speaker-research/comparison.log 2>&1 || rc=$?
+          if test -f target/speaker-revisions/original-gate-passed.json; then
+            printf 'original speaker gate passed, receipt sha256=%s\n' "$(sha256sum target/speaker-revisions/original-gate-passed.json | cut -d' ' -f1)"
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo 'speaker research failed; see encrypted evidence'
+            exit "$rc"
+          fi
+          echo 'speaker research qualification passed'
+      - name: Encrypt complete or partial speaker research evidence
+        id: encrypt
+        if: always() && steps.evidence_crypto.outcome == 'success'
+        run: python3 scripts/encrypt-speaker-research.py "$GITHUB_WORKSPACE" "$RUNNER_TEMP/speaker-encrypted" "$RUNNER_TEMP/speaker-age/age"
+      - name: Upload ciphertext only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.encrypt.outcome == 'success'
         with:
-          name: speaker-performance
-          path: |
-            speaker-performance.log
-            speaker-resources-*.log
-            target/speaker-ordinary/
-            target/speaker-revisions/
+          name: speaker-research-encrypted
+          path: ${{ runner.temp }}/speaker-encrypted/speaker-evidence.tar.gz.age
           if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+          compression-level: 0
