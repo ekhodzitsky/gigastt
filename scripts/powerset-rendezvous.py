@@ -15,10 +15,11 @@ import time
 import zipfile
 
 BASE = "9836d025f8354c2121cf1e758916d61a4f4d1ed9"
+PREVIOUS = "3f41dfae0b8cbf9684a99b5bbb949cc544e42fcd"
 TREE = "9fe4938fffecc0a623ad4227cbac66ec9bdba1ba"
 REPO = "ekhodzitsky/gigastt"
 REPO_ID = 1206012161
-BRANCH = "research/feature-powerset-three-way"
+BRANCH = "research/feature-powerset-three-way-musl"
 WORKFLOW_ID = 258497568
 LANES = {"full", "first", "second", "third"}
 ACTIONS = f"repos/{REPO}/actions"
@@ -109,7 +110,10 @@ def context():
             "wrong repository, ref, trigger or attempt")
     head = os.environ["GITHUB_SHA"]
     require(re.fullmatch("[0-9a-f]{40}", head) and git("rev-parse", "HEAD") == BASE
-            and git("show", "-s", "--format=%P", head) == BASE
+            and git("show", "-s", "--format=%P", head) == PREVIOUS
+            and git("show", "-s", "--format=%P", PREVIOUS) == BASE
+            and set(git("diff", "--name-only", PREVIOUS, head).splitlines())
+            == {".github/workflows/ci.yml", "scripts/powerset-rendezvous.py"}
             and git("rev-parse", f"{BASE}^{{tree}}") == TREE
             and set(git("diff", "--name-only", BASE, head).splitlines()) == FILES,
             "unreviewed diagnostic head or parent")
