@@ -13,6 +13,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import tomllib
 import wave
 
 from pinned_asr_models import ASSETS_FILE, digest, require_no_manifest, verify_model_file
@@ -22,7 +23,8 @@ ASSETS = json.loads(ASSETS_FILE.read_text())
 REVIEW_FILE = ROOT / 'scripts/asr-reviewed-text.json'
 HEADS = ('rnnt', 'e2e_rnnt')
 CASES = ('golos_00.wav', 'golos_01.wav', 'golos_02.wav', 'long.wav')
-TEST = 'inference::engine::asr_revision_probe::test_asr_revision_probe'
+TEST = 'test_asr_revision_probe'
+PROBE = Path('crates/gigastt-core/tests/asr_revision_probe.rs')
 ROUNDS = 7
 LIMITS = {'load_seconds': 1.20, 'first_seconds': 1.20, 'rss_kib': 1.10, 'peak_rss_kib': 1.10}
 WARM_LIMIT = 1.10
@@ -224,6 +226,88 @@ def prepare_assets(models, audio):
         wav.writeframes(frames * ASSETS['long_repeats'])
 
 
+def install_probe(tree, revision, harness):
+    """Install the identical public-API probe only in an exact clean checkout."""
+    tree = tree.resolve(strict=True)
+    if (command('git', '-C', str(tree), 'rev-parse', 'HEAD', capture_output=True).stdout.strip() != revision
+            or command('git', '-C', str(tree), 'status', '--porcelain', '--untracked-files=all',
+                       capture_output=True).stdout):
+        raise ValueError('unexpected ASR source checkout')
+    probe = tree / PROBE
+    if probe.parent.resolve() != probe.parent or not probe.parent.is_dir():
+        raise ValueError('unexpected ASR probe parent')
+    with probe.open('xb') as stream:
+        stream.write(harness)
+    if (probe.read_bytes() != harness
+            or command('git', '-C', str(tree), 'status', '--porcelain', '--untracked-files=all',
+                       capture_output=True).stdout.splitlines() != [f'?? {PROBE.as_posix()}']):
+        raise ValueError('unexpected ASR source overlay')
+
+
+def build_role_args(tree, target_dir, side, revision):
+    """Keep physical Cargo targets isolated by both role and immutable source."""
+    if side not in ('base', 'candidate') or not re.fullmatch('[a-f0-9]{40}', revision):
+        raise ValueError('invalid ASR build role/revision')
+    target = target_dir.resolve() / 'asr-builds' / side / revision
+    if target.resolve() != target or target.is_relative_to(tree.resolve()):
+        raise ValueError('ASR build target is not isolated')
+    return target, ['cargo', 'test', '--manifest-path', str(tree / 'Cargo.toml'),
+                    '--target-dir', str(target), '-p', 'gigastt-core', '--release',
+                    '--locked', '--test', 'asr_revision_probe', '--no-run', '--message-format=json']
+
+
+def dedicated_executable(artifacts, tree, target):
+    """Accept only the completed, linked dedicated test of this exact package."""
+    matches = [a for a in artifacts if a.get('reason') == 'compiler-artifact'
+               and a.get('executable') and a.get('profile', {}).get('test')]
+    finishes = [a for a in artifacts if a.get('reason') == 'build-finished']
+    if len(matches) != 1 or len(finishes) != 1 or finishes[0].get('success') is not True:
+        raise ValueError('missing/ambiguous ASR executable')
+    row = matches[0]
+    package = tree / 'crates/gigastt-core'
+    try:
+        manifest = tomllib.loads((package / 'Cargo.toml').read_text())
+        version = manifest['package']['version']
+        if version == {'workspace': True}:
+            version = tomllib.loads((tree / 'Cargo.toml').read_text())['workspace']['package']['version']
+        # Traverse named features enabled by default in the exact revision.
+        features = manifest['features']
+        enabled = {'default'}
+        pending = ['default']
+        while pending:
+            for member in features[pending.pop()]:
+                if member in features and member not in enabled:
+                    enabled.add(member)
+                    pending.append(member)
+        spec = row['target']
+        if (row['package_id'] != f'path+{package.as_uri()}#{version}'
+                or row['profile'] != {'opt_level': '3', 'debuginfo': 0, 'debug_assertions': False,
+                                      'overflow_checks': False, 'test': True}
+                or set(row['features']) != enabled or row['fresh'] is not False
+                or spec['name'] != 'asr_revision_probe' or spec['kind'] != ['test']
+                or spec['crate_types'] != ['bin'] or spec['test'] is not True
+                or Path(spec['src_path']) != tree / PROBE):
+            raise ValueError('ASR dedicated test artifact identity differs')
+        executable = Path(row['executable']).resolve(strict=True)
+        if not executable.is_file() or not executable.is_relative_to(target):
+            raise ValueError('ASR executable outside role target')
+        return executable
+    except (KeyError, TypeError) as error:
+        raise ValueError('invalid ASR test artifact identity') from error
+
+
+def check_listing(output):
+    if [line.strip() for line in output.splitlines() if line.strip()] != [
+            f'{TEST}: test', '1 test, 0 benchmarks']:
+        raise ValueError('ASR dedicated probe not uniquely discovered')
+
+
+def check_invocation(output):
+    if (output.count(f'test {TEST} ... ok') != 1
+            or output.count('test result: ok. 1 passed; 0 failed; 0 ignored;') != 1):
+        raise ValueError('ASR dedicated probe did not execute exactly one passing test')
+
+
 def compare(args):
     if sys.platform != 'linux': raise ValueError('RSS protocol requires Linux')
     output = args.output.resolve()
@@ -231,6 +315,7 @@ def compare(args):
     # A failed rerun must not leave a previous green report behind.
     report = {'protocol': 2, 'reviewed_text_sha256': digest(REVIEW_FILE),
               'applied_text_reviews': [], 'assets': ASSETS, 'revisions': {}, 'binary_sha256': {},
+              'build_receipts': {},
               'heads': {h: {'base': [], 'candidate': []} for h in HEADS}}
     def save(): (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     save()
@@ -247,32 +332,39 @@ def compare(args):
         models = temp / 'models'; models.mkdir()
         prepare_assets(models, temp / 'audio')
         report['audio_sha256'] = {n: digest(temp / 'audio' / n) for n in CASES}
-        binaries, trees = {}, []
+        binaries, original_binaries, trees = {}, {}, []
         try:
             for side in ('base', 'candidate'):
                 tree = temp / side
                 command('git', 'worktree', 'add', '--detach', str(tree), report['revisions'][side])
                 trees.append(tree)
-                module = tree / 'crates/gigastt-core/src/inference/engine/mod.rs'
-                (module.parent / 'asr_revision_probe.rs').write_bytes(harness)
-                with module.open('a') as stream:
-                    stream.write('\n#[cfg(all(test, target_os = "linux", feature = "file-decode"))]\nmod asr_revision_probe;\n')
-                with (output / f'{side}-build.stderr').open('w') as errors:
-                    built = subprocess.run(['cargo', 'test', '--manifest-path', str(tree / 'Cargo.toml'),
-                             '--target-dir', str(args.target_dir.resolve() / 'asr-builds' / side), '-p', 'gigastt-core',
-                             '--release', '--locked', '--lib', '--no-run', '--message-format=json'],
-                             cwd=tree, text=True, stdout=subprocess.PIPE, stderr=errors, timeout=1800)
-                (output / f'{side}-build.jsonl').write_text(built.stdout)
+                revision = report['revisions'][side]
+                install_probe(tree, revision, harness)
+                target, role_command = build_role_args(tree, args.target_dir, side, revision)
+                build_log = output / f'{side}-build.jsonl'
+                with (output / f'{side}-build.stderr').open('w') as errors, build_log.open('w') as messages:
+                    built = subprocess.run(role_command, cwd=tree, text=True, stdout=messages,
+                                           stderr=errors, timeout=1800)
                 built.check_returncode()
-                artifacts = [json.loads(line) for line in built.stdout.splitlines() if line.startswith('{')]
-                executables = [a['executable'] for a in artifacts if a.get('reason') == 'compiler-artifact'
-                               and a.get('executable') and a.get('profile', {}).get('test')]
-                if len(executables) != 1: raise ValueError('missing/ambiguous ASR executable')
-                binary = temp / f'{side}-probe'; shutil.copyfile(executables[0], binary); binary.chmod(0o700)
+                artifacts = [json.loads(line) for line in build_log.read_text().splitlines() if line.startswith('{')]
+                executable = dedicated_executable(artifacts, tree, target)
+                binary = temp / f'{side}-probe'; shutil.copyfile(executable, binary); binary.chmod(0o700)
+                binary_hash = digest(binary)
+                if digest(executable) != binary_hash or digest(tree / PROBE) != report['harness_sha256']:
+                    raise ValueError('ASR executable or probe changed during build')
                 listing = command(str(binary), TEST, '--ignored', '--exact', '--list', capture_output=True)
-                if f'{TEST}: test' not in listing.stdout.splitlines(): raise ValueError('ASR probe not discovered')
+                (output / f'{side}-list.log').write_text(listing.stdout + listing.stderr)
+                check_listing(listing.stdout)
                 binaries[side] = binary
-                report['binary_sha256'][side] = digest(binary)
+                original_binaries[side] = executable
+                report['binary_sha256'][side] = binary_hash
+                report['build_receipts'][side] = {
+                    'revision': revision, 'tree': command('git', '-C', str(tree), 'rev-parse', 'HEAD^{tree}',
+                                                         capture_output=True).stdout.strip(),
+                    'target': 'asr_revision_probe', 'command': role_command,
+                    'build_jsonl_sha256': digest(build_log), 'binary_sha256': binary_hash,
+                }
+                save()
             # Build both first; filesystem pages are warm, graph caches are cold.
             with pinned_cpus() as cpus:
                 report['cpu_affinity'] = cpus
@@ -283,11 +375,16 @@ def compare(args):
                             env = {**environment, 'GIGASTT_ASR_PROBE_MODEL': str(models / head),
                                    'GIGASTT_ASR_PROBE_HEAD': head, 'GIGASTT_ASR_PROBE_AUDIO': str(temp / 'audio'),
                                    'GIGASTT_ASR_PROBE_CACHE': str(temp / f'cache-{head}-{side}-{index}')}
+                            if digest(binaries[side]) != report['binary_sha256'][side]:
+                                raise ValueError('ASR executable changed before measurement')
                             result = subprocess.run([str(binaries[side]), TEST, '--ignored', '--exact', '--test-threads=1', '--nocapture'],
                                                     cwd=ROOT, env=env, text=True, capture_output=True, timeout=300)
                             log = result.stdout + result.stderr
                             (output / f'{head}-{side}-{index}.log').write_text(log)
                             result.check_returncode()
+                            check_invocation(result.stdout)
+                            if digest(binaries[side]) != report['binary_sha256'][side]:
+                                raise ValueError('ASR executable changed during measurement')
                             records = [json.loads(line.split('asr revision ', 1)[1]) for line in log.splitlines() if line.startswith('asr revision ')]
                             if len(records) != 1: raise ValueError('missing/duplicate ASR measurement')
                             report['heads'][head][side].append(records[0]); save()
@@ -299,6 +396,11 @@ def compare(args):
                         raise ValueError(f'model changed during measurement: {head}/{name}')
             if {n: digest(temp / 'audio' / n) for n in CASES} != report['audio_sha256']:
                 raise ValueError('audio changed during measurement')
+            for side in ('base', 'candidate'):
+                receipt = report['build_receipts'][side]
+                if (digest(original_binaries[side]) != receipt['binary_sha256']
+                        or digest(output / f'{side}-build.jsonl') != receipt['build_jsonl_sha256']):
+                    raise ValueError('ASR physical build evidence changed during measurement')
             report['inputs_verified'] = True
             save()
             try:

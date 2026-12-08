@@ -37,6 +37,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Changed
 
+- Build the paired ASR performance probe as a dedicated public-API test target
+  instead of the entire core unit-test harness, retaining the same recognition
+  workload, metrics, limits and separate role builds.
+
 - Reuse the candidate speaker test executable for the existing oracle and
   resource checks in CI, preserving separate processes and all comparison gates.
 

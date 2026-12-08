@@ -300,10 +300,14 @@ class ComparisonTests(unittest.TestCase):
         def command(*args, **kwargs):
             if args[:3] == ('git', 'worktree', 'add'):
                 tree = Path(args[4]); trees.append(tree)
-                module = tree / 'crates/gigastt-core/src/inference/engine/mod.rs'
-                module.parent.mkdir(parents=True); module.write_text('')
+                (tree / 'crates/gigastt-core/tests').mkdir(parents=True)
                 (tree / '.cargo').mkdir()
                 (tree / '.cargo/config.toml').write_text('# revision configuration')
+            elif args[:2] == ('git', '-C'):
+                tree = Path(args[2])
+                if args[3] == 'status':
+                    path = tree / 'crates/gigastt-core/tests/asr_revision_probe.rs'
+                    return SimpleNamespace(stdout='?? crates/gigastt-core/tests/asr_revision_probe.rs\n' if path.exists() else '')
             elif args[:3] == ('git', 'worktree', 'remove'):
                 shutil.rmtree(args[4])
             return SimpleNamespace(stdout='a' * 40)
@@ -312,6 +316,9 @@ class ComparisonTests(unittest.TestCase):
             for name in asr.CASES: (audio / name).write_bytes(b'fixture')
         def fail_build(args, **kwargs):
             self.assertEqual((kwargs['cwd'] / '.cargo/config.toml').read_text(), '# revision configuration')
+            self.assertTrue((kwargs['cwd'] / 'crates/gigastt-core/tests/asr_revision_probe.rs').is_file())
+            self.assertEqual(args[-4:], ['--test', 'asr_revision_probe', '--no-run', '--message-format=json'])
+            self.assertEqual(Path(args[5]).parts[-3:], ('asr-builds', 'base', 'a' * 40))
             return subprocess.CompletedProcess(args, 1, stdout='')
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -334,6 +341,66 @@ class ComparisonTests(unittest.TestCase):
                                     text=True, capture_output=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             with self.assertRaises(ValueError): asr.check(json.loads(evidence.read_text()))
+
+    def test_dedicated_probe_artifact_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tree = root / 'source'
+            package = tree / 'crates/gigastt-core'
+            package.mkdir(parents=True)
+            (tree / 'Cargo.toml').write_text('[workspace.package]\nversion = "2.24.0"\n')
+            (package / 'Cargo.toml').write_text('[package]\nversion.workspace = true\n[features]\ndefault = ["file-decode"]\nfile-decode = []\n')
+            target, command = asr.build_role_args(tree, root / 'targets', 'candidate', 'b' * 40)
+            binary = target / 'release/deps/probe'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'fixture')
+            row = {'reason': 'compiler-artifact', 'package_id': 'path+' + package.as_uri() + '#2.24.0',
+                   'profile': {'opt_level': '3', 'debuginfo': 0, 'debug_assertions': False, 'overflow_checks': False, 'test': True},
+                   'features': ['default', 'file-decode'], 'fresh': False, 'executable': str(binary),
+                   'target': {'name': 'asr_revision_probe', 'kind': ['test'], 'crate_types': ['bin'],
+                              'src_path': str(package / 'tests/asr_revision_probe.rs'), 'test': True}}
+            finish = {'reason': 'build-finished', 'success': True}
+            self.assertEqual(asr.dedicated_executable([row, finish], tree, target), binary)
+            for change in ({'fresh': True}, {'features': []}, {'package_id': 'other'},
+                           {'profile': {'test': True}}, {'executable': str(root / 'other')},
+                           {'target': {**row['target'], 'kind': ['rlib']}},
+                           {'target': {**row['target'], 'src_path': str(package / 'src/lib.rs')}}):
+                with self.subTest(change=change), self.assertRaises((ValueError, OSError)):
+                    asr.dedicated_executable([{**row, **change}, finish], tree, target)
+            for invalid in ([row, row, finish], [row], [row, {**finish, 'success': False}]):
+                with self.assertRaises(ValueError):
+                    asr.dedicated_executable(invalid, tree, target)
+            self.assertEqual(command[-4:], ['--test', 'asr_revision_probe', '--no-run', '--message-format=json'])
+            self.assertNotEqual(asr.build_role_args(tree, root/'targets', 'base', 'b'*40)[0], target)
+            self.assertNotEqual(asr.build_role_args(tree, root/'targets', 'candidate', 'a'*40)[0], target)
+            with self.assertRaises(ValueError):
+                asr.build_role_args(tree, tree/'targets', 'candidate', 'b'*40)
+
+    def test_dedicated_probe_exact_listing_and_execution(self):
+        asr.check_listing('test_asr_revision_probe: test\n\n1 test, 0 benchmarks\n')
+        asr.check_invocation('test test_asr_revision_probe ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out')
+        with self.assertRaises(ValueError):
+            asr.check_listing('inference::engine::test_asr_revision_probe: test\n\n1 test, 0 benchmarks')
+        with self.assertRaises(ValueError):
+            asr.check_invocation('test test_asr_revision_probe ... FAILED')
+
+    def test_dedicated_probe_overlay_exact_and_clean(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            path = root / 'crates/gigastt-core/tests/fixture.rs'
+            path.parent.mkdir(parents=True)
+            path.write_text('// fixture\n')
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+            revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
+            harness = (Path(asr.__file__).with_name('asr-revision-probe.rs')).read_bytes()
+            with self.assertRaises(ValueError):
+                asr.install_probe(root, 'a'*40, harness)
+            asr.install_probe(root, revision, harness)
+            self.assertEqual(path.with_name('asr_revision_probe.rs').read_bytes(), harness)
+            with self.assertRaises(ValueError):
+                asr.install_probe(root, revision, harness)
 
     def test_release_rejects_missing_or_unsuccessful_asr_job(self):
         spec = importlib.util.spec_from_file_location('gates', Path(__file__).with_name('performance-gates.py'))

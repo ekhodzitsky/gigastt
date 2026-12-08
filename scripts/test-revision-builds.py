@@ -252,12 +252,84 @@ class PairedBenchmarkRoutingTests(unittest.TestCase):
                                 for name in self.names],
             }
 
+    def metadata(self, names=None):
+        return {'packages': [{'name': 'gigastt-core', 'targets': [
+            {'name': name, 'kind': ['bench']} for name in
+            (self.names if names is None else names)]}]}
+
+    def test_paired_build_selects_exact_seven_and_checks_both_manifests(self):
+        with mock.patch.object(self.comparator.subprocess, 'check_output',
+                               return_value=json.dumps(self.metadata())) as metadata:
+            for source in (self.base_source, self.candidate_source):
+                args = self.comparator.benchmark_build_args(source, paired=self.paired)
+                self.assertEqual(args, ['bench', '-p', 'gigastt-core', '--locked',
+                    '--features', '__internals', '--no-run',
+                    *[arg for name in sorted(set(self.names) - {'tokenizer'})
+                      for arg in ('--bench', name)]])
+            self.assertEqual([call.kwargs['cwd'] for call in metadata.call_args_list],
+                             [self.base_source, self.candidate_source])
+            for call in metadata.call_args_list:
+                self.assertEqual(call.args[0], ['cargo', 'metadata', '--locked',
+                                               '--no-deps', '--format-version', '1'])
+
+    def test_paired_build_rejects_changed_or_duplicate_manifest_targets(self):
+        for names in (self.names[1:], self.names[:-1],
+                      (*self.names, 'new_bench'), (*self.names, 'mel')):
+            with self.subTest(names=names), \
+                 mock.patch.object(self.comparator.subprocess, 'check_output',
+                                   return_value=json.dumps(self.metadata(names))), \
+                 self.assertRaisesRegex(ValueError, 'benchmark target'):
+                self.comparator.benchmark_build_args(self.base_source, paired=self.paired)
+
+    def test_historical_and_shadow_build_keep_original_all_targets(self):
+        with mock.patch.object(self.comparator.subprocess, 'check_output') as metadata:
+            for paired, shadow in ((None, None), (self.paired, self.shadow)):
+                self.assertEqual(self.comparator.benchmark_build_args(
+                    self.base_source, paired=paired, shadow=shadow),
+                    ['bench', '-p', 'gigastt-core', '--locked',
+                     '--features', '__internals', '--no-run'])
+            metadata.assert_not_called()
+
+    def omit_tokenizer(self):
+        for record in self.records.values():
+            record['executables'] = [a for a in record['executables']
+                                     if a['target'] != 'tokenizer']
+
+    def test_paired_rejects_missing_extra_or_duplicate_physical_artifacts(self):
+        self.omit_tokenizer()
+        for problem in ('duplicate', 'tokenizer', 'new_bench', 'missing', 'mismatch'):
+            with self.subTest(problem=problem):
+                originals = [record['executables'][:] for record in self.records.values()]
+                for label, record in self.records.items():
+                    if problem == 'duplicate':
+                        record['executables'].append(record['executables'][0])
+                    elif problem == 'missing' or (problem == 'mismatch' and label == 'base'):
+                        record['executables'].pop()
+                    elif problem != 'mismatch':
+                        record['executables'].append({'target': problem, 'kind': ['bench'],
+                                                      'path': str(self.root / problem)})
+                with mock.patch.object(self.comparator, 'measure_pair') as pair, \
+                     mock.patch.object(self.comparator, 'measure_paired_tokenizer') as paired, \
+                     self.assertRaisesRegex(ValueError, 'benchmark target'):
+                    self.route(paired=self.paired)
+                pair.assert_not_called()
+                paired.assert_not_called()
+                for record, original in zip(self.records.values(), originals):
+                    record['executables'] = original
+
+    def test_shadow_and_historical_reject_missing_legacy_artifact(self):
+        self.omit_tokenizer()
+        for paired, shadow in ((None, None), (self.paired, self.shadow)):
+            with self.assertRaisesRegex(ValueError, 'tokenizer'):
+                self.route(paired=paired, shadow=shadow)
+
     def route(self, paired=None, shadow=None):
         self.comparator.measure_benchmarks(
             self.records, self.base_source, self.candidate_source,
             self.reports, paired=paired, shadow=shadow)
 
     def test_paired_route_keeps_every_non_tokenizer_target_and_no_legacy_gate(self):
+        self.omit_tokenizer()
         with mock.patch.object(self.comparator, 'measure_pair') as pair, \
              mock.patch.object(self.comparator, 'measure_paired_tokenizer', create=True) as paired:
             self.route(paired=self.paired)
@@ -286,6 +358,7 @@ class PairedBenchmarkRoutingTests(unittest.TestCase):
                               self.shadow/'order-check'/'control'])
 
     def test_failed_paired_measurement_is_not_retried_by_legacy_route(self):
+        self.omit_tokenizer()
         with mock.patch.object(self.comparator, 'measure_pair') as pair, \
              mock.patch.object(self.comparator, 'measure_paired_tokenizer', create=True,
                                side_effect=ValueError('bad paired data')):
@@ -339,12 +412,14 @@ class PairedBenchmarkRoutingTests(unittest.TestCase):
             self.assertNotEqual(source, repository)
             self.assertEqual(git('status', '--porcelain', cwd=source), '')
             self.assertEqual(args, ['bench', '-p', 'gigastt-core', '--locked',
-                                    '--features', '__internals', '--no-run'])
+                                    '--features', '__internals', '--no-run',
+                                    *[arg for name in sorted(set(self.names)-{'tokenizer'})
+                                      for arg in ('--bench', name)]])
             revision = git('rev-parse', 'HEAD', cwd=source)
             role_sources.append((source, revision))
             target.mkdir(parents=True)
             artifacts = []
-            for name in self.names:
+            for name in sorted(set(self.names)-{'tokenizer'}):
                 artifact = target / name
                 contents = (revision+name).encode()
                 artifact.write_bytes(contents)
@@ -367,6 +442,8 @@ class PairedBenchmarkRoutingTests(unittest.TestCase):
         argv = ['compare-benchmark-revisions.py', '--base', base,
                 '--tokenizer-paired-dir', str(self.paired)]
         with mock.patch.object(self.comparator, 'ROOT', repository), \
+             mock.patch.object(self.comparator, 'declared_benchmark_targets',
+                               return_value=set(self.names)), \
              mock.patch.object(self.comparator, 'build', side_effect=fake_build), \
              mock.patch.object(self.comparator, 'measure_pair') as pair, \
              mock.patch.object(self.comparator, 'measure_paired_tokenizer',

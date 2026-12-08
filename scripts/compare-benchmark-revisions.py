@@ -10,6 +10,37 @@ import tempfile
 from revision_build import build, executable_record, target_directory
 
 ROOT = Path(__file__).resolve().parent.parent
+RETAINED_BENCHMARKS = frozenset({
+    'ctc_beam', 'decode', 'file_scheduling', 'mel', 'raw_telephony',
+    'resample', 'transcript_snapshot',
+})
+LEGACY_BENCHMARKS = RETAINED_BENCHMARKS | {'tokenizer'}
+
+
+def declared_benchmark_targets(source):
+    metadata = json.loads(subprocess.check_output(
+        ['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'],
+        cwd=source, text=True))
+    packages = [p for p in metadata['packages'] if p['name'] == 'gigastt-core']
+    if len(packages) != 1:
+        raise ValueError('missing/ambiguous gigastt-core package')
+    names = [t['name'] for t in packages[0]['targets'] if t['kind'] == ['bench']]
+    if len(names) != len(set(names)):
+        raise ValueError('duplicate declared benchmark target')
+    return set(names)
+
+
+def benchmark_build_args(source, *, paired=None, shadow=None):
+    args = ['bench', '-p', 'gigastt-core', '--locked', '--features',
+            '__internals', '--no-run']
+    if paired is not None and shadow is None:
+        # Do not silently omit a newly introduced benchmark. Revisit this exact
+        # inventory whenever either revision changes its benchmark targets.
+        if declared_benchmark_targets(source) != LEGACY_BENCHMARKS:
+            raise ValueError('declared benchmark target set differs from the paired inventory')
+        for name in sorted(RETAINED_BENCHMARKS):
+            args.extend(('--bench', name))
+    return args
 
 
 def benchmark_executables(record):
@@ -21,8 +52,6 @@ def benchmark_executables(record):
         if name in benches:
             raise ValueError(f'duplicate benchmark target: {name}')
         benches[name] = artifact['path']
-    if 'tokenizer' not in benches:
-        raise ValueError('missing tokenizer benchmark executable')
     return benches
 
 
@@ -54,14 +83,18 @@ def measure_benchmarks(records, base_source, candidate_source, reports, *,
     if base_benches.keys() != candidate_benches.keys():
         raise ValueError('benchmark target sets differ between revisions')
 
-    base_tokenizer = (base_benches.pop('tokenizer'), base_source)
-    candidate_tokenizer = (candidate_benches.pop('tokenizer'), candidate_source)
-    if paired is None:
+    if paired is not None and shadow is None:
+        if base_benches.keys() != RETAINED_BENCHMARKS:
+            raise ValueError('built benchmark target set differs from the paired inventory')
+    else:
+        if 'tokenizer' not in base_benches:
+            raise ValueError('missing tokenizer benchmark executable')
+        base_tokenizer = (base_benches.pop('tokenizer'), base_source)
+        candidate_tokenizer = (candidate_benches.pop('tokenizer'), candidate_source)
         # Historical reports remain reproducible. Production explicitly
         # selects the paired method before any measurements.
-        measure_tokenizer_shadow(base_tokenizer, candidate_tokenizer, reports)
-    elif shadow is not None:
-        measure_tokenizer_shadow(base_tokenizer, candidate_tokenizer, shadow)
+        measure_tokenizer_shadow(base_tokenizer, candidate_tokenizer,
+                                 reports if paired is None else shadow)
 
     for name in sorted(base_benches):
         measure_pair((base_benches[name], base_source),
@@ -114,11 +147,13 @@ def main():
                 subprocess.run(['git', 'worktree', 'add', '--detach', str(source), revision],
                                cwd=ROOT, check=True)
                 created.append(source)
+            # Preflight both manifests before spending time on either build.
+            build_args = {label: benchmark_build_args(source, paired=paired, shadow=shadow)
+                          for label, source, _ in sources}
             for label, source, revision in sources:
                 target = target_directory(ROOT / 'target/benchmark-builds', label, revision)
-                records[label] = build(source, target,
-                                       ['bench', '-p', 'gigastt-core', '--locked', '--features',
-                                        '__internals', '--no-run'], reports / f'{label}-build.jsonl')
+                records[label] = build(source, target, build_args[label],
+                                       reports / f'{label}-build.jsonl')
                 if records[label]['source_revision'] != revision:
                     raise ValueError('source revision changed during comparison')
             (reports / 'build-provenance.json').write_text(json.dumps(records, indent=2) + '\n')
