@@ -103,6 +103,44 @@ class IdentityTests(unittest.TestCase):
         self.assertIn("actions/cache@v6", coverage)
         self.assertNotIn("performance_identity", coverage)
 
+    def test_root_only_absent_cpu_max(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            leaf = root / "system.slice/service"
+            leaf.mkdir(parents=True)
+            (leaf / "cpu.max").write_text("max 100000\n")
+            (leaf.parent / "cpu.max").write_text("400000 100000\n")
+            self.assertEqual(p.cgroup_quota_chain(leaf, root),
+                             ["max 100000", "400000 100000", "root-unlimited"])
+            (leaf.parent / "cpu.max").unlink()
+            with self.assertRaises(p.NotIdentical):
+                p.cgroup_quota_chain(leaf, root)
+            (leaf.parent / "cpu.max").write_text("invalid 100000")
+            with self.assertRaises(p.NotIdentical):
+                p.cgroup_quota_chain(leaf, root)
+
+    def test_cpu_root_must_be_verified_cgroup2_mount(self):
+        mount = "123 12 0:42 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+        cgroup = "0::/system.slice/service\n"
+        for content in (mount.replace("cgroup2", "cgroup"),
+                        mount.replace("0:42 / /sys/fs", "0:42 /container /sys/fs"),
+                        mount + mount.replace("/sys/fs/cgroup ", "/sys/fs/cgroup/system.slice ")):
+            with patch.object(Path, "read_text", return_value=content), \
+                 patch.object(p, "cgroup_quota_chain") as inspect:
+                with self.assertRaises(p.NotIdentical):
+                    p.visible_cpu_quota()
+                inspect.assert_not_called()
+        with patch.object(Path, "read_text", side_effect=[mount, cgroup]), \
+             patch.object(p, "cgroup_quota_chain", return_value=["root-unlimited"]) as inspect:
+            self.assertEqual(p.visible_cpu_quota(), ["root-unlimited"])
+            inspect.assert_called_once_with(Path("/sys/fs/cgroup/system.slice/service"),
+                                            Path("/sys/fs/cgroup"))
+
+    def test_stage_error_does_not_include_source_path(self):
+        with self.assertRaisesRegex(p.NotIdentical, r"^native input unavailable \(FileNotFoundError\)$"):
+            with p.stage("native input"):
+                raise FileNotFoundError("private/source/path")
+
     def test_cache_action_identity_requires_exact_extracted_source(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

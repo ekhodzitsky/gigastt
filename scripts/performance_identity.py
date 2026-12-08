@@ -4,6 +4,7 @@ This is an intentionally narrow CI-only policy, not a performance prediction.
 Missing evidence never creates a pass: the original physical path still runs.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -36,6 +37,17 @@ MAX_RECEIPT = 16384
 
 class NotIdentical(Exception):
     """Evidence unavailable or unequal; physical measurements are required."""
+
+
+@contextmanager
+def stage(label):
+    """Preserve a fixed diagnostic stage without printing private paths/values."""
+    try:
+        yield
+    except NotIdentical as error:
+        raise NotIdentical(f"{label}: {error}") from None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+        raise NotIdentical(f"{label} unavailable ({type(error).__name__})") from None
 
 
 def require(ok, reason):
@@ -232,62 +244,102 @@ def cache_action_identity():
     return digest(json.dumps(sorted(records), separators=(",", ":")).encode())
 
 
+def cgroup_quota_chain(lineage, root):
+    require(lineage.is_relative_to(root) and ".." not in lineage.parts and lineage.is_dir()
+            and lineage.resolve(strict=True) == lineage,
+            "unreviewed CPU control path")
+    quotas = []
+    for path in (lineage, *lineage.parents):
+        if not path.is_relative_to(root):
+            break
+        try:
+            quota = (path / "cpu.max").read_text().strip()
+        except FileNotFoundError:
+            # The verified cgroup v2 root is inherently unthrottled and does
+            # not expose cpu.max. Every non-root controller remains mandatory.
+            require(path == root, "non-root CPU quota unavailable")
+            quotas.append("root-unlimited")
+            continue
+        require(re.fullmatch(r"(?:max|[1-9][0-9]*) [1-9][0-9]*", quota),
+                "unreviewed CPU quota format")
+        quotas.append(quota)
+    return quotas
+
+
+def visible_cpu_quota():
+    root = Path("/sys/fs/cgroup")
+    mounts = []
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        left, separator, right = line.partition(" - ")
+        fields = left.split()
+        if separator and len(fields) >= 5:
+            require(not fields[4].startswith(str(root) + "/"), "nested CPU control mount")
+        if separator and len(fields) >= 5 and fields[4] == str(root):
+            kind = right.split()
+            require(bool(kind), "unreviewed CPU control mount")
+            mounts.append((fields[3], kind[0]))
+    require(mounts == [("/", "cgroup2")], "unreviewed CPU control mount")
+    cgroup = re.fullmatch(r"0::(/[^\n]*)\n?", Path("/proc/self/cgroup").read_text())
+    require(cgroup is not None, "unreviewed CPU control hierarchy")
+    return cgroup_quota_chain(root / cgroup[1].lstrip("/"), root)
+
+
 def software_identity(role, record):
-    env = os.environ
-    require(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_OS") == "Linux"
-            and env.get("RUNNER_ARCH") == "X64" and env.get("ImageOS") and env.get("ImageVersion"),
-            "unknown hosted runner image")
-    require(not any(key in {"RUSTC", "RUSTC_LINKER", "RUSTDOC", "CARGO", "RUSTUP_OVERRIDE_TOOLCHAIN"}
-                    or key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
-                                    "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "OPENSSL_", "ORT_",
-                                    "CARGO_BUILD_", "CARGO_UNSTABLE_", "RUSTC_BOOTSTRAP"))
-                    for key in env), "custom build environment")
-    cargo_home = Path(env.get("CARGO_HOME", str(Path.home() / ".cargo")))
-    config_roots = {cargo_home}
-    for start in (Path.cwd(), Path(tempfile.gettempdir())):
-        config_roots.update(path / ".cargo" for path in (start, *start.parents))
-    require(not any((root / name).exists() for root in config_roots for name in ("config", "config.toml")),
-            "unreviewed Cargo configuration")
-    tools = [("rustc", "-vV"), ("cargo", "-V"), ("cc", "--version"), ("ld", "--version"),
-             ("protoc", "--version"), ("pkg-config", "--modversion", "openssl"), ("uname", "-mr")]
-    software = []
-    for tool in tools:
-        executable = command("rustup", "which", tool[0]).decode().strip() if tool[0] in ("rustc", "cargo") else shutil.which(tool[0])
-        require(executable, "native tool unavailable")
-        software.append([digest(command(*tool)), file_digest(executable)])
-    packages = command("dpkg-query", "-W", "-f", "${binary:Package}\t${Version}\n").splitlines()
-    require(bool(packages), "empty native package inventory")
-    models = {}
-    if role == "speaker":
-        models["speaker"] = file_digest(Path.home() / ".gigastt/models/wespeaker_resnet34.onnx")
-        require(models["speaker"] == SPEAKER_MODEL, "speaker model hash differs")
-    if role == "asr":
-        for head, files in json.loads(Path("scripts/asr-performance-assets.json").read_text())["models"].items():
-            for name, expected in files.items():
-                actual = file_digest(Path.home() / ".gigastt/asr-performance-models" / head / name)
-                require(actual == expected, "ASR model hash differs")
-                models[f"{head}/{name}"] = actual
+    with stage("hosted environment"):
+        env = os.environ
+        require(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_OS") == "Linux"
+                and env.get("RUNNER_ARCH") == "X64" and env.get("ImageOS") and env.get("ImageVersion"),
+                "unknown hosted runner image")
+        require(not any(key in {"RUSTC", "RUSTC_LINKER", "RUSTDOC", "CARGO", "RUSTUP_OVERRIDE_TOOLCHAIN"}
+                        or key.startswith(("CARGO_PROFILE_", "CARGO_TARGET_", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+                                        "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "OPENSSL_", "ORT_",
+                                        "CARGO_BUILD_", "CARGO_UNSTABLE_", "RUSTC_BOOTSTRAP"))
+                        for key in env), "custom build environment")
+        cargo_home = Path(env.get("CARGO_HOME", str(Path.home() / ".cargo")))
+        config_roots = {cargo_home}
+        for start in (Path.cwd(), Path(tempfile.gettempdir())):
+            config_roots.update(path / ".cargo" for path in (start, *start.parents))
+        require(not any((root / name).exists() for root in config_roots for name in ("config", "config.toml")),
+                "unreviewed Cargo configuration")
+    with stage("compiler and native tools"):
+        tools = [("rustc", "-vV"), ("cargo", "-V"), ("cc", "--version"), ("ld", "--version"),
+                 ("protoc", "--version"), ("pkg-config", "--modversion", "openssl"), ("uname", "-mr")]
+        software = []
+        for tool in tools:
+            executable = command("rustup", "which", tool[0]).decode().strip() if tool[0] in ("rustc", "cargo") else shutil.which(tool[0])
+            require(executable, "native tool unavailable")
+            software.append([digest(command(*tool)), file_digest(executable)])
+    with stage("native package inventory"):
+        packages = command("dpkg-query", "-W", "-f", "${binary:Package}\t${Version}\n").splitlines()
+        require(bool(packages), "empty native package inventory")
+    with stage("model inputs"):
+        models = {}
+        if role == "speaker":
+            models["speaker"] = file_digest(Path.home() / ".gigastt/models/wespeaker_resnet34.onnx")
+            require(models["speaker"] == SPEAKER_MODEL, "speaker model hash differs")
+        if role == "asr":
+            for head, files in json.loads(Path("scripts/asr-performance-assets.json").read_text())["models"].items():
+                for name, expected in files.items():
+                    actual = file_digest(Path.home() / ".gigastt/asr-performance-models" / head / name)
+                    require(actual == expected, "ASR model hash differs")
+                    models[f"{head}/{name}"] = actual
     # Record normalized software and visible hardware identity, not a claim of
     # equal scheduling/noise. Only hashes of environment values are published.
     relevant = {key: env[key] for key in ("PATH", "RUSTUP_TOOLCHAIN", "CARGO_HOME", "CARGO_INCREMENTAL",
                 "CC", "CXX", "CFLAGS", "CXXFLAGS", "LDFLAGS", "PKG_CONFIG_PATH", "LD_LIBRARY_PATH", "XDG_CACHE_HOME", "TMPDIR") if key in env}
-    cpu = Path("/proc/cpuinfo").read_text().splitlines()
-    cpu_identity = sorted({row.split(":", 1)[1].strip() for row in cpu
-                           if row.startswith(("model name", "flags"))})
-    require(cpu_identity, "missing CPU information")
-    cgroup = re.fullmatch(r"0::(/[^\n]*)\n?", Path("/proc/self/cgroup").read_text())
-    require(cgroup is not None, "unreviewed CPU control hierarchy")
-    lineage = Path("/sys/fs/cgroup") / cgroup[1].lstrip("/")
-    require(".." not in lineage.parts and lineage.is_dir(), "unreviewed CPU control path")
-    quota = []
-    while True:
-        quota.append((lineage / "cpu.max").read_text().strip())
-        if lineage == Path("/sys/fs/cgroup"):
-            break
-        lineage = lineage.parent
+    with stage("CPU topology"):
+        cpu = Path("/proc/cpuinfo").read_text().splitlines()
+        cpu_identity = sorted({row.split(":", 1)[1].strip() for row in cpu
+                               if row.startswith(("model name", "flags"))})
+        require(cpu_identity, "missing CPU information")
+        quota = visible_cpu_quota()
+    with stage("native ORT input"):
+        ort = native_ort(role, record)
+    with stage("cache action source"):
+        action = cache_action_identity()
     return {"image": [env["ImageOS"], env["ImageVersion"]], "tools": software,
             "packages": digest(b"\n".join(sorted(packages))), "models": models,
-            "native_ort": native_ort(role, record), "cache_action": cache_action_identity(), "env": digest(json.dumps(relevant, sort_keys=True).encode()),
+            "native_ort": ort, "cache_action": action, "env": digest(json.dumps(relevant, sort_keys=True).encode()),
             "cpu": digest(json.dumps(cpu_identity).encode()), "affinity": len(os.sched_getaffinity(0)),
             "quota": quota}
 
@@ -303,10 +355,12 @@ def check(role, base, force):
         raise NotIdentical("explicit full or pilot run")
     env = os.environ
     repo, head = env["GITHUB_REPOSITORY"], env["GITHUB_SHA"]
-    require(api(repo, "branches/main")["commit"]["sha"] == base, "accepted main changed")
-    measured, measured_base = source_identity(base, head)
-    run = find_run(repo, measured)
-    previous = load_receipt(repo, run, role)
+    with stage("accepted source"):
+        require(api(repo, "branches/main")["commit"]["sha"] == base, "accepted main changed")
+        measured, measured_base = source_identity(base, head)
+    with stage("physical run"):
+        run = find_run(repo, measured)
+        previous = load_receipt(repo, run, role)
     expected = receipt(role, measured, measured_base, software_identity(role, False), run["id"], run["run_attempt"])
     require(previous == expected, "accepted physical software/input receipt differs")
     print(f"Performance input identity proven for {role}: physical run {run['id']} attempt {run['run_attempt']}.")
