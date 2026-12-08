@@ -194,6 +194,7 @@ def prove():
                 f"resolved dependency graph differs: {manifest} {aliases}")
     print(f"Verified native coverage: {len(full)} original commands -> "
           f"{len(reduced)} reduced commands; {len(full_keys)} effective classes", flush=True)
+    return full, reduced
 
 
 def main():
