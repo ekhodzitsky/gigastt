@@ -553,7 +553,7 @@ jobs:
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           shared-key: speaker-performance
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -623,7 +623,7 @@ jobs:
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           shared-key: asr-performance
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1181,7 +1181,7 @@ jobs:
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -1280,22 +1280,22 @@ jobs:
     runs-on: ubuntu-latest
     name: Coverage (E2E)
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache model
         id: cache-model
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache@v6
         with:
           path: ~/.gigastt/models
           key: gigastt-model-v3-onnx-${{ hashFiles('crates/gigastt-core/src/model/**') }}

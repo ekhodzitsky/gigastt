@@ -1,6 +1,7 @@
 """Model-free controls for the conservative performance identity lane."""
 import io
 import os
+import re
 import zipfile
 from pathlib import Path
 import subprocess
@@ -86,6 +87,48 @@ class IdentityTests(unittest.TestCase):
                     p.source_identity(base, git("rev-parse", "HEAD"))
             finally:
                 os.chdir(old_cwd)
+
+    def test_identity_conditionals_confined_to_performance_jobs(self):
+        workflow = (Path(__file__).resolve().parents[1] / p.WORKFLOW).read_text()
+        jobs = re.split(r"(?m)^  ([a-z0-9-]+):\n", workflow)[1:]
+        sections = dict(zip(jobs[::2], jobs[1::2]))
+        self.assertEqual({name for name, block in sections.items()
+                          if "steps.identity.outputs" in block},
+                         {"bench", "asr-performance", "speaker-performance"})
+        coverage = sections["coverage-e2e"]
+        self.assertIn("if: inputs.full", coverage)
+        self.assertIn("actions/checkout@v7", coverage)
+        self.assertIn("dtolnay/rust-toolchain@stable", coverage)
+        self.assertIn("Swatinem/rust-cache@v2", coverage)
+        self.assertIn("actions/cache@v6", coverage)
+        self.assertNotIn("performance_identity", coverage)
+
+    def test_cache_action_identity_requires_exact_extracted_source(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "repo/repo"
+            workspace.mkdir(parents=True)
+            runner_temp = root / "_temp"
+            runner_temp.mkdir()
+            source = root / "_actions/Swatinem/rust-cache/v2"
+            source.mkdir(parents=True)
+            (source / "action.yml").write_text("runs: reviewed")
+            (source / "dist").mkdir()
+            program = source / "dist/main.js"
+            program.write_text("first")
+            env = {"GITHUB_WORKSPACE": str(workspace), "RUNNER_TEMP": str(runner_temp)}
+            with patch.dict(os.environ, env):
+                initial = p.cache_action_identity()
+                program.write_text("second")
+                self.assertNotEqual(initial, p.cache_action_identity())
+                program.unlink()
+                program.symlink_to(source / "action.yml")
+                with self.assertRaises(p.NotIdentical):
+                    p.cache_action_identity()
+                program.unlink()
+                (source / "action.yml").unlink()
+                with self.assertRaises(p.NotIdentical):
+                    p.cache_action_identity()
 
     def test_link_receipts_must_attest_exact_native_path(self):
         path = Path("/checked/cache/libonnxruntime.a")

@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import zipfile
@@ -192,6 +193,45 @@ def native_ort(role, record):
     return ORT_STATIC
 
 
+def cache_action_identity():
+    # A moving tag is already used throughout this project's CI. Compare the
+    # actual source extracted by the runner, not a separate tag lookup (which
+    # could race the runner's own resolution).
+    workspace = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+    temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
+    require(temp.name == "_temp" and workspace.parent.parent == temp.parent,
+            "unreviewed runner action layout")
+    source = temp.parent / "_actions/Swatinem/rust-cache/v2"
+    require(source.is_dir() and source.resolve(strict=True) == source
+            and (source / "action.yml").is_file(), "cache action source unavailable")
+    records = []
+    total = 0
+    def walk_error(error):
+        raise error
+    for parent, directories, files in os.walk(source, followlinks=False, onerror=walk_error):
+        for name in sorted([*directories, *files]):
+            path = Path(parent) / name
+            relative = path.relative_to(source).as_posix()
+            info = path.lstat()
+            mode = stat.S_IMODE(info.st_mode)
+            require(len(records) < 256 and len(relative.encode()) < 512,
+                    "cache action source inventory exceeds bound")
+            if stat.S_ISDIR(info.st_mode):
+                records.append([relative, "dir", mode])
+                continue
+            require(stat.S_ISREG(info.st_mode), "unreviewed cache action source member")
+            total += info.st_size
+            require(total <= 32 * 1024 * 1024, "cache action source exceeds byte bound")
+            hashed = file_digest(path)
+            after = path.lstat()
+            require((info.st_ino, info.st_size, info.st_mode, info.st_mtime_ns)
+                    == (after.st_ino, after.st_size, after.st_mode, after.st_mtime_ns),
+                    "cache action source changed during inspection")
+            records.append([relative, "file", mode, info.st_size, hashed])
+    require(bool(records), "empty cache action source")
+    return digest(json.dumps(sorted(records), separators=(",", ":")).encode())
+
+
 def software_identity(role, record):
     env = os.environ
     require(env.get("GITHUB_ACTIONS") == "true" and env.get("RUNNER_OS") == "Linux"
@@ -247,7 +287,7 @@ def software_identity(role, record):
         lineage = lineage.parent
     return {"image": [env["ImageOS"], env["ImageVersion"]], "tools": software,
             "packages": digest(b"\n".join(sorted(packages))), "models": models,
-            "native_ort": native_ort(role, record), "env": digest(json.dumps(relevant, sort_keys=True).encode()),
+            "native_ort": native_ort(role, record), "cache_action": cache_action_identity(), "env": digest(json.dumps(relevant, sort_keys=True).encode()),
             "cpu": digest(json.dumps(cpu_identity).encode()), "affinity": len(os.sched_getaffinity(0)),
             "quota": quota}
 

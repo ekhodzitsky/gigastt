@@ -168,7 +168,10 @@ software/native tool and compiler identities, runner image and visible
 hardware identity, locked build inputs, and verified pinned model and ORT
 inputs. The small receipt is recorded only after successful physical checks;
 missing, expired or mismatched evidence invokes the original comparison.
-The performance setup actions are pinned to the reviewed commits.
+The performance setup actions are pinned to the reviewed commits, except
+the existing Rust cache action tag. Its actual bounded runner-extracted
+source tree is hashed in both the physical receipt and the identity check;
+a changed or unavailable action source requires physical measurements.
 
 An identity result is not a fresh performance measurement or a guarantee
 of identical scheduling or noise. Recognition smoke and ANE checks still
