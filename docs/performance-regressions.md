@@ -143,6 +143,17 @@ smoke or all Docker builds. These expensive checks are opt-in with `full=true`.
 The ANE bridge comparison below runs in ordinary manual CI when its code or
 Objective-C dependencies change.
 
+The Feature Powerset job keeps Cargo Hack's native full inventory as its
+coverage contract. A narrow alias proof may remove redundant compilation
+requests for the reviewed `unlace` and `extended-aac` compatibility labels,
+not the real `file-decode` or `legacy-webm-opus` features. The job compares
+the complete effective feature classes, checks alias declarations and source
+observers, compares locked dependency-tree witnesses, and compiles the legacy
+selectors explicitly. If inventory, declarations or reviewed build scripts
+invalidate the proof, it runs the original full matrix. Compilation failures
+remain fatal. This is a conservative check for the existing alias structure,
+not a general equivalence analyzer for arbitrary generated Rust or build code.
+
 For a PR from a fork, a maintainer may push its reviewed head to a temporary
 branch in the destination repository and dispatch on that branch. The mirrored
 commit must match the PR head exactly; do not merge or rebase it onto another

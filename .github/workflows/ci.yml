@@ -1008,7 +1008,10 @@ jobs:
       # coreml+cuda is a hard compile_error, nnapi is Android-only, and ane is
       # Apple-only (the objc2 base crate hard compile_errors on non-Apple targets),
       # so the platform execution-provider features are excluded from the powerset.
-      - run: cargo hack check --feature-powerset --workspace --exclude-features coreml,cuda,nnapi,ane --locked
+      - name: Verify alias coverage and check feature powerset
+        run: |
+          python3 scripts/test_feature_powerset.py
+          python3 scripts/feature_powerset.py
 
   publish-dry-run:
     runs-on: ubuntu-latest
