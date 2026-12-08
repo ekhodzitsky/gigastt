@@ -113,12 +113,13 @@ def benchmark_source_tree(revision):
         cwd=Path(__file__).resolve().parent.parent, text=True).strip()
 
 
-def validate_benchmark_provenance(root, base, candidate):
+def validate_benchmark_provenance(root, base, candidate, *, retained_only=False):
     """Bind the ordinary measurements to both exact independent build sets."""
     try:
         records = json.loads((root / 'build-provenance.json').read_text())
         if set(records) != {'base', 'candidate'}:
             raise ValueError('invalid comparison provenance sides')
+        required = BENCHMARK_TARGETS - {'tokenizer'} if retained_only else BENCHMARK_TARGETS
         targets = []
         names_by_side = []
         for side, revision in [('base', base), ('candidate', candidate)]:
@@ -133,8 +134,11 @@ def validate_benchmark_provenance(root, base, candidate):
                 raise ValueError(f'{side} benchmark target does not match its revision')
             targets.append(target)
             names = set()
+            paths = set()
             for artifact in record['executables']:
                 if artifact['kind'] != ['bench']:
+                    if retained_only:
+                        raise ValueError(f'unexpected {side} non-benchmark executable')
                     continue
                 name = artifact['target']
                 if name in names:
@@ -143,11 +147,16 @@ def validate_benchmark_provenance(root, base, candidate):
                 path = Path(artifact['path']).resolve(strict=True)
                 if not path.is_relative_to(target):
                     raise ValueError(f'{side} benchmark outside its target')
+                if retained_only and path in paths:
+                    raise ValueError(f'ambiguous {side} benchmark executable path')
+                paths.add(path)
                 with path.open('rb') as binary:
                     if hashlib.file_digest(binary, 'sha256').hexdigest() != artifact['sha256']:
                         raise ValueError(f'{side} benchmark executable changed')
-            if not BENCHMARK_TARGETS <= names:
-                raise ValueError(f'missing {side} benchmark targets: {BENCHMARK_TARGETS-names}')
+            if not required <= names:
+                raise ValueError(f'missing {side} benchmark targets: {required-names}')
+            if retained_only and names != required:
+                raise ValueError(f'unexpected {side} benchmark targets: {names-required}')
             names_by_side.append(names)
         if (targets[0].is_relative_to(targets[1]) or targets[1].is_relative_to(targets[0])
                 or names_by_side[0] != names_by_side[1]):
@@ -163,7 +172,7 @@ def validate_paired_tokenizer(output, base, candidate):
     return validate(output, base, candidate)
 
 
-def check_paired_criterion(root, paired, base, candidate):
+def check_paired_criterion(root, paired, base, candidate, *, retained_only=False):
     root, paired = Path(root).resolve(), Path(paired).resolve()
     if (not re.fullmatch(r'[0-9a-f]{40}', base)
             or not re.fullmatch(r'[0-9a-f]{40}', candidate) or base == candidate):
@@ -179,7 +188,7 @@ def check_paired_criterion(root, paired, base, candidate):
     if missing := NON_TOKENIZER_CASES - names:
         raise ValueError(f'missing required non-tokenizer measurements: {sorted(missing)}')
     count = check_criterion(root)
-    validate_benchmark_provenance(root, base, candidate)
+    validate_benchmark_provenance(root, base, candidate, retained_only=retained_only)
     validate_paired_tokenizer(paired, base, candidate)
     return count + 2
 
@@ -263,6 +272,8 @@ def main():
     paired.add_argument('tokenizer_directory', type=Path)
     paired.add_argument('--base', required=True)
     paired.add_argument('--candidate', required=True)
+    paired.add_argument('--retained-only', action='store_true',
+                        help='require exactly the seven non-tokenizer executables (no shadow build)')
     sub.add_parser('speaker-revisions').add_argument('report', type=Path)
     sub.add_parser('release').add_argument('commit')
     args = parser.parse_args()
@@ -272,7 +283,7 @@ def main():
         print(f'Validated {count} benchmark comparisons and tokenizer order controls')
     elif args.command == 'criterion-paired':
         count = check_paired_criterion(args.directory, args.tokenizer_directory,
-                                        args.base, args.candidate)
+                                        args.base, args.candidate, retained_only=args.retained_only)
         print(f'Validated {count} benchmark comparisons and paired tokenizer controls')
     elif args.command == 'speaker-revisions':
         print(json.dumps(check_speaker_revisions(json.loads(args.report.read_text())), indent=2))

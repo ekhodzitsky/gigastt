@@ -154,9 +154,70 @@ class PairedCriterionTests(unittest.TestCase):
                      if version == 'change' else {'mean': {'point_estimate': 100.0}})
             path.write_text(json.dumps(value))
 
-    def check(self):
+    def check(self, *, retained_only=False):
         return gates.check_paired_criterion(self.root, self.paired,
-                                            self.BASE, self.CANDIDATE)
+                                            self.BASE, self.CANDIDATE,
+                                            retained_only=retained_only)
+
+    def omit_legacy_tokenizer(self):
+        data = json.loads(self.provenance.read_text())
+        for record in data.values():
+            record['executables'] = [a for a in record['executables']
+                                     if a['target'] != 'tokenizer']
+        self.provenance.write_text(json.dumps(data))
+        return data
+
+    def test_retained_only_requires_explicit_mode_and_paired_validation(self):
+        self.omit_legacy_tokenizer()
+        with mock.patch.object(gates, 'validate_paired_tokenizer') as validate:
+            with self.assertRaisesRegex(ValueError, 'missing.*tokenizer'):
+                self.check()
+            validate.assert_not_called()
+            self.assertEqual(self.check(retained_only=True), len(self.REQUIRED) + 2)
+            validate.assert_called_once_with(self.paired, self.BASE, self.CANDIDATE)
+        with mock.patch.object(gates, 'validate_paired_tokenizer',
+                               side_effect=ValueError('invalid paired proof')):
+            with self.assertRaisesRegex(ValueError, 'invalid paired proof'):
+                self.check(retained_only=True)
+
+    def test_retained_only_rejects_missing_extra_or_ambiguous_artifacts(self):
+        original = self.omit_legacy_tokenizer()
+        for changed in ('missing', 'extra-tokenizer', 'extra-bench', 'duplicate',
+                        'aliased-path', 'wrong-kind', 'mismatch'):
+            with self.subTest(changed=changed), mock.patch.object(
+                    gates, 'validate_paired_tokenizer') as validate:
+                data = json.loads(json.dumps(original))
+                for side, record in data.items():
+                    artifacts = record['executables']
+                    if changed == 'missing' or changed == 'mismatch' and side == 'base':
+                        artifacts.pop()
+                    elif changed in ('extra-tokenizer', 'extra-bench'):
+                        name = 'tokenizer' if changed == 'extra-tokenizer' else 'extra'
+                        binary = Path(record['target_dir']) / name
+                        binary.write_bytes(b'extra')
+                        artifacts.append({'path': str(binary), 'target': name, 'kind': ['bench'],
+                                          'sha256': hashlib.sha256(binary.read_bytes()).hexdigest()})
+                    elif changed == 'duplicate':
+                        artifacts.append(artifacts[0])
+                    elif changed == 'aliased-path':
+                        artifacts[1]['path'] = artifacts[0]['path']
+                        artifacts[1]['sha256'] = artifacts[0]['sha256']
+                    elif changed == 'wrong-kind':
+                        artifacts.append({**artifacts[0], 'kind': ['bin']})
+                self.provenance.write_text(json.dumps(data))
+                with self.assertRaises(ValueError):
+                    self.check(retained_only=True)
+                validate.assert_not_called()
+
+    def test_archived_full_inventory_remains_valid_only_in_legacy_build_mode(self):
+        with mock.patch.object(gates, 'validate_paired_tokenizer') as validate:
+            self.assertEqual(self.check(), len(self.REQUIRED) + 2)
+            validate.assert_called_once()
+            validate.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'unexpected.*tokenizer'):
+                self.check(retained_only=True)
+            validate.assert_not_called()
+
 
     def test_paired_gate_requires_all_existing_non_tokenizer_paths(self):
         with mock.patch.object(gates, 'validate_paired_tokenizer', create=True) as validate:

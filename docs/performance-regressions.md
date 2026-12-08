@@ -77,8 +77,14 @@ validator before `cargo publish` or any publication outside these workflows.
 ## Required tokenizer comparison
 
 The two revisions are built from separate detached checkouts in their own
-Cargo target directories. Both complete their ordinary benchmark builds
-before the non-tokenizer Criterion comparisons. The paired tokenizer step
+Cargo target directories. Both complete the seven non-tokenizer benchmark
+builds before their comparisons. The default paired route verifies the full
+benchmark target inventory in both manifests, then builds exactly those seven
+targets; the unused standalone Criterion tokenizer executable is not linked.
+The historical route and opt-in tokenizer shadow still build all benchmark
+targets, including the legacy tokenizer. A target inventory change in either
+revision requires an explicit update to the paired build selection rather than
+silently omitting a benchmark. The paired tokenizer step
 adds the same test-only C ABI wrapper to each owned revision checkout,
 builds each library using its own existing role target, verifies exactly
 which independently built libraries are mapped in one process and restores
@@ -103,8 +109,11 @@ below +5%. Missing, malformed, nonfinite, misidentified or incomplete
 measurements, an invalid control or a resource/build failure fail closed.
 
 The production checker is explicitly invoked as
-`performance-gates.py criterion-paired`. It requires the ordinary
-non-tokenizer Criterion results and the separate paired tokenizer report
+`performance-gates.py criterion-paired`. The default no-shadow CI route
+passes `--retained-only` to require exactly the seven independent benchmark
+executables in each role. The optional shadow route and archived full-inventory
+checks retain the legacy tokenizer build requirement. In either mode the
+checker requires the ordinary non-tokenizer Criterion results and the separate paired tokenizer report
 for the exact base and candidate. Raw measurements, provenance and
 qualification controls are retained in separate CI artifacts. Reports retain
 wall durations for the measurement child and the first raw recomputation, plus
@@ -304,8 +313,11 @@ A successful Release does not automatically start Homebrew.
 
 The Linux CPU comparison requires Python 3.11+ and builds two immutable revisions
 in release mode, each
-with its own `Cargo.lock`. It injects the same test-only probe into both engine
-test modules. Production inference code is not replaced. Provision both pinned
+with its own `Cargo.lock`. It installs the identical public-API probe as a
+dedicated integration-test target in both clean source checkouts and compiles
+that target alone using `--release --locked`. Both builds use separate Cargo
+targets keyed by role and immutable revision. Neither production inference
+code nor release settings are changed. Provision both pinned
 model bundles, then compare against the accepted ancestor:
 
 ```sh
@@ -366,8 +378,10 @@ their original exact-equality rule: their recorded failures are not
 retroactively accepted by adding a review. New measurements use protocol 2;
 `--check` reports which exact reviews were applied without rewriting its input.
 
-Raw build/process logs, immutable commit and executable hashes, probe hash,
-asset hashes and measurements are retained under `target/asr-revisions/` and in
+The physical comparison verifies the exact Cargo artifact, dedicated test
+listing and single-test invocation, and checks executable and build-receipt
+hashes before accepting measurements. Raw build/process logs, immutable commit
+and executable hashes, probe hash, asset hashes and measurements are retained under `target/asr-revisions/` and in
 the manual CI artifact. Revalidate a report with
 `python3 scripts/asr-performance.py --check target/asr-revisions/report.json`.
 Run without other CPU-intensive tasks. A failed rerun overwrites the old report

@@ -1,5 +1,9 @@
 // Installed unchanged into each revision's engine tests. No production behavior changes.
-use super::*;
+use gigastt_core::{inference::Engine, model::ModelVariant};
+use std::path::PathBuf;
+mod runtime {
+    pub use gigastt_core::ExecutionProviderChoice;
+}
 use std::time::Instant;
 
 #[test]
