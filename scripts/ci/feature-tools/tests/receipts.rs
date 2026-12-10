@@ -158,7 +158,10 @@ fn test_proof_failure_preserves_native_request() {
 
 #[test]
 fn test_complete_both_modes_and_witnesses() {
-    for (mode, witnesses) in [(Mode::Reduced, 5), (Mode::Original, 0)] {
+    for (mode, witnesses) in [
+        (Mode::Reduced, proof::witness_commands().len()),
+        (Mode::Original, 0),
+    ] {
         let result = aggregate(&fixtures(mode), &scope(), "success").unwrap();
         assert_eq!(result.count, 7);
         assert_eq!(result.witnesses, witnesses);
@@ -278,7 +281,7 @@ fn test_compiler_failure_is_fatal_no_receipt() {
         || anyhow::bail!("compiler failed"),
     );
     assert!(result.is_err());
-    assert_eq!(calls, 5);
+    assert_eq!(calls, proof::witness_commands().len());
 }
 
 #[test]
