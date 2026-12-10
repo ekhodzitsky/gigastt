@@ -99,6 +99,17 @@ fn test_source_alias_observation_fails() {
 }
 
 #[test]
+fn test_reviewed_observer_is_hash_pinned() {
+    assert!(
+        proof::check_source(
+            "crates/gigastt/src/model_pack/filesystem.rs",
+            b"std::env::vars_os();"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn test_tree_handles_color_and_duplicate_marker() {
     let root = env::current_dir().unwrap();
     let package = format!(
