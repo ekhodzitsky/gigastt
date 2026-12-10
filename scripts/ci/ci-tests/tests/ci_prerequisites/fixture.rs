@@ -38,6 +38,14 @@ exit 28
 // avoids coupling a model-free test to the host sed implementation.
 const SUDO: &str = r#"#!/bin/sh
 set -eu
+if [ "$1" = cp ]; then
+  test "$#" = 4
+  test "$2" = --
+  test "$3" = "$SOURCES_TEMPLATE"
+  test "$4" = "$SOURCES_FILE"
+  cp -- "$3" "$4"
+  exit
+fi
 test "$#" = 5
 test "$1" = sed
 test "$2" = -E
@@ -67,6 +75,8 @@ pub struct Options<'a> {
     pub codename: &'a str,
     pub probes: Responses,
     pub fail_tool: Option<&'a str>,
+    pub sources: Option<&'a str>,
+    pub template: Option<&'a str>,
 }
 
 impl Default for Options<'_> {
@@ -78,6 +88,8 @@ impl Default for Options<'_> {
             codename: "resolute",
             probes: Responses::new(),
             fail_tool: None,
+            sources: None,
+            template: None,
         }
     }
 }
@@ -86,6 +98,7 @@ pub struct Run {
     pub code: i32,
     pub calls: Vec<String>,
     pub mirror: Option<String>,
+    pub sources: Option<String>,
     pub probes: Vec<Vec<String>>,
     pub stderr: String,
 }
@@ -108,26 +121,17 @@ pub fn run_installer(options: Options<'_>) -> Run {
     let dir = directory.path();
     prepare_mocks(dir, &options);
     let mirror_file = dir.join("mirrors.txt");
-    let result = Command::new("bash")
-        .args(["-c", "source \"$1\"; ci_main \"$2\" \"$3\"", "test"])
-        .arg(root().join("scripts/ci/install-ci-prerequisites.sh"))
-        .arg(&mirror_file)
-        .arg(options.codename)
-        .env("PATH", mock_path(dir))
-        .env("CALLS", dir.join("calls"))
-        .env("FAIL_INSTALL", u8::from(options.fail_install).to_string())
-        .env("FAIL_UPDATE", u8::from(options.fail_update).to_string())
-        .env("PROBES", dir.join("probes"))
-        .env("MIRROR_FILE", dir.join("mirrors.txt"))
-        .env("PROBE_RESPONSES", dir.join("responses"))
-        .output()
-        .unwrap();
+    let sources_file = dir.join("sources.list");
+    let result = installer_command(dir, &options).output().unwrap();
     Run {
         code: result.status.code().unwrap(),
         calls: read_lines(&dir.join("calls")),
         mirror: mirror_file
             .exists()
             .then(|| fs::read_to_string(mirror_file).unwrap()),
+        sources: sources_file
+            .exists()
+            .then(|| fs::read_to_string(sources_file).unwrap()),
         probes: read_lines(&dir.join("probes"))
             .iter()
             .map(|line| {
@@ -142,9 +146,43 @@ pub fn run_installer(options: Options<'_>) -> Run {
     }
 }
 
+fn installer_command(dir: &Path, options: &Options<'_>) -> Command {
+    let mirror_file = dir.join("mirrors.txt");
+    let sources_file = dir.join("sources.list");
+    let sources_template = dir.join("sources.template");
+    let mut command = Command::new("bash");
+    command
+        .args([
+            "-c",
+            "source \"$1\"; ci_main \"$2\" \"$3\" \"$4\" \"$5\"",
+            "test",
+        ])
+        .arg(root().join("scripts/ci/install-ci-prerequisites.sh"))
+        .arg(&mirror_file)
+        .arg(options.codename)
+        .arg(&sources_file)
+        .arg(&sources_template)
+        .env("PATH", mock_path(dir))
+        .env("CALLS", dir.join("calls"))
+        .env("FAIL_INSTALL", u8::from(options.fail_install).to_string())
+        .env("FAIL_UPDATE", u8::from(options.fail_update).to_string())
+        .env("PROBES", dir.join("probes"))
+        .env("MIRROR_FILE", mirror_file)
+        .env("SOURCES_FILE", sources_file)
+        .env("SOURCES_TEMPLATE", sources_template)
+        .env("PROBE_RESPONSES", dir.join("responses"));
+    command
+}
+
 fn prepare_mocks(dir: &Path, options: &Options<'_>) {
     if let Some(mirror) = options.mirror {
         fs::write(dir.join("mirrors.txt"), mirror).unwrap();
+    }
+    if let Some(sources) = options.sources {
+        fs::write(dir.join("sources.list"), sources).unwrap();
+    }
+    if let Some(template) = options.template {
+        fs::write(dir.join("sources.template"), template).unwrap();
     }
     executable(&dir.join("timeout"), TIMEOUT);
     executable(&dir.join("curl"), CURL);

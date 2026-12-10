@@ -877,8 +877,10 @@ jobs:
           # several crates.io packages. cargo-deny / `deny.toml` (the authoritative
           # license gate, run in the separate "Cargo Deny" job) vets all of these
           # as MIT/Apache/Zlib, so exempt the affected ANE-stack packages from this
-          # secondary check rather than weakening the allowlist.
-          allow-dependencies-licenses: pkg:cargo/filetime, pkg:cargo/objc2, pkg:cargo/objc2-core-ml, pkg:cargo/objc2-foundation, pkg:cargo/half, pkg:cargo/tar
+          # secondary check rather than weakening the allowlist. The relocated existing
+          # soundfile requirement is BSD-3-Clause upstream; GitHub additionally reports
+          # the permissive Python-2.0 license for its bundled metadata.
+          allow-dependencies-licenses: pkg:cargo/filetime, pkg:cargo/objc2, pkg:cargo/objc2-core-ml, pkg:cargo/objc2-foundation, pkg:cargo/half, pkg:cargo/tar, pkg:pypi/soundfile
 
   docs:
     runs-on: ubuntu-latest

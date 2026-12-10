@@ -60,7 +60,17 @@ ubuntu_codename() (
   fi
 )
 
+restore_empty_sources() {
+  local sources=$1 template=$2
+  # Some AWS 26.04 runners have an empty sources file despite a valid template.
+  if [[ -f $sources && ! -s $sources && -s $template ]]; then
+    echo 'Restoring empty Ubuntu sources from the cloud-init template.' >&2
+    sudo cp -- "$template" "$sources"
+  fi
+}
+
 ci_main() {
+  restore_empty_sources "$3" "$4"
   configure_mirror "$1" "$2"
   if ! apt_bounded install -y --no-install-recommends protobuf-compiler pkg-config libssl-dev; then
     apt_bounded update
@@ -72,5 +82,9 @@ ci_main() {
 }
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  ci_main /etc/apt/apt-mirrors.txt "$(ubuntu_codename)"
+  ci_main \
+    /etc/apt/apt-mirrors.txt \
+    "$(ubuntu_codename)" \
+    /etc/apt/sources.list.d/ubuntu.sources \
+    /etc/cloud/templates/sources.list.ubuntu.deb822.tmpl
 fi

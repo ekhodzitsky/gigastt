@@ -8,6 +8,30 @@ use fixture::{
 };
 
 #[test]
+fn test_empty_runner_sources_restore_cloud_init_template() {
+    let template = "Types: deb\nURIs: mirror+file:/etc/apt/apt-mirrors.txt\nSuites: resolute\nComponents: main universe\n";
+    let run = run_installer(Options {
+        sources: Some(""),
+        template: Some(template),
+        ..Options::default()
+    });
+    run.ok();
+    assert_eq!(run.sources.as_deref(), Some(template));
+}
+
+#[test]
+fn test_nonempty_runner_sources_are_not_replaced() {
+    let sources = "Types: deb\nURIs: https://archive.ubuntu.com/ubuntu\n";
+    let run = run_installer(Options {
+        sources: Some(sources),
+        template: Some("Types: deb\nURIs: https://unexpected.example/ubuntu\n"),
+        ..Options::default()
+    });
+    run.ok();
+    assert_eq!(run.sources.as_deref(), Some(sources));
+}
+
+#[test]
 fn test_cached_indexes_do_not_trigger_update() {
     let run = run_installer(Options::default());
     run.ok();
