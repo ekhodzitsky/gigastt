@@ -43,7 +43,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           ANDROID_PUBLISH: ${{ inputs.publish }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-android --
+        run: cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-android --
       - name: Require existing release for attachment
         if: ${{ inputs.tag != '' }}
         env:
@@ -69,7 +69,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
           sparse-checkout: |
-            scripts/check-tools/
+            scripts/runtime/check-tools/
             packaging/android/onnxruntime.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -119,7 +119,7 @@ jobs:
           curl -fsSL -o ort-android.aar \
             "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VER}/onnxruntime-android-${ORT_VER}.aar"
           cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/android-cargo-metadata.json"
-          cargo run --quiet --locked --manifest-path .workflow-tools/scripts/check-tools/Cargo.toml --bin check-android-runtime -- \
+          cargo run --quiet --locked --manifest-path .workflow-tools/scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- \
             --metadata "$RUNNER_TEMP/android-cargo-metadata.json" --pin "$PIN" --aar ort-android.aar
           for abi in arm64-v8a armeabi-v7a x86_64; do
             d="$RUNNER_TEMP/ort-lib/$abi"
@@ -170,8 +170,8 @@ jobs:
       - name: Stage Opura notices for AAR
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            if [ -f scripts/notice-tools/Cargo.toml ]; then
-              cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- packaging/android/gigastt/src/main/assets
+            if [ -f scripts/packaging/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- packaging/android/gigastt/src/main/assets
             elif [ -f scripts/stage-opura-notices.py ]; then
               python3 scripts/stage-opura-notices.py packaging/android/gigastt/src/main/assets
             else
@@ -189,8 +189,8 @@ jobs:
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
             files=(packaging/android/gigastt/build/outputs/aar/*.aar)
             test "${#files[@]}" -eq 1
-            if [ -f scripts/notice-tools/Cargo.toml ]; then
-              cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}" --prefix assets
+            if [ -f scripts/packaging/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}" --prefix assets
             elif [ -f scripts/check-opura-zip-notices.py ]; then
               python3 scripts/check-opura-zip-notices.py "${files[0]}" --prefix assets
             else

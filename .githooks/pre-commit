@@ -2,11 +2,11 @@
 set -euo pipefail
 
 echo "[pre-commit] Checking public content..."
-cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
+cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 
 echo "[pre-commit] Running format check..."
 cargo fmt --all --check
-bash scripts/check-rust-tools.sh
+env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_PREFIX -u GIT_WORK_TREE bash scripts/check-rust-tools.sh
 
 echo "[pre-commit] Running clippy..."
 cargo clippy --workspace --all-targets -- -D warnings
@@ -19,6 +19,6 @@ else
 fi
 
 echo "[pre-commit] Running unit + bin tests..."
-cargo test --workspace --lib --bins
+env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_PREFIX -u GIT_WORK_TREE cargo test --workspace --lib --bins
 
 echo "[pre-commit] All checks passed."

@@ -28,7 +28,7 @@ pub use channels::{
 
 // docs-drift: codecs
 // Canonical decode surface, one token per supported input. Kept in sync with
-// the FORMATS table in scripts/docs-tools and the format lists in
+// the FORMATS table in scripts/maintenance/docs-tools and the format lists in
 // docs/api.md ("Audio formats and telephony codecs") and docs/cli.md
 // ("Supports:" line) — update all three together when adding a codec.
 // wav

@@ -66,7 +66,7 @@ initializer files whose basenames are part of the ONNX graph. Put them in the
 same directory and generate the separate pinned inventory with the Rust tooling:
 
 ```sh
-cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin multilingual-v2-external-index -- /path/to/multilingual-v2-pack \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin multilingual-v2-external-index -- /path/to/multilingual-v2-pack \
   > /path/to/multilingual-v2-pack/multilingual_v2_encoder_external_index.json
 ```
 
@@ -111,7 +111,7 @@ accepted. Use the [separate conditioned streaming manifest](../models/templates/
 as `manifest.toml`; its exact external-data closure is generated with:
 
 ```sh
-cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin multilingual-v2-external-index -- --streaming /path/to/multilingual-v2-streaming-pack \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin multilingual-v2-external-index -- --streaming /path/to/multilingual-v2-streaming-pack \
   > /path/to/multilingual-v2-streaming-pack/multilingual_v2_stream_step_external_index.json
 ```
 

@@ -39,7 +39,7 @@ the single-pass path for short files retain their existing behavior.
 
 ## Measurement protocol
 
-The frozen [manifest](../benchmark/manifests/longform_stitch.json) contains the
+The frozen [manifest](../benchmark/manifests/russian/longform_stitch.json) contains the
 official 71.25-second GigaAM example and two consecutive RuLS chapter excerpts
 (69.62 and 83.43 seconds). These are clean read Russian verse, 455 reference
 words before shifting. RuLS excerpts preserve segment order within a chapter;
@@ -73,7 +73,7 @@ same decoded words. This tests cut selection, not decoder-state propagation.
 
 CPU/INT8, ORT `2.0.0-rc.13`, four encoder threads. Full provenance, hashes,
 per-case counts and changed words with timestamps are in the
-[measurement artifact](../benchmark/results/longform_stitch_cpu.json).
+[measurement artifact](../benchmark/results/stitching/longform_stitch_cpu.json).
 The serial matrix has 1,365 scored word occurrences per head (455 words at
 three shifts):
 
@@ -126,7 +126,7 @@ same feature set and build profile.
 
 ```sh
 audio="$HOME/.cache/gigastt/longform-stitch"
-cargo build --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch
+cargo build --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch
 "$PWD/scripts/target/debug/longform-stitch" prepare --audio "$audio"
 
 # Repeat with each binary and a new output directory. Runs are sequential;
@@ -137,7 +137,7 @@ systemd-run --user --wait --pipe \
   --audio "$audio" --binary /absolute/path/to/gigastt-baseline \
   --output "$audio/baseline"
 
-cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- compare \
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch -- compare \
   --baseline "$audio/baseline" --candidate "$audio/candidate"
 
 # Geometry sweeps: serial cases only, compared against the full baseline.
@@ -145,12 +145,12 @@ systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=3600 \
   "$PWD/scripts/target/debug/longform-stitch" run --modes serial \
   --audio "$audio" --binary /absolute/path/to/gigastt-variant --output "$audio/variant"
-cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- compare --subset \
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch -- compare --subset \
   --baseline "$audio/baseline" --candidate "$audio/variant"
 
 # Adjudicate every shifted-vs-unshifted disagreement on the official example
 # against the reference; `--windows` adds the per-window copies from `pause`.
-cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- residuals \
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch -- residuals \
   --run "$audio/candidate" --windows "$audio/pause" --output "$audio/residuals.json"
 
 systemd-run --user --wait --pipe \
@@ -273,7 +273,7 @@ for deployments that prefer the 6–8 s trade.
 
 The shipped change is the trailing-window rule alone. Against the current-main
 baseline under identical settings (120 runs per binary, full provenance in the
-[measurement artifact](../benchmark/results/longform_trailing_window_cpu.json)):
+[measurement artifact](../benchmark/results/stitching/longform_trailing_window_cpu.json)):
 
 | Head / mode | Reference words | Before S/D/I | After S/D/I | Errors |
 |---|---:|---|---|---:|
@@ -344,7 +344,7 @@ overlap. Tests preserve names, reject ambiguous repetitions and reject evidence
 beyond the previous window end. The author's audio URL returned HTTP 404; this
 is not an independent reproduction on that recording.
 
-The [local report](../benchmark/results/trailing_overlap_20261025/report.json)
+The [local report](../benchmark/results/stitching/trailing_overlap_20261025/report.json)
 compares both RNN-T heads on seven public recordings at three offsets: all 42
 complete responses are identical. Median paired latency changes range from
 −1.32% to +1.45% across two durations and both heads (seven alternating pairs
@@ -352,4 +352,4 @@ per group); median RSS decreases, while the largest median HWM increase is
 1.25%. These are bounded local observations, not a speedup claim. The report
 records exact source and binary identities, accepted dependency differences,
 model hashes, commands and raw timings. The paired responses are preserved in
-[the compressed JSON archive](../benchmark/results/trailing_overlap_20261025/responses.json.gz).
+[the compressed JSON archive](../benchmark/results/stitching/trailing_overlap_20261025/responses.json.gz).

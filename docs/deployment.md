@@ -490,7 +490,7 @@ engine in-process) owns the PID: binary, lean INT8 files, a writable ORT
 cache **outside** the model directory, loopback bind, `/health` versus
 `/ready`, and a shutdown that `wait`s so no child is left behind. The tested
 recipe is [managed-lifecycle.md](managed-lifecycle.md)
-(`scripts/managed_server_lifecycle.sh`). It does not add a client SDK — use
+(`scripts/runtime/managed_server_lifecycle.sh`). It does not add a client SDK — use
 the [in-process bindings or the Go and TypeScript clients](quickstarts.md).
 
 Retiring `--fp32`, `--prequantized`, `--skip-quantize`, and stub FP32 encoder

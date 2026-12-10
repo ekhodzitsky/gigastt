@@ -28,7 +28,7 @@ jobs:
         id: tag
         env:
           MANUAL_TAG: ${{ inputs.tag }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-homebrew-release -- --tag "$MANUAL_TAG" --output "$GITHUB_OUTPUT"
+        run: cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-homebrew-release -- --tag "$MANUAL_TAG" --output "$GITHUB_OUTPUT"
 
   update-formula:
     needs: resolve-tag
@@ -48,7 +48,7 @@ jobs:
 
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin update-homebrew-formula
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin update-homebrew-formula
       - name: Fetch and validate published checksums
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}

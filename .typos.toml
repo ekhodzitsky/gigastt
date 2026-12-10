@@ -13,8 +13,8 @@ extend-exclude = [
     "benchmark/results_full/",
     # Exact Python Unicode normalization oracle: codepoint ranges and
     # expected transcript tokens are data, not spelling suggestions.
-    "scripts/quality-tools/src/normalize/*.tsv",
-    "scripts/quality-tools/tests/normalization.json",
+    "scripts/benchmarks/quality-tools/src/normalize/*.tsv",
+    "scripts/benchmarks/quality-tools/tests/normalization.json",
     # Raw telephony fixtures (G.711 A-law/μ-law, G.722) are headerless binary
     # streams with no NUL bytes in the sniffed window, so typos treats them as
     # text and flags random byte sequences as words.

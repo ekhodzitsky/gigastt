@@ -11,7 +11,7 @@ and Kotlin bindings in that same guide do not spawn a process at all. Packaging
 of the library itself is [embedding-packaging.md](embedding-packaging.md).
 
 The runnable form of this recipe is
-[`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh).
+[`scripts/runtime/managed_server_lifecycle.sh`](../scripts/runtime/managed_server_lifecycle.sh).
 It does not download weights and it does not delete anything in the model
 directory.
 
@@ -86,12 +86,12 @@ and do not delete neighboring model files to get rid of it.
 
 ## What the reference script runs
 
-[`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh)
+[`scripts/runtime/managed_server_lifecycle.sh`](../scripts/runtime/managed_server_lifecycle.sh)
 is the application. It starts one child at a time and reaps it with `wait`.
 
 ```sh
 # optional: GIGASTT_BIN, GIGASTT_MODEL_DIR, GIGASTT_AUDIO
-scripts/managed_server_lifecycle.sh
+scripts/runtime/managed_server_lifecycle.sh
 ```
 
 Linux only. It reads `/proc/net/tcp` to prove the listener is `127.0.0.1` and
@@ -174,7 +174,7 @@ See [Air-gapped / offline installation](deployment.md#air-gapped--offline-instal
 
 | Need | Use |
 |---|---|
-| Supervise `gigastt serve` | This page and [`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh) |
+| Supervise `gigastt serve` | This page and [`scripts/runtime/managed_server_lifecycle.sh`](../scripts/runtime/managed_server_lifecycle.sh) |
 | Typed WebSocket client | [sdks/go](../sdks/go/README.md), [sdks/js](../sdks/js/README.md) (`@gigastt/client`) |
 | Direct HTTP or WebSocket client | [API](api.md) |
 | In-process, no child | [Quickstarts](quickstarts.md) (Python, Node, Swift, Kotlin) |
@@ -204,7 +204,7 @@ Audio: `crates/gigastt/tests/fixtures/golos_00.wav`.
 Command:
 
 ```sh
-GIGASTT_BIN=target/release/gigastt scripts/managed_server_lifecycle.sh
+GIGASTT_BIN=target/release/gigastt scripts/runtime/managed_server_lifecycle.sh
 ```
 
 Output:

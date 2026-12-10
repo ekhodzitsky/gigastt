@@ -82,7 +82,7 @@ jobs:
           # the validated local packages.
           git clone --quiet https://github.com/salute-developers/GigaAM.git "$GIGAAM_REPO"
           git -C "$GIGAAM_REPO" checkout --quiet 85558932f047bf80d03f2b2e9dc2584c26e8bda6
-          converter=benchmark/research/convert_gigaam_ane.py
+          converter=benchmark/research/models/convert_gigaam_ane.py
           if [ ! -f "$converter" ]; then converter=scripts/convert_gigaam_ane.py; fi
           uv run --python 3.12 \
             --with torch --with coremltools --with gigaam \

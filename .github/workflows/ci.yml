@@ -48,7 +48,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/target/debug/manual-statuses ci --start
@@ -65,13 +65,13 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify performance identity controls
-        run: cargo test --locked --manifest-path scripts/identity-tools/Cargo.toml
+        run: cargo test --locked --manifest-path scripts/ci/identity-tools/Cargo.toml
       - id: resolve
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
         run: |
           set -euo pipefail
-          BASE_SHA="$(cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-ci-baseline -- "$BASE_SHA")"
+          BASE_SHA="$(cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-ci-baseline -- "$BASE_SHA")"
           printf 'sha=%s\n' "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
   fmt:
@@ -94,20 +94,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test manual_workflows
-      - run: cargo test --locked --manifest-path scripts/container-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/release-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/performance-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/tokenizer-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/criterion-pilot-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test ci_prerequisites
-      - run: cargo fmt --manifest-path scripts/notice-tools/Cargo.toml -- --check
-      - run: cargo test --locked --manifest-path scripts/notice-tools/Cargo.toml
-      - run: cargo clippy --locked --manifest-path scripts/notice-tools/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path scripts/model-pack-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/ci/ci-tests/Cargo.toml --test manual_workflows
+      - run: cargo test --locked --manifest-path scripts/runtime/container-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/ci/release-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/benchmarks/criterion-pilot-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/models/model-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/ci/ci-tests/Cargo.toml --test ci_prerequisites
+      - run: cargo fmt --manifest-path scripts/packaging/notice-tools/Cargo.toml -- --check
+      - run: cargo test --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml
+      - run: cargo clippy --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/runtime/check-tools/Cargo.toml
       - run: cargo test --locked --manifest-path benchmark/tools/Cargo.toml
 
   runtime-isolation:
@@ -117,7 +117,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Check ort, Candle and objc2 runtime boundaries
-        run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-runtime-isolation --
+        run: cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-runtime-isolation --
 
   benchmark-pytest:
     runs-on: ubuntu-latest
@@ -131,13 +131,13 @@ jobs:
       - name: Install test deps
         run: python -m pip install pytest websockets
       - name: Validate Homebrew release pins
-        run: cargo test --locked --manifest-path scripts/release-tools/Cargo.toml
+        run: cargo test --locked --manifest-path scripts/ci/release-tools/Cargo.toml
       - name: Run benchmark unit tests
         working-directory: benchmark
         run: |
-          python -m pytest tests/test_streaming.py tests/test_latency.py \
-            tests/test_benchmark.py tests/test_common.py tests/test_histograms.py \
-            tests/test_cache.py tests/test_recompute_wer.py -q --tb=short
+          python -m pytest harness/tests/test_streaming.py harness/tests/test_latency.py \
+            harness/tests/test_benchmark.py harness/tests/test_common.py harness/tests/test_histograms.py \
+            harness/tests/test_cache.py harness/tests/test_recompute_wer.py harness/tests/test_short_notes.py -q --tb=short
 
   clippy:
     needs: status-start
@@ -150,7 +150,7 @@ jobs:
           components: clippy
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -159,7 +159,7 @@ jobs:
       - name: Check Android runtime API compatibility
         run: |
           cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu --format-version 1 > "$RUNNER_TEMP/android-cargo-metadata.json"
-          cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-android-runtime -- --metadata "$RUNNER_TEMP/android-cargo-metadata.json"
+          cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- --metadata "$RUNNER_TEMP/android-cargo-metadata.json"
 
   unit-tests:
     needs: status-start
@@ -169,13 +169,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Test CoreML compiler-runtime discovery
-        run: cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test coreml_build
+        run: cargo test --locked --manifest-path scripts/ci/ci-tests/Cargo.toml --test coreml_build
       - name: Validate Docker dependency-cache targets
         run: |
-          cargo test --locked --manifest-path scripts/notice-tools/Cargo.toml --test workflows docker_cache::
+          cargo test --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --test workflows docker_cache::
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -212,12 +212,12 @@ jobs:
       # (WER / RTF / RSS / cold-start ceilings + relative baselines). The full
       # model-gated run is full-run only (quality-gate job).
       - run: cargo test --test benchmark
-      - run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-wer-summary -- --self-test
+      - run: cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-wer-summary -- --self-test
       - name: Model packaging and long-form gate self-tests
         run: |
-          cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
-          cargo test --locked --manifest-path scripts/quality-tools/Cargo.toml
-          cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/models/model-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/runtime/check-tools/Cargo.toml
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
@@ -299,7 +299,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -314,7 +314,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -360,7 +360,7 @@ jobs:
       - run: cargo clippy -p gigastt --features ane --all-targets -- -D warnings
       - run: cargo test -p gigastt-core --lib --features ane
       - name: Build Objective-C comparison tools
-        run: cargo build --quiet --locked --manifest-path scripts/objc-tools/Cargo.toml --bins
+        run: cargo build --quiet --locked --manifest-path scripts/benchmarks/objc-tools/Cargo.toml --bins
       - name: Detect Objective-C runtime changes
         id: objc-delta
         env:
@@ -370,7 +370,7 @@ jobs:
         if: steps.objc-delta.outputs.changed == 'true'
         run: cargo test --release --locked -p gigastt-core --lib --features ane test_objc_autorelease -- --test-threads=1
       - name: Test Objective-C comparison and cached-load harnesses
-        run: cargo test --locked --manifest-path scripts/objc-tools/Cargo.toml
+        run: cargo test --locked --manifest-path scripts/benchmarks/objc-tools/Cargo.toml
       - name: Compare affected Core ML bridge revisions
         if: steps.objc-delta.outputs.changed == 'true'
         env:
@@ -418,7 +418,7 @@ jobs:
           toolchain: stable
       - name: Install native build prerequisites
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: speaker-performance
@@ -437,7 +437,7 @@ jobs:
           fi
           echo "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb  $model" | sha256sum -c -
       - name: Build performance identity tool
-        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
+        run: cargo build --quiet --locked --manifest-path scripts/ci/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
@@ -447,7 +447,7 @@ jobs:
         run: scripts/target/debug/performance-identity check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Build speaker comparison tool
         if: steps.identity.outputs.reused != 'true'
-        run: cargo build --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-speaker-revisions
+        run: cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-speaker-revisions
       - name: Compare actual base and candidate speaker resources and quality
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -493,7 +493,7 @@ jobs:
           toolchain: stable
       - name: Install native build prerequisites
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: asr-performance
@@ -501,13 +501,13 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gigastt/asr-performance-models
-          key: asr-performance-${{ hashFiles('scripts/asr-performance-assets.json') }}
+          key: asr-performance-${{ hashFiles('scripts/benchmarks/asr-tools/asr-performance-assets.json') }}
       - name: Build ASR comparison tool
-        run: cargo build --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance
+        run: cargo build --quiet --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml --bin asr-performance
       - name: Provision both pinned ASR heads
         run: scripts/target/debug/asr-performance --provision-models "$HOME/.gigastt/asr-performance-models"
       - name: Build performance identity tool
-        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
+        run: cargo build --quiet --locked --manifest-path scripts/ci/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
@@ -553,14 +553,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install native build prerequisites
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Identify the pinned recognition model files
         id: recognition-models
-        run: cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin recognition-models -- --cache-key >> "$GITHUB_OUTPUT"
+        run: cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin recognition-models -- --cache-key >> "$GITHUB_OUTPUT"
       - name: Cache pinned recognition bundle
         uses: actions/cache@v6
         with:
@@ -571,7 +571,7 @@ jobs:
             ~/.gigastt/models/v3_vocab.txt
           key: ${{ steps.recognition-models.outputs.cache_key }}
       - name: Provision recognition files on cache hits and misses
-        run: cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin recognition-models -- --provision "$HOME/.gigastt/models"
+        run: cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin recognition-models -- --provision "$HOME/.gigastt/models"
       - name: Check pinned CPU encoder and exact fixture transcript
         # Engine loading checks model/variant.rs hashes; the oracle uses a fresh graph cache.
         run: |
@@ -611,7 +611,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -644,7 +644,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -677,7 +677,7 @@ jobs:
             exit 1
           fi
           echo "summary: $JSON"
-          cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-wer-summary -- "$JSON"
+          cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-wer-summary -- "$JSON"
 
       - name: Upload quality-gate results
         if: always()
@@ -699,7 +699,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -731,7 +731,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
@@ -807,7 +807,7 @@ jobs:
       - uses: crate-ci/typos@v1
 
   docs-drift:
-    # Gate against documentation drift (scripts/docs-tools):
+    # Gate against documentation drift (scripts/maintenance/docs-tools):
     # CLI flags vs cli.md, WS error codes vs asyncapi.yaml/api.md, audio
     # formats, OpenAPI routes, relative links and version pins.
     runs-on: ubuntu-latest
@@ -839,16 +839,16 @@ jobs:
               - 'crates/gigastt/src/server/router.rs'
               - 'crates/gigastt/src/server/listen.rs'
               - 'crates/gigastt-core/src/inference/audio/**'
-              - 'scripts/docs-tools/**'
-              - 'scripts/check-docs-drift.allowlist'
+              - 'scripts/maintenance/docs-tools/**'
+              - 'scripts/maintenance/docs-tools/check-docs-drift.allowlist'
               - 'README*.md'
               - 'Cargo.toml'
               - 'packaging/**/README*'
       - if: github.ref == 'refs/heads/main' || steps.filter.outputs.docs == 'true'
         name: Check docs drift
         run: |
-          cargo test --locked --manifest-path scripts/docs-tools/Cargo.toml
-          cargo run --quiet --locked --manifest-path scripts/docs-tools/Cargo.toml --
+          cargo test --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml
+          cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
 
   dependency-review:
     needs: comparison-base
@@ -888,7 +888,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -914,7 +914,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-hack
@@ -930,8 +930,8 @@ jobs:
         env:
           PARTITION: ${{ matrix.partition }}
         run: |
-          cargo test --locked --manifest-path scripts/feature-tools/Cargo.toml
-          cargo run --quiet --locked --manifest-path scripts/feature-tools/Cargo.toml --bin feature-powerset-shards -- shard "$PARTITION" "$RUNNER_TEMP/feature-powerset-receipt.json"
+          cargo test --locked --manifest-path scripts/ci/feature-tools/Cargo.toml
+          cargo run --quiet --locked --manifest-path scripts/ci/feature-tools/Cargo.toml --bin feature-powerset-shards -- shard "$PARTITION" "$RUNNER_TEMP/feature-powerset-receipt.json"
       - name: Retain completed partition coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -959,7 +959,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked --manifest-path scripts/feature-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/ci/feature-tools/Cargo.toml
       - name: Obtain same-attempt native coverage receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -969,7 +969,7 @@ jobs:
       - name: Require complete native feature coverage
         env:
           MATRIX_RESULT: ${{ needs.hack-shards.result }}
-        run: cargo run --quiet --locked --manifest-path scripts/feature-tools/Cargo.toml --bin feature-powerset-shards -- aggregate "$RUNNER_TEMP/feature-powerset-receipts"
+        run: cargo run --quiet --locked --manifest-path scripts/ci/feature-tools/Cargo.toml --bin feature-powerset-shards -- aggregate "$RUNNER_TEMP/feature-powerset-receipts"
 
   publish-dry-run:
     runs-on: ubuntu-latest
@@ -979,7 +979,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -1044,7 +1044,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.94
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: msrv
@@ -1059,7 +1059,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
@@ -1101,17 +1101,17 @@ jobs:
         with:
           toolchain: 1.100.1
       - name: Verify revision build isolation
-        run: cargo test --locked --manifest-path scripts/revision-tools/Cargo.toml
+        run: cargo test --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build performance identity tool
-        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
+        run: cargo build --quiet --locked --manifest-path scripts/ci/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
@@ -1125,8 +1125,8 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
         run: |
-          cargo build --quiet --release --locked --manifest-path scripts/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
-          cargo build --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-benchmark-revisions
+          cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
+          cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-benchmark-revisions
       - name: Compare independently built revisions
         if: steps.identity.outputs.reused != 'true'
         id: compare
@@ -1155,7 +1155,7 @@ jobs:
           if [[ "$MEASUREMENT_PILOT" != "true" ]]; then
             args+=(--retained-only)
           fi
-          cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- criterion-paired target/criterion target/tokenizer-paired "${args[@]}"
+          cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- criterion-paired target/criterion target/tokenizer-paired "${args[@]}"
 
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
@@ -1174,7 +1174,7 @@ jobs:
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         env:
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: cargo build --quiet --locked --manifest-path scripts/criterion-pilot-tools/Cargo.toml --bin criterion-pilot
+        run: cargo build --quiet --locked --manifest-path scripts/benchmarks/criterion-pilot-tools/Cargo.toml --bin criterion-pilot
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         run: >-
@@ -1226,7 +1226,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
@@ -1339,8 +1339,8 @@ jobs:
               - 'packaging/docker/Dockerfile*'
               - '.dockerignore'
               - 'packaging/notices/**'
-              - 'scripts/notice-tools/**'
-              - 'benchmark/Dockerfile'
+              - 'scripts/packaging/notice-tools/**'
+              - 'benchmark/docker/Dockerfile'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'crates/**/Cargo.toml'
@@ -1407,9 +1407,9 @@ jobs:
         run: |
           if [ "${{ inputs.v4_container_ctc }}" = true ]; then
             test "${{ inputs.v4_container }}" = false || exit 2
-            bash scripts/check-v4-container.sh --ctc-only
+            bash scripts/runtime/check-v4-container.sh --ctc-only
           else
-            bash scripts/check-v4-container.sh
+            bash scripts/runtime/check-v4-container.sh
           fi
 
   docker-build-extras:
@@ -1430,7 +1430,7 @@ jobs:
           - name: cuda
             dockerfile: packaging/docker/Dockerfile.cuda
           - name: benchmark
-            dockerfile: benchmark/Dockerfile
+            dockerfile: benchmark/docker/Dockerfile
     steps:
       - uses: actions/checkout@v7
       - name: Free disk space
@@ -1515,7 +1515,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
@@ -1534,7 +1534,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}

@@ -62,7 +62,7 @@ It does not export, quantize, run inference or modify source directories.
 For CTC, supply both exact qualified file/native directories:
 
 ```sh
-cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
   --bundle gigaam-v4-ctc-fp32-cpu-v1 build \
   --file-dir /path/to/qualified-ctc-file --native-dir /path/to/qualified-ctc-native \
   --output-dir /path/to/new-archives
@@ -152,7 +152,7 @@ Use the separate [release verification guide](verifying-releases.md) for the
 application archive, catalogue, signed checksum manifest and model signatures.
 
 ```sh
-cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
   --bundle gigaam-v4-ctc-fp32-cpu-v1 install \
   --index /path/to/new-archives/index.json --index-sha256 "$INDEX_SHA256" \
   --signature /path/to/index.minisig --public-key /path/to/trusted-minisign.pub \

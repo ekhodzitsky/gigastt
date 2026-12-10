@@ -33,7 +33,7 @@ jobs:
       - name: Build locked native tools before credentialed step
         if: inputs.publish
         run: |
-          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
+          cargo build --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful quality and performance checks
         if: inputs.publish
         working-directory: .
@@ -85,7 +85,7 @@ jobs:
         working-directory: .
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- crates/gigastt-uniffi
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- crates/gigastt-uniffi
           fi
 
       - name: Build wheel
@@ -128,7 +128,7 @@ jobs:
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
             files=(crates/gigastt-uniffi/dist/*.whl)
             test "${#files[@]}" -eq 1
-            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}"
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}"
           fi
 
       - name: Upload wheel

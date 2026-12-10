@@ -290,7 +290,7 @@ jobs:
       - name: Stage Opura notices for xcframework
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- GigasttFFI.xcframework
           fi
 
       - name: Zip xcframework
@@ -302,7 +302,7 @@ jobs:
       - name: Verify xcframework Opura notices
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin check-opura-zip-notices -- GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin check-opura-zip-notices -- GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
           fi
 
       - name: Compute SwiftPM checksum
@@ -402,7 +402,7 @@ jobs:
           # may have fallen behind main; rebase onto the current tip first.
           git fetch --depth=1 origin main
           git reset --hard origin/main
-          cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin update-swift-package --
+          cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin update-swift-package --
           sed -n '18,22p' packaging/swift/Package.swift
 
       - name: Commit + push Package.swift

@@ -24,7 +24,7 @@ pub(super) const ANE_RELEASE_BASE: &str =
     "https://github.com/ekhodzitsky/gigastt/releases/download/ane-v3-2026-06-24";
 
 /// Mel-frame bucket ladder for the ANE encoder packages. MUST equal the convert
-/// script's `--buckets` default (`benchmark/research/convert_gigaam_ane.py`): the Rust side
+/// script's `--buckets` default (`benchmark/research/models/convert_gigaam_ane.py`): the Rust side
 /// pads each clip's mel up to the smallest bucket >= its length and runs the
 /// matching fixed-window package.
 #[cfg(feature = "ane")]

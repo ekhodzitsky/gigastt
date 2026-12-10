@@ -34,7 +34,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/target/debug/manual-statuses publication --start
@@ -50,12 +50,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test publication guard
         run: |
-          cargo test --locked --manifest-path scripts/publication-tools/Cargo.toml
-          cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test manual_workflows
+          cargo test --locked --manifest-path scripts/ci/publication-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/ci/ci-tests/Cargo.toml --test manual_workflows
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-ci-baseline
-          cargo build --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-ci-baseline
+          cargo build --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication
       - name: Check content and publication metadata
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -84,7 +84,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}

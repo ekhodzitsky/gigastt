@@ -26,7 +26,7 @@ no-replace rename. Give the packager the directories holding the exact
 quantize, run inference, or modify those source directories.
 
 ```sh
-cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline build \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline build \
   --file-dir /path/to/qualified-file \
   --stream-dir /path/to/qualified-native \
   --output-dir /path/to/new-output
@@ -104,12 +104,12 @@ below. The online installer verifies the supplied archive signature itself.
 ```sh
 # From an authenticated channel (64 hexadecimal characters):
 # ARCHIVE_SHA256=...
-cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline install \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline install \
   --archive /path/to/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz \
   --sha256 "$ARCHIVE_SHA256" --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"
 
 # Online alternative: explicitly opt in to the distributor's HTTPS URL.
-cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- download \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- download \
   --url "$ARCHIVE_URL" --sha256 "$ARCHIVE_SHA256" \
   --signature ./archive.minisig --public-key ./gigastt.pub \
   --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"

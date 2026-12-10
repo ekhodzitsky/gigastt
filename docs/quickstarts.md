@@ -184,7 +184,7 @@ supervise that process yourself. The tested loopback lifecycle (INT8 model,
 writable cache outside the model directory, readiness, startup failure,
 offline restart, and shutdown with no child left) is
 [managed-lifecycle.md](managed-lifecycle.md), script
-[`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh).
+[`scripts/runtime/managed_server_lifecycle.sh`](../scripts/runtime/managed_server_lifecycle.sh).
 Talk to it with the Go and TypeScript clients above or the documented HTTP
 and WebSocket API. There is no extra SDK for this. Dropping
 old FP32 download flags and stub encoder filenames, without deleting unrelated

@@ -22,28 +22,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Require the current runtime bundle as publication baseline
         if: inputs.publish
-        run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin model-release-baseline --
+        run: cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin model-release-baseline --
       - name: Require complete short-form evidence without quality regression
-        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-short-quality --
+        run: cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin model-short-quality --
       - name: Install native prerequisites
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
       - name: Build native binary and test gates
         run: |
           cargo build --release -p gigastt --locked
-          cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
-          cargo test --locked --manifest-path scripts/quality-tools/Cargo.toml
-          cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/models/model-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/runtime/check-tools/Cargo.toml
       - name: Rebuild both heads from verified FP32 sources
-        run: cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root "$RUNNER_TEMP/model-bundle"
+        run: cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root "$RUNNER_TEMP/model-bundle"
       - uses: actions/cache/restore@v6
         id: audio-cache
         with:
           path: ${{ runner.temp }}/audio
-          key: longform-audio-v1-${{ hashFiles('benchmark/manifests/longform_stitch.json') }}
+          key: longform-audio-v1-${{ hashFiles('benchmark/manifests/russian/longform_stitch.json') }}
       - name: Prepare and verify frozen public long-form audio
-        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- prepare --audio "$RUNNER_TEMP/audio"
+        run: cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch -- prepare --audio "$RUNNER_TEMP/audio"
       - uses: actions/cache/save@v6
         if: steps.audio-cache.outputs.cache-hit != 'true'
         with:
@@ -52,7 +52,7 @@ jobs:
       - name: Require quality and performance non-regression for both heads
         run: |
           for head in rnnt e2e_rnnt; do
-            cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-quality -- \
+            cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin model-quality -- \
               --binary target/release/gigastt --head "$head" \
               --baseline "$RUNNER_TEMP/model-bundle/baseline/$head" \
               --candidate "$RUNNER_TEMP/model-bundle/candidate/$head" \
@@ -87,7 +87,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build locked native tools before credentialed step
         run: |
-          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
+          cargo build --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful main CI for this exact source commit
         env:
           GH_TOKEN: ${{ github.token }}

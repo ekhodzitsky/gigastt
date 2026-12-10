@@ -44,8 +44,8 @@ cargo fmt --all --check
 bash scripts/check-rust-tools.sh
 cargo test --workspace --lib --bins
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run --quiet --locked --manifest-path scripts/docs-tools/Cargo.toml --
-cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
+cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
+cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
 
 Always run the workspace unit/bin tests and Clippy before finishing a change.

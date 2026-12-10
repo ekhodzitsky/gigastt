@@ -75,12 +75,12 @@ RUN find crates -name '*.rs' -exec touch {} + && \
     strip target/release/gigastt
 
 # Stage the pinned redistribution notices only after compiling the application.
-COPY scripts/notice-tools/Cargo.toml scripts/notice-tools/Cargo.lock scripts/notice-tools/
-COPY scripts/notice-tools/src/ scripts/notice-tools/src/
+COPY scripts/packaging/notice-tools/Cargo.toml scripts/packaging/notice-tools/Cargo.lock scripts/packaging/notice-tools/
+COPY scripts/packaging/notice-tools/src/ scripts/packaging/notice-tools/src/
 COPY packaging/notices/opura-0.2.14/LICENSE packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md packaging/notices/opura-0.2.14/
 COPY packaging/notices/syom-0.10.3/LICENSE packaging/notices/syom-0.10.3/NOTICE packaging/notices/syom-0.10.3/
 COPY packaging/notices/unlace-0.2.5/LICENSE packaging/notices/unlace-0.2.5/
-RUN cargo run --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- opura-distribution
+RUN cargo run --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- opura-distribution
 
 # --- Model bake stage (runs only when GIGASTT_BAKE_MODEL=1) ---
 # trixie-slim: new enough glibc to run the ubuntu24.04-built binary.

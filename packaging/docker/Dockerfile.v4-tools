@@ -2,8 +2,8 @@
 FROM rust@sha256:b644cc33aee7a2b32ff3e1198711f8ad3a69ae29a58e1a674e97f75776b88186 AS tools
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-rnnt --bin package-v4-profiles && \
-    cargo build --release --locked --manifest-path scripts/container-tools/Cargo.toml --bin build-v4-mkl-runtime --bin check-v4-container-consumer
+RUN cargo build --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt --bin package-v4-profiles && \
+    cargo build --release --locked --manifest-path scripts/runtime/container-tools/Cargo.toml --bin build-v4-mkl-runtime --bin check-v4-container-consumer
 
 # Exact compiler/toolchain for the pinned MKL bridge profile; no Python runtime.
 FROM ubuntu@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6

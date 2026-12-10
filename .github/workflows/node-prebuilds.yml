@@ -34,7 +34,7 @@ jobs:
       - name: Build locked native tools before credentialed step
         if: inputs.publish
         run: |
-          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
+          cargo build --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful quality and performance checks
         if: inputs.publish
         working-directory: .
@@ -100,7 +100,7 @@ jobs:
           TARGET: ${{ matrix.settings.target }}
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
-            cargo run --quiet --locked --manifest-path ../../scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- .
+            cargo run --quiet --locked --manifest-path ../../scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- .
             tar -czf "opura-notices-${TARGET}.tar.gz" notices
           fi
 
@@ -148,7 +148,7 @@ jobs:
         shell: bash
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
-            cargo run --quiet --locked --manifest-path ../../scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- .
+            cargo run --quiet --locked --manifest-path ../../scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- .
             tar -czf opura-notices.tar.gz notices
           fi
 

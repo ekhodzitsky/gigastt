@@ -20,15 +20,17 @@ target/
 .claude/
 
 # Research, tooling & packaging not needed by the Docker build
-# (benchmark/ stays in the context: benchmark/Dockerfile COPYs it)
+# (benchmark/ stays in the context: benchmark/docker/Dockerfile COPYs it)
 roadmap/
 fuzz/
 scripts/*
-!scripts/notice-tools/
-scripts/notice-tools/*
-!scripts/notice-tools/Cargo.toml
-!scripts/notice-tools/Cargo.lock
-!scripts/notice-tools/src/
+!scripts/packaging/
+scripts/packaging/*
+!scripts/packaging/notice-tools/
+scripts/packaging/notice-tools/*
+!scripts/packaging/notice-tools/Cargo.toml
+!scripts/packaging/notice-tools/Cargo.lock
+!scripts/packaging/notice-tools/src/
 sdks/
 packaging/*
 !packaging/notices/

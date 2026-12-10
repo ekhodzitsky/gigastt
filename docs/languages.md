@@ -31,7 +31,7 @@ by a seeded validation top-up. This is not the official test-only benchmark.
 | Kyrgyz | 13.68% | 12.34% |
 | Uzbek | 16.75% | 13.89% |
 
-[Reading report and per-recording results](../benchmark/results/multilingual_1000_20261001/README.md).
+[Reading report and per-recording results](../benchmark/results/multilingual/multilingual_1000_20261001/README.md).
 These results support language recognition on reading; they do not establish
 accuracy on telephone calls, spontaneous conversation or live WebSocket input.
 
@@ -79,8 +79,8 @@ Kazakh utterances and 22.16% on Uzbek messages still require transcript review
 where correctness matters. **Kyrgyz conversation remains unmeasured.** A bigger
 model is not demonstrated to solve these errors by this comparison.
 
-[Conversation sources and selection](../benchmark/results/multilingual_conversation_20261001/README.md)
-· [Full model comparison, resource measurements and audits](../benchmark/results/multilingual_model_comparison_20261001/README.md).
+[Conversation sources and selection](../benchmark/results/multilingual/multilingual_conversation_20261001/README.md)
+· [Full model comparison, resource measurements and audits](../benchmark/results/multilingual/multilingual_model_comparison_20261001/README.md).
 
 ## How to interpret the numbers
 
@@ -113,7 +113,7 @@ Check the published text scores without downloading audio or model weights:
 
 ```sh
 python -m pip install rapidfuzz
-python benchmark/research/verify_multilingual_publication.py
+python -m benchmark.research.analysis.verify_multilingual_publication
 ```
 
 This checks the publication's content hashes, manifest/result identities and

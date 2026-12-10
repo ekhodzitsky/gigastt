@@ -113,7 +113,7 @@ CLI release archives and offline bundles include the complete Opura, Syom and
 Unlace notices in `notices/opura-0.2.14/`, `notices/syom-0.10.3/` and
 `notices/unlace-0.2.5/`. The offline
 installer copies them under `<prefix>/share/doc/gigastt/notices/`. To stage the same files
-for a custom distribution, run `cargo run --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- "$STAGE"`
+for a custom distribution, run `cargo run --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- "$STAGE"`
 from the source checkout.
 
 ## What's included

@@ -36,7 +36,7 @@ pub fn prepare(root: &Path, cache: &Path) -> Result<PathBuf> {
     let src = work.join("src");
     fs::create_dir_all(&src)?;
     fs::copy(
-        root.join("scripts/resampling_length_probe.rs"),
+        root.join("benchmark/gates/probes/resampling_length_probe.rs"),
         src.join("main.rs"),
     )?;
     fs::copy(

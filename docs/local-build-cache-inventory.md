@@ -6,7 +6,7 @@ age, name, or size alone does not establish ownership or disposability.
 The model cache and Cargo's registry, Git and compiler/toolchain directories
 have different ownership; this inventory does not manage them.
 
-The Linux-only **read-only** helper `build-cache-inventory` in `scripts/cache-tools` examines
+The Linux-only **read-only** helper `build-cache-inventory` in `scripts/maintenance/cache-tools` examines
 a bounded, explicitly selected set of local build target directories. It has
 no deletion, apply, auto-discovery, move, cleanup, build or network mode.
 A candidate is only an item for manual review, never a deletion authorization.
@@ -80,7 +80,7 @@ or other repositories.
 From a checkout, point the helper at the real repository and the local manifest:
 
 ```sh
-cargo build --quiet --locked --manifest-path scripts/cache-tools/Cargo.toml --bin build-cache-inventory && scripts/target/debug/build-cache-inventory --repo . --manifest /path/to/private/inventory.json
+cargo build --quiet --locked --manifest-path scripts/maintenance/cache-tools/Cargo.toml --bin build-cache-inventory && scripts/target/debug/build-cache-inventory --repo . --manifest /path/to/private/inventory.json
 ```
 
 The default JSON is a sanitized summary: target ordinals, counts, reason codes

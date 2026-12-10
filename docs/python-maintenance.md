@@ -31,7 +31,7 @@ tests. Of those, 105 independent engineering files were identified for
 migration and 106 research/client files for retention. The decision and
 replacement columns identify retained sources and the native Rust package
 replacing each port. All 105 independent engineering Python sources and tests
-have been replaced by Rust. The remaining 106 files have explicit research or client justifications.
+have been replaced by Rust. The remaining 112 files have explicit research or client justifications.
 Legacy-source-tag workflow fallbacks only run the historical implementation
 from an older immutable checkout, not Python tooling in the current tree.
 Embedded engineering Python snippets in CI and shell scripts have also been

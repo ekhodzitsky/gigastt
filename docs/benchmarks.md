@@ -122,12 +122,12 @@ RTF (M1 CPU): gigastt ~0.04–0.09 · Vosk ~0.04–0.05 · faster-whisper ~0.7�
 
 | Dataset | License | Prep | Artifacts |
 |---|---|---|---|
-| Common Voice RU | CC0-1.0 | `benchmark/research/prepare_common_voice_ru.py` (mirror `artyomboyko/common_voice_21_0_ru`) | `results_full/common_voice_ru_{gigastt,vosk054,baselines}.json` |
-| FLEURS `ru_ru` | CC BY 4.0 | `benchmark/research/prepare_fleurs.py --config ru_ru` | `results_full/fleurs_ru_{gigastt,vosk054,baselines}.json` |
+| Common Voice RU | CC0-1.0 | `benchmark/research/corpora/russian/prepare_common_voice_ru.py` (mirror `artyomboyko/common_voice_21_0_ru`) | `results_full/common_voice_ru_{gigastt,vosk054,baselines}.json` |
+| FLEURS `ru_ru` | CC BY 4.0 | `benchmark/research/corpora/russian/prepare_fleurs.py --config ru_ru` | `results_full/fleurs_ru_{gigastt,vosk054,baselines}.json` |
 | RuLS | Public Domain (USA) / LibriVox | HF `istupakov/russian_librispeech` test (seed=42) | `results_full/ruls_{gigastt,vosk054,faster_whisper}.json` |
 | SOVA RuDevices | see HF card | HF `bond005/sova_rudevices` (seed=42, n=1000 of 5k+) | `results_full/sova_rudevices_{gigastt,vosk054,faster_whisper}.json` |
 | Podlodka | see HF card | HF `bond005/podlodka_speech` train (n=67 = full train) | `results_full/podlodka_{gigastt,vosk054,faster_whisper}.json` |
-| ToneWebinars | Apache-2.0 | `benchmark/research/prepare_tone_webinars.py` (val, max-scan 2500, seed=42 → n=1000) | `results_full/tone_webinars_{gigastt,vosk054,faster_whisper}.json` |
+| ToneWebinars | Apache-2.0 | `benchmark/research/corpora/russian/prepare_tone_webinars.py` (val, max-scan 2500, seed=42 → n=1000) | `results_full/tone_webinars_{gigastt,vosk054,faster_whisper}.json` |
 
 Manifests under `benchmark/manifests/`. License notes:
 [`benchmark/DATA_LICENSE`](../benchmark/DATA_LICENSE).
@@ -169,7 +169,7 @@ harness normalizer on this machine gives 4.65%. That does not replace the
 table, and it was not computed for the author package.
 
 ```sh
-python3 benchmark/research/oracle_gigaam.py
+python -m benchmark.research.evaluations.oracle_gigaam
 cargo test -p gigastt-core --lib test_golos_00_int8_encoder_near_author_fp32 -- --ignored
 cargo test -p gigastt --test oracle_gigaam -- --ignored
 ```
@@ -177,7 +177,7 @@ cargo test -p gigastt --test oracle_gigaam -- --ignored
 The mel comparison runs in ordinary `cargo test --lib` and does not need the
 model. The script skips when `gigaam` or the release binary is missing. The
 ignored tests skip when `~/.gigastt/models/v3_rnnt_encoder_int8.onnx` is
-absent. FLEURS-ru is skipped until `benchmark/research/prepare_fleurs.py --config ru_ru`
+absent. FLEURS-ru is skipped until `benchmark/research/corpora/russian/prepare_fleurs.py --config ru_ru`
 has written the manifest and the wavs.
 
 > The pre-v2.3 default was the `e2e_rnnt` head (clean read 8.60%, far-field 5.90,
@@ -202,7 +202,7 @@ with the `e2e_rnnt` head (one pass), or restore it on top of `rnnt` with the `--
 RuPunct model plus `--itn` (two passes). Measured on **775 punctuated FLEURS-ru references**
 (the `raw_transcription` field; numbers are written as digits, so both configs run `--itn on`
 to match), position-based F1 with the same metric as
-[`benchmark/benchmark_punctuation.py`](../benchmark/benchmark_punctuation.py):
+[`benchmark/harness/benchmark_punctuation.py`](../benchmark/harness/benchmark_punctuation.py):
 
 | Config | Punctuation F1 | Capitalization F1 |
 |---|---|---|
@@ -260,7 +260,7 @@ the populations and scoring scopes must not be mixed.
 | `ml_ctc_large` INT8 | 11.47% | 12.34% | 13.89% |
 | `ml_ctc` INT8 | 12.32% | 13.68% | 16.75% |
 
-[Full five-language report, raw outputs and independent audit](../benchmark/results/multilingual_1000_20261001/README.md).
+[Full five-language report, raw outputs and independent audit](../benchmark/results/multilingual/multilingual_1000_20261001/README.md).
 This is reading, not telephone or conversational accuracy, and not the official
 test-only FLEURS benchmark. Training overlap is unknown.
 
@@ -271,7 +271,7 @@ Whisper large-v3 and Omnilingual CTC1B v2 did not improve WER on the matched
 eligible sets; Omnilingual had lower CER on Kyrgyz reading despite higher WER.
 
 [Language selection and interpretation](languages.md) ·
-[Matched comparison and CPU resource measurements](../benchmark/results/multilingual_model_comparison_20261001/README.md).
+[Matched comparison and CPU resource measurements](../benchmark/results/multilingual/multilingual_model_comparison_20261001/README.md).
 The latter is a separate Linux CPU experiment, not the historical M1 speed table below.
 
 ## Speed — RTF (processing ÷ audio; lower = faster; M1 CPU)
@@ -363,18 +363,18 @@ They did not produce the historical table.
 # New streaming WER vs the same REST batch path (same files, same normalizer).
 # Not the 2026-08-14 table — that run predates stable-prefix.
 cd benchmark
-python benchmark.py --mode both --runners gigastt --dataset golos_crowd --max-samples 100 \
+python harness/benchmark.py --mode both --runners gigastt --dataset golos_crowd --max-samples 100 \
   --output results_stream_wer.json
 
 # TTFP / TTFS / finalization lag (server must already be up). Latency, not WER.
 gigastt serve --port 9877 --pool-size 1
-python benchmark_latency.py --dataset golos_crowd --max-samples 100 \
+python harness/benchmark_latency.py --dataset golos_crowd --max-samples 100 \
   --port 9877 --output results_latency_corpus.json
 ```
 
 `--mode batch` is the file/REST competitor table (the default mode). `--mode stream` is WebSocket only.
 `--mode both` prints **Δ = WER_stream − WER_batch** with a paired bootstrap 95% CI
-(1000 resamples, 2.5th and 97.5th percentiles; [`benchmark/streaming.py`](../benchmark/streaming.py)).
+(1000 resamples, 2.5th and 97.5th percentiles; [`benchmark/harness/streaming.py`](../benchmark/harness/streaming.py)).
 
 ### Streaming vs batch WER
 
@@ -407,8 +407,8 @@ Recovered configuration, from that artifact plus the tree that added it
   string are in the artifact.
 - **Harness.** The summary was added in that commit, from
   `benchmark.py --mode both` on the first 100 clips of
-  [`golos_crowd_1k`](../benchmark/manifests/golos_crowd_1k.json) and
-  [`golos_farfield`](../benchmark/manifests/golos_farfield.json) (those
+  [`golos_crowd_1k`](../benchmark/manifests/russian/golos_crowd_1k.json) and
+  [`golos_farfield`](../benchmark/manifests/russian/golos_farfield.json) (those
   manifest blobs are unchanged since the commit). The artifact note says WER
   used default `--pool-size 2` and latency used `--pool-size 1`. The runner
   in that commit starts `serve` with no punctuation, ITN, variant, or VAD
@@ -417,11 +417,11 @@ Recovered configuration, from that artifact plus the tree that added it
   `auto` (decoder blank-run). The artifact does not record `gigastt --version`
   or whether a punctuation model was on disk.
 - **Normalization.** Reported WER is the harness `compute_wer` pass
-  (`normalize_for_wer` in [`benchmark/common.py`](../benchmark/common.py)):
+  (`normalize_for_wer` in [`benchmark/harness/common.py`](../benchmark/harness/common.py)):
   symmetric lowercase, `ё`→`е`, words-to-digits ITN, anglicism map, on both
   reference and hypothesis. The summary does not include the verbatim
   (`naive`) pass.
-- **CI.** Paired bootstrap in [`benchmark/streaming.py`](../benchmark/streaming.py)
+- **CI.** Paired bootstrap in [`benchmark/harness/streaming.py`](../benchmark/harness/streaming.py)
   (1000 resamples, 2.5th / 97.5th percentiles). The JSON stores rolled-up
   bounds only. Far-field `delta_pp` is `10.6` there (two-decimal rounding);
   the table shows that published value as +10.60.
@@ -495,7 +495,7 @@ nothing on this page is extrapolated from the Apple M1 numbers above. The full
 measurement protocol (boards, storage variants, warm-up, metrics) lives in
 [`docs/edge-raspberry-pi-roadmap.md`](edge-raspberry-pi-roadmap.md);
 operators run it on-device with
-[`scripts/bench_edge_pi.sh`](../scripts/bench_edge_pi.sh), which wraps
+[`scripts/benchmarks/bench_edge_pi.sh`](../scripts/benchmarks/bench_edge_pi.sh), which wraps
 [`bench-edge`](../benchmark/tools/) (cold-start, RSS@ready,
 warm RTF, RSS after decode, WebSocket time-to-first-partial).
 
@@ -593,12 +593,12 @@ training-data independence.
 
 ```sh
 cd benchmark
-pip install -r requirements.lock.txt
-python benchmark.py --runners gigastt --dataset golos_crowd_1k --max-samples 0 --no-cache
+pip install -r harness/requirements.lock.txt
+python harness/benchmark.py --runners gigastt --dataset golos_crowd_1k --max-samples 0 --no-cache
 ```
 
 New competitor runners (Vosk 0.54, faster-whisper-turbo, T-one) live under
-[`benchmark/runners/`](../benchmark/runners/); each gracefully skips if its optional
+[`benchmark/harness/runners/`](../benchmark/harness/runners/); each gracefully skips if its optional
 dependency/model is absent. T-one beam+LM needs the 5.5 GB KenLM (`BENCHMARK_TONE_KENLM`).
 
 ## Stereo container decode work

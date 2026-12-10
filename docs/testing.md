@@ -42,10 +42,10 @@ permission to widen a threshold.
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --lib --bins
-cargo run --locked --manifest-path scripts/rust-policy/Cargo.toml
-cargo run --quiet --locked --manifest-path scripts/docs-tools/Cargo.toml --
-cargo test --locked --manifest-path scripts/docs-tools/Cargo.toml
-cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
+cargo run --locked --manifest-path scripts/maintenance/rust-policy/Cargo.toml
+cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
+cargo test --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml
+cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
 
 The custom WER benchmark defaults to model-free self-tests; explicit `--run`
@@ -119,7 +119,7 @@ Model smoke and quality gates are separate from a full WER experiment. See
 The [whole-ASR comparison](performance-regressions.md#running-the-asr-check-locally)
 measures both RNN-T heads against the accepted revision on the same host.
 Its model-free failure-contract tests run with
-`cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml`.
+`cargo test --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml`.
 A test that skips for missing assets is not evidence of model correctness.
 
 ## Load, soak and long-form quality
@@ -133,7 +133,7 @@ GIGASTT_SOAK_DURATION_SECS=300 \
 Long-form stitch quality requires the RuLS corpus (a multi-gigabyte download):
 
 ```sh
-python3 benchmark/research/prepare_rulslib.py
+python -m benchmark.research.corpora.russian.prepare_rulslib
 cargo test --release -p gigastt --test longform_quality -- --ignored --test-threads=1
 ```
 

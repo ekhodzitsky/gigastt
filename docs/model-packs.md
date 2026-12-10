@@ -5,7 +5,7 @@ Both standalone installers are opt-in; legacy download behavior is unchanged.
 
 ## Multilingual small model pack
 
-`package-small-multilingual` in `scripts/small-pack-tools` builds and installs the validated
+`package-small-multilingual` in `scripts/models/small-pack-tools` builds and installs the validated
 selective-precision small multilingual model as a separate model directory.
 It is a native Rust tool, with a locked dependency graph.
 
@@ -50,7 +50,7 @@ The builder requires those exact source hashes. It never downloads or modifies
 weights. Supply the local paths to the validated encoder and original vocabulary:
 
 ```sh
-cargo run --quiet --release --locked --manifest-path scripts/small-pack-tools/Cargo.toml --bin package-small-multilingual -- build \
+cargo run --quiet --release --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml --bin package-small-multilingual -- build \
   --encoder /path/to/validated/multilingual_ctc.int8.onnx \
   --vocab /path/to/multilingual_vocab.txt \
   --output /path/to/gigastt-small-multilingual-selective.tar.gz
@@ -69,7 +69,7 @@ For the locally validated archive, it is
 `2de9e00e954b2bd4a0135f3a1036a44c224c42ca974136af358335459fd38bad`:
 
 ```sh
-cargo run --quiet --release --locked --manifest-path scripts/small-pack-tools/Cargo.toml --bin package-small-multilingual -- install \
+cargo run --quiet --release --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml --bin package-small-multilingual -- install \
   --archive /path/to/gigastt-small-multilingual-selective.tar.gz \
   --sha256 2de9e00e954b2bd4a0135f3a1036a44c224c42ca974136af358335459fd38bad \
   --destination "$HOME/.gigastt/models-small-selective"
@@ -109,7 +109,7 @@ unchanged. Punctuation and ITN are disabled to match the multilingual benchmark.
 Run the packaging checks with:
 
 ```sh
-cargo test --locked --manifest-path scripts/small-pack-tools/Cargo.toml
+cargo test --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml
 ```
 
 ## Real telephone evidence

@@ -39,7 +39,7 @@ ORT_VER=$(python3 -c 'import json; print(json.load(open("packaging/android/onnxr
 curl -fsSL -o ort-android.aar \
   "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VER}/onnxruntime-android-${ORT_VER}.aar"
 cargo metadata --locked --format-version 1 > android-cargo-metadata.json
-cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-android-runtime -- --metadata android-cargo-metadata.json --aar ort-android.aar
+cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- --metadata android-cargo-metadata.json --aar ort-android.aar
 for abi in arm64-v8a armeabi-v7a x86_64; do
   mkdir -p "ort-lib/$abi"
   unzip -p ort-android.aar "jni/$abi/libonnxruntime.so" > "ort-lib/$abi/libonnxruntime.so"

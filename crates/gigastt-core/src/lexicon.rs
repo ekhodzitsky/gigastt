@@ -11,7 +11,7 @@
 //! consumed exactly once (iterated to tokenize each phrase at biaser-build time)
 //! and never key-looked-up, so a hash map would add a build dependency for no
 //! runtime benefit. The Cyrillic forms mirror the transliteration targets used
-//! by the benchmark's anglicism normalization (`benchmark/common.py`), so this
+//! by the benchmark's anglicism normalization (`benchmark/harness/common.py`), so this
 //! list doubles as the en→ru source for a future Transliterated-WER metric.
 
 /// Curated Russian brand / acronym hotwords, in their canonical Cyrillic

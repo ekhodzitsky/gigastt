@@ -16,6 +16,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 - Use released Candle 0.11.1 and the pinned upstream Askama TOML fix, removing locally vendored dependency sources. Docker build files now live under `packaging/docker/`; standalone engineering checks use locked Rust tools.
 - Install explicit signed v4 packs natively in Rust on GNU Linux x86-64, without a Python runtime. Preserve pinned catalogue, SHA-256, Minisign and atomic publication checks. Engineering tooling is Rust; reviewed ML/research Python is kept separately.
 - Share locked dependency graphs and build caches across native engineering and benchmark tools. Benchmark containers install the pinned Python lockfile and ship `whisper-server` directly.
+- Group engineering and benchmark files by responsibility, with at most 20 tracked entries per directory and unchanged archived evidence.
 
 ### Added
 
@@ -409,7 +410,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
   `<model-dir>/optimized_cache`. `cache-gc` prunes the directory given here.
 - **App-owned server lifecycle.**
   [managed-lifecycle.md](docs/managed-lifecycle.md) and
-  `scripts/managed_server_lifecycle.sh` show how a downstream app supervises
+  `scripts/runtime/managed_server_lifecycle.sh` show how a downstream app supervises
   `gigastt serve`: INT8 model, writable ORT cache outside the model directory,
   loopback bind, `/health` versus `/ready`, a startup failure that names the
   missing INT8 path, offline restart, and shutdown that reaps the child. The
@@ -2105,7 +2106,7 @@ See [`docs/benchmarks.md`](docs/benchmarks.md).
   dramatically reducing iteration time during benchmark development.
 - **WER histograms in benchmark output.** Results now include per-runner
   histograms broken down by audio duration, reference word count, and WER bucket.
-- **Benchmark profiling flag.** `python benchmark.py --profile` dumps cProfile
+- **Benchmark profiling flag.** `python harness/benchmark.py --profile` dumps cProfile
   stats to `benchmark.prof` for performance investigation.
 
 ### Changed

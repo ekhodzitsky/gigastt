@@ -38,7 +38,7 @@ Use a prebuilt `benchmark/target/release/bench-edge` on low-memory boards, or le
 From a checkout with the chosen binary installed and models provisioned:
 
 ```sh
-./scripts/bench_edge_pi.sh \
+./scripts/benchmarks/bench_edge_pi.sh \
   --binary "$(command -v gigastt)" \
   --storage-label microSD \
   --variants rnnt \

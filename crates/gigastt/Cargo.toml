@@ -21,7 +21,7 @@ harness = false
 # `gigastt_<ver>_amd64.deb` with the binary, the systemd unit, and the
 # environment-file example. The companion data package
 # `gigastt-model-int8_<ver>_all.deb` (models in /usr/share/gigastt/models/)
-# is assembled separately by scripts/build_model_deb.sh. See
+# is assembled separately by scripts/packaging/build_model_deb.sh. See
 # docs/deployment.md, "Air-gapped / offline installation".
 [package.metadata.deb]
 maintainer = "Evgeny Khodzitsky <e@khodzitsky.ru>"

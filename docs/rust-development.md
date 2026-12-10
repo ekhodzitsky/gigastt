@@ -31,6 +31,7 @@ performance benefit or a concrete correctness requirement.
 | Function physical lines | 40 |
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
+| Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
 Aim for 20–40 lines per substantial function and 200–400 per source file;
@@ -64,7 +65,7 @@ bash scripts/check-rust-tools.sh
 The architecture checker parses Rust syntax independently of inference builds
 and checks maintained Rust files, function spans, argument counts, inline
 tests and Markdown size. Existing violations are
-recorded in scripts/rust-policy/baseline.tsv: they may remain or shrink, not
+recorded in scripts/maintenance/rust-policy/baseline.tsv: they may remain or shrink, not
 grow. Reduced or resolved violations require reducing or removing baseline rows;
 do not regenerate the baseline to make a
 change pass. Existing ABI exceptions require explicit review. The checker

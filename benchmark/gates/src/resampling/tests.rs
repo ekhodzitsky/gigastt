@@ -5,7 +5,7 @@ use super::*;
 fn copies_sources_without_touching_product_manifest() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().join("checkout");
-    let probe = root.join("scripts/resampling_length_probe.rs");
+    let probe = root.join("benchmark/gates/probes/resampling_length_probe.rs");
     let production = root.join("crates/gigastt-core/src/inference/audio/resample.rs");
     for path in [&probe, &production] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -1,6 +1,13 @@
 [workspace]
-members = ["*-tools", "ci-tests", "rust-policy"]
-exclude = ["notice-tools"]
+members = [
+    "ci/*-tools",
+    "ci/ci-tests",
+    "models/*",
+    "benchmarks/*-tools",
+    "runtime/*-tools",
+    "maintenance/*",
+]
+exclude = ["packaging/notice-tools"]
 resolver = "3"
 
 [profile.dev]
