@@ -290,7 +290,7 @@ jobs:
       - name: Stage Opura notices for xcframework
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- GigasttFFI.xcframework
           fi
 
       - name: Zip xcframework
@@ -302,7 +302,7 @@ jobs:
       - name: Verify xcframework Opura notices
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/check-opura-zip-notices.py GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin check-opura-zip-notices -- GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
           fi
 
       - name: Compute SwiftPM checksum
@@ -402,20 +402,7 @@ jobs:
           # may have fallen behind main; rebase onto the current tip first.
           git fetch --depth=1 origin main
           git reset --hard origin/main
-          python3 - <<'PY'
-          import os, re, pathlib
-          url = os.environ["ASSET_URL"]
-          checksum = os.environ["CHECKSUM"]
-          p = pathlib.Path("packaging/swift/Package.swift")
-          text = p.read_text()
-          text, n_url = re.subn(r'(url:\s*")[^"]*(")', lambda m: m.group(1) + url + m.group(2), text, count=1)
-          text, n_sum = re.subn(r'(checksum:\s*")[^"]*(")', lambda m: m.group(1) + checksum + m.group(2), text, count=1)
-          if n_url != 1 or n_sum != 1:
-              raise SystemExit(f"expected exactly 1 url and 1 checksum substitution, got {n_url}/{n_sum}")
-          p.write_text(text)
-          print(f"url -> {url}")
-          print(f"checksum -> {checksum}")
-          PY
+          cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin update-swift-package --
           sed -n '18,22p' packaging/swift/Package.swift
 
       - name: Commit + push Package.swift

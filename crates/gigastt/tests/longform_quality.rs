@@ -313,7 +313,7 @@ fn wav_header(path: &Path) -> Option<(u32, u16, usize)> {
 /// spliced across a gap.
 fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
     let manifest_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark/manifests/ruls.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark/manifests/russian/ruls.json");
     let raw = std::fs::read_to_string(&manifest_path)
         .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
     let manifest: Manifest = serde_json::from_str(&raw)
@@ -324,7 +324,7 @@ fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
         return Err(format!(
             "RuLS audio not found at {}. It is the corpus this gate is defined on \
              (consecutive utterances of one LibriVox chapter). Fetch it with \
-             `python3 scripts/prepare_rulslib.py`; do not substitute another set.",
+             `python3 benchmark/research/corpora/russian/prepare_rulslib.py`; do not substitute another set.",
             root.display()
         ));
     }

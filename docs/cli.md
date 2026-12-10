@@ -269,8 +269,7 @@ gigastt download [OPTIONS]
     74   disk error (cannot create/write/rename model files)
     130  interrupted (Ctrl-C / SIGINT)
 
-  Signed pack installation requires GNU Linux x86-64, Python 3.11 or later,
-  and minisign. Supply a new directory for --destination. Signed packs use
+  Signed pack installation requires GNU Linux x86-64 and minisign. Supply a new directory for --destination. Signed packs use
   human output. JSON progress is available for the legacy downloader.
   With --offline or GIGASTT_OFFLINE=1, use --archive for RNNT or --pack-index for CTC,
   Multilingual-v2 and VAD. The installer verifies the pinned release

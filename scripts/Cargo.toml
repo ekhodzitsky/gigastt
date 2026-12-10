@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "ci/*-tools",
+    "ci/ci-tests",
+    "models/*",
+    "benchmarks/*-tools",
+    "runtime/*-tools",
+    "maintenance/*",
+]
+exclude = ["packaging/notice-tools"]
+resolver = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0
+
+[profile.test.package.gigastt-tokenizer-tools]
+opt-level = 1

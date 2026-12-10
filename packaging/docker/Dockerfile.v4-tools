@@ -1,0 +1,15 @@
+# Native qualification tools built from a minimal, selected source context.
+FROM rust@sha256:b644cc33aee7a2b32ff3e1198711f8ad3a69ae29a58e1a674e97f75776b88186 AS tools
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt --bin package-v4-profiles && \
+    cargo build --release --locked --manifest-path scripts/runtime/container-tools/Cargo.toml --bin build-v4-mkl-runtime --bin check-v4-container-consumer
+
+# Exact compiler/toolchain for the pinned MKL bridge profile; no Python runtime.
+FROM ubuntu@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-15=15.2.0-16ubuntu1 binutils=2.46-3ubuntu2.1 libc6-dev=2.43-2ubuntu2.7 \
+    minisign=0.12-1build1 zlib1g && \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=tools /src/scripts/target/release/package-v4-rnnt /src/scripts/target/release/package-v4-profiles /usr/local/bin/
+COPY --from=tools /src/scripts/target/release/build-v4-mkl-runtime /src/scripts/target/release/check-v4-container-consumer /usr/local/bin/

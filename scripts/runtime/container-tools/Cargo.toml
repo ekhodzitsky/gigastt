@@ -1,0 +1,20 @@
+[package]
+name = "gigastt-container-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking"] }
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+tempfile = "3"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+zip = { version = "9.4.1", default-features = false, features = ["deflate-flate2-zlib"] }

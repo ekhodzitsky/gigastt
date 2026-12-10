@@ -42,7 +42,7 @@ silence has no reference words.
 
 Measured on 2026-10-01, AMD Ryzen AI 9 HX 370 (24 logical CPUs), Linux,
 Rust 1.98.1, debug profile, pinned ORT 2.0.0-rc.13. Source base and model hashes
-are in [the raw artifacts](../benchmark/results/live-windows/provenance.json).
+are in [the raw artifacts](../benchmark/results/runtime/live-windows/provenance.json).
 These are single passes on a shared host, in configuration order, without
 randomization. Timing differences include host load/frequency effects and are
 not causal estimates or release performance claims.
@@ -149,13 +149,13 @@ Install both the rnnt INT8 bundle and the punctuation/VAD sidecars first. The
 research harness never downloads models. Run from the repository root:
 
 ```sh
-python3 benchmark/live_windows.py --output /absolute/local/results
-python3 benchmark/live_windows.py --output /absolute/local/results --summarize-only
+python3 benchmark/harness/live_windows.py --output /absolute/local/results
+python3 benchmark/harness/live_windows.py --output /absolute/local/results --summarize-only
 GIGASTT_LIVE_REPLAY=/absolute/local/results/baseline-c1.json \
   cargo test -p gigastt-core --lib benchmark_frontend_reuse_on_recorded_windows -- --ignored --nocapture
-GIGASTT_LIVE_STAGE_CPU=1 python3 benchmark/live_windows.py \
+GIGASTT_LIVE_STAGE_CPU=1 python3 benchmark/harness/live_windows.py \
   --output /absolute/local/cpu-results --cases baseline --concurrency 1
-PYTHONPATH=benchmark python3 -m pytest benchmark/tests/test_live_windows.py -q
+PYTHONPATH=benchmark python -m pytest benchmark/harness/tests/test_live_windows.py -q
 ```
 
 The default sweep takes roughly fifteen minutes because audio is paced in real

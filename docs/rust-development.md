@@ -1,0 +1,108 @@
+# Rust development rules
+
+Write simple, efficient Rust as if the reader were a JavaScript or Python
+developer. Prefer correctness and clear ownership over demonstrating language
+knowledge. Keep hot paths efficient; introduce complexity only for a measured
+performance benefit or a concrete correctness requirement.
+
+## Code and architecture
+
+- Prefer KISS, SOLID, DRY and YAGNI: small responsibilities, one owner for
+  each rule, and no speculative extension points.
+- Prefer ordinary structs, enums, owned values, references at inputs, and
+  straightforward loops, conditionals and match expressions. Use iterator
+  chains only when clearer. Use generics, explicit lifetimes, trait objects,
+  async and macros when they solve a concrete problem.
+- Validate external data at the boundary. Keep domain rules, orchestration,
+  I/O and backend adapters separate. Preserve existing API and wire contracts.
+- Return Result or Option for expected failures; add context at operation
+  boundaries. Never unwrap or expect fallible production inputs. Tests may
+  use assertions, unwrap and expect.
+- Keep pure Rust safe. Necessary FFI/native unsafe belongs behind narrow
+  safe interfaces with documented safety obligations.
+
+- Use Rust for independent project tooling. Python is restricted to concrete
+  ML, data, and binding interoperability needs; see [Python scope](python-maintenance.md).
+
+## Size, readability and documentation
+
+| Metric | Maximum for new code |
+| --- | ---: |
+| Function physical lines | 40 |
+| Arguments, including self | 4 |
+| Maintained Rust file physical lines | 400 |
+| Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
+| Markdown document physical lines | 200 |
+
+Aim for 20–40 lines per substantial function and 200–400 per source file;
+shorter is fine. Split by responsibility, not arbitrary forwarding helpers.
+Use meaningful Rust names and avoid opaque boolean flags. Do not create an
+argument bundle solely to pass the limit. Preserve performance-sensitive
+interfaces and required ABI signatures when reviewing existing exceptions.
+
+Start substantial modules with module documentation, and document meaningful
+public APIs with rustdoc (units, contracts, invariants, failure conditions).
+Comments explain why, not what. Update architecture and API references when
+behavior changes. The append-only changelog is exempt from the Markdown limit.
+
+## Testing and enforcement
+
+Keep tests in separate files (tests.rs, tests/ or integration test files);
+production modules only declare test modules. Test behavior, invariants,
+failure paths and regressions. Do not weaken checks or acceptance baselines.
+Follow the existing [performance policy](performance-regressions.md) for
+inference changes.
+
+Run from the repository root:
+
+```sh
+cargo fmt --all --check
+cargo test --locked --workspace --lib --bins
+cargo clippy --locked --workspace --all-targets -- -D warnings
+bash scripts/check-rust-tools.sh
+```
+
+The architecture checker parses Rust syntax independently of inference builds
+and checks maintained Rust files, function spans, argument counts, inline
+tests and Markdown size. Existing violations are
+recorded in scripts/maintenance/rust-policy/baseline.tsv: they may remain or shrink, not
+grow. Reduced or resolved violations require reducing or removing baseline rows;
+do not regenerate the baseline to make a
+change pass. Existing ABI exceptions require explicit review. The checker
+enforces the stricter size limits without weakening existing workspace
+Clippy warnings; the policy tool itself also uses the strict Clippy thresholds.
+
+## Fast local builds
+
+Use dev/test profiles for normal iteration; debug symbols are disabled but
+incremental compilation, overflow checks and debug assertions remain enabled.
+Release and wheel profiles retain their existing behavior. Override debug
+symbols locally when debugging requires them.
+
+Use `cargo check --locked --workspace --all-targets` for intermediate checks.
+Optional local sccache can share dependency compilation across projects; keep
+incremental builds enabled, use a local disk cache, and do not hardcode a
+machine-specific wrapper in this repository. Inspect `sccache --show-stats`.
+
+Do not fully clean target after each build. With no active builds, inspect
+old artifacts using `cargo sweep --time 14 --dry-run .` and then run without
+the dry-run flag when appropriate. Set a local size budget suited to the
+workspace and native build dependencies, not the small resume generator.
+Use full cargo clean only for damaged caches or major tooling changes.
+Never clean models, fixtures or evidence as Cargo artifacts.
+
+For dependency changes use `cargo tree --locked -e features`,
+`cargo tree --locked -d` and optionally `cargo machete`. Prefer minimal
+features; measure slow builds with `cargo build --locked --timings` before
+adding tools, profiles or dependencies.
+
+
+## Dependency source pins
+
+Candle 0.11.1 and its matching neural-network and Metal crates use the released
+registry packages. UniFFI's build-time Askama template generator temporarily
+uses [upstream PR 771](https://github.com/askama-rs/askama/pull/771), pinned by
+full commit in Cargo.toml and Cargo.lock, until a published version includes
+the maintained TOML parser. No third-party source copies are needed in this
+repository. Only the official Askama Git source is allowed by cargo-deny;
+remove that explicit allowance and the patch together after the registry fix.

@@ -37,3 +37,7 @@ wildcards = "deny"
 unknown-git = "deny"
 unknown-registry = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+
+# Official Askama repository only; Cargo.toml/lock pin the reviewed immutable
+# upstream commit while the fix is awaiting a registry release.
+allow-git = ["https://github.com/askama-rs/askama"]

@@ -121,12 +121,12 @@ isolated_env_test!(test_cli_download_supplemental_pack_routes,
 );
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-isolated_env_test!(test_cli_download_v4_pack_missing_python,
+isolated_env_test!(test_cli_download_v4_pack_missing_minisign,
     [("PATH", Some("/nonexistent-gigastt-test-path"))] => {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("pack");
-        let error = crate::v4_pack::install(&dest, crate::v4_pack::RNNT_PACK, None, None).unwrap_err();
-        assert!(error.to_string().contains("Install Python 3.11"));
+        let error = tokio::runtime::Runtime::new().unwrap().block_on(crate::v4_pack::install(&dest, crate::v4_pack::RNNT_PACK, None, None)).unwrap_err();
+        assert!(format!("{error:#}").contains("Install minisign"));
         assert!(!dest.exists());
     },
 );

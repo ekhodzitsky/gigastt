@@ -34,7 +34,7 @@ once those files are present.
 
 ```sh
 uv run --python 3.13 --with onnx --with numpy --with safetensors \
-    python scripts/convert_gigaam_candle.py
+    python -m benchmark.research.models.convert_gigaam_candle
 ```
 
 The converter reads from `~/.gigastt/models/` by default; point it elsewhere with the
@@ -65,9 +65,13 @@ The server and CLI use the Candle backend automatically when built with `--featu
 (both `default_factory` and `production_factory` route to Candle under the feature). Usage is
 otherwise identical to the default build.
 
+The [December 2026 dependency comparison](../benchmark/results/dependencies/candle_dependency_20261210/README.md)
+records the local 0.11.0-to-0.11.1 short-file comparison and its limitations.
+It does not replace the release acceptance gates.
+
 ## Notes on packaging
 
-The implementation compiles against **upstream `candle` 0.11** with no API changes, so
+The implementation compiles against **upstream `candle` 0.11.1** with no API changes, so
 publishing remains possible. (RustASR — the source of the vendored conformer encoder — uses a
 candle fork carrying extra Metal-kernel patches; those differ only at the runtime/kernel
 level, not the Rust API. If a Metal stability issue surfaces on specific hardware or long

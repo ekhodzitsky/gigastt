@@ -1,0 +1,20 @@
+[package]
+name = "gigastt-quality-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"
+nix = { version = "0.31", features = ["process", "signal", "sched", "feature"] }
+wait-timeout = "0.2"
+ureq = "3"
+httpdate = "1"
+
+[dev-dependencies]
+tempfile = "3"

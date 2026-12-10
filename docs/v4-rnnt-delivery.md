@@ -19,14 +19,14 @@ does not include it: `cargo build --locked --release -p gigastt --features v4-mk
 
 ## Build from qualified local exports
 
-Use Python 3.11+ on Linux/glibc with a filesystem supporting atomic
+Use Rust/Cargo on Linux/glibc with a filesystem supporting atomic
 no-replace rename. Give the packager the directories holding the exact
 [full-context](v4-pack-validation.md) and
 [cached streaming](v4-streaming-pack.md) role files. It does not export,
 quantize, run inference, or modify those source directories.
 
 ```sh
-python3 scripts/package_v4_rnnt.py --offline build \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline build \
   --file-dir /path/to/qualified-file \
   --stream-dir /path/to/qualified-native \
   --output-dir /path/to/new-output
@@ -35,7 +35,7 @@ python3 scripts/package_v4_rnnt.py --offline build \
 The output contains `gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz` and
 `SHA256SUMS.txt`. Fixed USTAR member order, headers and zero padding and a
 gzip header without a timestamp or input name produce repeatable bytes with
-the same Python/zlib toolchain. Each required export is hashed while writing.
+the same Rust/zlib toolchain. Each required export is hashed while writing.
 The archive contains the versioned
 [catalogue](../models/gigaam-v4-rnnt-fp32-cpu-v1.json) as
 `PROVENANCE.json`, per-file `SHA256SUMS`, and the upstream MIT notice.
@@ -47,7 +47,7 @@ or machine-specific data are included.
 
 Build from this source for the explicit CLI installer on GNU Linux x86-64.
 The published v2.23.0 application predates `download --pack`. The signed
-model bundle is from v2.23.0. Make Python 3.11 or later and `minisign`
+model bundle is from v2.23.0. Make `minisign`
 available on `PATH`:
 
 ```sh
@@ -61,7 +61,7 @@ gigastt --offline download --pack gigaam-v4-rnnt-fp32-cpu-v1 \
 
 Choose one command and a destination that does not exist. The application
 ships the official archive digest, detached signature and trusted release
-key. It uses the same strict installer as the source tooling and publishes
+key. It applies the same strict verification as the source tooling and publishes
 the `file/` and `native/` directories together after verification. The
 online command stages the download on the destination filesystem. A local
 archive is verified without network access. Use the legacy download flags
@@ -104,12 +104,12 @@ below. The online installer verifies the supplied archive signature itself.
 ```sh
 # From an authenticated channel (64 hexadecimal characters):
 # ARCHIVE_SHA256=...
-python3 scripts/package_v4_rnnt.py --offline install \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- --offline install \
   --archive /path/to/gigastt-gigaam-v4-rnnt-fp32-cpu-v1.tar.gz \
   --sha256 "$ARCHIVE_SHA256" --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"
 
 # Online alternative: explicitly opt in to the distributor's HTTPS URL.
-python3 scripts/package_v4_rnnt.py download \
+cargo run --quiet --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt -- download \
   --url "$ARCHIVE_URL" --sha256 "$ARCHIVE_SHA256" \
   --signature ./archive.minisig --public-key ./gigastt.pub \
   --destination "$HOME/.local/share/gigastt/v4-rnnt-fp32-cpu-v1"

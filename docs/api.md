@@ -1033,15 +1033,9 @@ Retry-After: 30
 
 ## Client libraries
 
-Ready-to-use WebSocket clients live in [`examples/`](../examples/):
-
-```sh
-pip install websockets && python examples/python_client.py recording.wav   # Python
-bun examples/bun_client.ts recording.wav                                    # Bun / TypeScript
-go run examples/go_client.go recording.wav                                  # Go (gorilla/websocket)
-kotlinc examples/KotlinClient.kt -include-runtime -d client.jar && java -jar client.jar recording.wav  # Kotlin
-```
-
+Use the [Go SDK](../sdks/go/README.md), [TypeScript SDK](../sdks/js/README.md)
+or the HTTP and WebSocket contracts documented above. See
+[Quickstarts](quickstarts.md) for in-process bindings.
 
 ### Decoder blank-run endpoint duration
 
