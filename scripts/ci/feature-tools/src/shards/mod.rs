@@ -40,7 +40,7 @@ fn write_receipt(path: &Path, receipt: &Receipt) -> Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(&body)?;
     println!(
-        "Verified partition {}: {}, {} native checks, {} alias witnesses, receipt SHA-256 {}",
+        "Verified partition {}: {}, {} native checks, {} witnesses, receipt SHA-256 {}",
         receipt.partition,
         receipt.mode,
         receipt.rows.len(),

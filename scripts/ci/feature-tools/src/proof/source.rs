@@ -26,10 +26,20 @@ fn regex(pattern: &str) -> Result<Regex> {
     Ok(RegexBuilder::new(pattern).unicode(false).build()?)
 }
 
-/// The standalone proof executable is not linked by the checked workspace.
+/// Sources under separate Cargo builds are not linked by the checked workspace
+/// and cannot observe its feature labels.
 pub fn standalone_tool(path: &str) -> bool {
-    path.starts_with("scripts/ci/feature-tools/")
+    ["scripts/", "benchmark/", "fuzz/", "sdks/", "packaging/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
+
+/// Reviewed workspace sources that enumerate the environment for reasons
+/// unrelated to Cargo feature labels. Exact hashes keep the exemption narrow.
+pub const REVIEWED_OBSERVERS: [(&str, &str); 1] = [(
+    "crates/gigastt/src/model_pack/filesystem.rs",
+    "8aa2684aea5f5a0fe5faac035b851c89575bb701543daec7af72de2933c3a449",
+)];
 
 fn reject_tool_reference(source: &[u8], path: &str) -> Result<()> {
     // Workspace targets cannot use standalone tool sources indirectly through
@@ -48,6 +58,13 @@ pub fn check_source(path: &str, source: &[u8]) -> Result<()> {
         ensure!(
             crate::digest(source) == *expected,
             "reviewed build script changed: {path}"
+        );
+        return Ok(());
+    }
+    if let Some((_, expected)) = REVIEWED_OBSERVERS.iter().find(|(name, _)| *name == path) {
+        ensure!(
+            crate::digest(source) == *expected,
+            "reviewed observer changed: {path}"
         );
         return Ok(());
     }

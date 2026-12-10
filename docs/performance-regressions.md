@@ -152,29 +152,29 @@ smoke or all Docker builds. These expensive checks are opt-in with `full=true`.
 The ANE bridge comparison below runs in ordinary manual CI when its code or
 Objective-C dependencies change.
 
-The Feature Powerset job keeps Cargo Hack's native full inventory as its
-coverage contract. A narrow alias proof may remove redundant compilation
-requests for the reviewed `unlace` and `extended-aac` compatibility labels,
-not the real `file-decode` or `legacy-webm-opus` features. The job compares
-the complete effective feature classes, checks alias declarations and source
-observers, compares locked dependency-tree witnesses, and compiles the legacy
-selectors explicitly. If inventory, declarations or reviewed build scripts
-invalidate the proof, it runs the original full matrix. Compilation failures
-remain fatal. This is a conservative check for the existing alias structure,
-not a general equivalence analyzer for arbitrary generated Rust or build code.
+The Feature Powerset job keeps a reviewed canonical inventory as its
+coverage contract. Platform providers and the `candle`, `__internals` and
+`ort-load-dynamic` axes are excluded from the enumerated combinations:
+dedicated jobs or explicit minimal checks cover them. A narrow alias proof
+may remove redundant requests for the reviewed `unlace` and `extended-aac`
+labels, not the real `file-decode` or `legacy-webm-opus` features. The job
+compares effective classes and dependency-tree witnesses, checks alias
+declarations and source observers, and compiles alias and dedicated
+witnesses explicitly. A failed proof runs the original full matrix;
+compilation failures remain fatal; it is not a general equivalence analyzer.
 
 The compiler checks run as three independent native Cargo Hack partitions.
-Each checks the full native inventory before compiling and records the actual
-ordered commands of its successful child process. The final Feature Powerset
-job requires all three same-attempt receipts, identical inventory, toolchain
-and alias-proof mode, exact nonoverlapping coverage, and the five explicit
-alias witnesses once when the proof succeeds. Otherwise the original full
-inventory is partitioned, with no alias omissions. A mixed proof result,
-compiler failure, cancelled or missing partition, or incompatible receipt
-fails the aggregate. If retrying a feature partition is necessary, rerun all
-feature partitions in the same attempt; previous-attempt receipts are not
-accepted. The standalone unpartitioned script remains available for local
-full-matrix checks.
+Each checks the selected native inventory before compiling and records the
+actual ordered commands of its successful child process. The final Feature
+Powerset job requires all three same-attempt receipts, identical inventory,
+toolchain and alias-proof mode, exact nonoverlapping coverage, and the alias
+and dedicated-feature witnesses once when the proof succeeds. Otherwise the
+original full inventory is partitioned, with no alias omissions. A mixed
+proof result, compiler failure, cancelled or missing partition, or
+incompatible receipt fails the aggregate. If retrying a feature partition is
+necessary, rerun all feature partitions in the same attempt; previous-attempt
+receipts are not accepted. The standalone unpartitioned script remains
+available for local full-matrix checks.
 
 The Linux performance jobs also support a narrow, proof-gated identity lane
 for changes confined to the reviewed feature-matrix scripts and this document.
@@ -234,9 +234,9 @@ The second run was a physical bootstrap: all three performance comparisons
 actually ran and produced identity receipts. No comparison was skipped.
 These durations are observations from separate hosted runs, not a controlled
 same-runner measurement or a promise of these timings on another revision.
-The reduced feature inventory removes redundant alias combinations only;
-all existing effective feature classes and explicit compatibility witnesses
-remain required.
+The reduced inventory removes redundant alias combinations only; reviewed
+canonical classes and explicit feature witnesses remain required. The current
+153-command inventory (417 canonical) is not measured by the durations above.
 
 A subsequent [documentation-only run (PR 585)](https://github.com/ekhodzitsky/gigastt/actions/runs/48037523650)
 under the original direct-baseline identity policy reused the accepted
