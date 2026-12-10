@@ -21,6 +21,7 @@ READY_TIMEOUT=${GIGASTT_READY_TIMEOUT_SECS:-240}
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 AUDIO=${GIGASTT_AUDIO:-${ROOT}/crates/gigastt/tests/fixtures/golos_00.wav}
+LIFECYCLE_CHECK=${GIGASTT_LIFECYCLE_CHECK:-${ROOT}/scripts/check-tools/target/debug/check-lifecycle-response}
 
 server_pid=""
 server_log=""
@@ -124,7 +125,11 @@ trap cleanup EXIT
 require_tools() {
     command -v "$BIN" >/dev/null 2>&1 || die "gigastt binary not found: ${BIN}"
     command -v curl >/dev/null 2>&1 || die "curl is required"
-    command -v python3 >/dev/null 2>&1 || die "python3 is required"
+    if [[ ! -x "$LIFECYCLE_CHECK" ]]; then
+        command -v cargo >/dev/null 2>&1 || die "build check-lifecycle-response or install Cargo"
+        cargo build --quiet --locked --manifest-path "$ROOT/scripts/check-tools/Cargo.toml" --bin check-lifecycle-response
+    fi
+    [[ -x "$LIFECYCLE_CHECK" ]] || die "native lifecycle checker not found"
     [[ -r /proc/net/tcp ]] || die "this script reads /proc/net/tcp (Linux only)"
     [[ -f "$AUDIO" ]] || die "audio fixture not found: ${AUDIO}"
 }
@@ -247,17 +252,7 @@ wait_ready() {
             saw_init=1
         fi
         if [[ "$health_code" == 200 && "$ready_code" == 200 ]]; then
-            python3 - "$work/health.json" "$work/ready.json" <<'PY'
-import json, sys
-health = json.load(open(sys.argv[1]))
-ready = json.load(open(sys.argv[2]))
-if health.get("status") != "ok" or health.get("variant") != "rnnt":
-    raise SystemExit(f"unexpected /health: {health}")
-if health.get("model") != "gigaam-v3-rnnt":
-    raise SystemExit(f"unexpected model id: {health}")
-if ready.get("status") != "ready" or int(ready.get("pool_available") or 0) < 1:
-    raise SystemExit(f"unexpected /ready: {ready}")
-PY
+            "$LIFECYCLE_CHECK" ready "$work/health.json" "$work/ready.json"
             printf 'RESULT ready health=%s ready=%s initializing_seen=%s variant=rnnt\n' \
                 "$health_code" "$ready_code" "$saw_init"
             return 0
@@ -281,15 +276,7 @@ transcribe_once() {
         cat "$body" >&2 || true
         die "${label} transcribe HTTP ${code}"
     fi
-    python3 - "$body" "$label" <<'PY'
-import json, sys
-path, label = sys.argv[1], sys.argv[2]
-doc = json.load(open(path))
-text = doc.get("text")
-if not isinstance(text, str) or not text.strip():
-    raise SystemExit(f"{label}: response has no non-empty text")
-print(f"RESULT {label} http=200 text_chars={len(text)}")
-PY
+    "$LIFECYCLE_CHECK" transcript "$body" "$label"
 }
 
 assert_cache_writable() {

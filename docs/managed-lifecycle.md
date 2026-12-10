@@ -96,7 +96,7 @@ scripts/managed_server_lifecycle.sh
 
 Linux only. It reads `/proc/net/tcp` to prove the listener is `127.0.0.1` and
 `/proc/<pid>/environ` to prove the offline child inherited `GIGASTT_OFFLINE`.
-Needs `curl` and `python3`. It aborts if port 9881 is taken, if the `rnnt`
+Needs `curl` and the native `check-lifecycle-response` tool (builds with Cargo if absent). It aborts if port 9881 is taken, if the `rnnt`
 INT8 files are missing, or if the server log shows a download starting.
 
 Phases, in order:

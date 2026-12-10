@@ -1,6 +1,7 @@
 //! Model-free engineering checks with shared input and digest helpers.
 
 pub mod android;
+pub mod lifecycle;
 pub mod model_baseline;
 pub mod release;
 pub mod runtime_isolation;

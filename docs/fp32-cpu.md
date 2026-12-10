@@ -10,7 +10,7 @@ Compare both profiles on your recordings before choosing one.
 
 ## Install
 
-Use Python 3.11 or newer and a build containing explicit FP32 manifest support.
+Use Rust/Cargo and a build containing explicit FP32 manifest support.
 Build the CPU binary with `cargo build --release -p gigastt` without accelerator
 features, then substitute `target/release/gigastt` for `gigastt` below.
 

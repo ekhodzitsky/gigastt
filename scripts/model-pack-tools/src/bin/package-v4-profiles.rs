@@ -24,6 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print the exact trusted volume plan and total installed bytes.
+    Inspect,
     Build {
         #[command(flatten)]
         sources: SourceDirs,
@@ -94,6 +96,10 @@ fn main() -> Result<()> {
 
 fn execute(args: Cli, root: &Path) -> Result<()> {
     match args.command {
+        Command::Inspect => {
+            let plan = catalogue_plan(&args.bundle, root)?;
+            print_inspection(&plan);
+        }
         Command::Build {
             sources,
             output_dir,
@@ -163,5 +169,21 @@ fn print_replayed(index: &Index) {
     println!(
         "{{'bundle': '{}', 'schema': {}, 'trusted_plan_sha256': '{}', 'volumes': [{}]}}",
         index.bundle, index.schema, index.trusted_plan_sha256, rows
+    );
+}
+
+fn print_inspection(plan: &Plan) {
+    let entries: std::collections::BTreeMap<_, _> = plan
+        .volumes
+        .iter()
+        .flat_map(|volume| volume.members.values())
+        .map(|member| (&member.destination, member.payload.size))
+        .collect();
+    let installed_bytes: u64 = entries.values().sum();
+    let volumes: Vec<_> = plan.volumes.iter().map(|volume| &volume.name).collect();
+    println!(
+        "{}",
+        serde_json::json!({"bundle":plan.bundle,"trusted_plan_sha256":plan.trusted_plan_sha256,
+        "installed_bytes":installed_bytes,"volumes":volumes})
     );
 }

@@ -18,9 +18,11 @@ static ORDINALS: &str = include_str!("ordinal_suffixes.txt");
 const STRIP: &str = "+№%-€₽.,!?;:\"'()[]{}«»—…";
 
 pub fn longform(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .replace('ё', "е")
-        .split(|ch| !unicode::alnum(ch))
+    word_tokens(&text.to_lowercase().replace('ё', "е"))
+}
+
+pub fn word_tokens(text: &str) -> Vec<String> {
+    text.split(|ch| !unicode::alnum(ch))
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
         .collect()

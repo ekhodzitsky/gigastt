@@ -28,5 +28,5 @@ without text changes, changed words without coverage gaps, malformed response
 records, timeout/subprocess failure, provider/cache verification, environment
 isolation, output reuse rejection and the content of the shareable summary.
 
-Run `python3 scripts/test_phrase_loss_diagnostic.py` from the repository root.
+Run `cargo test --locked --manifest-path benchmark/tools/Cargo.toml` from the repository root.
 See [the author protocol](../../../docs/phrase-loss-diagnostics.md) for commands.

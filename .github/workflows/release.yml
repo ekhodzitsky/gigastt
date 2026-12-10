@@ -55,11 +55,14 @@ jobs:
           RELEASE_METADATA_PATH: ${{ runner.temp }}/release-source.json
           COMBINED_V4: ${{ inputs.combined_v4 }}
         run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-release --
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful performance and quality gates for release commit
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$RELEASE_COMMIT"
+        run: scripts/performance-tools/target/debug/performance-gates release "$RELEASE_COMMIT"
       - name: Preserve validated release selection for downstream automation
         uses: actions/upload-artifact@v4
         with:
@@ -83,6 +86,12 @@ jobs:
         with:
           ref: ${{ needs.resolve-release.outputs.commit }}
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build native model release verifier
+        run: |
+          if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
+            cargo build --quiet --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin release-v4-models
+          fi
       - name: Validate exact draft and all qualified model volumes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -90,8 +99,16 @@ jobs:
           COMMIT: ${{ needs.resolve-release.outputs.commit }}
           MANIFEST_SHA256: ${{ needs.resolve-release.outputs.manifest_sha256 }}
         run: |
-          python3 scripts/release_v4_models.py verify --tag "$TAG" --commit "$COMMIT" \
-            --manifest-sha256 "$MANIFEST_SHA256" --receipt "${{ runner.temp }}/v4-draft-verified.json"
+          if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
+            scripts/model-pack-tools/target/debug/release-v4-models verify --tag "$TAG" --commit "$COMMIT" \
+              --manifest-sha256 "$MANIFEST_SHA256" --receipt "${{ runner.temp }}/v4-draft-verified.json"
+          elif [ -f scripts/release_v4_models.py ]; then
+            python3 scripts/release_v4_models.py verify --tag "$TAG" --commit "$COMMIT" \
+              --manifest-sha256 "$MANIFEST_SHA256" --receipt "${{ runner.temp }}/v4-draft-verified.json"
+          else
+            echo "Tagged source lacks its qualified model release tool" >&2
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: v4-draft-verified-${{ github.run_attempt }}
@@ -633,13 +650,23 @@ jobs:
           generate_release_notes: true
           files: ${{ steps.assets.outputs.files }}
 
+      - name: Build locked native tools before credentialed step
+        if: needs.resolve-release.outputs.combined_v4 == 'true'
+        run: |
+          cargo build --quiet --locked --manifest-path .workflow-tools/scripts/performance-tools/Cargo.toml --bin performance-gates
       - name: Recheck exact main release gates for combined publication
         if: needs.resolve-release.outputs.combined_v4 == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ needs.resolve-release.outputs.commit }}
-        run: cargo run --quiet --locked --manifest-path .workflow-tools/scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$RELEASE_COMMIT"
+        run: .workflow-tools/scripts/performance-tools/target/debug/performance-gates release "$RELEASE_COMMIT"
 
+      - name: Build native model release publisher
+        if: needs.resolve-release.outputs.combined_v4 == 'true'
+        run: |
+          if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
+            cargo build --quiet --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin release-v4-models
+          fi
       - name: Sign exact model assets and publish complete combined draft
         if: needs.resolve-release.outputs.combined_v4 == 'true'
         env:
@@ -650,9 +677,18 @@ jobs:
           COMMIT: ${{ needs.resolve-release.outputs.commit }}
           MANIFEST_SHA256: ${{ needs.resolve-release.outputs.manifest_sha256 }}
         run: |
-          python3 scripts/release_v4_models.py publish --tag "$TAG" --commit "$COMMIT" \
-            --manifest-sha256 "$MANIFEST_SHA256" \
-            --receipt "${{ runner.temp }}/v4-draft-receipt/v4-draft-verified.json" --dist dist
+          if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
+            scripts/model-pack-tools/target/debug/release-v4-models publish --tag "$TAG" --commit "$COMMIT" \
+              --manifest-sha256 "$MANIFEST_SHA256" \
+              --receipt "${{ runner.temp }}/v4-draft-receipt/v4-draft-verified.json" --dist dist
+          elif [ -f scripts/release_v4_models.py ]; then
+            python3 scripts/release_v4_models.py publish --tag "$TAG" --commit "$COMMIT" \
+              --manifest-sha256 "$MANIFEST_SHA256" \
+              --receipt "${{ runner.temp }}/v4-draft-receipt/v4-draft-verified.json" --dist dist
+          else
+            echo "Tagged source lacks its qualified model release tool" >&2
+            exit 1
+          fi
 
   # Publishes container images to GHCR so consumers can `docker pull
   # ghcr.io/ekhodzitsky/gigastt:<version>` instead of building from source.

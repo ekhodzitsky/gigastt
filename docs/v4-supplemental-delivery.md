@@ -86,7 +86,7 @@ bytes by SHA-256 and size, not just model-file hashes.
 ## Install with the CLI
 
 A GNU Linux x86-64 build that provides `gigastt download --pack-index` can
-install these signed packs using Python 3.11 or later and `minisign` on
+install these signed packs using the native Rust installer and `minisign` on
 `PATH`. The published v2.23.0 application predates the new options. The
 model assets remain those from the signed v2.23.0 release.
 

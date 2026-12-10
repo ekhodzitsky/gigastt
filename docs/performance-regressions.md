@@ -324,7 +324,7 @@ A successful Release does not automatically start Homebrew.
 
 ## Running the ASR check locally
 
-The Linux CPU comparison requires Python 3.11+ and builds two immutable revisions
+The Linux CPU comparison uses Rust tooling and builds two immutable revisions
 in release mode, each
 with its own `Cargo.lock`. It installs the identical public-API probe as a
 dedicated integration-test target in both clean source checkouts and compiles
@@ -338,9 +338,9 @@ for head in rnnt e2e_rnnt; do
   cargo run --locked -p gigastt -- download --model-variant "$head" \
     --model-dir "$HOME/.gigastt/asr-performance-models/$head" --skip-diarization
 done
-GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" \
-  python3 scripts/asr-performance.py --base FULL_ANCESTOR_SHA
-python3 scripts/test-asr-performance.py
+cargo build --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance && GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" \
+  scripts/asr-tools/target/debug/asr-performance --base FULL_ANCESTOR_SHA
+cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml
 ```
 
 The candidate defaults to `HEAD`; uncommitted production changes are not measured.
@@ -396,7 +396,7 @@ listing and single-test invocation, and checks executable and build-receipt
 hashes before accepting measurements. Raw build/process logs, immutable commit
 and executable hashes, probe hash, asset hashes and measurements are retained under `target/asr-revisions/` and in
 the manual CI artifact. Revalidate a report with
-`python3 scripts/asr-performance.py --check target/asr-revisions/report.json`.
+`cargo run --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance -- --check target/asr-revisions/report.json`.
 Run without other CPU-intensive tasks. A failed rerun overwrites the old report
 with incomplete evidence instead of leaving stale passing measurements.
 
@@ -426,7 +426,7 @@ cargo test --locked --manifest-path scripts/performance-tools/Cargo.toml
 On Linux, run the mandatory comparison with an immutable base commit:
 
 ```sh
-python3 scripts/compare-speaker-revisions.py --base <base-commit-sha> --candidate-model-checks
+cargo run --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-speaker-revisions -- --base <base-commit-sha> --candidate-model-checks
 ```
 
 The CI command runs the same candidate oracle and both resource tests in separate
@@ -506,7 +506,7 @@ that alias; removing the public dependency surface belongs in a major release.
 
 The manual CI ANE job compares the base and candidate when `objc2*` locked
 dependencies or production Core ML bridge sources change.
-`scripts/compare-objc-revisions.py` builds both revisions with the same release
+`compare-objc-revisions` in `scripts/objc-tools` builds both revisions with the same release
 probe and checksum-verified encoder package. Three speech fixtures must produce
 identical encoder output shapes and hashes. Seven alternating paired process
 runs measure cached model loading, inference and peak RSS; a median latency

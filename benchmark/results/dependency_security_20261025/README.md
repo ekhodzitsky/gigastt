@@ -38,7 +38,7 @@ performance was not measured; its tensor kernels and model-loading code are unch
 [Report](report.json) includes provenance, every timing, quality counts and limits.
 [Compressed paired responses](responses.json.gz) preserve all 84 complete bodies;
 the report records compressed and uncompressed SHA-256 hashes.
-Runner: [benchmark_stitch_case.py](../../../scripts/benchmark_stitch_case.py),
+Runner: [benchmark_stitch_case.py](https://github.com/ekhodzitsky/gigastt/blob/6e1769debef4a7e3a4ee9e033d9f095f195c89df/scripts/benchmark_stitch_case.py),
 `--phase all --rounds 7`, using the pinned long-form manifest.
 
 ## Compatibility

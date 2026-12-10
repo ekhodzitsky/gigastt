@@ -46,14 +46,12 @@ verify_signature() {
 fetch_bundle() {
     local bundle="$1" name bytes digest
     local rows
-    rows=$(python3 - "$work/V4-MODEL-CATALOGUE.json" "$bundle" <<'PY'
-import json, sys
-rows = [r for r in json.load(open(sys.argv[1]))["bundles"] if r["id"] == sys.argv[2]]
-assert len(rows) == 1 and len(rows[0]["volumes"]) == 2
-for r in [rows[0]["index"], *rows[0]["volumes"]]:
-    print(r["name"], r["bytes"], r["sha256"])
-PY
-)
+    rows=$(jq -er --arg bundle "$bundle" '
+        [.bundles[] | select(.id == $bundle)] |
+        if length == 1 and (.[0].volumes | length) == 2 then
+            .[0] | ([.index] + .volumes)[] | [.name, (.bytes | tostring), .sha256] | @tsv
+        else error("unexpected qualified bundle inventory") end
+    ' "$work/V4-MODEL-CATALOGUE.json")
     while read -r name bytes digest; do
         grep -Fx "$digest  $name" "$work/V4-MODEL-SHA256SUMS.txt"
         fetch "$name" "$bytes" "$digest"
@@ -64,18 +62,11 @@ PY
 }
 install_bundle() {
     local bundle="$1" destination="$2" digest bytes
-    bytes=$(python3 - "$bundle" <<'PY'
-import sys
-sys.path.insert(0, "scripts")
-from package_v4_profiles import catalogue_plan
-plan = catalogue_plan(sys.argv[1])
-entries = {m.destination: m.payload for v in plan.volumes for m in v.members.values()}
-print(sum(entry.size for entry in entries.values()))
-PY
-)
+    bytes=$(docker run --rm --network none "${mounts[@]}" "$helper" \
+        package-v4-profiles --offline --bundle "$bundle" inspect | jq -er '.installed_bytes | numbers')
     require_space "$bytes"
     digest=$(awk -v name="$bundle-index.json" '$2==name {print $1}' "$work/V4-MODEL-SHA256SUMS.txt")
-    docker run --rm --network none "${mounts[@]}" "$helper" python3 /src/scripts/package_v4_profiles.py --offline --bundle "$bundle" install \
+    docker run --rm --network none "${mounts[@]}" "$helper" package-v4-profiles --offline --bundle "$bundle" install \
         --index "/inputs/$bundle-index.json" --index-sha256 "$digest" --signature "/inputs/$bundle-index.json.minisig" \
         --public-key /src/models/gigastt-release-minisign.pub --destination "/inputs/$destination"
     chmod -R a+rX "$work/$destination"
@@ -147,7 +138,7 @@ run_ctc_container() {
     test "$(docker exec "$server" cat /sys/fs/cgroup/memory.max)" -eq "$limit"
     test "$(docker exec "$server" cat /sys/fs/cgroup/memory.swap.max)" -eq 0
     docker run --rm --network "container:$server" --mount "type=bind,source=$source_root,target=/src,readonly" "$helper" \
-        python3 /src/scripts/check-v4-container-consumer.py http://127.0.0.1:9876 /src/crates/gigastt/tests/fixtures/golos_00.wav --profile ctc
+        check-v4-container-consumer http://127.0.0.1:9876 /src/crates/gigastt/tests/fixtures/golos_00.wav --profile ctc
     local peak events
     peak=$(docker exec "$server" cat /sys/fs/cgroup/memory.peak)
     events=$(docker exec "$server" cat /sys/fs/cgroup/memory.events)
@@ -178,7 +169,7 @@ run_ctc() {
     curl --fail --location --silent --show-error --max-time 300 --max-filesize 195270338 \
         "https://files.pythonhosted.org/packages/59/00/2c05c7f5b6c01e823ac807390554db656bda5f6d34a21f2d4ae82751135d/$wheel" -o "$work/$wheel"
     printf '%s  %s\n' '8b4b731a5652258d84e10dd9c28d68d391e5a81a97a482348f602649837611da' "$work/$wheel" | sha256sum -c -
-    docker run --rm --network none "${mounts[@]}" "$helper" python3 /src/scripts/build-v4-mkl-runtime.py "/inputs/$wheel" /inputs/runtime --cc gcc-15
+    docker run --rm --network none "${mounts[@]}" "$helper" build-v4-mkl-runtime "/inputs/$wheel" /inputs/runtime --cc gcc-15 --source-dir /src/crates/gigastt-core/src/inference/v4/frontend
     chmod -R a+rX "$work/runtime"
     find "$work/runtime" -type f -print0 | sort -z | xargs -0 sha256sum
     check_disk 0

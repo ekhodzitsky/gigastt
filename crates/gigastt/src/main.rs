@@ -392,30 +392,8 @@ async fn main() -> anyhow::Result<()> {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
-    if let Commands::Download {
-        pack: Some(pack),
-        destination,
-        archive,
-        pack_index,
-        progress,
-        ..
-    } = &cli.command
-    {
-        let args = matches
-            .subcommand_matches("download")
-            .ok_or_else(|| anyhow::anyhow!("missing download arguments"))?;
-        let destination = destination
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("--pack requires --destination PATH"))?;
-        v4_pack::validate_options(
-            args,
-            *progress,
-            cli.offline,
-            pack,
-            archive.as_deref(),
-            pack_index.as_deref(),
-        )?;
-        return v4_pack::install(destination, pack, archive.as_deref(), pack_index.as_deref());
+    if v4_pack::install_if_requested(&cli, &matches).await? {
+        return Ok(());
     }
 
     let v4_selection = cli.family.resolve()?;

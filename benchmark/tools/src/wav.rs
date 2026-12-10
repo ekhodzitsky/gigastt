@@ -175,3 +175,70 @@ pub fn concatenate(paths: &[PathBuf], output: &Path, repeats: usize) -> Result<f
     fs::write(output, bytes)?;
     Ok(length as f64 / 2.0 / f64::from(rate))
 }
+
+/// Streaming PCM reader for bounded diagnostic windows.
+pub struct PcmReader {
+    file: fs::File,
+    pub format: Format,
+    data_offset: u64,
+    pub frames: u64,
+    frame_bytes: u64,
+}
+
+impl PcmReader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut file = fs::File::open(path)?;
+        let (format, length) = scan(&mut file)?;
+        let frame_bytes = u64::from(format.channels) * u64::from(format.width);
+        let data_offset = file.stream_position()?;
+        Ok(Self {
+            file,
+            format,
+            data_offset,
+            frames: u64::try_from(length)? / frame_bytes,
+            frame_bytes,
+        })
+    }
+
+    pub fn read_frames(&mut self, start: u64, count: u64) -> Result<Vec<u8>> {
+        ensure!(
+            start
+                .checked_add(count)
+                .is_some_and(|end| end <= self.frames),
+            "truncated source PCM"
+        );
+        let offset = self
+            .data_offset
+            .checked_add(
+                start
+                    .checked_mul(self.frame_bytes)
+                    .context("PCM offset overflow")?,
+            )
+            .context("PCM offset overflow")?;
+        let bytes = usize::try_from(
+            count
+                .checked_mul(self.frame_bytes)
+                .context("PCM length overflow")?,
+        )?;
+        let mut result = vec![0; bytes];
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.read_exact(&mut result)?;
+        Ok(result)
+    }
+}
+
+/// Write a new mono PCM16 fixture with the exact RIFF header.
+pub fn write_mono_pcm16(path: &Path, rate: u32, pcm: &[u8]) -> Result<()> {
+    use std::io::Write;
+    ensure!(
+        pcm.len().is_multiple_of(2),
+        "expected complete PCM16 samples"
+    );
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(&header(rate, u32::try_from(pcm.len())?)?)?;
+    file.write_all(pcm)?;
+    Ok(())
+}

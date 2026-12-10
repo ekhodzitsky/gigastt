@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 const FIRST_COMBINED_TAG: &str = "v2.23.0";
 const MANIFEST: &str = "models/v4-release-manifest.json";
 const REPORT: &str = "models/v4-release-benchmark.json";
-const MARKER: &str = "scripts/release_v4_models.py";
+const LEGACY_MARKER: &str = "scripts/release_v4_models.py";
+const NATIVE_MARKER: &str = "scripts/model-pack-tools/src/bin/release-v4-models.rs";
 const BUNDLES: [&str; 5] = [
     "gigaam-v4-rnnt-fp32-cpu-v1",
     "gigaam-v4-ctc-fp32-cpu-v1",
@@ -29,7 +30,7 @@ fn present(commit: &str, path: &str) -> Result<bool> {
 
 /// Validate authorization and immutable source metadata before exposing v4 outputs.
 pub fn combined_source(commit: &str, tag: &str, requested: bool) -> Result<Combined> {
-    let enabled = present(commit, MARKER)?;
+    let enabled = present(commit, LEGACY_MARKER)? || present(commit, NATIVE_MARKER)?;
     if !enabled {
         ensure!(
             !requested

@@ -46,9 +46,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- ci --start
+        run: scripts/release-tools/target/debug/manual-statuses ci --start
 
   comparison-base:
     needs: status-start
@@ -92,22 +95,20 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test manual_workflows
-      - run: python3 scripts/test-v4-container-ctc.py
+      - run: cargo test --locked --manifest-path scripts/container-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/release-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/performance-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/tokenizer-tools/Cargo.toml
-      - run: python3 scripts/test_criterion_pilot.py
-      - run: python3 scripts/test-asr-performance.py
+      - run: cargo test --locked --manifest-path scripts/criterion-pilot-tools/Cargo.toml
+      - run: cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test ci_prerequisites
       - run: cargo fmt --manifest-path scripts/notice-tools/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path scripts/notice-tools/Cargo.toml
       - run: cargo clippy --locked --manifest-path scripts/notice-tools/Cargo.toml --all-targets -- -D warnings
-      - run: python3 scripts/test_v4_rnnt_pack.py
-      - run: python3 scripts/test_v4_profiles_pack.py
-      - run: python3 scripts/test_release_v4_models.py
+      - run: cargo test --locked --manifest-path scripts/model-pack-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
-      - run: python3 scripts/test_phrase_loss_diagnostic.py
+      - run: cargo test --locked --manifest-path benchmark/tools/Cargo.toml
 
   runtime-isolation:
     runs-on: ubuntu-latest
@@ -358,29 +359,29 @@ jobs:
       - run: cargo build -p gigastt --features ane
       - run: cargo clippy -p gigastt --features ane --all-targets -- -D warnings
       - run: cargo test -p gigastt-core --lib --features ane
+      - name: Build Objective-C comparison tools
+        run: cargo build --quiet --locked --manifest-path scripts/objc-tools/Cargo.toml --bins
       - name: Detect Objective-C runtime changes
         id: objc-delta
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/compare-objc-revisions.py --base "$BASE_SHA" --affected-only >> "$GITHUB_OUTPUT"
+        run: scripts/objc-tools/target/debug/compare-objc-revisions --base "$BASE_SHA" --affected-only >> "$GITHUB_OUTPUT"
       - name: Check optimized Objective-C ownership
         if: steps.objc-delta.outputs.changed == 'true'
         run: cargo test --release --locked -p gigastt-core --lib --features ane test_objc_autorelease -- --test-threads=1
-      - name: Test Objective-C comparison harness
-        run: python3 -O scripts/test_compare_objc_revisions.py
-      - name: Test cached-load pilot harness
-        run: python3 -O scripts/test_objc_cached_load_pilot.py
+      - name: Test Objective-C comparison and cached-load harnesses
+        run: cargo test --locked --manifest-path scripts/objc-tools/Cargo.toml
       - name: Compare affected Core ML bridge revisions
         if: steps.objc-delta.outputs.changed == 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/compare-objc-revisions.py --base "$BASE_SHA"
+        run: scripts/objc-tools/target/debug/compare-objc-revisions --base "$BASE_SHA"
       - name: Collect paired Core ML cached-load pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot }}
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: >-
-          python3 scripts/compare-objc-cached-load.py
+          scripts/objc-tools/target/debug/compare-objc-cached-load
           --base "$BASE_SHA" --output target/objc-cached-load-pilot
       - name: Retain Core ML cached-load pilot evidence
         if: always() && inputs.measurement_pilot
@@ -444,11 +445,14 @@ jobs:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
         run: scripts/identity-tools/target/debug/performance-identity check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+      - name: Build speaker comparison tool
+        if: steps.identity.outputs.reused != 'true'
+        run: cargo build --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-speaker-revisions
       - name: Compare actual base and candidate speaker resources and quality
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/compare-speaker-revisions.py --base "$BASE_SHA" --candidate-model-checks
+        run: scripts/revision-tools/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -498,8 +502,10 @@ jobs:
         with:
           path: ~/.gigastt/asr-performance-models
           key: asr-performance-${{ hashFiles('scripts/asr-performance-assets.json') }}
+      - name: Build ASR comparison tool
+        run: cargo build --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance
       - name: Provision both pinned ASR heads
-        run: python3 scripts/asr-performance.py --provision-models "$HOME/.gigastt/asr-performance-models"
+        run: scripts/asr-tools/target/debug/asr-performance --provision-models "$HOME/.gigastt/asr-performance-models"
       - name: Build performance identity tool
         run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
@@ -513,7 +519,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" python3 scripts/asr-performance.py --base "$BASE_SHA"
+        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" scripts/asr-tools/target/debug/asr-performance --base "$BASE_SHA"
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -1095,7 +1101,7 @@ jobs:
         with:
           toolchain: 1.100.1
       - name: Verify revision build isolation
-        run: python3 scripts/test-revision-builds.py
+        run: cargo test --locked --manifest-path scripts/revision-tools/Cargo.toml
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
@@ -1114,11 +1120,13 @@ jobs:
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
         run: scripts/identity-tools/target/debug/performance-identity check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
-      - name: Build qualified tokenizer tool
+      - name: Build qualified measurement tools
         if: steps.identity.outputs.reused != 'true'
         env:
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: cargo build --quiet --release --locked --manifest-path scripts/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
+        run: |
+          cargo build --quiet --release --locked --manifest-path scripts/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
+          cargo build --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-benchmark-revisions
       - name: Compare independently built revisions
         if: steps.identity.outputs.reused != 'true'
         id: compare
@@ -1133,7 +1141,7 @@ jobs:
           if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
             args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
           fi
-          python3 scripts/compare-benchmark-revisions.py "${args[@]}" 2>&1 | tee benchmark.log
+          scripts/revision-tools/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
         if: steps.identity.outputs.reused != 'true'
@@ -1162,10 +1170,15 @@ jobs:
           name: performance-identity-bench-${{ github.run_attempt }}
           path: target/performance-identity/bench.json
           if-no-files-found: ignore
+      - name: Build Criterion diagnostic tool
+        if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: cargo build --quiet --locked --manifest-path scripts/criterion-pilot-tools/Cargo.toml --bin criterion-pilot
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         run: >-
-          python3 scripts/criterion_pilot.py
+          scripts/criterion-pilot-tools/target/debug/criterion-pilot
           --provenance target/criterion/build-provenance.json
           --output target/criterion-pilot
 
@@ -1500,10 +1513,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- ci-quick
+        run: scripts/release-tools/target/debug/manual-statuses ci-quick
 
   status-finish:
     name: Report protected statuses
@@ -1516,7 +1532,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- ci-model
+        run: scripts/release-tools/target/debug/manual-statuses ci-model

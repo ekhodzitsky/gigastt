@@ -235,7 +235,7 @@ libraries and message catalog, retains the Intel Simplified Software License
 and third-party notices, and compiles the project's small public DFTI bridge:
 
 ```sh
-python3 scripts/build-v4-mkl-runtime.py \
+cargo run --quiet --locked --manifest-path scripts/container-tools/Cargo.toml --bin build-v4-mkl-runtime -- \
   mkl-2024.2.0-py2.py3-none-manylinux1_x86_64.whl /path/to/new-runtime
 ```
 

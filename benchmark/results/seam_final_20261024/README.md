@@ -69,7 +69,7 @@ establish the mechanism independently, not the author's exact recording.
 
 ## Reproduction and evidence
 
-Run `scripts/benchmark_stitch_case.py` with the two binaries and revisions above,
+Run `benchmark-stitch-case` in `scripts/quality-tools` with the two binaries and revisions above,
 the frozen audio/model directories, a fresh output directory, `--rounds 21` and
 `--cpus 2,3`. The exact script checksum, binary/model checksums and commands are
 in `metadata.json` and `servers.json`. Model-free helper tests remain available.

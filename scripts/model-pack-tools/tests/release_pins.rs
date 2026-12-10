@@ -72,3 +72,33 @@ fn test_all_published_index_signatures_verify_exact_reconstructed_bytes() {
         read_index(&plan, &index, &pin).unwrap();
     }
 }
+
+#[test]
+fn test_ctc_inspection_matches_trusted_catalogue_and_release() {
+    let release = release_manifest();
+    let row = release_rows(&release)
+        .into_iter()
+        .find(|row| row["id"] == "gigaam-v4-ctc-fp32-cpu-v1")
+        .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_package-v4-profiles"))
+        .args([
+            "--offline",
+            "--bundle",
+            "gigaam-v4-ctc-fp32-cpu-v1",
+            "inspect",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["trusted_plan_sha256"], row["trusted_plan_sha256"]);
+    let names: Vec<_> = row["volumes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|volume| &volume["name"])
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert_eq!(plan["volumes"], serde_json::json!(names));
+    assert!(plan["installed_bytes"].as_u64().unwrap() > 0);
+}

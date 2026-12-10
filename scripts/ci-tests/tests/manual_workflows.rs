@@ -98,3 +98,31 @@ fn test_reviewed_pr_guard_is_invoked() {
         ],
     );
 }
+
+#[test]
+fn test_credentialed_steps_do_not_compile_native_tools() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for entry in std::fs::read_dir(root.join(".github/workflows")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("yml") {
+            continue;
+        }
+        let workflow = std::fs::read_to_string(&path).unwrap();
+        for step in workflow.split("\n      - ") {
+            let credentials = [
+                "GH_TOKEN:",
+                "MINISIGN_SECRET_KEY:",
+                "MINISIGN_PASSWORD:",
+                "NPM_TOKEN:",
+            ];
+            if credentials.iter().any(|name| step.contains(name)) {
+                assert!(
+                    !step.contains("cargo run ") && !step.contains("cargo build "),
+                    "credentialed step compiles native tooling: {}: {}",
+                    path.display(),
+                    step.lines().next().unwrap_or_default()
+                );
+            }
+        }
+    }
+}

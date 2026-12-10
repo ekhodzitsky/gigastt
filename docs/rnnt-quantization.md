@@ -115,7 +115,7 @@ Run locally on an otherwise idle Linux host:
 
 ```sh
 cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root /tmp/model-bundle
-cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio /tmp/model-audio
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- prepare --audio /tmp/model-audio
 cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-quality -- --binary target/release/gigastt --head e2e_rnnt \
   --baseline /tmp/model-bundle/baseline/e2e_rnnt \
   --candidate /tmp/model-bundle/candidate/e2e_rnnt \

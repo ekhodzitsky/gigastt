@@ -33,7 +33,6 @@ fn parse_inventory(source: &str) -> Result<BTreeMap<String, String>, String> {
         }
         let valid = match *decision {
             "retain" => retained_family(family) && !path.starts_with("scripts/"),
-            "rust-migration-required" => original == path,
             _ => false,
         };
         if !valid || !path.ends_with(".py") {

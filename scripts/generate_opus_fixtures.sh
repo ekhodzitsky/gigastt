@@ -17,7 +17,7 @@
 #     a Telegram-voice-style OGG/Opus (48 kHz mono, voip tuning), and a
 #     stereo .opus file (browser MediaRecorder style).
 #
-# Requires ffmpeg with libopus on PATH. Run from the repository root:
+# Requires ffmpeg with libopus and Rust/Cargo on PATH. Run from the repository root:
 #   scripts/generate_opus_fixtures.sh
 set -euo pipefail
 
@@ -56,65 +56,9 @@ ffmpeg -y -v error -i "$CORE_DIR/opus_tone_60ms.ogg" -f s16le -acodec pcm_s16le 
 ffmpeg -y -v error -i "$TONE" -ar 48000 -ac 1 -c:a libopus -frame_duration 60 \
   -f webm -live 1 "$CORE_DIR/.tone_live_known_clusters.webm"
 
-python3 - "$CORE_DIR/.tone_live_known_clusters.webm" \
-         "$CORE_DIR/opus_tone_webm_live.webm" <<'PY'
-import sys
-
-CLUSTER = bytes.fromhex("1f43b675")
-SEGMENT = bytes.fromhex("18538067")
-
-
-def read_id(d, i):
-    b, n = d[i], 1
-    while n <= 4 and not (b & (0x80 >> (n - 1))):
-        n += 1
-    return d[i : i + n], i + n
-
-
-def read_size(d, i):
-    s, m = d[i], 1
-    while m <= 8 and not (s & (0x80 >> (m - 1))):
-        m += 1
-    raw = d[i : i + m]
-    val = raw[0] & (0xFF >> m)
-    for k in raw[1:]:
-        val = (val << 8) | k
-    return val, val == (1 << (7 * m)) - 1, i + m
-
-
-d = open(sys.argv[1], "rb").read()
-out, i = bytearray(), 0
-
-# EBML header, verbatim.
-_, j = read_id(d, i)
-size, _, j = read_size(d, j)
-out += d[i : j + size]
-i = j + size
-
-# Segment header, verbatim (already unknown-size thanks to -live 1).
-eid, j = read_id(d, i)
-size, unknown, j = read_size(d, j)
-assert eid == SEGMENT and unknown, "expected an unknown-size Segment from -live 1"
-out += d[i:j]
-i = j
-
-# Children of the Segment: every Cluster gets the unknown-size vint.
-clusters = 0
-while i < len(d):
-    start = i
-    eid, j = read_id(d, i)
-    size, unknown, j = read_size(d, j)
-    end = len(d) if unknown else j + size
-    if eid == CLUSTER and not unknown:
-        out += eid + b"\xff" + d[j:end]
-        clusters += 1
-    else:
-        out += d[start:end]
-    i = end
-
-open(sys.argv[2], "wb").write(bytes(out))
-print(f"rewrote {clusters} clusters to unknown size")
-PY
+cargo run --quiet --locked --manifest-path benchmark/tools/Cargo.toml \
+  --bin patch-opus-fixture -- clusters "$CORE_DIR/.tone_live_known_clusters.webm" \
+  "$CORE_DIR/opus_tone_webm_live.webm"
 
 rm -f "$CORE_DIR/.tone_live_known_clusters.webm"
 
@@ -131,60 +75,9 @@ ffmpeg -y -v error -i "$TONE" -ar 48000 -ac 1 -c:a libopus -b:a 32k \
 ffmpeg -y -v error -i "$TONE" -ar 48000 -ac 1 -c:a libopus -b:a 32k -f webm \
   "$CORE_DIR/opus_rate48.webm"
 
-python3 - "$CORE_DIR/opus_rate48.ogg" "$CORE_DIR/opus_head16.ogg" \
-         "$CORE_DIR/opus_rate48.webm" "$CORE_DIR/opus_sf16.webm" <<'PY'
-import struct
-import sys
-
-
-def ogg_crc(data: bytes) -> int:
-    crc = 0
-    for byte in data:
-        crc ^= byte << 24
-        for _ in range(8):
-            if crc & 0x80000000:
-                crc = ((crc << 1) ^ 0x04C11DB7) & 0xFFFFFFFF
-            else:
-                crc = (crc << 1) & 0xFFFFFFFF
-    return crc
-
-
-def patch_ogg_input_rate(data: bytes, rate: int) -> bytes:
-    d = bytearray(data)
-    i = d.find(b"OpusHead")
-    if i < 0:
-        raise SystemExit("OpusHead not found")
-    d[i + 12 : i + 16] = rate.to_bytes(4, "little")
-    page = d.rfind(b"OggS", 0, i)
-    if page < 0:
-        raise SystemExit("Ogg page not found")
-    nseg = d[page + 26]
-    body = sum(d[page + 27 : page + 27 + nseg])
-    end = page + 27 + nseg + body
-    d[page + 22 : page + 26] = b"\x00\x00\x00\x00"
-    crc = ogg_crc(bytes(d[page:end]))
-    d[page + 22 : page + 26] = crc.to_bytes(4, "little")
-    return bytes(d)
-
-
-def patch_webm_sampling_frequency(data: bytes, rate: float) -> bytes:
-    d = bytearray(data)
-    needle = b"\xb5\x88" + struct.pack(">d", 48000.0)
-    n = d.count(needle)
-    if n != 1:
-        raise SystemExit(f"expected one 48 kHz SamplingFrequency, found {n}")
-    i = d.find(needle)
-    d[i + 2 : i + 10] = struct.pack(">d", rate)
-    return bytes(d)
-
-
-ogg48, ogg16, webm48, webm16 = sys.argv[1:]
-open(ogg16, "wb").write(patch_ogg_input_rate(open(ogg48, "rb").read(), 16000))
-open(webm16, "wb").write(
-    patch_webm_sampling_frequency(open(webm48, "rb").read(), 16000.0)
-)
-print("patched OpusHead input rate and WebM SamplingFrequency to 16 kHz")
-PY
+cargo run --quiet --locked --manifest-path benchmark/tools/Cargo.toml \
+  --bin patch-opus-fixture -- rate-tags "$CORE_DIR/opus_rate48.ogg" "$CORE_DIR/opus_head16.ogg" \
+  "$CORE_DIR/opus_rate48.webm" "$CORE_DIR/opus_sf16.webm"
 
 # ── E2E: real speech transcodes ─────────────────────────────────────────────
 

@@ -6,9 +6,9 @@ const HEADER: &str = "original\tcurrent\tlines\tdecision\tfamily\treason\n";
 #[test]
 fn reviewed_sources_are_the_only_allowed_python_paths() {
     let inventory = format!(
-        "{HEADER}a.py\tbenchmark/research/a.py\t1\tretain\tresearch-ml\tNeeds ML framework\nscripts/old.py\tscripts/old.py\t1\trust-migration-required\tperformance-ci\tExisting engineering tool\n"
+        "{HEADER}a.py\tbenchmark/research/a.py\t1\tretain\tresearch-ml\tNeeds ML framework\nbenchmark/tests/client.py\tbenchmark/tests/client.py\t1\tretain\tcross-asr\tIndependent Python client\n"
     );
-    let paths = ["benchmark/research/a.py", "scripts/old.py"].map(str::to_owned);
+    let paths = ["benchmark/research/a.py", "benchmark/tests/client.py"].map(str::to_owned);
     assert!(validate(&inventory, paths.clone()).is_empty());
     assert_eq!(validate(&inventory, ["unreviewed.py".into()]).len(), 3);
     assert_eq!(validate(&inventory, [paths[0].clone()]).len(), 1);

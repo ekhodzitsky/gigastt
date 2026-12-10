@@ -36,7 +36,10 @@ impl Wav {
             "not a RIFF WAV: {}",
             path.display()
         );
-        let (format, data) = chunks(&bytes)?;
+        let size = u32::from_le_bytes(bytes[4..8].try_into()?) as usize;
+        let end = size.checked_add(8).context("RIFF size")?;
+        ensure!(end >= 12 && end <= bytes.len(), "truncated RIFF WAV");
+        let (format, data) = chunks(&bytes[..end])?;
         let layout = parse_format(format)?;
         ensure!(
             data.len() % layout.frame_bytes() == 0,
@@ -104,7 +107,7 @@ pub fn pcm(path: &Path, layout: Layout) -> Result<Vec<u8>> {
     Ok(wav.data)
 }
 
-pub fn write(path: &Path, data: &[u8], layout: Layout) -> Result<()> {
+fn header(data: &[u8], layout: Layout) -> Result<Vec<u8>> {
     let length = u32::try_from(data.len())?;
     ensure!(
         layout.rate > 0 && layout.channels > 0 && data.len().is_multiple_of(layout.frame_bytes()),
@@ -128,9 +131,20 @@ pub fn write(path: &Path, data: &[u8], layout: Layout) -> Result<()> {
     header.extend_from_slice(&16u16.to_le_bytes());
     header.extend_from_slice(b"data");
     header.extend_from_slice(&length.to_le_bytes());
+    Ok(header)
+}
+
+pub fn write(path: &Path, data: &[u8], layout: Layout) -> Result<()> {
     use std::io::Write;
+    let bytes = header(data, layout)?;
     let mut file = fs::File::create(path)?;
-    file.write_all(&header)?;
+    file.write_all(&bytes)?;
     file.write_all(data)?;
     Ok(())
+}
+
+pub fn encode(data: &[u8], layout: Layout) -> Result<Vec<u8>> {
+    let mut bytes = header(data, layout)?;
+    bytes.extend_from_slice(data);
+    Ok(bytes)
 }

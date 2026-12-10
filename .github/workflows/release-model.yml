@@ -43,7 +43,7 @@ jobs:
           path: ${{ runner.temp }}/audio
           key: longform-audio-v1-${{ hashFiles('benchmark/manifests/longform_stitch.json') }}
       - name: Prepare and verify frozen public long-form audio
-        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio "$RUNNER_TEMP/audio"
+        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- prepare --audio "$RUNNER_TEMP/audio"
       - uses: actions/cache/save@v6
         if: steps.audio-cache.outputs.cache-hit != 'true'
         with:
@@ -85,10 +85,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful main CI for this exact source commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$GITHUB_SHA"
+        run: scripts/performance-tools/target/debug/performance-gates release "$GITHUB_SHA"
       - uses: actions/download-artifact@v8
         with:
           name: verified-model-bundle

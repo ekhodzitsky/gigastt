@@ -158,7 +158,7 @@ Screening: `benchmark/research/screen_small_quantization.py` and independent
 `benchmark/research/audit_small_quantization.py`.
 Full product run: `benchmark/.venv/bin/python benchmark/research/benchmark_small_quantization.py --mode parity-and-full`.
 Independent full audit: `benchmark/research/audit_small_quantization_full.py`.
-Resource comparison: `scripts/measure_small_quantization_resources.py`.
+Resource comparison: `measure-small-quantization-resources` in `scripts/quality-tools`.
 Individual JSON reports record exact source/model/tool identities and versions.
 
 ## Limits

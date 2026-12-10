@@ -25,6 +25,10 @@ latest package in every registry.
   [Pull requests](.github/CONTRIBUTING.md#pull-requests) for commit conventions.
 - Apply [Rust development rules](docs/rust-development.md) before editing Rust;
   keep new code within the architecture gate and use the local build-cache policy.
+- Engineering tools use Rust; retain Python only for reviewed ML/research or
+  foreign-language consumer needs in [the Python inventory](docs/python-maintenance.md).
+- Commit verified changes with English Conventional Commits and push the review
+  branch; do not merge or publish before required checks pass.
 - Never bypass Git hooks or weaken required checks to publish a change.
 
 ## Build and validation
@@ -41,7 +45,6 @@ bash scripts/check-rust-tools.sh
 cargo test --workspace --lib --bins
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run --quiet --locked --manifest-path scripts/docs-tools/Cargo.toml --
-cargo test --locked --manifest-path scripts/docs-tools/Cargo.toml
 cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
 ```
 

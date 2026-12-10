@@ -1,0 +1,228 @@
+//! Explicit ordinary, shadow and paired measurement order without fallback.
+use super::{RETAINED_BENCHMARKS, benchmark_executables, separate_empty_directories};
+use crate::{build::BuildRecord, checked};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub struct MeasurementPaths {
+    pub reports: PathBuf,
+    pub paired: Option<PathBuf>,
+    pub shadow: Option<PathBuf>,
+}
+
+impl MeasurementPaths {
+    pub fn retain_only(&self) -> bool {
+        self.paired.is_some() && self.shadow.is_none()
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.shadow.is_none() || self.paired.is_some(),
+            "tokenizer shadow requires explicit paired measurement"
+        );
+        let paths = std::iter::once(self.reports.as_path())
+            .chain(self.paired.as_deref())
+            .chain(self.shadow.as_deref())
+            .collect::<Vec<_>>();
+        separate_empty_directories(&paths)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MeasurementPair {
+    pub first: PathBuf,
+    pub second: PathBuf,
+    pub first_source: PathBuf,
+    pub second_source: PathBuf,
+    pub reports: PathBuf,
+    pub short_tokenizer: bool,
+}
+
+impl MeasurementPair {
+    fn run(&self) -> Result<()> {
+        let selections = if self.short_tokenizer {
+            vec!["--exact", "tokenizer_decode/decode_64_ids"]
+        } else {
+            vec![]
+        };
+        for (binary, source, operation) in [
+            (&self.first, &self.first_source, "--save-baseline"),
+            (&self.second, &self.second_source, "--baseline"),
+        ] {
+            crate::cancel::check()?;
+            checked(
+                Command::new(binary)
+                    .current_dir(source)
+                    .env("CRITERION_HOME", &self.reports)
+                    .args(["--bench", "--noplot", operation, "main"])
+                    .args(&selections),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct PairedMeasurement {
+    pub revisions: [String; 2],
+    pub sources: [PathBuf; 2],
+    pub targets: [PathBuf; 2],
+    pub output: PathBuf,
+}
+
+impl PairedMeasurement {
+    fn run(&self, root: &Path) -> Result<()> {
+        crate::cancel::check()?;
+        let tool = root.join("scripts/tokenizer-tools");
+        let binary = tool.join("target/release/tokenizer-comparison");
+        checked(
+            Command::new("cargo")
+                .current_dir(root)
+                .args(["build", "--release", "--locked", "--manifest-path"])
+                .arg(tool.join("Cargo.toml"))
+                .args(["--bin", "tokenizer-comparison"]),
+        )?;
+        crate::cancel::check()?;
+        checked(
+            Command::new(binary)
+                .current_dir(root)
+                .arg("measure")
+                .args(&self.revisions)
+                .arg(&self.output)
+                .arg("--base-source")
+                .arg(&self.sources[0])
+                .arg("--candidate-source")
+                .arg(&self.sources[1])
+                .arg("--base-target")
+                .arg(&self.targets[0])
+                .arg("--candidate-target")
+                .arg(&self.targets[1]),
+        )
+    }
+}
+
+pub struct BenchmarkPlan {
+    pub ordinary: Vec<MeasurementPair>,
+    pub paired: Option<PairedMeasurement>,
+}
+
+fn simple_pair(binaries: [PathBuf; 2], sources: [&Path; 2], reports: &Path) -> MeasurementPair {
+    let [first, second] = binaries;
+    MeasurementPair {
+        first,
+        second,
+        first_source: sources[0].into(),
+        second_source: sources[1].into(),
+        reports: reports.into(),
+        short_tokenizer: false,
+    }
+}
+
+fn legacy_pairs(
+    binaries: [PathBuf; 2],
+    sources: [&Path; 2],
+    reports: &Path,
+) -> Vec<MeasurementPair> {
+    let primary = simple_pair(binaries.clone(), sources, reports);
+    let mut reverse = simple_pair(
+        [binaries[1].clone(), binaries[0].clone()],
+        [sources[1], sources[0]],
+        &reports.join("order-check/reverse"),
+    );
+    reverse.short_tokenizer = true;
+    let mut control = simple_pair(
+        [binaries[0].clone(), binaries[0].clone()],
+        [sources[0], sources[0]],
+        &reports.join("order-check/control"),
+    );
+    control.short_tokenizer = true;
+    vec![primary, reverse, control]
+}
+
+fn legacy_or_retained(
+    base: &mut BTreeMap<String, PathBuf>,
+    candidate: &mut BTreeMap<String, PathBuf>,
+    sources: [&Path; 2],
+    paths: &MeasurementPaths,
+) -> Result<Vec<MeasurementPair>> {
+    let mut ordinary = Vec::new();
+    if paths.retain_only() {
+        let required = RETAINED_BENCHMARKS
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>();
+        ensure!(
+            base.keys().cloned().collect::<BTreeSet<_>>() == required,
+            "built benchmark target set differs from the paired inventory"
+        );
+    } else {
+        let tokenizer = base
+            .remove("tokenizer")
+            .context("missing tokenizer benchmark executable")?;
+        let other = candidate
+            .remove("tokenizer")
+            .context("missing tokenizer benchmark executable")?;
+        let reports = if paths.paired.is_some() {
+            paths.shadow.as_deref().context("missing shadow reports")?
+        } else {
+            &paths.reports
+        };
+        ordinary.extend(legacy_pairs([tokenizer, other], sources, reports));
+    }
+    Ok(ordinary)
+}
+
+impl BenchmarkPlan {
+    pub fn new(
+        records: &[BuildRecord; 2],
+        sources: [&Path; 2],
+        paths: &MeasurementPaths,
+    ) -> Result<Self> {
+        let mut base = benchmark_executables(&records[0])?;
+        let mut candidate = benchmark_executables(&records[1])?;
+        ensure!(
+            base.keys().eq(candidate.keys()),
+            "benchmark target sets differ between revisions"
+        );
+        let mut ordinary = legacy_or_retained(&mut base, &mut candidate, sources, paths)?;
+        for (name, first) in base {
+            let second = candidate
+                .remove(&name)
+                .context("missing comparable benchmark target")?;
+            ordinary.push(simple_pair([first, second], sources, &paths.reports));
+        }
+        let paired = paths.paired.as_ref().map(|output| PairedMeasurement {
+            revisions: records
+                .each_ref()
+                .map(|record| record.source_revision.clone()),
+            sources: sources.map(Path::to_path_buf),
+            targets: records.each_ref().map(|record| record.target_dir.clone()),
+            output: output.clone(),
+        });
+        Ok(Self { ordinary, paired })
+    }
+
+    pub fn execute(&self, root: &Path) -> Result<()> {
+        self.execute_with(&mut MeasurementPair::run, &mut |measurement| {
+            measurement.run(root)
+        })
+    }
+
+    pub(super) fn execute_with(
+        &self,
+        pair: &mut impl FnMut(&MeasurementPair) -> Result<()>,
+        paired: &mut impl FnMut(&PairedMeasurement) -> Result<()>,
+    ) -> Result<()> {
+        for measurement in &self.ordinary {
+            pair(measurement)?;
+        }
+        if let Some(measurement) = &self.paired {
+            paired(measurement)?;
+        }
+        Ok(())
+    }
+}

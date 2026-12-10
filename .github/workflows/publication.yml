@@ -32,9 +32,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- publication --start
+        run: scripts/release-tools/target/debug/manual-statuses publication --start
 
   public-content:
     needs: status-start
@@ -49,6 +52,10 @@ jobs:
         run: |
           cargo test --locked --manifest-path scripts/publication-tools/Cargo.toml
           cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test manual_workflows
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-ci-baseline
+          cargo build --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication
       - name: Check content and publication metadata
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -56,12 +63,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          BASE_SHA="$(cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-ci-baseline -- "$BASE_SHA")"
-          cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication -- --commit-range "$BASE_SHA..HEAD"
+          BASE_SHA="$(scripts/release-tools/target/debug/resolve-ci-baseline "$BASE_SHA")"
+          scripts/publication-tools/target/debug/check-publication --commit-range "$BASE_SHA..HEAD"
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'A branch run requires its pull request number'; exit 1; }
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '{pull_request: .}' > "$RUNNER_TEMP/publication-event.json"
-            cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication -- --event-file "$RUNNER_TEMP/publication-event.json" --require-reviewed-pr
+            scripts/publication-tools/target/debug/check-publication --event-file "$RUNNER_TEMP/publication-event.json" --require-reviewed-pr
           fi
 
   status-finish:
@@ -75,7 +82,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- publication
+        run: scripts/release-tools/target/debug/manual-statuses publication

@@ -384,3 +384,6 @@ fn test_workflow_still_uses_validated_source_outputs() {
     assert!(android.contains("gh release upload \"$RELEASE_TAG\""));
     assert!(!android.contains("softprops/action-gh-release"));
 }
+
+#[path = "source/native_marker.rs"]
+mod native_marker;

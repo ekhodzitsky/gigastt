@@ -132,8 +132,8 @@ from this experiment.
 
 Build the two exact revisions with `cargo build --release -p gigastt --bin gigastt`
 and save the binaries separately. Prepare the frozen corpus using
-[`scripts/longform_stitch.py`](../../../scripts/longform_stitch.py). Run
-[`scripts/benchmark_stitch_case.py`](../../../scripts/benchmark_stitch_case.py)
+[`longform-stitch`](../../../scripts/quality-tools/). Run
+[`benchmark-stitch-case`](../../../scripts/quality-tools/)
 with `--baseline`, `--candidate`, `--models`, `--audio`, a fresh `--output`,
 `--baseline-revision`, `--candidate-revision`, `--cpus 2,3` and `--rounds 7`.
 Choose two physical cores of the same type on another host. This run used a
@@ -141,7 +141,7 @@ systemd user unit with `MemoryMax=6G`, `MemorySwapMax=0`, `RuntimeMaxSec=1800`
 and `Nice=5`. The script uses the Python standard library and local assets only.
 
 The measurement helper's alignment, difference detection and readiness behavior
-are checked by `python3 scripts/test_benchmark_stitch_case.py`.
+are checked by `cargo test --locked --manifest-path scripts/quality-tools/Cargo.toml`.
 
 ## Excluded preliminary timing
 

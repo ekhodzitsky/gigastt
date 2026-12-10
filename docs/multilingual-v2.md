@@ -63,7 +63,7 @@ For manual packaging from exact local exports, start with the
 [exact manifest template](../models/templates/gigaam-multilingual-v2.toml)
 as `manifest.toml`. The encoder references 501 external, flat regular
 initializer files whose basenames are part of the ONNX graph. Put them in the
-same directory and generate the separate pinned inventory (Python 3.11+):
+same directory and generate the separate pinned inventory with the Rust tooling:
 
 ```sh
 cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin multilingual-v2-external-index -- /path/to/multilingual-v2-pack \

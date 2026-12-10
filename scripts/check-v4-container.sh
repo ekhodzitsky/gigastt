@@ -5,13 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source_root="$PWD"
 [[ $# -eq 0 || ( $# -eq 1 && "$1" == --ctc-only ) ]] || exit 2
 qualification_mode="${1:-}"
-application_version="$(python3 - <<'PY'
-import tomllib
-
-with open('Cargo.toml', 'rb') as manifest:
-    print(tomllib.load(manifest)['workspace']['package']['version'])
-PY
-)"
+application_version="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "gigastt") | .version')"
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/gigastt-v4-container.XXXXXX")"
 # These containers and images belong solely to this invocation.
 suffix="$(basename "$work" | tr '[:upper:]' '[:lower:]')"
@@ -58,15 +52,19 @@ cmp crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE "$w
 
 # The bridge profile pins compiler output bytes. Ubuntu Resolute is used only by
 # this temporary validation helper; the product image contains neither MKL nor Python.
-docker buildx build --progress plain --platform linux/amd64 --load -t "$helper" - <<'DOCKERFILE'
-FROM ubuntu@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc-15=15.2.0-16ubuntu1 binutils=2.46-3ubuntu2.1 libc6-dev=2.43-2ubuntu2.7 \
-    python3 python3-websockets=15.0.1-1build2 minisign=0.12-1build1 && \
-    rm -rf /var/lib/apt/lists/*
-DOCKERFILE
+helper_src="$work/helper-source"
+for tool in model-pack-tools container-tools; do
+    mkdir -p "$helper_src/scripts/$tool"
+    cp "scripts/$tool/Cargo.toml" "scripts/$tool/Cargo.lock" "$helper_src/scripts/$tool/"
+    cp -R "scripts/$tool/src" "$helper_src/scripts/$tool/"
+done
+mkdir -p "$helper_src/crates/gigastt/src"
+cp -R crates/gigastt/src/model_pack "$helper_src/crates/gigastt/src/"
+docker buildx build --progress plain --platform linux/amd64 --load -t "$helper" \
+    -f "$source_root/packaging/docker/Dockerfile.v4-tools" "$helper_src"
+rm -rf "$helper_src"
 docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$helper"
-docker run --rm --network none "$helper" sh -c 'gcc-15 --version; ld --version; ldd --version; dpkg-query -W gcc-15 binutils libc6-dev python3-websockets minisign'
+docker run --rm --network none "$helper" sh -c 'gcc-15 --version; ld --version; ldd --version; dpkg-query -W gcc-15 binutils libc6-dev minisign zlib1g'
 if [[ "$qualification_mode" == --ctc-only ]]; then
     source scripts/check-v4-container-ctc.sh
     run_ctc
@@ -100,8 +98,8 @@ printf '%s  %s\n' '254da0c736e3f94d8ed7beec15366f10201157a368cc82aaca7806fea49c7
 mounts=(--user "$(id -u):$(id -g)" --mount "type=bind,source=$source_root,target=/src,readonly" --mount "type=bind,source=$work,target=/inputs")
 docker run --rm --network none "${mounts[@]}" "$helper" minisign -Vm /inputs/V4-MODEL-SHA256SUMS.txt -p /src/models/gigastt-release-minisign.pub
 docker run --rm --network none "${mounts[@]}" "$helper" minisign -Vm "/inputs/$archive" -p /src/models/gigastt-release-minisign.pub
-docker run --rm --network none "${mounts[@]}" "$helper" python3 /src/scripts/package_v4_rnnt.py --offline install --archive "/inputs/$archive" --sha256 "$model_hash" --destination /inputs/pack
-docker run --rm --network none "${mounts[@]}" "$helper" python3 /src/scripts/build-v4-mkl-runtime.py "/inputs/$wheel" /inputs/runtime --cc gcc-15
+docker run --rm --network none "${mounts[@]}" "$helper" package-v4-rnnt --offline install --archive "/inputs/$archive" --sha256 "$model_hash" --destination /inputs/pack
+docker run --rm --network none "${mounts[@]}" "$helper" build-v4-mkl-runtime "/inputs/$wheel" /inputs/runtime --cc gcc-15 --source-dir /src/crates/gigastt-core/src/inference/v4/frontend
 # Inputs are owned by the runner UID; the unprivileged server UID reads them via
 # readonly mounts. Permission adjustments affect only the newly verified scratch tree.
 chmod -R a+rX "$work/pack" "$work/runtime"
@@ -150,7 +148,7 @@ docker run -d --network none --name "$server" "${model_mount[@]}" "${runtime_mou
 test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$server")" = none
 test "$(docker inspect --format '{{range .Mounts}}{{.Destination}}={{.RW}} {{end}}' "$server" | tr ' ' '\n' | sort | grep -v '^$')" = $'/models/v4=false\n/runtime/mkl=false'
 docker run --rm --network "container:$server" --mount "type=bind,source=$source_root,target=/src,readonly" "$helper" \
-    python3 /src/scripts/check-v4-container-consumer.py http://127.0.0.1:9876 /src/crates/gigastt/tests/fixtures/golos_00.wav
+    check-v4-container-consumer http://127.0.0.1:9876 /src/crates/gigastt/tests/fixtures/golos_00.wav
 docker stats --no-stream "$server"
 docker stop --time 15 "$server"
 # Successful shutdown is separate from the application's terminal WS Stop.

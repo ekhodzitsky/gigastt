@@ -70,10 +70,10 @@ only and is not redistributed. Source file checksums are frozen in the existing
 
 `inputs.json` specifies source SHA-256, frame-exact source ranges, added silence
 and prepared WAV SHA-256. Prepare the source corpus with
-[`longform_stitch.py`](../../../scripts/longform_stitch.py), then run:
+[`longform-stitch`](../../../scripts/quality-tools/), then run:
 
 ```sh
-python3 scripts/reproduce_seam_case.py \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin reproduce-seam-case -- \
   --baseline /path/to/baseline-gigastt \
   --candidate /path/to/candidate-gigastt \
   --models /path/to/models \

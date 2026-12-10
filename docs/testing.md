@@ -119,7 +119,7 @@ Model smoke and quality gates are separate from a full WER experiment. See
 The [whole-ASR comparison](performance-regressions.md#running-the-asr-check-locally)
 measures both RNN-T heads against the accepted revision on the same host.
 Its model-free failure-contract tests run with
-`python3 scripts/test-asr-performance.py`.
+`cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml`.
 A test that skips for missing assets is not evidence of model correctness.
 
 ## Load, soak and long-form quality

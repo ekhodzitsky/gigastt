@@ -830,8 +830,8 @@ crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_s
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_stereo_speakers_defaults_off | 1	1
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_stereo_speakers_flag | 1	1
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_subtitle_options | 1	1
-crates/gigastt/src/main.rs | file lines | - | 1	594
-crates/gigastt/src/main.rs | function lines | main | 1	199
+crates/gigastt/src/main.rs | file lines | - | 1	572
+crates/gigastt/src/main.rs | function lines | main | 1	177
 crates/gigastt/src/packaging.rs | arguments | run_download | 1	5
 crates/gigastt/src/packaging.rs | function lines | run_cache_gc | 1	51
 crates/gigastt/src/packaging.rs | function lines | run_download | 1	89
@@ -1079,7 +1079,6 @@ crates/gigastt/src/v4_cli.rs | inline test | test_v4_command_rejects_conflicting
 crates/gigastt/src/v4_cli.rs | inline test | test_v4_requires_explicit_full_profile_and_rejects_conflicts | 1	1
 crates/gigastt/src/v4_cli.rs | inline test | test_v4_server_file_vad_missing_sidecar_fails_startup | 1	1
 crates/gigastt/src/v4_pack.rs | arguments | validate_options | 1	6
-crates/gigastt/src/v4_pack.rs | function lines | install | 1	126
 crates/gigastt/src/v4_pack.rs | function lines | validate_options | 1	56
 crates/gigastt/tests/benchmark.rs | file lines | - | 1	1249
 crates/gigastt/tests/benchmark.rs | function lines | gate_verdict_quality | 1	73
@@ -1168,7 +1167,7 @@ docs/api.md | markdown lines | - | 1	1185
 docs/architecture.md | markdown lines | - | 1	219
 docs/benchmarks.md | markdown lines | - | 1	638
 docs/benchmarks/v4-2026-11-28/benchmark.md | markdown lines | - | 1	1170
-docs/cli.md | markdown lines | - | 1	635
+docs/cli.md | markdown lines | - | 1	634
 docs/deployment.md | markdown lines | - | 1	604
 docs/longform-stitching.md | markdown lines | - | 1	355
 docs/managed-lifecycle.md | markdown lines | - | 1	245

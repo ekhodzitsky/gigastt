@@ -30,13 +30,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - name: Build locked native tools before credentialed step
+        if: inputs.publish
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates
       - name: Require successful quality and performance checks
         if: inputs.publish
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ github.sha }}
-        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$SOURCE_COMMIT"
+        run: scripts/performance-tools/target/debug/performance-gates release "$SOURCE_COMMIT"
 
   wheels:
     needs: validate-performance

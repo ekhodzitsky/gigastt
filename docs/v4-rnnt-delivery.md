@@ -47,7 +47,7 @@ or machine-specific data are included.
 
 Build from this source for the explicit CLI installer on GNU Linux x86-64.
 The published v2.23.0 application predates `download --pack`. The signed
-model bundle is from v2.23.0. Make Python 3.11 or later and `minisign`
+model bundle is from v2.23.0. Make `minisign`
 available on `PATH`:
 
 ```sh

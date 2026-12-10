@@ -46,6 +46,9 @@ jobs:
           ref: main
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin update-homebrew-formula
       - name: Fetch and validate published checksums
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
@@ -53,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern 'SHA256SUMS.txt' --dir "$RUNNER_TEMP/homebrew" --clobber
-          cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin update-homebrew-formula -- "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
+          scripts/release-tools/target/debug/update-homebrew-formula "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
           git diff --check
 
       - name: Create or update formula pull request

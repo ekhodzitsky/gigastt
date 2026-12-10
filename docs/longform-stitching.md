@@ -116,8 +116,7 @@ under the 4 GiB memory ceiling with swap disabled; no OOM or timeout occurred.
 
 ## Reproduce
 
-Requirements: Linux with user systemd/cgroup v2, Python 3 standard library,
-GNU time, and the INT8 `rnnt`, `e2e_rnnt`, `ml_ctc` and Silero VAD models. The
+Requirements: Linux with user systemd/cgroup v2, Rust/Cargo, GNU time, and the INT8 `rnnt`, `e2e_rnnt`, `ml_ctc` and Silero VAD models. The
 models use the download pins and checksums in `model/variant.rs`. `run` is
 offline; download required models before starting it. `prepare` fetches the
 Podlodka parts through the Hugging Face datasets-server rows API and verifies
@@ -127,41 +126,42 @@ same feature set and build profile.
 
 ```sh
 audio="$HOME/.cache/gigastt/longform-stitch"
-cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio "$audio"
+cargo build --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch
+"$PWD/scripts/quality-tools/target/debug/longform-stitch" prepare --audio "$audio"
 
 # Repeat with each binary and a new output directory. Runs are sequential;
 # the harness refuses an unlimited or Orca-owned cgroup and stops on failure.
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=1200 \
-  python3 "$PWD/scripts/longform_stitch.py" run \
+  "$PWD/scripts/quality-tools/target/debug/longform-stitch" run \
   --audio "$audio" --binary /absolute/path/to/gigastt-baseline \
   --output "$audio/baseline"
 
-python3 scripts/longform_stitch.py compare \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- compare \
   --baseline "$audio/baseline" --candidate "$audio/candidate"
 
 # Geometry sweeps: serial cases only, compared against the full baseline.
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=3600 \
-  python3 "$PWD/scripts/longform_stitch.py" run --modes serial \
+  "$PWD/scripts/quality-tools/target/debug/longform-stitch" run --modes serial \
   --audio "$audio" --binary /absolute/path/to/gigastt-variant --output "$audio/variant"
-python3 scripts/longform_stitch.py compare --subset \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- compare --subset \
   --baseline "$audio/baseline" --candidate "$audio/variant"
 
 # Adjudicate every shifted-vs-unshifted disagreement on the official example
 # against the reference; `--windows` adds the per-window copies from `pause`.
-python3 scripts/longform_stitch.py residuals \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- residuals \
   --run "$audio/candidate" --windows "$audio/pause" --output "$audio/residuals.json"
 
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=300 \
-  python3 "$PWD/scripts/longform_stitch.py" performance \
+  "$PWD/scripts/quality-tools/target/debug/longform-stitch" performance \
   --audio "$audio" --baseline /absolute/path/to/gigastt-baseline \
   --candidate /absolute/path/to/gigastt-candidate --output "$audio/performance"
 
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=1200 \
-  python3 "$PWD/scripts/longform_stitch.py" pause \
+  "$PWD/scripts/quality-tools/target/debug/longform-stitch" pause \
   --audio "$audio" --binary /absolute/path/to/gigastt-baseline \
   --baseline "$audio/baseline" --output "$audio/pause"
 ```
@@ -179,7 +179,7 @@ the official example, 3 seconds of leading silence still changed four
 `e2e_rnnt` words and one `ml_ctc` word, while the 22-second control changed
 none. Every reported item was adjudicated against the reference, with
 original-audio times and the per-window copies decoded before stitching
-(`scripts/longform_stitch.py residuals`, window dumps from `pause`):
+(`longform-stitch residuals`, window dumps from `pause`):
 
 | Head | Time (s) | 0 s shift | 3 s shift | Reference | Window that produced each copy |
 |---|---:|---|---|---|---|
