@@ -10,6 +10,7 @@ pub mod baseline;
 pub mod homebrew;
 pub mod source;
 pub mod statuses;
+pub mod swift_package;
 
 /// Validate immutable lowercase Git commit identities.
 pub fn is_commit(value: &str) -> bool {

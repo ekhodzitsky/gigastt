@@ -402,20 +402,7 @@ jobs:
           # may have fallen behind main; rebase onto the current tip first.
           git fetch --depth=1 origin main
           git reset --hard origin/main
-          python3 - <<'PY'
-          import os, re, pathlib
-          url = os.environ["ASSET_URL"]
-          checksum = os.environ["CHECKSUM"]
-          p = pathlib.Path("packaging/swift/Package.swift")
-          text = p.read_text()
-          text, n_url = re.subn(r'(url:\s*")[^"]*(")', lambda m: m.group(1) + url + m.group(2), text, count=1)
-          text, n_sum = re.subn(r'(checksum:\s*")[^"]*(")', lambda m: m.group(1) + checksum + m.group(2), text, count=1)
-          if n_url != 1 or n_sum != 1:
-              raise SystemExit(f"expected exactly 1 url and 1 checksum substitution, got {n_url}/{n_sum}")
-          p.write_text(text)
-          print(f"url -> {url}")
-          print(f"checksum -> {checksum}")
-          PY
+          cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin update-swift-package --
           sed -n '18,22p' packaging/swift/Package.swift
 
       - name: Commit + push Package.swift

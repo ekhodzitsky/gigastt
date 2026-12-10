@@ -4,7 +4,6 @@ use anyhow::{Result, ensure};
 use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 pub const NON_TOKENIZER_CASES: [&str; 12] = [
@@ -74,24 +73,9 @@ fn check_ordinary(root: &Path) -> Result<usize> {
 }
 
 fn validate_paired_tokenizer(path: &Path, revisions: [&str; 2]) -> Result<()> {
-    // The qualified tokenizer validator owns raw statistical recomputation,
-    // native/ELF receipts, and runner identity checks. Keep its complete
-    // implementation until that independently qualified tool is migrated.
-    let script_dir = repository_root().join("scripts").canonicalize()?;
-    let script = "import sys; sys.path.insert(0, sys.argv[1]); from tokenizer_comparison import validate; validate(*sys.argv[2:])";
-    let output = Command::new("python3")
-        .arg("-I")
-        .arg("-c")
-        .arg(script)
-        .arg(script_dir)
-        .arg(path)
-        .args(revisions)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "paired tokenizer validation failed: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    let root = repository_root().canonicalize()?;
+    let repository = gigastt_tokenizer_tools::identity::Repository::new(&root);
+    gigastt_tokenizer_tools::receipts::validate(&repository, path, revisions[0], revisions[1])?;
     Ok(())
 }
 

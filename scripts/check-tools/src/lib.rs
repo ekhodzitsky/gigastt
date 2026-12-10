@@ -3,6 +3,7 @@
 pub mod android;
 pub mod model_baseline;
 pub mod release;
+pub mod runtime_isolation;
 pub mod wer;
 
 use anyhow::{Context, Result};

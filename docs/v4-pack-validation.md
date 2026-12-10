@@ -285,7 +285,7 @@ runtime below. There is no v4 streaming or batching claim.
 
 The 42,496-byte coefficient asset contains the exact pinned author's FP32
 Hann window (320 values) followed by the HTK mel-major 64×161 matrix, with
-no precision reduction. `scripts/extract-v4-frontend.py` reconstructs it from
+no precision reduction. `extract-v4-frontend` in `scripts/model-tools` reconstructs it from
 the pinned safetensors checkpoint after its exact SHA-256 check, reading
 only `model.preprocessor.featurizer.0.spectrogram.window` and `mel_scale.fb` and
 transposing the latter. Asset SHA-256 is

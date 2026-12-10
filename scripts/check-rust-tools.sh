@@ -2,7 +2,7 @@
 # Verify independent Rust tooling without rebuilding the inference workspace.
 set -euo pipefail
 
-for manifest in scripts/*/Cargo.toml benchmark/gates/Cargo.toml; do
+for manifest in scripts/*/Cargo.toml benchmark/*/Cargo.toml; do
     [ -f "$manifest" ] || continue
     echo "Checking $manifest"
     cargo fmt --manifest-path "$manifest" -- --check

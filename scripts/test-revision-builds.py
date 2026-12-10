@@ -104,7 +104,7 @@ class RevisionBuildTests(unittest.TestCase):
         proof = bench.split('- name: Check accepted physical performance identity', 1)[1]
         proof = proof.split('- name: Compare independently built revisions', 1)[0]
         self.assertIn('id: identity', proof)
-        self.assertIn('scripts/performance_identity.py check bench', proof)
+        self.assertIn('scripts/identity-tools/target/debug/performance-identity check bench', proof)
         self.assertNotRegex(proof, r'(?m)^\s*(?:if|continue-on-error):')
         self.assertIn('args=(--base "$BASE_SHA" --candidate "$GITHUB_SHA")', gate)
         self.assertIn('MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}', gate)

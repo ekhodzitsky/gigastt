@@ -11,6 +11,7 @@ use std::{
 pub mod bundle;
 pub mod external_index;
 pub mod fp32;
+pub mod frontend;
 pub mod recognition;
 
 pub fn repository_root() -> Result<PathBuf> {

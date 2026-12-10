@@ -31,7 +31,7 @@ Before any production change, tests should fail for final-impulse survival, comp
 The published probe source is `scripts/resampling_length_probe.rs`; its runner copies that source and the current production resampler into a persistent cache crate, keeping the repository Cargo configuration unchanged:
 
 ```sh
-python3 scripts/run_resampling_length_probe.py > /tmp/resampling_probe.json
+cargo run --quiet --locked --manifest-path benchmark/gates/Cargo.toml --bin run-resampling-length-probe -- > /tmp/resampling_probe.json
 ```
 
 The runner uses only existing cached dependencies (`cargo --offline`); its default cache is `~/.cache/gigastt-small-diagnosis/resampling-probe-repro/`. A later production change can alter the output, so compare it with the recorded JSON and the repository revision under investigation. This synthetic audit does not substitute for the repository's required unit/clippy checks when implementing a fix.

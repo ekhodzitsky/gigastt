@@ -1,0 +1,30 @@
+[package]
+name = "gigastt-identity-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+regex = "1"
+flate2 = "1"
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+tempfile = "3"
+wait-timeout = "0.2"
+zip = { version = "9.4.1", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "0.31", features = ["sched"] }
+
+[profile.dev]
+debug = 0
+[profile.test]
+debug = 0
+
+[[bin]]
+name = "performance-identity"
+path = "src/main.rs"

@@ -18,6 +18,8 @@ research benefit that Rust would not provide as simply.
 | Simple command composition | Shell, not a new Python program |
 
 For any new Python file, document the dependency or interoperability reason.
+The architecture checker rejects unreviewed and stale inventory paths. New
+research Python must be outside the engineering scripts directory.
 Do not introduce Python for conventional filesystem or JSON automation.
 A subprocess bridge to an existing research module is transitional, not a
 reason to create a second implementation of a gate.
@@ -28,9 +30,10 @@ reason to create a second implementation of a gate.
 at the start of the maintenance review: 211 files, 34,687 lines, including
 tests. Of those, 105 independent engineering files were identified for
 migration and 106 research/client files for retention. The status column
-distinguishes completed ports from remaining migration work. The initial
-verified batch replaces 49 Python sources and tests; the other 56 independent
+distinguishes completed ports from remaining migration work. The verified ports replace 68 Python sources and tests; the other 37 independent
 engineering files remain migration inputs until equivalent native tools pass.
+Embedded Python snippets in CI have also been replaced by native tools or
+short shell composition.
 
 - `scripts/` contains operational tools, organized as focused Rust packages
   and the remaining engineering migration inputs.

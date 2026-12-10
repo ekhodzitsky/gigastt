@@ -115,8 +115,8 @@ Run locally on an otherwise idle Linux host:
 
 ```sh
 cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root /tmp/model-bundle
-python3 scripts/longform_stitch.py prepare --audio /tmp/model-audio
-python3 scripts/model-quality.py --binary target/release/gigastt --head e2e_rnnt \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio /tmp/model-audio
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-quality -- --binary target/release/gigastt --head e2e_rnnt \
   --baseline /tmp/model-bundle/baseline/e2e_rnnt \
   --candidate /tmp/model-bundle/candidate/e2e_rnnt \
   --audio /tmp/model-audio --output /tmp/model-e2e-results
@@ -128,10 +128,10 @@ with resource measurements. Keep the complete evidence when a candidate fails.
 To reproduce short-form evidence with the existing Golos WAV corpus:
 
 ```sh
-python3 scripts/measure-model-short-quality.py --binary target/release/gigastt \
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin measure-model-short-quality -- --binary target/release/gigastt \
   --models /tmp/model-bundle --audio "$HOME/.gigastt/benchmarks/golos_wav" \
   --output /tmp/model-golos-results
-python3 scripts/model-short-quality.py
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-short-quality --
 ```
 
 The second command checks the committed report selected by

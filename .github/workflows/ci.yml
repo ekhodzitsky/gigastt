@@ -62,7 +62,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify performance identity controls
-        run: python3 scripts/test_performance_identity.py
+        run: cargo test --locked --manifest-path scripts/identity-tools/Cargo.toml
       - id: resolve
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -95,7 +95,7 @@ jobs:
       - run: python3 scripts/test-v4-container-ctc.py
       - run: cargo test --locked --manifest-path scripts/release-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/performance-tools/Cargo.toml
-      - run: python3 scripts/test_tokenizer_comparison.py
+      - run: cargo test --locked --manifest-path scripts/tokenizer-tools/Cargo.toml
       - run: python3 scripts/test_criterion_pilot.py
       - run: python3 scripts/test-asr-performance.py
       - run: cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
@@ -114,144 +114,9 @@ jobs:
     name: Runtime Isolation
     steps:
       - uses: actions/checkout@v7
-      - name: Check ort is isolated to runtime/ort
-        run: |
-          set -e
-          python3 - <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          # ort types must not leak outside the runtime/ort implementation.
-          # Test code (dedicated test files and #[cfg(test)] mod tests blocks)
-          # is allowed to import concrete ort helpers.
-          PATTERNS = [
-              r"^use ort::",
-              r"^extern crate ort",
-              r"runtime::ort",
-              r"\bOrtFactory\b",
-              r"\bOrtRuntime\b",
-              r"\bOrtSession\b",
-              r"\bOrtExecutionProvider\b",
-          ]
-          COMBINED_RE = re.compile("|".join(f"(?:{p})" for p in PATTERNS))
-          CFG_TEST_RE = re.compile(r"^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$")
-          MOD_TESTS_RE = re.compile(r"^mod tests\b")
-
-          def count_braces(line):
-              """Net brace delta on a line, ignoring // comments."""
-              if "//" in line:
-                  line = line.split("//", 1)[0]
-              return line.count("{") - line.count("}")
-
-          def test_line_indices(lines):
-              """Return 1-based line numbers inside #[cfg(test)] mod tests { ... }."""
-              indices = set()
-              i = 0
-              while i < len(lines):
-                  if CFG_TEST_RE.match(lines[i].strip()):
-                      j = i + 1
-                      while j < len(lines) and not lines[j].strip():
-                          j += 1
-                      if j < len(lines) and MOD_TESTS_RE.match(lines[j].strip()):
-                          depth = count_braces(lines[j])
-                          for k in range(i, j + 1):
-                              indices.add(k + 1)
-                          k = j + 1
-                          while k < len(lines) and depth > 0:
-                              indices.add(k + 1)
-                              depth += count_braces(lines[k])
-                              k += 1
-                          i = k
-                          continue
-                  i += 1
-              return indices
-
-          CANDLE_PATTERNS = [
-              r"^use candle_core::",
-              r"^use candle_nn::",
-              r"^extern crate candle_core",
-              r"^extern crate candle_nn",
-              r"\bcandle_core\b",
-              r"\bcandle_nn\b",
-          ]
-          CANDLE_RE = re.compile("|".join(f"(?:{p})" for p in CANDLE_PATTERNS))
-
-          violations = []
-          candle_violations = []
-          def is_test_path(path):
-              # Dedicated test files after the home-tests split, plus
-              # conventional tests/ directories.
-              name = path.name
-              return (
-                  "tests" in path.parts
-                  or name == "tests.rs"
-                  or name.endswith("_tests.rs")
-              )
-
-          for path in Path("crates").rglob("*.rs"):
-              if any(a == "runtime" and b == "ort"
-                     for a, b in zip(path.parts, path.parts[1:])):
-                  continue
-              if is_test_path(path):
-                  continue
-
-              is_candle = any(a == "runtime" and b == "candle"
-                              for a, b in zip(path.parts, path.parts[1:]))
-              lines = path.read_text(encoding="utf-8").splitlines()
-              test_indices = test_line_indices(lines)
-              for lineno, line in enumerate(lines, start=1):
-                  if lineno in test_indices:
-                      continue
-                  if COMBINED_RE.search(line):
-                      violations.append(f"{path}:{lineno}:{line}")
-                  if not is_candle and CANDLE_RE.search(line):
-                      candle_violations.append(f"{path}:{lineno}:{line}")
-
-          if violations:
-              print("ERROR: ort runtime leaks detected outside runtime/ort:")
-              for v in violations:
-                  print(v)
-              sys.exit(1)
-          print("OK: ort is isolated")
-
-          if candle_violations:
-              print("ERROR: candle_core/candle_nn used outside runtime/candle/:")
-              for v in candle_violations:
-                  print(v)
-              sys.exit(1)
-          print("OK: candle is isolated")
-
-          OBJC2_PATTERNS = [
-              # Whole objc2 family, underscore form (Rust paths/imports):
-              # objc2, objc2_core_ml, objc2_foundation, objc2_app_kit, ...
-              r"\bobjc2(_\w+)?\b",
-              # Dash form (Cargo manifest / doc references): objc2-core-ml, ...
-              r"\bobjc2-[\w-]+\b",
-          ]
-          OBJC2_RE = re.compile("|".join(f"(?:{p})" for p in OBJC2_PATTERNS))
-
-          objc2_violations = []
-          for path in Path("crates").rglob("*.rs"):
-              is_coreml = any(a == "runtime" and b == "coreml"
-                              for a, b in zip(path.parts, path.parts[1:]))
-              if is_coreml or is_test_path(path):
-                  continue
-              lines = path.read_text(encoding="utf-8").splitlines()
-              test_indices = test_line_indices(lines)
-              for lineno, line in enumerate(lines, start=1):
-                  if lineno in test_indices:
-                      continue
-                  if OBJC2_RE.search(line):
-                      objc2_violations.append(f"{path}:{lineno}:{line}")
-
-          if objc2_violations:
-              print("ERROR: objc2 (objc2/objc2_foundation/objc2_core_ml/...) used outside runtime/coreml/:")
-              for v in objc2_violations:
-                  print(v)
-              sys.exit(1)
-          print("OK: objc2 is isolated")
-          PY
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check ort, Candle and objc2 runtime boundaries
+        run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-runtime-isolation --
 
   benchmark-pytest:
     runs-on: ubuntu-latest
@@ -350,9 +215,7 @@ jobs:
       - name: Model packaging and long-form gate self-tests
         run: |
           cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
-          python3 scripts/test-model-quality.py
-          python3 scripts/test-model-short-quality.py
-          python3 scripts/test-longform-prepare.py
+          cargo test --locked --manifest-path scripts/quality-tools/Cargo.toml
           cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
       - uses: taiki-e/install-action@v2
         with:
@@ -572,13 +435,15 @@ jobs:
             curl --fail --location --retry 3 'https://huggingface.co/onnx-community/wespeaker-voxceleb-resnet34-LM/resolve/main/onnx/model.onnx' -o "$model"
           fi
           echo "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb  $model" | sha256sum -c -
+      - name: Build performance identity tool
+        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-        run: python3 scripts/performance_identity.py check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/identity-tools/target/debug/performance-identity check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare actual base and candidate speaker resources and quality
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -588,7 +453,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/performance_identity.py record speaker --base "$BASE_SHA"
+        run: scripts/identity-tools/target/debug/performance-identity record speaker --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
@@ -635,13 +500,15 @@ jobs:
           key: asr-performance-${{ hashFiles('scripts/asr-performance-assets.json') }}
       - name: Provision both pinned ASR heads
         run: python3 scripts/asr-performance.py --provision-models "$HOME/.gigastt/asr-performance-models"
+      - name: Build performance identity tool
+        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-        run: python3 scripts/performance_identity.py check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/identity-tools/target/debug/performance-identity check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare full ASR revisions
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -651,7 +518,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: python3 scripts/performance_identity.py record asr --base "$BASE_SHA"
+        run: scripts/identity-tools/target/debug/performance-identity record asr --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
@@ -1237,6 +1104,8 @@ jobs:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Build performance identity tool
+        run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
         id: identity
         env:
@@ -1244,7 +1113,12 @@ jobs:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: python3 scripts/performance_identity.py check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/identity-tools/target/debug/performance-identity check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+      - name: Build qualified tokenizer tool
+        if: steps.identity.outputs.reused != 'true'
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: cargo build --quiet --release --locked --manifest-path scripts/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
       - name: Compare independently built revisions
         if: steps.identity.outputs.reused != 'true'
         id: compare
@@ -1280,7 +1154,7 @@ jobs:
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: python3 scripts/performance_identity.py record bench --base "$BASE_SHA"
+        run: scripts/identity-tools/target/debug/performance-identity record bench --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'

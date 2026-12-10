@@ -127,7 +127,7 @@ same feature set and build profile.
 
 ```sh
 audio="$HOME/.cache/gigastt/longform-stitch"
-python3 scripts/longform_stitch.py prepare --audio "$audio"
+cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio "$audio"
 
 # Repeat with each binary and a new output directory. Runs are sequential;
 # the harness refuses an unlimited or Orca-owned cgroup and stops on failure.

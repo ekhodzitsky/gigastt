@@ -72,8 +72,15 @@ def measure_tokenizer_shadow(base, candidate, reports):
 
 
 def measure_paired_tokenizer(base, candidate, output, **role_paths):
-    from tokenizer_comparison import measure
-    return measure(base, candidate, output, **role_paths)
+    manifest = ROOT / 'scripts/tokenizer-tools/Cargo.toml'
+    binary = ROOT / 'scripts/tokenizer-tools/target/release/tokenizer-comparison'
+    if not binary.is_file():
+        subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path',
+                        str(manifest), '--bin', 'tokenizer-comparison'], cwd=ROOT, check=True)
+    command = [str(binary), 'measure', base, candidate, str(output)]
+    for name, path in role_paths.items():
+        command.extend(['--' + name.replace('_', '-'), str(path)])
+    subprocess.run(command, cwd=ROOT, check=True)
 
 
 def measure_benchmarks(records, base_source, candidate_source, reports, *,

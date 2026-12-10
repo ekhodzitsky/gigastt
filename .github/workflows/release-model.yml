@@ -24,7 +24,7 @@ jobs:
         if: inputs.publish
         run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin model-release-baseline --
       - name: Require complete short-form evidence without quality regression
-        run: python3 scripts/model-short-quality.py
+        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-short-quality --
       - name: Install native prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
@@ -33,9 +33,7 @@ jobs:
         run: |
           cargo build --release -p gigastt --locked
           cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
-          python3 scripts/test-model-quality.py
-          python3 scripts/test-model-short-quality.py
-          python3 scripts/test-longform-prepare.py
+          cargo test --locked --manifest-path scripts/quality-tools/Cargo.toml
           cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
       - name: Rebuild both heads from verified FP32 sources
         run: cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root "$RUNNER_TEMP/model-bundle"
@@ -45,7 +43,7 @@ jobs:
           path: ${{ runner.temp }}/audio
           key: longform-audio-v1-${{ hashFiles('benchmark/manifests/longform_stitch.json') }}
       - name: Prepare and verify frozen public long-form audio
-        run: python3 scripts/longform_stitch.py prepare --audio "$RUNNER_TEMP/audio"
+        run: cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin prepare-longform -- --audio "$RUNNER_TEMP/audio"
       - uses: actions/cache/save@v6
         if: steps.audio-cache.outputs.cache-hit != 'true'
         with:
@@ -54,7 +52,7 @@ jobs:
       - name: Require quality and performance non-regression for both heads
         run: |
           for head in rnnt e2e_rnnt; do
-            python3 scripts/model-quality.py \
+            cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin model-quality -- \
               --binary target/release/gigastt --head "$head" \
               --baseline "$RUNNER_TEMP/model-bundle/baseline/$head" \
               --candidate "$RUNNER_TEMP/model-bundle/candidate/$head" \

@@ -1,0 +1,28 @@
+[package]
+name = "gigastt-benchmark-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+indexmap = "2"
+tempfile = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ureq = { version = "3.3", default-features = false }
+tungstenite = "0.30"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["signal", "process"] }
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0

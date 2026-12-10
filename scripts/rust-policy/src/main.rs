@@ -7,6 +7,8 @@ use std::{
 };
 use syn::visit::{self, Visit};
 
+mod python_scope;
+
 type Findings = BTreeMap<String, usize>;
 
 struct Audit<'a> {
@@ -99,7 +101,7 @@ fn scan_rust(path: &str, source: &str) -> Findings {
     audit.findings
 }
 
-fn scan(root: &Path) -> Findings {
+fn maintained_paths(root: &Path) -> Vec<String> {
     let output = Command::new("git")
         .args([
             "ls-files",
@@ -113,9 +115,17 @@ fn scan(root: &Path) -> Findings {
         .expect("list maintained files");
     assert!(output.status.success());
     let paths = String::from_utf8(output.stdout).expect("UTF-8 paths");
+    paths
+        .split('\0')
+        .filter(|path| !path.is_empty() && root.join(path).is_file())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn scan(root: &Path, paths: &[String]) -> Findings {
     let mut findings = Findings::new();
-    for path in paths.split('\0').filter(|path| !path.is_empty()) {
-        if path == "CHANGELOG.md" || !root.join(path).is_file() {
+    for path in paths {
+        if path == "CHANGELOG.md" {
             continue;
         }
         if path.ends_with(".rs") {
@@ -154,7 +164,8 @@ fn repository_root() -> PathBuf {
 
 fn main() {
     let root = repository_root();
-    let findings = scan(&root);
+    let paths = maintained_paths(&root);
+    let findings = scan(&root, &paths);
     if std::env::args().nth(1).as_deref() == Some("--snapshot") {
         for (key, value) in findings {
             println!("{key}\t{value}");
@@ -164,7 +175,10 @@ fn main() {
     let saved =
         fs::read_to_string(root.join("scripts/rust-policy/baseline.tsv")).expect("read baseline");
     let allowed = baseline(&saved);
-    let failures = changes(&findings, &allowed);
+    let mut failures = changes(&findings, &allowed);
+    let inventory =
+        fs::read_to_string(root.join("docs/python-inventory.tsv")).expect("read Python inventory");
+    failures.extend(python_scope::validate(&inventory, paths));
     for failure in &failures {
         eprintln!("{failure}");
     }

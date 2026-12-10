@@ -65,6 +65,10 @@ The server and CLI use the Candle backend automatically when built with `--featu
 (both `default_factory` and `production_factory` route to Candle under the feature). Usage is
 otherwise identical to the default build.
 
+The [December 2026 dependency comparison](../benchmark/results/candle_dependency_20261210/README.md)
+records the local 0.11.0-to-0.11.1 short-file comparison and its limitations.
+It does not replace the release acceptance gates.
+
 ## Notes on packaging
 
 The implementation compiles against **upstream `candle` 0.11.1** with no API changes, so

@@ -56,13 +56,13 @@ exports, checkpoints and MKL binaries are not included.
 
 ## Build and reproduce from exact local exports
 
-Use Python 3.11+ on Linux/glibc with a filesystem supporting atomic no-replace
+Use Rust/Cargo on Linux/glibc with a filesystem supporting atomic no-replace
 rename. The tool accepts only the catalogue's qualified local runtime bytes.
 It does not export, quantize, run inference or modify source directories.
 For CTC, supply both exact qualified file/native directories:
 
 ```sh
-python3 scripts/package_v4_profiles.py --offline \
+cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
   --bundle gigaam-v4-ctc-fp32-cpu-v1 build \
   --file-dir /path/to/qualified-ctc-file --native-dir /path/to/qualified-ctc-native \
   --output-dir /path/to/new-archives
@@ -74,7 +74,7 @@ containing the exact `vad.onnx`. The output contains numbered `.tar.gz`
 volumes, canonical `index.json` (outer SHA-256/size for every volume in order)
 and `index.sha256`. Fixed volume bounds, member order, USTAR headers, zero
 padding and gzip metadata give repeatable archive bytes on the same
-Python/zlib toolchain. Raw tar size is at most 1.7 GB per volume; compressed
+Rust/zlib toolchain. Raw tar size is at most 1.7 GB per volume; compressed
 size is bounded at 2 GB (decimal).
 
 A deterministic second build can stream directly to SHA-256 and a byte counter
@@ -152,7 +152,7 @@ Use the separate [release verification guide](verifying-releases.md) for the
 application archive, catalogue, signed checksum manifest and model signatures.
 
 ```sh
-python3 scripts/package_v4_profiles.py --offline \
+cargo run --quiet --release --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin package-v4-profiles -- --offline \
   --bundle gigaam-v4-ctc-fp32-cpu-v1 install \
   --index /path/to/new-archives/index.json --index-sha256 "$INDEX_SHA256" \
   --signature /path/to/index.minisig --public-key /path/to/trusted-minisign.pub \

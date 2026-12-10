@@ -1,6 +1,7 @@
 //! Model-independent benchmark comparisons and sidecar-contention reporting.
 
 pub mod dual_constraint;
+pub mod resampling;
 pub mod sidecar;
 
 use anyhow::{Context, Result};

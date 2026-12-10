@@ -496,7 +496,7 @@ measurement protocol (boards, storage variants, warm-up, metrics) lives in
 [`docs/edge-raspberry-pi-roadmap.md`](edge-raspberry-pi-roadmap.md);
 operators run it on-device with
 [`scripts/bench_edge_pi.sh`](../scripts/bench_edge_pi.sh), which wraps
-[`benchmark/bench_edge.py`](../benchmark/bench_edge.py) (cold-start, RSS@ready,
+[`bench-edge`](../benchmark/tools/) (cold-start, RSS@ready,
 warm RTF, RSS after decode, WebSocket time-to-first-partial).
 
 | Platform | Head | RTF | Memory after warm decode | Cold-start | TTFP |
