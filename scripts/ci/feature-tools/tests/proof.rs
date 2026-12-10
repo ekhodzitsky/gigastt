@@ -47,6 +47,15 @@ fn test_alias_is_only_a_label_and_dependency_is_not_alias() {
 }
 
 #[test]
+fn test_dedicated_feature_checks_are_witnessed() {
+    let commands = proof::witness_commands();
+    assert_eq!(
+        commands.len(),
+        proof::WITNESSES.len() + proof::FEATURE_CHECKS.len()
+    );
+}
+
+#[test]
 fn test_missing_coverage_fails() {
     let full = BTreeSet::from([("core".to_owned(), selected("a"))]);
     assert!(proof::compare_coverage(&full, &BTreeSet::new()).is_err());

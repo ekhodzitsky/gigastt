@@ -132,7 +132,7 @@ pub fn receipt_name(scope: &Scope, partition: u32) -> String {
     )
 }
 
-/// Native alias witnesses are physically checked only by the first reduced partition.
+/// Native coverage witnesses are physically checked only by the first reduced partition.
 pub fn expected_witnesses(mode: Mode, partition: u32) -> Vec<Command> {
     if mode == Mode::Reduced && partition == PARTITIONS[0] {
         crate::proof::witness_commands()
@@ -182,7 +182,7 @@ pub fn validate_receipt(receipt: &Receipt, scope: &Scope, partition: u32) -> Res
     validate_rows(receipt)?;
     ensure!(
         receipt.witnesses == expected_witnesses(receipt.mode, partition),
-        "invalid alias witness coverage"
+        "invalid witness coverage"
     );
     Ok(())
 }
