@@ -402,20 +402,6 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 asr.install_probe(root, revision, harness)
 
-    def test_release_rejects_missing_or_unsuccessful_asr_job(self):
-        spec = importlib.util.spec_from_file_location('gates', Path(__file__).with_name('performance-gates.py'))
-        gates = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(gates)
-        run = {'id': 10, 'head_sha': 'a' * 40, 'event': 'workflow_dispatch',
-               'head_branch': 'main', 'status': 'completed', 'conclusion': 'success'}
-        jobs = [{'name': name, 'conclusion': 'success'} for name in gates.REQUIRED_JOBS
-                if name != 'ASR performance']
-        with self.assertRaises(ValueError): gates.check_release([run], jobs, 'a' * 40)
-        for result in ['failure', 'cancelled', 'skipped', None]:
-            with self.subTest(result=result), self.assertRaises(ValueError):
-                gates.check_release([run], jobs + [{'name': 'ASR performance', 'conclusion': result}], 'a' * 40)
-        self.assertEqual(gates.check_release([run], jobs + [{'name': 'ASR performance', 'conclusion': 'success'}], 'a' * 40), 10)
-
     def test_ci_and_release_require_comparison(self):
         root = Path(__file__).resolve().parents[1]
         ci = (root / '.github/workflows/ci.yml').read_text()
@@ -426,7 +412,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertIn('asr-performance', smoke)
         self.assertIn('ASR_RESULT: ${{ needs.asr-performance.result }}', smoke)
         self.assertIn('test "$ASR_RESULT" = success', smoke)
-        self.assertIn('ASR performance', (root / 'scripts/performance-gates.py').read_text())
+        self.assertIn('ASR performance', (root / 'scripts/performance-tools/src/release.rs').read_text())
 
 
 if __name__ == '__main__': unittest.main()

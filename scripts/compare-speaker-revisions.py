@@ -157,7 +157,8 @@ def main():
                           f'{records[0]["embedding_seconds"]:.4f} s, '
                           f'peak RSS {records[0]["peak_rss_kib"]} KiB', flush=True)
                     (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
-            run('python3', str(ROOT / 'scripts/performance-gates.py'), 'speaker-revisions',
+            run('cargo', 'run', '--quiet', '--locked', '--manifest-path',
+                str(ROOT / 'scripts/performance-tools/Cargo.toml'), '--bin', 'performance-gates', '--', 'speaker-revisions',
                 str(output / 'report.json'))
         finally:
             for tree in reversed(worktrees):

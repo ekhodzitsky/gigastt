@@ -6,8 +6,7 @@ the CPU encoder a writable cache, binds loopback, waits until the pool is
 ready, and on shutdown `wait`s so no child is left running.
 
 This is not a new SDK. Talk to the server with the existing clients in
-[Quickstarts](quickstarts.md) (Go module, `@gigastt/client`, or the one-file
-programs under [`examples/`](../examples/)). In-process Python, Node, Swift,
+[Quickstarts](quickstarts.md) (Go module or `@gigastt/client`). In-process Python, Node, Swift,
 and Kotlin bindings in that same guide do not spawn a process at all. Packaging
 of the library itself is [embedding-packaging.md](embedding-packaging.md).
 
@@ -177,7 +176,7 @@ See [Air-gapped / offline installation](deployment.md#air-gapped--offline-instal
 |---|---|
 | Supervise `gigastt serve` | This page and [`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh) |
 | Typed WebSocket client | [sdks/go](../sdks/go/README.md), [sdks/js](../sdks/js/README.md) (`@gigastt/client`) |
-| One-file client, no package | [`examples/`](../examples/) |
+| Direct HTTP or WebSocket client | [API](api.md) |
 | In-process, no child | [Quickstarts](quickstarts.md) (Python, Node, Swift, Kotlin) |
 | CLI surface | [cli.md](cli.md) |
 

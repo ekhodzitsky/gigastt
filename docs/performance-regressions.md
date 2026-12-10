@@ -109,7 +109,7 @@ below +5%. Missing, malformed, nonfinite, misidentified or incomplete
 measurements, an invalid control or a resource/build failure fail closed.
 
 The production checker is explicitly invoked as
-`performance-gates.py criterion-paired`. The default no-shadow CI route
+`performance-gates criterion-paired`. The default no-shadow CI route
 passes `--retained-only` to require exactly the seven independent benchmark
 executables in each role. The optional shadow route and archived full-inventory
 checks retain the legacy tokenizer build requirement. In either mode the
@@ -420,7 +420,7 @@ Provision the default model directory with `gigastt download` (without
 cargo test -p gigastt-core --release --locked --lib \
   inference::diarization::model_tests::test_speaker_quality_and_latency_against_cpu_oracle \
   -- --ignored --exact --test-threads=1 --nocapture
-python3 scripts/test-performance-gates.py
+cargo test --locked --manifest-path scripts/performance-tools/Cargo.toml
 ```
 
 On Linux, run the mandatory comparison with an immutable base commit:

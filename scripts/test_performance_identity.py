@@ -17,7 +17,7 @@ class IdentityTests(unittest.TestCase):
         p.check_paths([("M", "scripts/feature_powerset.py"), ("M", "docs/performance-regressions.md")])
         for item in [("A", "scripts/feature_powerset.py"), ("D", "docs/performance-regressions.md"),
                      ("M", "Cargo.lock"), ("M", "crates/gigastt-core/build.rs"),
-                     ("M", "docs/examples/model.toml"), ("M", "scripts/performance_identity.py")]:
+                     ("M", "models/templates/model.toml"), ("M", "scripts/performance_identity.py")]:
             with self.subTest(item=item), self.assertRaises(p.NotIdentical):
                 p.check_paths([item])
 

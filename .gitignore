@@ -78,3 +78,6 @@ benchmark/oracle/fleurs_ru_int8/
 .coverage.*
 htmlcov/
 *.profdata
+
+# Local model cache (never publish)
+/.gigastt/

@@ -9,7 +9,7 @@ Every original SHA-256 is checked against the baseline. Every output is independ
 Preparation:
 
 ```sh
-benchmark/.venv/bin/python scripts/prepare_multilingual_telephony.py \
+benchmark/.venv/bin/python benchmark/research/prepare_multilingual_telephony.py \
   --baseline benchmark/results/multilingual_1000_20261001 \
   --output benchmark/results/multilingual_telephony_20261001 \
   --cache ~/.cache/gigastt-multilingual-telephony --workers 4

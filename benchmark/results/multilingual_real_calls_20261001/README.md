@@ -60,18 +60,18 @@ One candidate startup preflight was rejected before any request because the prec
 
 ## Reproduction
 
-Run the existing `scripts/prepare_telephone_segments.py` against the persistent Babel cache to create `~/.cache/gigastt-real-calls/babel_oracle/`. The persistent MATERIAL full-channel and oracle manifests are reused unchanged.
+Run the existing `benchmark/research/prepare_telephone_segments.py` against the persistent Babel cache to create `~/.cache/gigastt-real-calls/babel_oracle/`. The persistent MATERIAL full-channel and oracle manifests are reused unchanged.
 
 ```sh
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode prepare
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run --model original_small
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run --model candidate_small
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run --model large
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode prepare-vad
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run-vad --model original_small
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run-vad --model candidate_small
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode run-vad --model large
-benchmark/.venv/bin/python scripts/benchmark_small_real_calls.py --mode audit
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode prepare
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run --model original_small
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run --model candidate_small
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run --model large
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode prepare-vad
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run-vad --model original_small
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run-vad --model candidate_small
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode run-vad --model large
+benchmark/.venv/bin/python benchmark/research/benchmark_small_real_calls.py --mode audit
 ```
 
 The new quantization remains an experimental local option supported by its earlier simulated-channel benchmark, not a demonstrated solution for these real calls.

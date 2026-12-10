@@ -46,6 +46,8 @@ release tag when integrating a packaged version.
 ## Develop and release
 
 - [Contributing](../.github/CONTRIBUTING.md): prerequisites, review and manual release procedure.
+- [Python scope and maintenance](python-maintenance.md): research exceptions and engineering migrations.
+- [Rust development](rust-development.md): style, architecture gate and local build cache.
 - [Testing](testing.md): explicit unit, integration, load/soak and benchmark commands.
 - [Architecture](architecture.md): components, data flow and backend choices.
 - [Performance acceptance](performance-regressions.md): dependency/model regressions and manual CI.

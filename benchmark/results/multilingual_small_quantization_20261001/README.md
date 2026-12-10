@@ -152,12 +152,12 @@ The production installation remains unchanged.
 
 ## Reproduction
 
-Conversion: `scripts/build_small_quantization.py` (isolated conversion environment,
+Conversion: `benchmark/research/build_small_quantization.py` (isolated conversion environment,
 pinned existing FP32 weights; refuses to overwrite candidates).
-Screening: `scripts/screen_small_quantization.py` and independent
-`scripts/audit_small_quantization.py`.
-Full product run: `benchmark/.venv/bin/python scripts/benchmark_small_quantization.py --mode parity-and-full`.
-Independent full audit: `scripts/audit_small_quantization_full.py`.
+Screening: `benchmark/research/screen_small_quantization.py` and independent
+`benchmark/research/audit_small_quantization.py`.
+Full product run: `benchmark/.venv/bin/python benchmark/research/benchmark_small_quantization.py --mode parity-and-full`.
+Independent full audit: `benchmark/research/audit_small_quantization_full.py`.
 Resource comparison: `scripts/measure_small_quantization_resources.py`.
 Individual JSON reports record exact source/model/tool identities and versions.
 

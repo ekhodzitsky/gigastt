@@ -54,7 +54,7 @@ scored against the complete channel reference. Boundaries can split words.
 
 Artifacts: [small](automatic_segmentation_small.json),
 [large](automatic_segmentation_large.json).
-Reproduce with `scripts/benchmark_telephone_segmentation.py`; manifest
+Reproduce with `benchmark/research/benchmark_telephone_segmentation.py`; manifest
 hashes and model/binary hashes are recorded in the artifacts. These settings
 are diagnostics on already inspected recordings, not an independently selected
 production configuration.
@@ -97,11 +97,11 @@ controls, not an independent validation of filter selection.
 
 ```sh
 cargo build -p gigastt-core --example resample_narrowband
-benchmark/.venv/bin/python scripts/prepare_resampler_controls.py \
+benchmark/.venv/bin/python benchmark/research/prepare_resampler_controls.py \
   --manifest /tmp/gigastt-precision/manifest.json \
   --output /tmp/gigastt-resampler-lab
 # Start the candidate ml_ctc server with punctuation/ITN off, then:
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest /tmp/gigastt-resampler-lab/manifest.json \
   --url http://127.0.0.1:19879 --variant ml_ctc --conditions original \
   --output /tmp/gigastt-resampler-lab/results.json

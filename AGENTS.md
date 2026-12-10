@@ -23,6 +23,8 @@ latest package in every registry.
 - Follow [Engineering rules](.github/CONTRIBUTING.md#engineering-rules) for
   module design, safety and verification, and
   [Pull requests](.github/CONTRIBUTING.md#pull-requests) for commit conventions.
+- Apply [Rust development rules](docs/rust-development.md) before editing Rust;
+  keep new code within the architecture gate and use the local build-cache policy.
 - Never bypass Git hooks or weaken required checks to publish a change.
 
 ## Build and validation
@@ -35,11 +37,12 @@ Runtime at build time; offline inference does not imply an offline build.
 ```sh
 git config core.hooksPath .githooks
 cargo fmt --all --check
+bash scripts/check-rust-tools.sh
 cargo test --workspace --lib --bins
 cargo clippy --workspace --all-targets -- -D warnings
-python3 scripts/check-docs-drift.py
-python3 scripts/test_docs_drift.py
-python3 scripts/check-publication.py
+cargo run --quiet --locked --manifest-path scripts/docs-tools/Cargo.toml --
+cargo test --locked --manifest-path scripts/docs-tools/Cargo.toml
+cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
 ```
 
 Always run the workspace unit/bin tests and Clippy before finishing a change.
@@ -82,17 +85,9 @@ still apply to merging and publishing; see
 - Preserve additive protocol compatibility. Do not remove or rename existing
   fields. A breaking wire change requires explicit versioning and integration
   coverage, not an implicit reinterpretation of the old message.
-- Streaming blank-run duration: `serve --endpoint-silence-ms` /
-  `GIGASTT_ENDPOINT_SILENCE_MS` (40–2000 ms, default 600), overridden by
-  `configure.endpoint_silence_ms`; applies only to auto mode without VAD.
-- Optional streaming CTC confirmation: `serve --stream-ctc-model-dir` /
-  `GIGASTT_STREAM_CTC_MODEL_DIR`, absent by default. It requires a cached
-  `ml_ctc_large` sidecar and the restricted CPU RNN-T configuration described in
-  [the guide](docs/stream-ctc-confirmation.md); it does not change file decoding.
-- Optional file zero context: `serve --jobs-file-zero-context` /
-  `GIGASTT_JOBS_FILE_ZERO_CONTEXT`, off by default. Limited to native mono-routing
-  CPU INT8 RNNT jobs, with the restrictions and bounded fallback in
-  [long recordings](docs/long-recordings.md#experimental-jobs-zero-context).
+- Streaming endpoint, CTC confirmation and experimental file options are
+  documented in [CLI](docs/cli.md), [CTC confirmation](docs/stream-ctc-confirmation.md)
+  and [long recordings](docs/long-recordings.md). Preserve their opt-in defaults.
 - Keep CLI flags/env vars synchronized with [CLI](docs/cli.md), and endpoint
   behavior with [API](docs/api.md), [OpenAPI](docs/openapi.yaml) and
   [AsyncAPI](docs/asyncapi.yaml). Run the documentation drift check.
@@ -114,45 +109,11 @@ streaming metrics, or treat RSS and platform-specific physical footprint as the
 same measure. Preserve data licenses and fixtures during cleanup.
 
 
-The legacy single-file `transcribe` command supports opt-in model-based speaker
-attribution with `--diarization` / `GIGASTT_DIARIZATION` (see
-[CLI speaker attribution](docs/speaker-attribution.md#single-file-cli)).
-
-### Optional v4 full-context file profile
-
-GNU Linux x86-64 builds with the Cargo feature `v4-mkl` can opt in to the
-qualified bilingual v4 RNNT or CTC, or Multilingual-v2 RNNT FP32 pack for
-`serve` and `transcribe` with:
-
-- `--model-family` / `GIGASTT_MODEL_FAMILY`
-- `--model-head` / `GIGASTT_MODEL_HEAD`
-- `--transcript-style` / `GIGASTT_TRANSCRIPT_STYLE`
-- `--model-precision` / `GIGASTT_MODEL_PRECISION`
-- `--v4-mkl-runtime-dir` / `GIGASTT_V4_MKL_RUNTIME_DIR`
-- `--language-hint` / `GIGASTT_LANGUAGE_HINT` (Multilingual-v2 only)
-
-See [docs/cli.md](docs/cli.md#explicit-v4-full-context-file-profile) and
-[docs/multilingual-v2.md](docs/multilingual-v2.md). The [supplemental FP32
-delivery guide](docs/v4-supplemental-delivery.md) documents explicit bounded
-volume installations. Use `gigastt download --pack` with an explicit
-`--destination` for the [signed RNNT bundle](docs/v4-rnnt-delivery.md#verify-and-install)
-or the [signed supplemental bundles](docs/v4-supplemental-delivery.md#install-with-the-cli).
-Default and lean v3 behavior is unchanged. Ordinary file inputs are bounded to
-30 seconds and there is no implicit model fallback. Explicit raw v4 RNNT FP32
-`transcribe` can opt in to the separate [GigaAM VAD](docs/v4-gigaam-vad.md)
-sidecar with `--v4-gigaam-vad-model` / `GIGASTT_V4_GIGAAM_VAD_MODEL` (120-second
-source cap, at most 30 seconds per recognized segment). `transcribe-batch` and
-`watch` also accept this sidecar and reject `--delete-source` when it is set.
-Use `--v4-file-vad-model` / `GIGASTT_V4_FILE_VAD_MODEL` to select the same
-profile for the raw bilingual RNNT listener's file routes. The `serve`
-command can separately provision the same-family and same-head
-[native v4 WebSocket profile](docs/v4-native-websocket.md) or
-[conditioned Multilingual-v2 streaming profile](docs/multilingual-v2.md#native-conditioned-streaming):
-
-- `--v4-streaming-model-dir` / `GIGASTT_V4_STREAMING_MODEL_DIR`
-- `--v4-streaming-future-context-ms` / `GIGASTT_V4_STREAMING_FUTURE_CONTEXT_MS`
-
-Native WebSocket clients must explicitly offer `gigastt-native-v4`; the
-legacy v3 dialect retains its existing version and semantics. Bilingual native
-v4 remains 1.4; conditioned Multilingual-v2 advertises 1.5 and accepts a typed
-per-connection `language_hint` (reconnect to change it).
+For optional inference profiles and wire-version constraints, consult
+[speaker attribution](docs/speaker-attribution.md),
+[v4 full-context CLI](docs/cli.md#explicit-v4-full-context-file-profile),
+[v4 RNNT delivery](docs/v4-rnnt-delivery.md),
+[supplemental delivery](docs/v4-supplemental-delivery.md),
+[v4 GigaAM VAD](docs/v4-gigaam-vad.md),
+[native WebSocket](docs/v4-native-websocket.md) and
+[Multilingual-v2](docs/multilingual-v2.md).

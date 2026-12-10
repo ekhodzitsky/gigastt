@@ -72,7 +72,7 @@ this interval is not a population-level or speaker-independent guarantee.
 ## Uzbek recognition
 
 Unicode-preserving lowercase/punctuation/apostrophe normalization from
-`scripts/wer_unicode.py`, no number conversion, micro pooled edit counts.
+`benchmark/research/wer_unicode.py`, no number conversion, micro pooled edit counts.
 All selected rows are retained, including empty hypotheses and numeric references.
 CER includes spaces. Full hypotheses, reference text, edit counts and durations
 are saved in the result JSON files.
@@ -160,10 +160,10 @@ revision- or SHA-256-pinned; no remote Python dataset loader is executed.
 
 ```sh
 uv pip install --python benchmark/.venv/bin/python jiwer==4.0.0
-benchmark/.venv/bin/python scripts/prepare_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/prepare_multilingual_public.py \
   --cache /tmp/gigastt-multilingual-audit \
   --output benchmark/results/multilingual_public_20261001
-benchmark/.venv/bin/python scripts/prepare_multilingual_conversation.py \
+benchmark/.venv/bin/python benchmark/research/prepare_multilingual_conversation.py \
   --cache /tmp/gigastt-multilingual-audit \
   --output benchmark/results/multilingual_public_20261001
 
@@ -182,17 +182,17 @@ target/release/gigastt --offline serve --model-variant MODEL \
 Run each dataset serially against that server (replace MODEL in output and variant):
 
 ```sh
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest benchmark/results/multilingual_public_20261001/kazakh_manifest.json \
   --variant MODEL --output benchmark/results/multilingual_public_20261001/kazakh_MODEL.json
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest benchmark/results/multilingual_public_20261001/uzbek_manifest.json \
   --variant MODEL --output benchmark/results/multilingual_public_20261001/uzbek_MODEL.json
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest benchmark/results/multilingual_public_20261001/telegram_manifest.json \
   --variant MODEL --output benchmark/results/multilingual_public_20261001/telegram_MODEL.json \
   --conditions original
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest /tmp/gigastt-multilingual-audit/telephone_manifest.json \
   --variant MODEL --output /tmp/gigastt-multilingual-audit/telephone_MODEL.json \
   --conditions original original_external_16k
@@ -203,7 +203,7 @@ Stop the server before starting the other variant. Large was measured on port
 change recognition. Rescore the Kazakh comparisons after both runs:
 
 ```sh
-benchmark/.venv/bin/python scripts/score_public_kazakh.py \
+benchmark/.venv/bin/python benchmark/research/score_public_kazakh.py \
   --source /tmp/gigastt-multilingual-audit/kaz-codeswitch \
   --results benchmark/results/multilingual_public_20261001
 ```

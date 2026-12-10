@@ -30,13 +30,14 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Require successful quality and performance checks
         if: inputs.publish
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ github.sha }}
-        run: python3 scripts/performance-gates.py release "$SOURCE_COMMIT"
+        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$SOURCE_COMMIT"
 
   build:
     needs: validate-performance
@@ -95,11 +96,7 @@ jobs:
           TARGET: ${{ matrix.settings.target }}
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              python ../../scripts/stage-opura-notices.py .
-            else
-              python3 ../../scripts/stage-opura-notices.py .
-            fi
+            cargo run --quiet --locked --manifest-path ../../scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- .
             tar -czf "opura-notices-${TARGET}.tar.gz" notices
           fi
 
@@ -124,6 +121,7 @@ jobs:
       HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v7
         with:
           node-version: 20
@@ -146,7 +144,7 @@ jobs:
         shell: bash
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' ../../Cargo.lock; then
-            python3 ../../scripts/stage-opura-notices.py .
+            cargo run --quiet --locked --manifest-path ../../scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- .
             tar -czf opura-notices.tar.gz notices
           fi
 

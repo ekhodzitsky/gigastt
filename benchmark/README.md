@@ -210,18 +210,18 @@ Licenses: [`DATA_LICENSE`](DATA_LICENSE).
 
 | Manifest | Domain | n | Prep script | Engines published (2026-07) |
 |---|---|--:|---|---|
-| `common_voice_ru` | crowd read | 1000 | `scripts/prepare_common_voice_ru.py` | gigastt · Vosk 0.54 · FW L3 |
-| `fleurs_ru` | clean read | 775 | `scripts/prepare_fleurs.py --config ru_ru` | gigastt · Vosk 0.54 · FW L3 |
-| `ruls` | audiobook | 1000 | `scripts/prepare_rulslib.py` | gigastt · Vosk 0.54 · FW L3 |
+| `common_voice_ru` | crowd read | 1000 | `benchmark/research/prepare_common_voice_ru.py` | gigastt · Vosk 0.54 · FW L3 |
+| `fleurs_ru` | clean read | 775 | `benchmark/research/prepare_fleurs.py --config ru_ru` | gigastt · Vosk 0.54 · FW L3 |
+| `ruls` | audiobook | 1000 | `benchmark/research/prepare_rulslib.py` | gigastt · Vosk 0.54 · FW L3 |
 | `sova_rudevices` | device / command | 1000 | HF `bond005/sova_rudevices` (seed=42; manifest committed) | gigastt · Vosk 0.54 · FW L3 |
-| `podlodka` | podcast | 67 | `scripts/prepare_podlodka.py` | gigastt · Vosk 0.54 · FW L3 |
-| `tone_webinars` | webinar / lecture | 1000 | `scripts/prepare_tone_webinars.py` | gigastt · Vosk 0.54 · FW L3 |
+| `podlodka` | podcast | 67 | `benchmark/research/prepare_podlodka.py` | gigastt · Vosk 0.54 · FW L3 |
+| `tone_webinars` | webinar / lecture | 1000 | `benchmark/research/prepare_tone_webinars.py` | gigastt · Vosk 0.54 · FW L3 |
 
 Reproduce a held-out set (Apple M1 CPU numbers in the docs):
 
 ```bash
 # 1) Prepare audio + committed manifest (one-time; needs HF network)
-python ../scripts/prepare_tone_webinars.py   # or prepare_* for other sets
+python ../benchmark/research/prepare_tone_webinars.py   # or prepare_* for other sets
 
 # 2) Run engines (Vosk 0.54 CLI id is vosk-0.54 → vosk_0_54)
 mkdir -p results_local
@@ -249,7 +249,7 @@ The default **Golos crowd** test set (9 994 samples of Russian speech).
 
 ```bash
 # Download and extract (one-time)
-python ../scripts/extract_golos.py
+python ../benchmark/research/extract_golos.py
 ```
 
 ### Golos crowd 1k
@@ -273,7 +273,7 @@ The **Golos farfield** test set (1 916 samples) recorded at a distance from the 
 
 ```bash
 # Download and extract (one-time), then create the committed 1 000-sample manifest
-python ../scripts/extract_golos_farfield.py
+python ../benchmark/research/extract_golos_farfield.py
 ```
 
 Run the benchmark on the farfield slice:
@@ -294,7 +294,7 @@ An **OpenSTT** `asr_calls_2_val` validation slice (1 000 manually-annotated phon
 # Prepare a deterministic 1000-sample slice (one-time).
 # The full archive is ~0.8 GB; use --use-unpacked-source to fetch only the
 # selected 1000 wav+txt pairs instead.
-python ../scripts/prepare_openstt_calls.py --use-unpacked-source
+python ../benchmark/research/prepare_openstt_calls.py --use-unpacked-source
 ```
 
 Run the benchmark on the OpenSTT phone-calls slice:
@@ -312,7 +312,7 @@ An **OpenSTT** `public_youtube700_val` validation slice (1 000 manually-annotate
 - **License:** CC BY-NC 4.0 — https://creativecommons.org/licenses/by-nc/4.0/
 
 ```bash
-python ../scripts/prepare_openstt_youtube.py --use-unpacked-source
+python ../benchmark/research/prepare_openstt_youtube.py --use-unpacked-source
 ```
 
 Run the benchmark on the OpenSTT YouTube slice:
@@ -335,7 +335,7 @@ Corpus **21.0** test audio.
 
 ```bash
 # Prepare a deterministic 1000-sample slice (one-time).
-python ../scripts/prepare_common_voice_ru.py
+python ../benchmark/research/prepare_common_voice_ru.py
 python benchmark.py --dataset common_voice_ru --runners gigastt --max-samples 0
 ```
 
@@ -348,7 +348,7 @@ Full FLEURS `ru_ru` test split (n=775).
 - **Published WER (M1 CPU):** FW **3.84%** · gigastt 5.26 · Vosk 0.54 6.14
 
 ```bash
-python ../scripts/prepare_fleurs.py --config ru_ru
+python ../benchmark/research/prepare_fleurs.py --config ru_ru
 python benchmark.py --dataset fleurs_ru --runners faster_whisper --max-samples 0
 ```
 
@@ -361,7 +361,7 @@ Audiobook read speech (OpenSLR SLR96 / HF mirror), n=1000 of test (`seed=42`).
 - **Published WER (M1 CPU):** gigastt **4.21%** · Vosk 9.18 · FW 9.65
 
 ```bash
-python ../scripts/prepare_rulslib.py
+python ../benchmark/research/prepare_rulslib.py
 python benchmark.py --dataset ruls --runners gigastt --max-samples 0
 ```
 
@@ -388,7 +388,7 @@ Podcast / conversational; HF train split is small (n=67 = full train used).
 - **Published WER (M1 CPU):** gigastt 7.33 · FW 7.27 · Vosk 9.96 (wide CI)
 
 ```bash
-python ../scripts/prepare_podlodka.py --split train --slice-size 1000
+python ../benchmark/research/prepare_podlodka.py --split train --slice-size 1000
 python benchmark.py --dataset podlodka --runners gigastt --max-samples 0
 ```
 
@@ -403,7 +403,7 @@ usable RU rows (Cyrillic majority), then `seed=42` → n=1000 (~7.1 h audio).
 - **Published WER (M1 CPU):** FW **8.33%** · gigastt 13.02 · Vosk 0.54 14.87
 
 ```bash
-python ../scripts/prepare_tone_webinars.py --split validation --slice-size 1000 --seed 42 --max-scan 2500
+python ../benchmark/research/prepare_tone_webinars.py --split validation --slice-size 1000 --seed 42 --max-scan 2500
 mkdir -p results_local
 python benchmark.py --dataset tone_webinars --runners faster_whisper --max-samples 0 \
   --output results_local/tone_webinars_faster_whisper.json

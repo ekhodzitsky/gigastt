@@ -84,10 +84,10 @@ class RevisionBuildTests(unittest.TestCase):
         self.assertIn('scripts/compare-benchmark-revisions.py', bench)
         self.assertIn('CRITERION_HOME:', bench)
         self.assertNotIn('--target-dir "$GITHUB_WORKSPACE/target"', bench)
-        self.assertIn('performance-gates.py criterion-paired', bench)
+        self.assertIn('--bin performance-gates -- criterion-paired', bench)
         self.assertIn('--tokenizer-paired-dir target/tokenizer-paired', bench)
         self.assertIn('target/criterion target/tokenizer-paired', bench)
-        self.assertNotIn('performance-gates.py criterion target/criterion', bench)
+        self.assertNotIn('--bin performance-gates -- criterion target/criterion', bench)
         self.assertIn('RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu', bench)
         self.assertIn('toolchain: 1.100.1', bench)
         compare = bench.split('- name: Compare independently built revisions', 1)[1]

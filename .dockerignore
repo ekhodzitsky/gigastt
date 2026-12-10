@@ -4,6 +4,7 @@
 
 # Build artefacts
 target/
+.gigastt/
 *.tar.gz
 
 # IDE / editor / OS noise
@@ -21,10 +22,13 @@ target/
 # Research, tooling & packaging not needed by the Docker build
 # (benchmark/ stays in the context: benchmark/Dockerfile COPYs it)
 roadmap/
-examples/
 fuzz/
 scripts/*
-!scripts/stage-opura-notices.py
+!scripts/notice-tools/
+scripts/notice-tools/*
+!scripts/notice-tools/Cargo.toml
+!scripts/notice-tools/Cargo.lock
+!scripts/notice-tools/src/
 sdks/
 packaging/*
 !packaging/notices/
@@ -40,9 +44,7 @@ packaging/notices/syom-0.10.3/*
 !packaging/notices/unlace-0.2.5/
 packaging/notices/unlace-0.2.5/*
 !packaging/notices/unlace-0.2.5/LICENSE
-ffi/
 Formula/
-train/
 .agents/
 .gstack/
 .kimi/

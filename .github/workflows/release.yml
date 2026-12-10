@@ -47,18 +47,19 @@ jobs:
       # The validator comes from the invoking workflow revision; artifact
       # producers below use only the validated immutable release commit.
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Resolve existing tag and validate package versions
         id: source
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           RELEASE_METADATA_PATH: ${{ runner.temp }}/release-source.json
           COMBINED_V4: ${{ inputs.combined_v4 }}
-        run: python3 scripts/resolve-release.py
+        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-release --
       - name: Require successful performance and quality gates for release commit
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: python3 scripts/performance-gates.py release "$RELEASE_COMMIT"
+        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$RELEASE_COMMIT"
       - name: Preserve validated release selection for downstream automation
         uses: actions/upload-artifact@v4
         with:
@@ -233,7 +234,14 @@ jobs:
           cp LICENSE NOTICE README.md CHANGELOG.md "$STAGE/" 2>/dev/null || true
           # Older release checkouts predate the optional decoder and its staging script.
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py "$STAGE"
+            if [ -f scripts/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- "$STAGE"
+            elif [ -f scripts/stage-opura-notices.py ]; then
+              python3 scripts/stage-opura-notices.py "$STAGE"
+            else
+              echo "::error ::Missing decoder notice tool in source checkout"
+              exit 1
+            fi
           fi
           if [ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]; then
             cp crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE "$STAGE/LICENSE-GigaAM-frontend"
@@ -252,7 +260,12 @@ jobs:
         env:
           ASSET: ${{ steps.package.outputs.asset }}
           VERSION: ${{ needs.resolve-release.outputs.version }}
-        run: python3 scripts/check-v4-release-binary.py --archive "$ASSET" --version "$VERSION"
+        run: |
+          if [ -f scripts/check-tools/Cargo.toml ]; then
+            cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin check-v4-release-binary -- --archive "$ASSET" --version "$VERSION"
+          else
+            python3 scripts/check-v4-release-binary.py --archive "$ASSET" --version "$VERSION"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -295,7 +308,14 @@ jobs:
           cp LICENSE NOTICE README.md "$STAGE/" 2>/dev/null || true
           # Older release checkouts predate the optional decoder and its staging script.
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py "$STAGE"
+            if [ -f scripts/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- "$STAGE"
+            elif [ -f scripts/stage-opura-notices.py ]; then
+              python3 scripts/stage-opura-notices.py "$STAGE"
+            else
+              echo "::error ::Missing decoder notice tool in source checkout"
+              exit 1
+            fi
           fi
           tar -C "$STAGE" -czf "$ASSET" .
           sha256sum "$ASSET" > "${ASSET}.sha256" 2>/dev/null || shasum -a 256 "$ASSET" > "${ASSET}.sha256"
@@ -395,7 +415,14 @@ jobs:
           # the binary was already produced by the "Build release" step.
           DEB="gigastt_${VERSION}_amd64.deb"
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py --verify-only
+            if [ -f scripts/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- --verify-only
+            elif [ -f scripts/stage-opura-notices.py ]; then
+              python3 scripts/stage-opura-notices.py --verify-only
+            else
+              echo "::error ::Missing decoder notice tool in source checkout"
+              exit 1
+            fi
           fi
           cargo deb --no-build --target "$TARGET" -p gigastt --output "$DEB"
           sha256sum "$DEB" > "${DEB}.sha256"
@@ -450,6 +477,7 @@ jobs:
           path: .workflow-tools
           sparse-checkout: scripts
           persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Require production signing key for combined release
         if: needs.resolve-release.outputs.combined_v4 == 'true'
@@ -480,7 +508,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ needs.resolve-release.outputs.tag }}
-        run: python3 .workflow-tools/scripts/release-assets.py dist --normalize-checksums "$TAG"
+        run: cargo run --quiet --locked --manifest-path .workflow-tools/scripts/release-tools/Cargo.toml --bin release-assets -- dist --normalize-checksums "$TAG"
 
       - name: Aggregate SHA256SUMS.txt
         shell: bash
@@ -522,7 +550,7 @@ jobs:
       - name: Write resolved source provenance
         env:
           RELEASE_PREDICATE: ${{ needs.resolve-release.outputs.predicate }}
-        run: python3 -c 'import os; from pathlib import Path; Path("release-predicate.json").write_text(os.environ["RELEASE_PREDICATE"])'
+        run: printf '%s' "$RELEASE_PREDICATE" > release-predicate.json
 
       - name: Generate SLSA build provenance
         uses: actions/attest-build-provenance@v4
@@ -586,7 +614,7 @@ jobs:
           set -euo pipefail
           mode=--unsigned
           if [[ "$HAS_MINISIGN_KEY" == true ]]; then mode=--signed; fi
-          files=$(python3 .workflow-tools/scripts/release-assets.py dist "$mode")
+          files=$(cargo run --quiet --locked --manifest-path .workflow-tools/scripts/release-tools/Cargo.toml --bin release-assets -- dist "$mode")
           {
             echo 'files<<RELEASE_ASSETS'
             printf '%s\n' "$files"
@@ -610,7 +638,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ needs.resolve-release.outputs.commit }}
-        run: python3 .workflow-tools/scripts/performance-gates.py release "$RELEASE_COMMIT"
+        run: cargo run --quiet --locked --manifest-path .workflow-tools/scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$RELEASE_COMMIT"
 
       - name: Sign exact model assets and publish complete combined draft
         if: needs.resolve-release.outputs.combined_v4 == 'true'
@@ -642,6 +670,20 @@ jobs:
         with:
           ref: ${{ needs.resolve-release.outputs.commit }}
 
+      # Release tags preceding the layout cleanup still contain root Dockerfiles.
+      - name: Select Dockerfiles from the tagged source
+        id: dockerfiles
+        shell: bash
+        run: |
+          if [ -f packaging/docker/Dockerfile ]; then
+            prefix=packaging/docker/
+          else
+            prefix=
+          fi
+          test -f "${prefix}Dockerfile"
+          test -f "${prefix}Dockerfile.cuda"
+          printf 'cpu=%s\ncuda=%s\n' "${prefix}Dockerfile" "${prefix}Dockerfile.cuda" >> "$GITHUB_OUTPUT"
+
       # QEMU registers binfmt handlers so the linux/arm64 CPU image can be
       # cross-built on the x86_64 runner. Not needed for the amd64-only CUDA
       # image below, but harmless to set up once here.
@@ -665,7 +707,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./Dockerfile
+          file: ${{ steps.dockerfiles.outputs.cpu }}
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
@@ -684,7 +726,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./Dockerfile.cuda
+          file: ${{ steps.dockerfiles.outputs.cuda }}
           platforms: linux/amd64
           push: true
           tags: |

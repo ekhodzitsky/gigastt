@@ -31,9 +31,10 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/manual-statuses.py publication --start
+        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- publication --start
 
   public-content:
     needs: status-start
@@ -43,10 +44,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
       - name: Test publication guard
         run: |
-          python3 -m unittest discover -s scripts -p test_check_publication.py
-          python3 scripts/test-manual-workflows.py
+          cargo test --locked --manifest-path scripts/publication-tools/Cargo.toml
+          cargo test --locked --manifest-path scripts/ci-tests/Cargo.toml --test manual_workflows
       - name: Check content and publication metadata
         env:
           BASE_SHA: ${{ inputs.baseline_sha }}
@@ -54,20 +56,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          BASE_SHA="$(python3 scripts/resolve-ci-baseline.py "$BASE_SHA")"
-          python3 scripts/check-publication.py --commit-range "$BASE_SHA..HEAD"
+          BASE_SHA="$(cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin resolve-ci-baseline -- "$BASE_SHA")"
+          cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication -- --commit-range "$BASE_SHA..HEAD"
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo 'A branch run requires its pull request number'; exit 1; }
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '{pull_request: .}' > "$RUNNER_TEMP/publication-event.json"
-            python3 - "$RUNNER_TEMP/publication-event.json" <<'PYCODE'
-          import json, os, sys
-          pr = json.load(open(sys.argv[1]))['pull_request']
-          # Fork heads may be mirrored by a maintainer for manual CI. Require
-          # the exact reviewed commit and this repository as the PR destination.
-          if pr['head']['sha'] != os.environ['GITHUB_SHA'] or pr['base']['repo']['full_name'] != os.environ['GITHUB_REPOSITORY']:
-              sys.exit('Pull request does not match this checked-out source')
-          PYCODE
-            python3 scripts/check-publication.py --event-file "$RUNNER_TEMP/publication-event.json"
+            cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication -- --event-file "$RUNNER_TEMP/publication-event.json" --require-reviewed-pr
           fi
 
   status-finish:
@@ -80,7 +74,8 @@ jobs:
       statuses: write
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: python3 scripts/manual-statuses.py publication
+        run: cargo run --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses -- publication

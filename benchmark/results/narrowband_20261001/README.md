@@ -109,7 +109,7 @@ production before/after scores below come from Rust HTTP inference.
   contain provenance hashes and aggregate scores only.
 - The repository's Russian Golos fixtures are a small default RNN-T regression
   control, with original and simulated telephone versions.
-- Scores are micro WER using `scripts/wer_unicode.py` normalization and jiwer.
+- Scores are micro WER using `benchmark/research/wer_unicode.py` normalization and jiwer.
   Kazakh uses the publisher's normalized reference layer, not best-of-two macro
   scoring. These values must not be compared directly with the Habr table.
   Empty hypotheses remain in the denominator. ITN/punctuation are disabled.
@@ -122,14 +122,14 @@ Build the checkout before the patch and preserve its binary; then build the
 patched version. Binary hashes, revision, model hashes and validation counts
 are in `environment.json`. The pilot manifests contain source revisions,
 selection rules, local paths and audio checksums. Recreate their data using
-`scripts/prepare_multilingual_public.py` and the instructions in the pilot.
+`benchmark/research/prepare_multilingual_public.py` and the instructions in the pilot.
 
 Run each binary/model serially:
 
 ```sh
 /path/to/gigastt --offline serve --model-variant ml_ctc \
   --pool-size 1 --encoder-intra-threads 6 --punctuation off --itn off --port 19876
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest benchmark/results/multilingual_public_20261001/kazakh_manifest.json \
   --variant ml_ctc --conditions original simulated_telephone --output /tmp/results.json
 ```
@@ -145,7 +145,7 @@ For a preprocessing ablation, build the `inspect_audio` example against the
 ```sh
 cargo run -p gigastt-core --example inspect_audio -- /tmp/input8.wav /tmp/input8
 uv pip install --python benchmark/.venv/bin/python numpy==2.5.3 onnxruntime==1.30.0 onnx-asr==0.12.0
-benchmark/.venv/bin/python scripts/diagnose_narrowband.py \
+benchmark/.venv/bin/python benchmark/research/diagnose_narrowband.py \
   --input-prefix /tmp/input8 --model-dir "$HOME/.gigastt/models" --output /tmp/ablation.json
 ```
 
@@ -164,9 +164,9 @@ this audit does not claim WebSocket recognition accuracy equal to file mode.
 To reproduce the oracle segmentation control after preparing the LDC sample:
 
 ```sh
-python3 scripts/prepare_telephone_segments.py --cache /tmp/gigastt-multilingual-audit \
+python3 benchmark/research/prepare_telephone_segments.py --cache /tmp/gigastt-multilingual-audit \
   --output /tmp/phone_segments
-benchmark/.venv/bin/python scripts/benchmark_multilingual_public.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_public.py \
   --manifest /tmp/phone_segments/manifest.json --variant ml_ctc \
   --conditions original --output /tmp/phone_segment_results.json
 ```

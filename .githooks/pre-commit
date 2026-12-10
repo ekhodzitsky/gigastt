@@ -2,10 +2,11 @@
 set -euo pipefail
 
 echo "[pre-commit] Checking public content..."
-python3 scripts/check-publication.py
+cargo run --quiet --locked --manifest-path scripts/publication-tools/Cargo.toml --bin check-publication --
 
 echo "[pre-commit] Running format check..."
 cargo fmt --all --check
+bash scripts/check-rust-tools.sh
 
 echo "[pre-commit] Running clippy..."
 cargo clippy --workspace --all-targets -- -D warnings

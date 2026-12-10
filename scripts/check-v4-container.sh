@@ -38,7 +38,7 @@ trap 'exit 143' TERM
 docker version
 printf 'Source commit: '; git rev-parse HEAD
 printf 'Initial disk: '; df -h "$work"
-docker buildx build --progress plain --platform linux/amd64 --target v4-cpu --load \
+docker buildx build -f packaging/docker/Dockerfile --progress plain --platform linux/amd64 --target v4-cpu --load \
     --build-context 'rust:1.94-trixie=docker-image://rust@sha256:b644cc33aee7a2b32ff3e1198711f8ad3a69ae29a58e1a674e97f75776b88186' \
     --build-context 'debian:trixie-slim=docker-image://debian@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d' \
     -t "$image" .

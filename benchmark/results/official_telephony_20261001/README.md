@@ -107,7 +107,7 @@ preparation scripts.
 
 ```sh
 LD_LIBRARY_PATH="$HOME/.cache/gigastt-official-telephony/deps/usr/lib/x86_64-linux-gnu" \
-~/.cache/gigastt-official-telephony/venv/bin/python scripts/benchmark_official_telephony.py \
+~/.cache/gigastt-official-telephony/venv/bin/python benchmark/research/benchmark_official_telephony.py \
   --baseline benchmark/results/multilingual_1000_20261001 \
   --degraded benchmark/results/multilingual_telephony_20261001 \
   --phone-manifest ~/.cache/gigastt-official-telephony/babel/telephone_manifest.json \
@@ -117,7 +117,7 @@ LD_LIBRARY_PATH="$HOME/.cache/gigastt-official-telephony/deps/usr/lib/x86_64-lin
   --checkpoint ~/.cache/gigastt-precision/models/multilingual_ctc.ckpt \
   --source ~/.cache/gigastt-official-telephony/GigaAM --threads 2
 
-benchmark/.venv/bin/python scripts/compare_official_telephony.py \
+benchmark/.venv/bin/python benchmark/research/compare_official_telephony.py \
   --source benchmark/results/official_telephony_20261001/source.json \
   --baseline benchmark/results/multilingual_1000_20261001 \
   --degraded benchmark/results/multilingual_telephony_20261001 \

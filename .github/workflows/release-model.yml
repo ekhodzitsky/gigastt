@@ -19,12 +19,12 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Require the current runtime bundle as publication baseline
         if: inputs.publish
-        run: python3 scripts/model-release-baseline.py
+        run: cargo run --quiet --locked --manifest-path scripts/check-tools/Cargo.toml --bin model-release-baseline --
       - name: Require complete short-form evidence without quality regression
         run: python3 scripts/model-short-quality.py
-      - uses: dtolnay/rust-toolchain@stable
       - name: Install native prerequisites
         timeout-minutes: 8
         run: bash scripts/install-ci-prerequisites.sh
@@ -32,13 +32,13 @@ jobs:
       - name: Build native binary and test gates
         run: |
           cargo build --release -p gigastt --locked
-          python3 scripts/test-model-bundle.py
+          cargo test --locked --manifest-path scripts/model-tools/Cargo.toml
           python3 scripts/test-model-quality.py
           python3 scripts/test-model-short-quality.py
           python3 scripts/test-longform-prepare.py
-          python3 scripts/test-model-release-baseline.py
+          cargo test --locked --manifest-path scripts/check-tools/Cargo.toml
       - name: Rebuild both heads from verified FP32 sources
-        run: python3 scripts/prepare-model-bundle.py --binary target/release/gigastt --root "$RUNNER_TEMP/model-bundle"
+        run: cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root "$RUNNER_TEMP/model-bundle"
       - uses: actions/cache/restore@v6
         id: audio-cache
         with:
@@ -86,10 +86,11 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Require successful main CI for this exact source commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/performance-gates.py release "$GITHUB_SHA"
+        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$GITHUB_SHA"
       - uses: actions/download-artifact@v8
         with:
           name: verified-model-bundle
@@ -98,15 +99,9 @@ jobs:
         id: model
         run: |
           (cd dist && sha256sum --check SHA256SUMS.txt)
-          python3 - <<'PY'
-          import json, os, re
-          from pathlib import Path
-          tag = json.loads(Path('benchmark/model-release.json').read_text())['tag']
-          if not re.fullmatch(r'models-v3-\d{4}-\d{2}-\d{2}', tag):
-              raise ValueError('invalid model tag')
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write(f'tag={tag}\n')
-          PY
+          tag=$(jq -er '.tag | strings' benchmark/model-release.json)
+          [[ "$tag" =~ ^models-v3-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "invalid model tag"; exit 1; }
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - name: Sign verified bundle when configured
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
@@ -129,13 +124,8 @@ jobs:
         run: |
           existing=$(git ls-remote --tags origin "refs/tags/$MODEL_TAG")
           test -z "$existing" || { echo 'Refusing to replace an existing model tag'; exit 1; }
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          base = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/blob/{os.environ['GITHUB_SHA']}/benchmark/"
-          notes = Path('docs/rnnt-quantization.md').read_text().replace('(../benchmark/', f'({base}')
-          (Path(os.environ['RUNNER_TEMP']) / 'model-notes.md').write_text(notes)
-          PY
+          base="https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/benchmark/"
+          sed "s|(\.\./benchmark/|($base|g" docs/rnnt-quantization.md > "$RUNNER_TEMP/model-notes.md"
           gh release create "$MODEL_TAG" dist/* \
             --target "$GITHUB_SHA" --latest=false \
             --title "GigaAM v3 INT8 model ($MODEL_TAG)" \

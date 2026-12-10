@@ -113,7 +113,7 @@ Check the published text scores without downloading audio or model weights:
 
 ```sh
 python -m pip install rapidfuzz
-python scripts/verify_multilingual_publication.py
+python benchmark/research/verify_multilingual_publication.py
 ```
 
 This checks the publication's content hashes, manifest/result identities and

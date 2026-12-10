@@ -73,7 +73,7 @@ gigastt download --ane
 uv run --python 3.12 \
     --with torch --with coremltools --with gigaam --with soundfile --with scikit-learn \
     --with "numpy<2" \
-    python scripts/convert_gigaam_ane.py
+    python benchmark/research/convert_gigaam_ane.py
 ```
 
 This writes the per-bucket `.mlpackage`s into `~/.gigastt/models/ane/`.

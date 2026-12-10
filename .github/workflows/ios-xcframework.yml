@@ -290,7 +290,7 @@ jobs:
       - name: Stage Opura notices for xcframework
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- GigasttFFI.xcframework
           fi
 
       - name: Zip xcframework
@@ -302,7 +302,7 @@ jobs:
       - name: Verify xcframework Opura notices
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/check-opura-zip-notices.py GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
+            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin check-opura-zip-notices -- GigasttFFI.xcframework.zip --prefix GigasttFFI.xcframework
           fi
 
       - name: Compute SwiftPM checksum

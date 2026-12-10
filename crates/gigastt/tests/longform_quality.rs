@@ -324,7 +324,7 @@ fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
         return Err(format!(
             "RuLS audio not found at {}. It is the corpus this gate is defined on \
              (consecutive utterances of one LibriVox chapter). Fetch it with \
-             `python3 scripts/prepare_rulslib.py`; do not substitute another set.",
+             `python3 benchmark/research/prepare_rulslib.py`; do not substitute another set.",
             root.display()
         ));
     }

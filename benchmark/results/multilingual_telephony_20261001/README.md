@@ -109,11 +109,11 @@ See [preparation.md](preparation.md),
 under `~/.cache/gigastt-multilingual-telephony`. All 10,000 prepared WAVs were
 independently decoded and checked with libsndfile before manifest publication.
 
-Prepare with `scripts/prepare_multilingual_telephony.py`. Start each server
+Prepare with `benchmark/research/prepare_multilingual_telephony.py`. Start each server
 using the recorded commands. For a single 1,000-recording cell:
 
 ```sh
-benchmark/.venv/bin/python scripts/benchmark_multilingual_1000.py \
+benchmark/.venv/bin/python benchmark/research/benchmark_multilingual_1000.py \
   --manifest benchmark/results/multilingual_telephony_20261001/ru_alaw_manifest.json \
   --variant ml_ctc --url http://127.0.0.1:19891 --workers 2 --fsync \
   --binary "$HOME/.cache/gigastt-multilingual-1000/gigastt-candidate" \
@@ -129,7 +129,7 @@ make these timings unsuitable for a controlled throughput comparison.
 Final independent validation:
 
 ```sh
-benchmark/.venv/bin/python scripts/audit_multilingual_telephony.py \
+benchmark/.venv/bin/python benchmark/research/audit_multilingual_telephony.py \
   --baseline benchmark/results/multilingual_1000_20261001 \
   --directory benchmark/results/multilingual_telephony_20261001 \
   --output benchmark/results/multilingual_telephony_20261001/validation_summary.json

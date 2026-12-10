@@ -56,7 +56,7 @@ From the repository root, with the two pinned snapshots under `base/` and `adapt
 ```sh
 ALT_PY="$HOME/.cache/gigastt-alternative/venv312/bin/python"
 ALT_MODELS="$HOME/.cache/gigastt-alternative/models"
-"$ALT_PY" scripts/benchmark_alternative_asr.py \
+"$ALT_PY" benchmark/research/benchmark_alternative_asr.py \
   --models "$ALT_MODELS" \
   --manifest benchmark/results/multilingual_public_20261001/kazakh_manifest.json \
   --limit 5 --conditions original simulated_telephone \
@@ -64,7 +64,7 @@ ALT_MODELS="$HOME/.cache/gigastt-alternative/models"
   --output /tmp/kazakh_first5_bf16.json
 ```
 
-Phone manifests use the same `samples` schema and must retain their restriction/provenance fields. Use a `/tmp` output for detailed phone runs, or `--summary-only` for aggregate publication. The runner rejects LDC-tagged detailed outputs inside the repository. `scripts/convert_alternative_asr.py` exports the pinned merged FP32 model for the optional CTranslate2 control; no CTranslate2 production integration was made.
+Phone manifests use the same `samples` schema and must retain their restriction/provenance fields. Use a `/tmp` output for detailed phone runs, or `--summary-only` for aggregate publication. The runner rejects LDC-tagged detailed outputs inside the repository. `benchmark/research/convert_alternative_asr.py` exports the pinned merged FP32 model for the optional CTranslate2 control; no CTranslate2 production integration was made.
 
 Completed: five original/degraded pairs, three full telephone channels from two calls, and separately labelled single-clip precision/runtime controls. **Not run:** the remaining 26 public clips, the 48 oracle telephone cuts, dedicated silence controls, Uzbek alternative benchmarks, or production integration. The full alternative suite was narrowed because of measured CPU cost; results are not represented as a completed 31-clip benchmark.
 

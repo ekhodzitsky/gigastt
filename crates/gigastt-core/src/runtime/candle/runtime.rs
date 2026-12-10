@@ -94,7 +94,7 @@ impl CandleRuntime {
             return Err(RuntimeError::LoadFailed {
                 path: st.to_path_buf(),
                 message: format!(
-                    "candle weights not found ({}); run scripts/convert_gigaam_candle.py",
+                    "candle weights not found ({}); run benchmark/research/convert_gigaam_candle.py",
                     st.file_name().and_then(|n| n.to_str()).unwrap_or("?")
                 ),
             });

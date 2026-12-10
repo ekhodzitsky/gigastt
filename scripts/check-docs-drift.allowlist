@@ -1,4 +1,4 @@
-# Allowlist for scripts/check-docs-drift.py.
+# Allowlist for scripts/docs-tools.
 #
 # Every entry must carry a justification comment (the checker refuses entries
 # without one). Keep this file short: an allowlisted item is documentation

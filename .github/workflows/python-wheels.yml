@@ -29,13 +29,14 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Require successful quality and performance checks
         if: inputs.publish
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ github.sha }}
-        run: python3 scripts/performance-gates.py release "$SOURCE_COMMIT"
+        run: cargo run --quiet --locked --manifest-path scripts/performance-tools/Cargo.toml --bin performance-gates -- release "$SOURCE_COMMIT"
 
   wheels:
     needs: validate-performance
@@ -64,6 +65,7 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
 
       # protoc for non-Linux hosts (Linux gets it inside the manylinux container
       # via before-script-linux below).
@@ -79,11 +81,7 @@ jobs:
         working-directory: .
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              python scripts/stage-opura-notices.py crates/gigastt-uniffi
-            else
-              python3 scripts/stage-opura-notices.py crates/gigastt-uniffi
-            fi
+            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin stage-opura-notices -- crates/gigastt-uniffi
           fi
 
       - name: Build wheel
@@ -126,11 +124,7 @@ jobs:
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
             files=(crates/gigastt-uniffi/dist/*.whl)
             test "${#files[@]}" -eq 1
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              python scripts/check-opura-zip-notices.py "${files[0]}"
-            else
-              python3 scripts/check-opura-zip-notices.py "${files[0]}"
-            fi
+            cargo run --quiet --locked --manifest-path scripts/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}"
           fi
 
       - name: Upload wheel

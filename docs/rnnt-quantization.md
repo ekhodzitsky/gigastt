@@ -114,7 +114,7 @@ an overall speed improvement.
 Run locally on an otherwise idle Linux host:
 
 ```sh
-python3 scripts/prepare-model-bundle.py --binary target/release/gigastt --root /tmp/model-bundle
+cargo run --quiet --locked --manifest-path scripts/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root /tmp/model-bundle
 python3 scripts/longform_stitch.py prepare --audio /tmp/model-audio
 python3 scripts/model-quality.py --binary target/release/gigastt --head e2e_rnnt \
   --baseline /tmp/model-bundle/baseline/e2e_rnnt \

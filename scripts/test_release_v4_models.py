@@ -158,7 +158,7 @@ class ReleaseContracts(unittest.TestCase):
         self.assertIn("trap 'shred -u minisign.key 2>/dev/null || rm -f minisign.key' EXIT",text)
         self.assertIn('[ "$V4_ENABLED" = true ] && [ "$TARGET" = x86_64-unknown-linux-gnu ]',text)
         self.assertIn("needs.resolve-release.outputs.v4_enabled == 'true' && matrix.target == 'x86_64-unknown-linux-gnu'",text)
-        self.assertIn('scripts/check-v4-release-binary.py --archive',text)
+        self.assertIn('--bin check-v4-release-binary -- --archive',text)
         verify=text.split('  verify-v4-models:',1)[1].split('  build:',1)[0]
         self.assertIn('contents: write',verify);self.assertIn('persist-credentials: false',verify);self.assertNotIn('MINISIGN_SECRET_KEY',verify)
 

@@ -42,7 +42,7 @@ and Uzbek regressions already fail a production non-regression requirement.
 
 - Official FLEURS `kk_kz` train/validation splits, revision
   `168de341b3db6859a9bac1c50a2ef5e3b47647e0`, CC BY 4.0, Conneau et al. (2022).
-  `scripts/prepare_multilingual_adaptation.py` verifies source-file checksums
+  `benchmark/research/prepare_multilingual_adaptation.py` verifies source-file checksums
   and rejects cross-split sentence-ID, normalized-text or audio-hash overlap.
 - Initially selected 128 train recordings and 32 validation recordings, each
   paired with a 300–3400 Hz, 8 kHz mu-law simulation. This is read speech with
@@ -107,7 +107,7 @@ for baseline research; no claim of a newly blinded benchmark is made.
 Use the source environment from the precision audit, with three CPU threads:
 
 ```sh
-/tmp/gigastt-precision-venv/bin/python scripts/finetune_multilingual_pilot.py train \
+/tmp/gigastt-precision-venv/bin/python benchmark/research/finetune_multilingual_pilot.py train \
   --model-dir ~/.cache/gigastt-precision/models \
   --work ~/.cache/gigastt-adaptation \
   --output benchmark/results/multilingual_adaptation_20261001 \
@@ -116,7 +116,7 @@ Use the source environment from the precision audit, with three CPU threads:
   --test-manifest /tmp/gigastt-precision/manifest.json \
   --feature-dir /tmp/gigastt-precision
 
-/tmp/gigastt-precision-venv/bin/python scripts/finetune_multilingual_sweep.py \
+/tmp/gigastt-precision-venv/bin/python benchmark/research/finetune_multilingual_sweep.py \
   --model-dir ~/.cache/gigastt-precision/models \
   --work ~/.cache/gigastt-adaptation \
   --output benchmark/results/multilingual_adaptation_20261001 \

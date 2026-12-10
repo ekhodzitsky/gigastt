@@ -122,12 +122,12 @@ RTF (M1 CPU): gigastt ~0.04–0.09 · Vosk ~0.04–0.05 · faster-whisper ~0.7�
 
 | Dataset | License | Prep | Artifacts |
 |---|---|---|---|
-| Common Voice RU | CC0-1.0 | `scripts/prepare_common_voice_ru.py` (mirror `artyomboyko/common_voice_21_0_ru`) | `results_full/common_voice_ru_{gigastt,vosk054,baselines}.json` |
-| FLEURS `ru_ru` | CC BY 4.0 | `scripts/prepare_fleurs.py --config ru_ru` | `results_full/fleurs_ru_{gigastt,vosk054,baselines}.json` |
+| Common Voice RU | CC0-1.0 | `benchmark/research/prepare_common_voice_ru.py` (mirror `artyomboyko/common_voice_21_0_ru`) | `results_full/common_voice_ru_{gigastt,vosk054,baselines}.json` |
+| FLEURS `ru_ru` | CC BY 4.0 | `benchmark/research/prepare_fleurs.py --config ru_ru` | `results_full/fleurs_ru_{gigastt,vosk054,baselines}.json` |
 | RuLS | Public Domain (USA) / LibriVox | HF `istupakov/russian_librispeech` test (seed=42) | `results_full/ruls_{gigastt,vosk054,faster_whisper}.json` |
 | SOVA RuDevices | see HF card | HF `bond005/sova_rudevices` (seed=42, n=1000 of 5k+) | `results_full/sova_rudevices_{gigastt,vosk054,faster_whisper}.json` |
 | Podlodka | see HF card | HF `bond005/podlodka_speech` train (n=67 = full train) | `results_full/podlodka_{gigastt,vosk054,faster_whisper}.json` |
-| ToneWebinars | Apache-2.0 | `scripts/prepare_tone_webinars.py` (val, max-scan 2500, seed=42 → n=1000) | `results_full/tone_webinars_{gigastt,vosk054,faster_whisper}.json` |
+| ToneWebinars | Apache-2.0 | `benchmark/research/prepare_tone_webinars.py` (val, max-scan 2500, seed=42 → n=1000) | `results_full/tone_webinars_{gigastt,vosk054,faster_whisper}.json` |
 
 Manifests under `benchmark/manifests/`. License notes:
 [`benchmark/DATA_LICENSE`](../benchmark/DATA_LICENSE).
@@ -169,7 +169,7 @@ harness normalizer on this machine gives 4.65%. That does not replace the
 table, and it was not computed for the author package.
 
 ```sh
-python3 scripts/oracle_gigaam.py
+python3 benchmark/research/oracle_gigaam.py
 cargo test -p gigastt-core --lib test_golos_00_int8_encoder_near_author_fp32 -- --ignored
 cargo test -p gigastt --test oracle_gigaam -- --ignored
 ```
@@ -177,7 +177,7 @@ cargo test -p gigastt --test oracle_gigaam -- --ignored
 The mel comparison runs in ordinary `cargo test --lib` and does not need the
 model. The script skips when `gigaam` or the release binary is missing. The
 ignored tests skip when `~/.gigastt/models/v3_rnnt_encoder_int8.onnx` is
-absent. FLEURS-ru is skipped until `scripts/prepare_fleurs.py --config ru_ru`
+absent. FLEURS-ru is skipped until `benchmark/research/prepare_fleurs.py --config ru_ru`
 has written the manifest and the wavs.
 
 > The pre-v2.3 default was the `e2e_rnnt` head (clean read 8.60%, far-field 5.90,

@@ -4,7 +4,7 @@
 # punctuation model + systemd unit + install.sh + README-OFFLINE.md).
 #
 # Run by .github/workflows/release.yml for the Linux targets; also usable
-# locally. Model files must be fetched beforehand (and are SHA-256-verified)
+# locally with Rust installed. Model files must be fetched beforehand (and are SHA-256-verified)
 # by scripts/fetch_offline_models.sh.
 #
 # Usage:
@@ -89,7 +89,7 @@ if [ "$V4_FRONTEND_LICENSE" = true ]; then
     install -m 0644 "${REPO_ROOT}/crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE" "${STAGE}/LICENSE-GigaAM-frontend"
 fi
 
-python3 "${REPO_ROOT}/scripts/stage-opura-notices.py" "$STAGE"
+cargo run --locked --manifest-path "${REPO_ROOT}/scripts/notice-tools/Cargo.toml" --bin stage-opura-notices -- "$STAGE"
 
 # The installer verifies the payload and distribution notices before copying.
 (cd "$STAGE" && find bin models notices -type f | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt)

@@ -8,7 +8,7 @@ the primary cause of the telephone failure. No production model was replaced.
 
 ## Matched results
 
-Micro WER with `scripts/wer_unicode.py` normalization; lower is better. All
+Micro WER with `benchmark/research/wer_unicode.py` normalization; lower is better. All
 three systems use the original checkpoint's frontend and FFmpeg PCM16 loader.
 The ONNX runs consume the actual feature bytes saved by the source run.
 
@@ -103,7 +103,7 @@ No production frontend change was made based on this small control.
 
 ## Reproduction and artifacts
 
-`scripts/compare_multilingual_precision.py` prepares matched inputs, saves
+`benchmark/research/compare_multilingual_precision.py` prepares matched inputs, saves
 source features/logits and evaluates ONNX against them. Dependencies are
 development-only. Source environment: Python 3.13, torch 2.14.1+cpu,
 torchaudio 2.11.0+cpu, GigaAM from the pinned source revision, NumPy 2.5.3,
@@ -115,7 +115,7 @@ work and must not be interpreted as a throughput comparison.
 After preparing the pilot and both LDC demonstration manifests:
 
 ```sh
-python scripts/compare_multilingual_precision.py prepare \
+python benchmark/research/compare_multilingual_precision.py prepare \
   --work /tmp/gigastt-precision --output benchmark/results/multilingual_precision_20261001 \
   --kazakh-manifest benchmark/results/multilingual_public_20261001/kazakh_manifest.json \
   --uzbek-manifest benchmark/results/multilingual_public_20261001/uzbek_manifest.json \
@@ -123,15 +123,15 @@ python scripts/compare_multilingual_precision.py prepare \
   --telephone-full-manifest /tmp/gigastt-multilingual-audit/telephone_manifest.json \
   --extra-telephone-manifest /tmp/gigastt-telephone-expansion/telephone_segments_manifest.json
 
-/tmp/gigastt-precision-venv/bin/python scripts/compare_multilingual_precision.py source \
+/tmp/gigastt-precision-venv/bin/python benchmark/research/compare_multilingual_precision.py source \
   --work /tmp/gigastt-precision --output benchmark/results/multilingual_precision_20261001 \
   --model ~/.cache/gigastt-precision/models/multilingual_ctc.ckpt --label source
 
-benchmark/.venv/bin/python scripts/compare_multilingual_precision.py onnx \
+benchmark/.venv/bin/python benchmark/research/compare_multilingual_precision.py onnx \
   --work /tmp/gigastt-precision --output benchmark/results/multilingual_precision_20261001 \
   --model ~/.cache/gigastt-precision/models/multilingual_ctc.fp32.onnx --label fp32
 
-benchmark/.venv/bin/python scripts/compare_multilingual_precision.py onnx \
+benchmark/.venv/bin/python benchmark/research/compare_multilingual_precision.py onnx \
   --work /tmp/gigastt-precision --output benchmark/results/multilingual_precision_20261001 \
   --model ~/.gigastt/models/multilingual_ctc.int8.onnx --label int8
 ```

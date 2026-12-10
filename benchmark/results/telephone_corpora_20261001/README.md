@@ -13,7 +13,7 @@ The sample is conversational telephone speech, not a customer-service call, and 
 Reproduce with the existing benchmark Python environment:
 
 ```sh
-benchmark/.venv/bin/python scripts/prepare_telephone_corpora.py \
+benchmark/.venv/bin/python benchmark/research/prepare_telephone_corpora.py \
   --cache /tmp/gigastt-telephone-expansion \
   --summary benchmark/results/telephone_corpora_20261001/material_sample_provenance.json
 ```

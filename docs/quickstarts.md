@@ -74,7 +74,7 @@ try { new Engine('/no/such/dir'); } catch (e) { /* e.message starts "ModelNotFou
 The engine runs **in-process** — no sidecar server, port, or version gate — which
 makes it the shortest path for desktop JS. In an Electron app, construct the
 `Engine` in the main process and keep one `Stream` per audio channel (e.g. mic +
-system): [examples/electron_main.mjs](../examples/electron_main.mjs). If you need
+system). If you need
 crash isolation or one engine shared by several apps instead, run `gigastt serve`
 and use a client SDK (below); the trade-offs are tabulated in
 [crates/gigastt-node/README.md](../crates/gigastt-node/README.md).
@@ -176,9 +176,6 @@ backoff that honors the server's `retry_after_ms` hint on pool saturation.
   // client.sendPCM(pcm16) ... client.stop()
   ```
 
-For one-file scripts without a library dependency, the `examples/` directory
-has minimal clients (Go, Bun/TypeScript, Python, Kotlin, Rust).
-
 ## Owning the server process
 
 The bindings above load the engine in-process. To run `gigastt serve` as a
@@ -188,7 +185,7 @@ writable cache outside the model directory, readiness, startup failure,
 offline restart, and shutdown with no child left) is
 [managed-lifecycle.md](managed-lifecycle.md), script
 [`scripts/managed_server_lifecycle.sh`](../scripts/managed_server_lifecycle.sh).
-Talk to it with the Go and TypeScript clients above, or the one-file programs
-under [`examples/`](../examples/). There is no extra SDK for this. Dropping
+Talk to it with the Go and TypeScript clients above or the documented HTTP
+and WebSocket API. There is no extra SDK for this. Dropping
 old FP32 download flags and stub encoder filenames, without deleting unrelated
 models, is in that same guide.

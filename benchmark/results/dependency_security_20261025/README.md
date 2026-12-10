@@ -5,7 +5,7 @@ without adding advisory ignores. [Before](audit-before.json) and
 [after](audit-after.json) share RustSec database commit
 `21d909e4c8bd4e14c7aea58bf980c881a0053ab1`; both resolve 582 packages.
 Workspace and fuzz audits and all Cargo Deny categories pass.
-See [patch scope and provenance](../../../vendor/README.md).
+See [patch scope and provenance](https://github.com/ekhodzitsky/gigastt/blob/6e1769debef4a7e3a4ee9e033d9f095f195c89df/vendor/README.md).
 
 The candidate is `e9fa93b0d4705c4a25c044f899b708557f81d01f`. The saved baseline
 binary was built at `f29d057515a7a399a546f875e686f194b8c40b4d`; its `crates/`,

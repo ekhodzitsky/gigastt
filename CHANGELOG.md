@@ -13,6 +13,8 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Use released Candle 0.11.1 and the pinned upstream Askama TOML fix, removing locally vendored dependency sources. Docker build files now live under `packaging/docker/`; standalone engineering checks use locked Rust tools.
+
 ### Added
 
 - Decode AAC-LC, HE-AAC, AAC-LD, ADTS, LATM/LOAS and M4A using syom 0.10.3
@@ -228,7 +230,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ### Security
 
-- Update TLS verification and root certificates in workspace/fuzz lockfiles; patch Candle ZIP handling and Askama TOML parsing to remove vulnerable or unmaintained dependencies from repository builds. See [dependency patch scope](vendor/README.md), including the limitation for downstream crates.io consumers.
+- Update TLS verification and root certificates in workspace/fuzz lockfiles; patch Candle ZIP handling and Askama TOML parsing to remove vulnerable or unmaintained dependencies from repository builds. See [dependency patch scope](https://github.com/ekhodzitsky/gigastt/blob/6e1769debef4a7e3a4ee9e033d9f095f195c89df/vendor/README.md), including the limitation for downstream crates.io consumers.
 
 ### Changed
 

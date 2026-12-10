@@ -11,7 +11,7 @@ Reports position-based punctuation / capitalization F1 using the same primitives
 
 Data — a punctuated reference manifest, produced by::
 
-    python scripts/prepare_fleurs.py --config ru_ru --field raw_transcription
+    python benchmark/research/prepare_fleurs.py --config ru_ru --field raw_transcription
 
 which writes ``benchmark/manifests/fleurs_ru_punct.json`` + the WAVs under
 ``~/.gigastt/benchmarks/fleurs_ru_punct/``. FLEURS Russian ``raw_transcription`` writes

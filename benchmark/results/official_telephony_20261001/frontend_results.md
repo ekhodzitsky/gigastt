@@ -78,7 +78,7 @@ comparisons. These checks compare the full text except outer whitespace, not
 only aggregate WER. The runtime mismatch remains unresolved; the production
 benchmark is the authoritative measurement of the product.
 
-Reproduce with `scripts/compare_official_frontends.py --help`. Use the same
+Reproduce with `benchmark/research/compare_official_frontends.py --help`. Use the same
 baseline/degraded directories as the short-API experiment, the cached original
 checkpoint and `multilingual_ctc.fp32.onnx`, production
 `~/.gigastt/models/multilingual_ctc.int8.onnx`, and rebuilt
