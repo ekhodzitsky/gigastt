@@ -80,7 +80,7 @@ or other repositories.
 From a checkout, point the helper at the real repository and the local manifest:
 
 ```sh
-cargo build --quiet --locked --manifest-path scripts/cache-tools/Cargo.toml --bin build-cache-inventory && scripts/cache-tools/target/debug/build-cache-inventory --repo . --manifest /path/to/private/inventory.json
+cargo build --quiet --locked --manifest-path scripts/cache-tools/Cargo.toml --bin build-cache-inventory && scripts/target/debug/build-cache-inventory --repo . --manifest /path/to/private/inventory.json
 ```
 
 The default JSON is a sanitized summary: target ordinals, counts, reason codes
@@ -90,7 +90,7 @@ without review. Use explicit local detail only when preparing a private
 maintenance decision:
 
 ```sh
-scripts/cache-tools/target/debug/build-cache-inventory --repo . \
+scripts/target/debug/build-cache-inventory --repo . \
   --manifest /path/to/private/inventory.json --local-details \
   > /path/to/private/target-inventory.json
 ```

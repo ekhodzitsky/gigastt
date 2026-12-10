@@ -1,6 +1,6 @@
 .github/CONTRIBUTING.md | markdown lines | - | 1	211
 README.md | markdown lines | - | 1	207
-benchmark/README.md | markdown lines | - | 1	592
+benchmark/README.md | markdown lines | - | 1	591
 benchmark/results/multilingual_public_20261001/README.md | markdown lines | - | 1	237
 crates/gigastt-core/benches/ctc_beam.rs | function lines | main | 1	193
 crates/gigastt-core/benches/decode.rs | function lines | bench_decode | 1	62

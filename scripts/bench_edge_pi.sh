@@ -82,8 +82,8 @@ fi
 uname -a
 echo "storage_label=$STORAGE_LABEL variants=$VARIANTS pool_size=$POOL_SIZE"
 
-if [[ -x "$ROOT/benchmark/tools/target/release/bench-edge" ]]; then
-  HARNESS=("$ROOT/benchmark/tools/target/release/bench-edge")
+if [[ -x "$ROOT/benchmark/target/release/bench-edge" ]]; then
+  HARNESS=("$ROOT/benchmark/target/release/bench-edge")
 else
   HARNESS=(cargo run --quiet --release --locked --manifest-path "$ROOT/benchmark/tools/Cargo.toml" --bin bench-edge --)
 fi

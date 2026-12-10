@@ -91,7 +91,7 @@ jobs:
       - name: Require successful main CI for this exact source commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/performance-tools/target/debug/performance-gates release "$GITHUB_SHA"
+        run: scripts/target/debug/performance-gates release "$GITHUB_SHA"
       - uses: actions/download-artifact@v8
         with:
           name: verified-model-bundle

@@ -36,8 +36,8 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 # --- Python virtual environment ---
 RUN python3.12 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
-COPY benchmark/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY benchmark/requirements.lock.txt /tmp/requirements.lock.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.lock.txt
 
 WORKDIR /workspace
 
@@ -48,7 +48,7 @@ FROM base AS whisper-builder
 
 RUN git clone --depth 1 --branch v1.7.5 https://github.com/ggml-org/whisper.cpp.git /whisper.cpp \
     && cmake -B /whisper.cpp/build -S /whisper.cpp -DCMAKE_BUILD_TYPE=Release \
-    && cmake --build /whisper.cpp/build --config Release -j$(nproc)
+    && cmake --build /whisper.cpp/build --config Release -j$(nproc) --target whisper-server
 
 # =============================================================================
 # Stage: gigastt build
@@ -65,7 +65,7 @@ RUN cargo build --release -p gigastt --locked
 FROM base AS runtime
 
 # Copy built artifacts
-COPY --from=whisper-builder /whisper.cpp/build/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=whisper-builder /whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server
 COPY --from=gigastt-builder /workspace/target/release/gigastt /usr/local/bin/gigastt
 
 # Copy benchmark sources

@@ -5,8 +5,6 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 
-[workspace]
-
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 regex = "1"
@@ -19,11 +17,6 @@ zip = { version = "9.4.1", default-features = false, features = ["deflate-flate2
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nix = { version = "0.31", features = ["sched"] }
-
-[profile.dev]
-debug = 0
-[profile.test]
-debug = 0
 
 [[bin]]
 name = "performance-identity"

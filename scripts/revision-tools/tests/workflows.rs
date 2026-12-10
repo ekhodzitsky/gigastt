@@ -14,7 +14,7 @@ fn test_workflow_shares_only_measurements() {
     let workflow = workflow();
     let bench = section(&workflow, "\n  bench:\n", "\n  coverage-e2e:");
     assert!(bench.contains("scripts/revision-tools/Cargo.toml"));
-    assert!(bench.contains("scripts/revision-tools/target/debug/compare-benchmark-revisions"));
+    assert!(bench.contains("scripts/target/debug/compare-benchmark-revisions"));
     assert!(bench.contains("CRITERION_HOME:"));
     assert!(!bench.contains("--target-dir \"$GITHUB_WORKSPACE/target\""));
     assert!(bench.contains("--bin performance-gates -- criterion-paired"));
@@ -68,7 +68,7 @@ fn test_measurement_and_gate_are_fail_closed() {
         "- name: Build qualified measurement tools",
     );
     assert!(proof.contains("id: identity"));
-    assert!(proof.contains("scripts/identity-tools/target/debug/performance-identity check bench"));
+    assert!(proof.contains("scripts/target/debug/performance-identity check bench"));
     assert!(
         !proof
             .lines()
@@ -85,7 +85,7 @@ fn test_measurement_and_gate_are_fail_closed() {
 fn test_candidate_checks_precede_pairs_and_retain_logs() {
     let workflow = workflow();
     let speaker = section(&workflow, "  speaker-performance:\n", "  asr-performance:");
-    assert!(speaker.contains("scripts/revision-tools/target/debug/compare-speaker-revisions"));
+    assert!(speaker.contains("scripts/target/debug/compare-speaker-revisions"));
     assert!(speaker.contains("--candidate-model-checks"));
     assert!(!speaker.contains("cargo test -p gigastt-core --release"));
     for name in [

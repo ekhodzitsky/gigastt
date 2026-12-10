@@ -5,8 +5,6 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 
-[workspace]
-
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
@@ -15,9 +13,3 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11"
 
 tempfile = "3"
-
-[profile.dev]
-debug = 0
-
-[profile.test]
-debug = 0

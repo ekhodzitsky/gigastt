@@ -175,10 +175,9 @@ docker run -v ~/.gigastt/models:/root/.gigastt/models:ro \
            --output /workspace/benchmark/results/results.json
 ```
 
-> **whisper.cpp note:** the image builds and installs only `whisper-cli`; the
-> runner uses server mode (`whisper-server`). Inside the container the first
-> run therefore rebuilds whisper.cpp from source into `/tmp/whisper.cpp`
-> before benchmarking.
+The image installs the locked Python dependencies and ships the
+`whisper-server` executable used by the runner, so a run does not rebuild
+whisper.cpp or resolve newer Python packages.
 
 Or use Docker Compose:
 

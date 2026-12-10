@@ -2,11 +2,10 @@
 # Verify independent Rust tooling without rebuilding the inference workspace.
 set -euo pipefail
 
-for manifest in scripts/*/Cargo.toml benchmark/*/Cargo.toml; do
-    [ -f "$manifest" ] || continue
+for manifest in scripts/Cargo.toml benchmark/Cargo.toml scripts/notice-tools/Cargo.toml; do
     echo "Checking $manifest"
-    cargo fmt --manifest-path "$manifest" -- --check
-    cargo test --locked --manifest-path "$manifest"
-    cargo clippy --locked --manifest-path "$manifest" --all-targets -- -D warnings
+    cargo fmt --manifest-path "$manifest" --all -- --check
+    cargo test --locked --manifest-path "$manifest" --workspace
+    cargo clippy --locked --manifest-path "$manifest" --workspace --all-targets -- -D warnings
 done
 cargo run --locked --manifest-path scripts/rust-policy/Cargo.toml

@@ -269,6 +269,7 @@ fn test_workflow_gate_never_exposes_partial_combined_release() {
         .0;
     assert!(verify.contains("contents: write"));
     assert!(verify.contains("persist-credentials: false"));
+    assert!(verify.contains("CARGO_TARGET_DIR: scripts/model-pack-tools/target"));
     assert!(!verify.contains("MINISIGN_SECRET_KEY"));
 }
 
@@ -293,5 +294,6 @@ fn test_signing_step_does_not_compile_with_secrets() {
         .unwrap()
         .0;
     assert!(build.contains("cargo build"));
+    assert!(build.contains("CARGO_TARGET_DIR: scripts/model-pack-tools/target"));
     assert!(!build.contains("MINISIGN_SECRET_KEY") && !build.contains("GH_TOKEN"));
 }

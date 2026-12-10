@@ -127,13 +127,13 @@ same feature set and build profile.
 ```sh
 audio="$HOME/.cache/gigastt/longform-stitch"
 cargo build --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch
-"$PWD/scripts/quality-tools/target/debug/longform-stitch" prepare --audio "$audio"
+"$PWD/scripts/target/debug/longform-stitch" prepare --audio "$audio"
 
 # Repeat with each binary and a new output directory. Runs are sequential;
 # the harness refuses an unlimited or Orca-owned cgroup and stops on failure.
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=1200 \
-  "$PWD/scripts/quality-tools/target/debug/longform-stitch" run \
+  "$PWD/scripts/target/debug/longform-stitch" run \
   --audio "$audio" --binary /absolute/path/to/gigastt-baseline \
   --output "$audio/baseline"
 
@@ -143,7 +143,7 @@ cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bi
 # Geometry sweeps: serial cases only, compared against the full baseline.
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=3600 \
-  "$PWD/scripts/quality-tools/target/debug/longform-stitch" run --modes serial \
+  "$PWD/scripts/target/debug/longform-stitch" run --modes serial \
   --audio "$audio" --binary /absolute/path/to/gigastt-variant --output "$audio/variant"
 cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bin longform-stitch -- compare --subset \
   --baseline "$audio/baseline" --candidate "$audio/variant"
@@ -155,13 +155,13 @@ cargo run --quiet --locked --manifest-path scripts/quality-tools/Cargo.toml --bi
 
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=300 \
-  "$PWD/scripts/quality-tools/target/debug/longform-stitch" performance \
+  "$PWD/scripts/target/debug/longform-stitch" performance \
   --audio "$audio" --baseline /absolute/path/to/gigastt-baseline \
   --candidate /absolute/path/to/gigastt-candidate --output "$audio/performance"
 
 systemd-run --user --wait --pipe \
   -p MemoryMax=4G -p MemorySwapMax=0 -p RuntimeMaxSec=1200 \
-  "$PWD/scripts/quality-tools/target/debug/longform-stitch" pause \
+  "$PWD/scripts/target/debug/longform-stitch" pause \
   --audio "$audio" --binary /absolute/path/to/gigastt-baseline \
   --baseline "$audio/baseline" --output "$audio/pause"
 ```

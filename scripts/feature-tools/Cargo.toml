@@ -5,8 +5,6 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 
-[workspace]
-
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -18,8 +16,3 @@ shlex = "2"
 
 [dev-dependencies]
 tempfile = "3"
-
-[profile.dev]
-debug = 0
-[profile.test]
-debug = 0

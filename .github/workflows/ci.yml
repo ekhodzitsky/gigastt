@@ -51,7 +51,7 @@ jobs:
           cargo build --quiet --locked --manifest-path scripts/release-tools/Cargo.toml --bin manual-statuses
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/release-tools/target/debug/manual-statuses ci --start
+        run: scripts/target/debug/manual-statuses ci --start
 
   comparison-base:
     needs: status-start
@@ -365,7 +365,7 @@ jobs:
         id: objc-delta
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/objc-tools/target/debug/compare-objc-revisions --base "$BASE_SHA" --affected-only >> "$GITHUB_OUTPUT"
+        run: scripts/target/debug/compare-objc-revisions --base "$BASE_SHA" --affected-only >> "$GITHUB_OUTPUT"
       - name: Check optimized Objective-C ownership
         if: steps.objc-delta.outputs.changed == 'true'
         run: cargo test --release --locked -p gigastt-core --lib --features ane test_objc_autorelease -- --test-threads=1
@@ -375,13 +375,13 @@ jobs:
         if: steps.objc-delta.outputs.changed == 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/objc-tools/target/debug/compare-objc-revisions --base "$BASE_SHA"
+        run: scripts/target/debug/compare-objc-revisions --base "$BASE_SHA"
       - name: Collect paired Core ML cached-load pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot }}
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: >-
-          scripts/objc-tools/target/debug/compare-objc-cached-load
+          scripts/target/debug/compare-objc-cached-load
           --base "$BASE_SHA" --output target/objc-cached-load-pilot
       - name: Retain Core ML cached-load pilot evidence
         if: always() && inputs.measurement_pilot
@@ -444,7 +444,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-        run: scripts/identity-tools/target/debug/performance-identity check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/target/debug/performance-identity check speaker --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Build speaker comparison tool
         if: steps.identity.outputs.reused != 'true'
         run: cargo build --quiet --locked --manifest-path scripts/revision-tools/Cargo.toml --bin compare-speaker-revisions
@@ -452,12 +452,12 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/revision-tools/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
+        run: scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/identity-tools/target/debug/performance-identity record speaker --base "$BASE_SHA"
+        run: scripts/target/debug/performance-identity record speaker --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
@@ -505,7 +505,7 @@ jobs:
       - name: Build ASR comparison tool
         run: cargo build --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance
       - name: Provision both pinned ASR heads
-        run: scripts/asr-tools/target/debug/asr-performance --provision-models "$HOME/.gigastt/asr-performance-models"
+        run: scripts/target/debug/asr-performance --provision-models "$HOME/.gigastt/asr-performance-models"
       - name: Build performance identity tool
         run: cargo build --quiet --locked --manifest-path scripts/identity-tools/Cargo.toml --bin performance-identity
       - name: Check accepted physical performance identity
@@ -514,17 +514,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-        run: scripts/identity-tools/target/debug/performance-identity check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/target/debug/performance-identity check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Compare full ASR revisions
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" scripts/asr-tools/target/debug/asr-performance --base "$BASE_SHA"
+        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" scripts/target/debug/asr-performance --base "$BASE_SHA"
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/identity-tools/target/debug/performance-identity record asr --base "$BASE_SHA"
+        run: scripts/target/debug/performance-identity record asr --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
@@ -1119,7 +1119,7 @@ jobs:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: scripts/identity-tools/target/debug/performance-identity check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/target/debug/performance-identity check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - name: Build qualified measurement tools
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -1141,7 +1141,7 @@ jobs:
           if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
             args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
           fi
-          scripts/revision-tools/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
+          scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
         if: steps.identity.outputs.reused != 'true'
@@ -1162,7 +1162,7 @@ jobs:
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: scripts/identity-tools/target/debug/performance-identity record bench --base "$BASE_SHA"
+        run: scripts/target/debug/performance-identity record bench --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
@@ -1178,7 +1178,7 @@ jobs:
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         run: >-
-          scripts/criterion-pilot-tools/target/debug/criterion-pilot
+          scripts/target/debug/criterion-pilot
           --provenance target/criterion/build-provenance.json
           --output target/criterion-pilot
 
@@ -1519,7 +1519,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: scripts/release-tools/target/debug/manual-statuses ci-quick
+        run: scripts/target/debug/manual-statuses ci-quick
 
   status-finish:
     name: Report protected statuses
@@ -1538,4 +1538,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           JOB_RESULTS: ${{ toJSON(needs) }}
-        run: scripts/release-tools/target/debug/manual-statuses ci-model
+        run: scripts/target/debug/manual-statuses ci-model

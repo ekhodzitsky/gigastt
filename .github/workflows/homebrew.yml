@@ -56,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern 'SHA256SUMS.txt' --dir "$RUNNER_TEMP/homebrew" --clobber
-          scripts/release-tools/target/debug/update-homebrew-formula "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
+          scripts/target/debug/update-homebrew-formula "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
           git diff --check
 
       - name: Create or update formula pull request

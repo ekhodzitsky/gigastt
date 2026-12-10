@@ -296,3 +296,19 @@ def test_profile_flag_does_not_mutate_argv(tmp_path, monkeypatch):
                     with pytest.raises(SystemExit):
                         benchmark.main()
                     assert sys.argv == argv
+
+
+def test_dockerfile_installs_locked_python_dependencies():
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+
+    assert "COPY benchmark/requirements.lock.txt /tmp/requirements.lock.txt" in dockerfile
+    assert "pip install --no-cache-dir -r /tmp/requirements.lock.txt" in dockerfile
+    assert "/tmp/requirements.txt" not in dockerfile
+
+
+def test_dockerfile_ships_whisper_server():
+    dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+
+    assert "--target whisper-server" in dockerfile
+    assert "COPY --from=whisper-builder /whisper.cpp/build/bin/whisper-server /usr/local/bin/whisper-server" in dockerfile
+    assert "whisper-cli" not in dockerfile

@@ -62,7 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
-        run: scripts/performance-tools/target/debug/performance-gates release "$RELEASE_COMMIT"
+        run: scripts/target/debug/performance-gates release "$RELEASE_COMMIT"
       - name: Preserve validated release selection for downstream automation
         uses: actions/upload-artifact@v4
         with:
@@ -88,6 +88,9 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build native model release verifier
+        # Keep the artifact path compatible with standalone packages in old tags.
+        env:
+          CARGO_TARGET_DIR: scripts/model-pack-tools/target
         run: |
           if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
             cargo build --quiet --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin release-v4-models
@@ -659,10 +662,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ needs.resolve-release.outputs.commit }}
-        run: .workflow-tools/scripts/performance-tools/target/debug/performance-gates release "$RELEASE_COMMIT"
+        run: .workflow-tools/scripts/target/debug/performance-gates release "$RELEASE_COMMIT"
 
       - name: Build native model release publisher
         if: needs.resolve-release.outputs.combined_v4 == 'true'
+        # Keep the artifact path compatible with standalone packages in old tags.
+        env:
+          CARGO_TARGET_DIR: scripts/model-pack-tools/target
         run: |
           if [ -f scripts/model-pack-tools/src/bin/release-v4-models.rs ]; then
             cargo build --quiet --locked --manifest-path scripts/model-pack-tools/Cargo.toml --bin release-v4-models

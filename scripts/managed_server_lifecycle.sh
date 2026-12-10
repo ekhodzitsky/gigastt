@@ -21,7 +21,7 @@ READY_TIMEOUT=${GIGASTT_READY_TIMEOUT_SECS:-240}
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 AUDIO=${GIGASTT_AUDIO:-${ROOT}/crates/gigastt/tests/fixtures/golos_00.wav}
-LIFECYCLE_CHECK=${GIGASTT_LIFECYCLE_CHECK:-${ROOT}/scripts/check-tools/target/debug/check-lifecycle-response}
+LIFECYCLE_CHECK=${GIGASTT_LIFECYCLE_CHECK:-${ROOT}/scripts/target/debug/check-lifecycle-response}
 
 server_pid=""
 server_log=""

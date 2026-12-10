@@ -4,9 +4,10 @@ use serde_json::Value;
 use std::fmt::Write;
 
 pub(super) fn python_json(value: &Value) -> Result<Vec<u8>> {
-    // serde_json's default object representation orders keys. All strings in
-    // the approval schema must use Python's ensure_ascii=True UTF-16 escapes.
-    let compact = serde_json::to_string(value)?;
+    // All strings in the approval schema use Python's ensure_ascii=True UTF-16 escapes.
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
+    let compact = serde_json::to_string(&sorted)?;
     let mut result = String::new();
     for ch in compact.chars() {
         if (ch as u32) >= 0x7f {

@@ -1,7 +1,10 @@
 # Engineering tools
 
-Rust is the default for standalone operational tools. Each package has a
-locked dependency graph, an independent test suite and the same source policy.
+Rust is the default for standalone operational tools. The `scripts/` packages
+share this directory's `Cargo.lock` and `target/`; benchmark packages use the
+corresponding files under `benchmark/`. Executables and test suites retain
+their existing boundaries. The `notice-tools` package keeps its own lockfile
+and target directory because production Dockerfiles copy only that package.
 
 | Package | Responsibility |
 | --- | --- |

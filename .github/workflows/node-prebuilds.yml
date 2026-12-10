@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_COMMIT: ${{ github.sha }}
-        run: scripts/performance-tools/target/debug/performance-gates release "$SOURCE_COMMIT"
+        run: scripts/target/debug/performance-gates release "$SOURCE_COMMIT"
 
   build:
     needs: validate-performance

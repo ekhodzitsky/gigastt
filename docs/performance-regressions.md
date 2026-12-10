@@ -339,7 +339,7 @@ for head in rnnt e2e_rnnt; do
     --model-dir "$HOME/.gigastt/asr-performance-models/$head" --skip-diarization
 done
 cargo build --quiet --locked --manifest-path scripts/asr-tools/Cargo.toml --bin asr-performance && GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" \
-  scripts/asr-tools/target/debug/asr-performance --base FULL_ANCESTOR_SHA
+  scripts/target/debug/asr-performance --base FULL_ANCESTOR_SHA
 cargo test --locked --manifest-path scripts/asr-tools/Cargo.toml
 ```
 

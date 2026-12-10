@@ -254,7 +254,12 @@ pub fn summarize(quality: Vec<Value>, timings: Vec<Value>) -> Result<Value> {
 
 pub(crate) fn sources_hash(root: &Path) -> Result<String> {
     let base = root.join("scripts/quality-tools");
-    let mut files = vec![base.join("Cargo.toml"), base.join("Cargo.lock")];
+    let workspace = root.join("scripts");
+    let mut files = vec![
+        workspace.join("Cargo.toml"),
+        workspace.join("Cargo.lock"),
+        base.join("Cargo.toml"),
+    ];
     collect_sources(&base.join("src"), &mut files)?;
     files.sort();
     let mut pins = String::new();

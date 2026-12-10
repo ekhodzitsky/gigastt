@@ -11,5 +11,5 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc-15=15.2.0-16ubuntu1 binutils=2.46-3ubuntu2.1 libc6-dev=2.43-2ubuntu2.7 \
     minisign=0.12-1build1 zlib1g && \
     rm -rf /var/lib/apt/lists/*
-COPY --from=tools /src/scripts/model-pack-tools/target/release/package-v4-rnnt /src/scripts/model-pack-tools/target/release/package-v4-profiles /usr/local/bin/
-COPY --from=tools /src/scripts/container-tools/target/release/build-v4-mkl-runtime /src/scripts/container-tools/target/release/check-v4-container-consumer /usr/local/bin/
+COPY --from=tools /src/scripts/target/release/package-v4-rnnt /src/scripts/target/release/package-v4-profiles /usr/local/bin/
+COPY --from=tools /src/scripts/target/release/build-v4-mkl-runtime /src/scripts/target/release/check-v4-container-consumer /usr/local/bin/

@@ -20,6 +20,8 @@ fn test_loopback_native_transport_accepts_exact_packets_and_normal_close() {
     server.join().unwrap();
 }
 
+// tungstenite's required callback returns its owned HTTP error response.
+#[allow(clippy::result_large_err)]
 fn open_mock(listener: TcpListener) -> WebSocket<TcpStream> {
     let (socket, _) = listener.accept().unwrap();
     socket

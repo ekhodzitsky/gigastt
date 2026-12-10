@@ -15,6 +15,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 - Use released Candle 0.11.1 and the pinned upstream Askama TOML fix, removing locally vendored dependency sources. Docker build files now live under `packaging/docker/`; standalone engineering checks use locked Rust tools.
 - Install explicit signed v4 packs natively in Rust on GNU Linux x86-64, without a Python runtime. Preserve pinned catalogue, SHA-256, Minisign and atomic publication checks. Engineering tooling is Rust; reviewed ML/research Python is kept separately.
+- Share locked dependency graphs and build caches across native engineering and benchmark tools. Benchmark containers install the pinned Python lockfile and ship `whisper-server` directly.
 
 ### Added
 

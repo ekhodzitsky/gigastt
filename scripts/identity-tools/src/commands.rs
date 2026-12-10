@@ -162,7 +162,9 @@ pub fn file_digest(path: &Path) -> Result<String> {
 
 /// Match json.dumps defaults exactly for the string/list/integer evidence fields.
 pub fn python_json(value: &Value, compact: bool) -> Result<String> {
-    let raw = serde_json::to_string(value)?;
+    let mut sorted = value.clone();
+    sorted.sort_all_objects();
+    let raw = serde_json::to_string(&sorted)?;
     let mut encoded = String::new();
     let mut in_string = false;
     let mut escaped = false;

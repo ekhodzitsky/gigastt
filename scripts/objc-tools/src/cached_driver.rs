@@ -81,8 +81,9 @@ fn source_hash(root: &Path, paths: &[&str]) -> Result<(String, Value)> {
 
 fn driver_receipt(root: &Path, report: &mut Value) -> Result<()> {
     let driver = [
+        "scripts/Cargo.toml",
+        "scripts/Cargo.lock",
         "scripts/objc-tools/Cargo.toml",
-        "scripts/objc-tools/Cargo.lock",
         "scripts/objc-tools/src/lib.rs",
         "scripts/objc-tools/src/cached_driver.rs",
         "scripts/objc-tools/src/native/mod.rs",

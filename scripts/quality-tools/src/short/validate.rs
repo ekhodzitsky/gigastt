@@ -15,6 +15,8 @@ pub(super) fn corpus(
     let audio = report["audio_sha256"]
         .as_object()
         .context("incomplete or mismatched short-form corpus")?;
+    let audio_names: BTreeSet<_> = audio.keys().map(String::as_str).collect();
+    let reference_names: BTreeSet<_> = references.keys().map(String::as_str).collect();
     ensure!(
         report["schema"].as_u64() == Some(1)
             && report["wer_unit"] == "fraction"
@@ -23,7 +25,7 @@ pub(super) fn corpus(
             && report["nominal_samples"].as_u64() == Some(manifest.samples.len() as u64)
             && report["skipped_empty_references"].as_u64()
                 == Some((manifest.samples.len() - samples) as u64)
-            && audio.keys().eq(references.keys())
+            && audio_names == reference_names
             && audio.values().all(valid_hash),
         "incomplete or mismatched short-form corpus"
     );

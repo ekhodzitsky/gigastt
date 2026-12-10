@@ -78,7 +78,7 @@ impl PairedMeasurement {
     fn run(&self, root: &Path) -> Result<()> {
         crate::cancel::check()?;
         let tool = root.join("scripts/tokenizer-tools");
-        let binary = tool.join("target/release/tokenizer-comparison");
+        let binary = root.join("scripts/target/release/tokenizer-comparison");
         checked(
             Command::new("cargo")
                 .current_dir(root)

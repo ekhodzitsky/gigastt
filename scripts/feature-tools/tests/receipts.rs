@@ -231,8 +231,12 @@ fn test_wrong_witness_placement() {
 fn test_receipt_canonical_and_download_layout() {
     assert!(decode::<serde_json::Value>(b"{\"x\":1,\"x\":2}\n").is_err());
     assert_eq!(
-        encode(&serde_json::json!({"z":"é😀\u{7f}","a":1})).unwrap(),
-        b"{\"a\":1,\"z\":\"\\u00e9\\ud83d\\ude00\\u007f\"}\n"
+        encode(&serde_json::json!({
+            "z": {"b": "é😀\u{7f}", "a": [{"d": 4, "c": 3}]},
+            "a": 1
+        }))
+        .unwrap(),
+        b"{\"a\":1,\"z\":{\"a\":[{\"c\":3,\"d\":4}],\"b\":\"\\u00e9\\ud83d\\ude00\\u007f\"}}\n"
     );
     let root = tempfile::tempdir().unwrap();
     let scope = scope();

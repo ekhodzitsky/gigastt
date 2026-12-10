@@ -33,7 +33,7 @@ The [edge harness](../benchmark/tools/) starts a local server, measures
 startup to `/ready`, warm file RTF on five fixtures, RSS snapshots and optional
 WebSocket time to first partial. It disables punctuation and ITN for its ASR
 comparison; it does not reproduce every setting of `serve --profile edge`.
-Use a prebuilt `benchmark/tools/target/release/bench-edge` on low-memory boards, or let the wrapper build the Rust harness with Cargo.
+Use a prebuilt `benchmark/target/release/bench-edge` on low-memory boards, or let the wrapper build the Rust harness with Cargo.
 
 From a checkout with the chosen binary installed and models provisioned:
 

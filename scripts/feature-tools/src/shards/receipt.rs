@@ -80,7 +80,8 @@ pub struct Aggregate {
 
 /// Preserve Python's sorted compact JSON, ASCII escapes and trailing newline.
 pub fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
-    let sorted = serde_json::to_value(value)?;
+    let mut sorted = serde_json::to_value(value)?;
+    sorted.sort_all_objects();
     let text = serde_json::to_string(&sorted)?;
     let mut ascii = String::with_capacity(text.len() + 1);
     for character in text.chars() {

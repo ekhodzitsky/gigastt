@@ -5,8 +5,6 @@ edition = "2024"
 rust-version = "1.94"
 publish = false
 
-[workspace]
-
 [[bin]]
 name = "build-cache-inventory"
 path = "src/main.rs"
@@ -23,9 +21,3 @@ rustix = { version = "1.1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"
-
-[profile.dev]
-debug = 0
-
-[profile.test]
-debug = 0
