@@ -1,0 +1,20 @@
+{
+  "case": {
+    "id": "case",
+    "part": "fixture.wav",
+    "part_sha256": "34f32b803455f0a3bc32b3a9c7eab1cdea1747b661789f1958da68ed192fd354",
+    "source_offset_frames": 1,
+    "source_frames": 12,
+    "leading_silence_frames": 368000,
+    "total_frames": 736000,
+    "sample_rate": 16000,
+    "channels": 2,
+    "wav_sha256": "9cddf2e42d6e37f516d9de0025c67e969093571b0c4a1622b328406ca4976323"
+  },
+  "hashes": {
+    "full": "9cddf2e42d6e37f516d9de0025c67e969093571b0c4a1622b328406ca4976323",
+    "old": "a1777f86cb00d614a648818d97ee58be2d326cecbe44b394641160c129502844",
+    "new": "085830a9b0da7b47d305bb0e072b0feeb2bdf3a2abd0553811d9be97e5282a0f",
+    "speech": "0a75b4dd9ea3a53ca56267555f3f8914f5b9a89f6e0c573cfede355a38cb1f8f"
+  }
+}

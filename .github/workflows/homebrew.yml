@@ -22,12 +22,13 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Resolve and validate tag
         id: tag
         env:
           MANUAL_TAG: ${{ inputs.tag }}
-        run: python3 scripts/resolve-homebrew-release.py --tag "$MANUAL_TAG" --output "$GITHUB_OUTPUT"
+        run: cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-homebrew-release -- --tag "$MANUAL_TAG" --output "$GITHUB_OUTPUT"
 
   update-formula:
     needs: resolve-tag
@@ -43,7 +44,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main
+      - uses: dtolnay/rust-toolchain@stable
 
+      - name: Build locked native tools before credentialed step
+        run: |
+          cargo build --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin update-homebrew-formula
       - name: Fetch and validate published checksums
         env:
           TAG: ${{ needs.resolve-tag.outputs.tag }}
@@ -51,7 +56,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release download "$TAG" --pattern 'SHA256SUMS.txt' --dir "$RUNNER_TEMP/homebrew" --clobber
-          python3 scripts/update-homebrew-formula.py "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
+          scripts/target/debug/update-homebrew-formula "$TAG" "$RUNNER_TEMP/homebrew/SHA256SUMS.txt"
           git diff --check
 
       - name: Create or update formula pull request

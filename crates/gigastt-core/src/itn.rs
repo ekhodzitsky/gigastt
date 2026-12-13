@@ -12,7 +12,7 @@
 //! to them) pass through unchanged.
 //!
 //! This is a verbatim Rust port of the reference implementation in
-//! `benchmark/common.py` (`_NUMBER_WORDS` / `_words_to_numbers` /
+//! `benchmark/harness/common.py` (`_NUMBER_WORDS` / `_words_to_numbers` /
 //! `_merge_digit_groups`), kept symmetric with the WER benchmark so the same
 //! number normalization applies online and offline.
 

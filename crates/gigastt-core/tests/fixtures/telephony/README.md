@@ -9,7 +9,7 @@ mu-law decoder inputs, but are **not** an encoder correctness oracle.
 
 `pcmu_codepoints_ffmpeg.pcm` is an independent PCM16 reference for every mu-law
 code from 0 through 255. Regenerate it with
-`python3 scripts/generate_g711_reference.py` from the repository root. The unit
+`cargo run --quiet --locked --manifest-path benchmark/tools/Cargo.toml --bin generate-g711-reference --` from the repository root. The unit
 test checks that the fixture encoder preserves all canonical levels (both zero
 codes canonicalize to `0xff`) and that production decoding matches the same
 reference after resampling. This checks codepoint preservation; it does not

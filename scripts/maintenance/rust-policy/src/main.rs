@@ -1,0 +1,211 @@
+//! Enforce source-size and test-placement rules without building inference dependencies.
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+use syn::visit::{self, Visit};
+
+mod directory_policy;
+mod python_scope;
+
+type Findings = BTreeMap<String, usize>;
+
+struct Audit<'a> {
+    path: &'a str,
+    findings: Findings,
+    occurrences: BTreeMap<String, usize>,
+    separate_test: bool,
+}
+
+impl Audit<'_> {
+    fn record(&mut self, kind: &str, name: &str, value: usize) {
+        let limit = match kind {
+            "function lines" => 40,
+            "arguments" => 4,
+            "file lines" => 400,
+            _ => 0,
+        };
+        let base = format!("{} | {kind} | {name}", self.path);
+        let occurrence = self.occurrences.entry(base.clone()).or_default();
+        *occurrence += 1;
+        if value > limit {
+            self.findings
+                .insert(format!("{base} | {occurrence}"), value);
+        }
+    }
+
+    fn function(&mut self, sig: &syn::Signature, end: proc_macro2::Span) {
+        let name = sig.ident.to_string();
+        let lines = end.end().line - sig.fn_token.span.start().line + 1;
+        self.record("function lines", &name, lines);
+        self.record("arguments", &name, sig.inputs.len());
+    }
+}
+
+impl<'ast> Visit<'ast> for Audit<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.function(&item.sig, item.block.brace_token.span.close());
+        if !self.separate_test
+            && item.attrs.iter().any(|attr| {
+                attr.path()
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "test")
+            })
+        {
+            self.record("inline test", &item.sig.ident.to_string(), 1);
+        }
+        visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.function(&item.sig, item.block.brace_token.span.close());
+        visit::visit_impl_item_fn(self, item);
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
+        if let Some(block) = &item.default {
+            self.function(&item.sig, block.brace_token.span.close());
+        } else {
+            self.record(
+                "arguments",
+                &item.sig.ident.to_string(),
+                item.sig.inputs.len(),
+            );
+        }
+        visit::visit_trait_item_fn(self, item);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !self.separate_test && item.ident == "tests" && item.content.is_some() {
+            self.record("inline test module", "tests", 1);
+        }
+        visit::visit_item_mod(self, item);
+    }
+}
+
+fn scan_rust(path: &str, source: &str) -> Findings {
+    let separate_test = path
+        .split('/')
+        .any(|part| part == "tests" || part == "tests.rs");
+    let mut audit = Audit {
+        path,
+        findings: Findings::new(),
+        occurrences: BTreeMap::new(),
+        separate_test,
+    };
+    audit.record("file lines", "-", source.lines().count());
+    let syntax = syn::parse_file(source).unwrap_or_else(|error| panic!("{path}: {error}"));
+    audit.visit_file(&syntax);
+    audit.findings
+}
+
+fn maintained_paths(root: &Path) -> Vec<String> {
+    let output = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(root)
+        .output()
+        .expect("list maintained files");
+    assert!(output.status.success());
+    let paths = String::from_utf8(output.stdout).expect("UTF-8 paths");
+    paths
+        .split('\0')
+        .filter(|path| !path.is_empty() && root.join(path).is_file())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn scan(root: &Path, paths: &[String]) -> Findings {
+    let mut findings = Findings::new();
+    for path in paths {
+        if path == "CHANGELOG.md" {
+            continue;
+        }
+        if path.ends_with(".rs") {
+            let source = fs::read_to_string(root.join(path)).expect("read Rust source");
+            findings.extend(scan_rust(path, &source));
+        } else if path.ends_with(".md") {
+            let source = fs::read_to_string(root.join(path)).expect("read Markdown");
+            let lines = source.lines().count();
+            if lines > 200 {
+                findings.insert(format!("{path} | markdown lines | - | 1"), lines);
+            }
+        }
+    }
+    findings
+}
+
+fn baseline(source: &str) -> Findings {
+    source
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (key, value) = line.rsplit_once('\t').expect("baseline row");
+            (key.to_owned(), value.parse().expect("baseline value"))
+        })
+        .collect()
+}
+
+fn repository_root() -> PathBuf {
+    let output = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        .expect("locate repository");
+    assert!(output.status.success(), "run inside the repository");
+    PathBuf::from(String::from_utf8(output.stdout).expect("UTF-8 path").trim())
+}
+
+fn main() {
+    let root = repository_root();
+    let paths = maintained_paths(&root);
+    let findings = scan(&root, &paths);
+    if std::env::args().nth(1).as_deref() == Some("--snapshot") {
+        for (key, value) in findings {
+            println!("{key}\t{value}");
+        }
+        return;
+    }
+    let saved = fs::read_to_string(root.join("scripts/maintenance/rust-policy/baseline.tsv"))
+        .expect("read baseline");
+    let allowed = baseline(&saved);
+    let mut failures = changes(&findings, &allowed);
+    let inventory =
+        fs::read_to_string(root.join("docs/python-inventory.tsv")).expect("read Python inventory");
+    failures.extend(python_scope::validate(&inventory, paths.clone()));
+    failures.extend(directory_policy::validate(&paths));
+    for failure in &failures {
+        eprintln!("{failure}");
+    }
+    assert!(
+        failures.is_empty(),
+        "Rust policy violations or stale baseline"
+    );
+}
+
+fn changes(current: &Findings, allowed: &Findings) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (key, value) in current {
+        let previous = allowed.get(key).copied().unwrap_or(0);
+        if *value > previous {
+            failures.push(format!("{key}: {value} (existing allowance: {previous})"));
+        }
+    }
+    for (key, value) in allowed {
+        let actual = current.get(key).copied().unwrap_or(0);
+        if actual < *value {
+            failures.push(format!("{key}: reduce baseline from {value} to {actual}"));
+        }
+    }
+    failures
+}
+
+#[cfg(test)]
+mod tests;

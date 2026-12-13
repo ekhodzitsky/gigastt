@@ -19,7 +19,7 @@ This document describes the architecture, build process, and integration steps n
 │  Kotlin / Android App                   │
 │  (UI, microphone, file picker)          │
 ├─────────────────────────────────────────┤
-│  GigasttBridge.kt  ──►  JNI            │
+│  Custom bridge  ──►  JNI            │
 │  (object with external fun declarations)│
 ├─────────────────────────────────────────┤
 │  libgigastt_ffi.so  ──►  C-ABI FFI         │
@@ -30,8 +30,8 @@ This document describes the architecture, build process, and integration steps n
 └─────────────────────────────────────────┘
 ```
 
-1. **Kotlin layer** — thin bridge that loads `libgigastt_ffi.so` and calls the exported functions.
-2. **JNI glue** — generated headers from `javac -h` (or `cargo-jni`). The Kotlin signatures map directly to the C symbols re-exported from `crates/gigastt-ffi/src/lib.rs`.
+1. **Kotlin layer** — custom bridge that loads the application’s JNI wrapper and calls the C ABI.
+2. **JNI glue** — implement application-specific JNI wrappers around the exported C ABI; generate declarations from `javac -h` or `cargo-jni`. These wrappers are not part of the C ABI library.
 3. **Rust FFI layer** — dedicated engine, file, stream, quantize, and boundary modules implement the API re-exported from `crates/gigastt-ffi/src/lib.rs`:
    - `gigastt_engine_new(model_dir)` → opaque engine handle
    - `gigastt_engine_new_with_pool_size(model_dir, pool_size)` → opaque engine handle
@@ -142,7 +142,7 @@ You have two strategies for shipping models:
    val modelDir = File(context.filesDir, "gigastt_models")
    copyAssets(assetManager, "gigastt_models", modelDir)
    ```
-3. Pass `modelDir.absolutePath` to `GigasttBridge.engineNew(...)`.
+3. Pass the model directory to the engine constructor in your binding.
 
 ### B. Download on first run (smaller APK)
 
@@ -168,43 +168,10 @@ ship already picked the provider; there is no runtime "best EP" switch.
 
 ---
 
-## Kotlin / JNI Bridge Skeleton
+## Kotlin integration
 
-The skeleton lives at [`ffi/android/GigasttBridge.kt`](../ffi/android/GigasttBridge.kt). A typical usage flow looks like this:
-
-```kotlin
-class MainActivity : AppCompatActivity() {
-
-    private var enginePtr: Long = 0L
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
-        val modelDir = File(filesDir, "gigastt_models")
-        enginePtr = GigasttBridge.engineNew(modelDir.absolutePath)
-        if (enginePtr == 0L) {
-            Toast.makeText(this, "Failed to load STT engine", Toast.LENGTH_LONG).show()
-            return
-        }
-    }
-
-    fun transcribe(wavPath: String): String {
-        if (enginePtr == 0L) return ""
-        return GigasttBridge.transcribeFile(enginePtr, wavPath)
-    }
-
-    override fun onDestroy() {
-        if (enginePtr != 0L) {
-            GigasttBridge.engineFree(enginePtr)
-            enginePtr = 0L
-        }
-        super.onDestroy()
-    }
-}
-```
-
----
+Prefer the maintained [Android AAR](../packaging/android/README.md) with generated
+Kotlin bindings. Custom C ABI clients must implement their own JNI wrapper.
 
 ## On-device Quantization (optional)
 
@@ -212,16 +179,8 @@ class MainActivity : AppCompatActivity() {
 quantize is only for the rare case where you already have FP32 on disk and must
 produce INT8 locally (~2 min on a flagship phone):
 
-```kotlin
-val modelDir = File(context.filesDir, "gigastt_models")
-
-// Only if FP32 encoder is already present; prefer shipping INT8 instead.
-val result = GigasttBridge.quantizeModel(modelDir.absolutePath, force = false)
-if (result != "ok") {
-    Log.e("GigaSTT", "Quantization failed: $result")
-}
-GigasttBridge.stringFree(result)
-```
+Call `gigastt_quantize_model` through the C ABI if you need this path; free
+the returned string with `gigastt_string_free`.
 
 ## Size Considerations
 

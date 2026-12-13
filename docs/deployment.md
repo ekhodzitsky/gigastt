@@ -204,7 +204,7 @@ docker run -p 127.0.0.1:9876:9876 ghcr.io/ekhodzitsky/gigastt:2.18.0
 
 Pin a concrete version (`:2.18.0`) for reproducible deploys; `:latest` / `:cuda`
 track the newest release. Want zero cold-start? Build a model-baked image
-locally with `docker build --build-arg GIGASTT_BAKE_MODEL=1 -t gigastt:baked .`
+locally with `docker build -f packaging/docker/Dockerfile --build-arg GIGASTT_BAKE_MODEL=1 -t gigastt:baked .`
 (adds ~310 MiB INT8).
 
 ### Build from source
@@ -256,7 +256,7 @@ qualified raw FP32 RNNT, CTC and Multilingual-v2 RNNT configurations.
 These are source-built image profiles; the qualification runs do not publish images.
 
 ```sh
-docker buildx build --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
+docker buildx build -f packaging/docker/Dockerfile --platform linux/amd64 --target v4-cpu --load -t gigastt:v4-cpu-local .
 ```
 
 The image defaults to offline CLI help. Prepare a separately verified FP32
@@ -490,7 +490,7 @@ engine in-process) owns the PID: binary, lean INT8 files, a writable ORT
 cache **outside** the model directory, loopback bind, `/health` versus
 `/ready`, and a shutdown that `wait`s so no child is left behind. The tested
 recipe is [managed-lifecycle.md](managed-lifecycle.md)
-(`scripts/managed_server_lifecycle.sh`). It does not add a client SDK — use
+(`scripts/runtime/managed_server_lifecycle.sh`). It does not add a client SDK — use
 the [in-process bindings or the Go and TypeScript clients](quickstarts.md).
 
 Retiring `--fp32`, `--prequantized`, `--skip-quantize`, and stub FP32 encoder

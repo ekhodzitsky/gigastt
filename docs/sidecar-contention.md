@@ -7,7 +7,7 @@ while the speaker extractor has four pooled sessions.
 
 ## Protocol
 
-`benchmark/sidecar_contention.py` runs five isolated configurations (none, VAD,
+`sidecar-contention` in `benchmark/gates` runs five isolated configurations (none, VAD,
 punctuation, speaker diarization, all) at main-pool sizes 1, 2 and 4. Each child
 process loads the rnnt INT8 model and selected installed sidecars. Construction,
 first batch call and first streaming call are recorded separately. The first
@@ -179,9 +179,9 @@ For a new inference run, install rnnt, punctuation, Silero VAD and WeSpeaker mod
 never downloads models. Run from the repository root:
 
 ```sh
-python3 benchmark/sidecar_contention.py --output /absolute/local/results
-python3 benchmark/sidecar_contention.py --output /absolute/local/results --summarize-only
-PYTHONPATH=benchmark python3 -m pytest benchmark/tests/test_sidecar_contention.py -q
+cargo run --quiet --locked --manifest-path benchmark/gates/Cargo.toml --bin sidecar-contention -- --output /absolute/local/results
+cargo run --quiet --locked --manifest-path benchmark/gates/Cargo.toml --bin sidecar-contention -- --output /absolute/local/results --summarize-only
+cargo test --locked --manifest-path benchmark/gates/Cargo.toml
 ```
 
 `--cases` and `--pools` select smaller experiments. The ignored Rust harness

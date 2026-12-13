@@ -8,11 +8,13 @@
 # dialect / archaic / misrecognized spellings ("nothin", "answerd", "jus") that
 # are the data, not typos we own — spell-checking them is meaningless.
 extend-exclude = [
-    # Upstream sources are kept verbatim apart from the documented security patches.
-    "vendor/",
     "benchmark/manifests/",
     "benchmark/results/",
     "benchmark/results_full/",
+    # Exact Python Unicode normalization oracle: codepoint ranges and
+    # expected transcript tokens are data, not spelling suggestions.
+    "scripts/benchmarks/quality-tools/src/normalize/*.tsv",
+    "scripts/benchmarks/quality-tools/tests/normalization.json",
     # Raw telephony fixtures (G.711 A-law/μ-law, G.722) are headerless binary
     # streams with no NUL bytes in the sniffed window, so typos treats them as
     # text and flags random byte sequences as words.
@@ -42,3 +44,6 @@ eazy = "eazy"
 hel = "hel"
 # "from_mmaped_safetensors" — candle_nn API name (memory-mapped safetensors loader).
 from_mmaped_safetensors = "from_mmaped_safetensors"
+
+# num-rational API method for the exact numerator.
+numer = "numer"

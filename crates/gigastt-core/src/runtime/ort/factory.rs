@@ -57,18 +57,18 @@ impl OrtExecutionProvider {
             Self::Cpu => vec![ort::ep::CPU::default().build()],
             #[cfg(feature = "coreml")]
             Self::CoreML => {
-                // Version-scoped: `coreml_cache/ort-<minor>/`. The CoreML EP keys
-                // its compiled bundles by graph hash only, so an ORT upgrade would
-                // otherwise load a bundle a different ONNX Runtime compiled and
-                // fail into a silent CPU fallback. Scoping by ORT version makes the
-                // upgrade miss the stale entry and recompile once (self-healing).
+                use ort::ep::ArbitrarilyConfigurableExecutionProvider;
+                // CoreML keys bundles by graph hash. Scope them by ORT version
+                // to avoid reusing incompatible bundles after an upgrade.
                 let cache_dir = match model_path.parent() {
                     Some(p) => crate::model::coreml_cache_dir(p),
                     None => crate::model::coreml_cache_dir(Path::new(".")),
                 };
                 let coreml_ep = ort::ep::CoreML::default()
                     .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
-                    .with_static_input_shapes(true)
+                    // ort rc.15 serializes this bool as "true". CoreML requires
+                    // "1" to keep dynamic time axes out of compiled partitions.
+                    .with_arbitrary_config("RequireStaticInputShapes", "1")
                     .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndNeuralEngine)
                     .with_specialization_strategy(
                         ort::ep::coreml::SpecializationStrategy::FastPrediction,

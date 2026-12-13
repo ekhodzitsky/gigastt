@@ -11,7 +11,7 @@ input/API paths before attributing the difference to window stitching.
 
 ## Requirements
 
-- Python 3.11 or later; only the standard library is used.
+- Rust/Cargo to build the native diagnostic tool.
 - A current `main` **CPU-only** gigastt build on Linux (for example,
   `cargo build --release --locked -p gigastt`). No runtime upgrade is required.
   Validated runtime source: `143b9f2920a65fe4b466c012cfaaa8e0fb302bda`.
@@ -30,7 +30,7 @@ input/API paths before attributing the difference to window stitching.
 From the repository root:
 
 ```sh
-python3 scripts/phrase_loss_diagnostic.py \
+cargo run --quiet --locked --manifest-path benchmark/tools/Cargo.toml --bin phrase-loss-diagnostic -- \
   --binary ./target/release/gigastt \
   --audio /private/meeting.wav \
   --model-dir "$HOME/.gigastt/models" \

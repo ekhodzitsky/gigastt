@@ -69,23 +69,19 @@ git config core.hooksPath .githooks
 
 Keep internal planning in the ignored local backlog. Do not publish tracker
 identifiers or private planning files in commits, branches, tags or PR text.
-Run `python3 scripts/check-publication.py` to check the staged tree and branch;
+Run `cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --` to check the staged tree and branch;
 CI also checks commit history introduced by the PR and its title/description.
 
 For E2E, load/soak, model-backed and feature checks see [Testing](../docs/testing.md).
-Run `python3 scripts/check-docs-drift.py` and `python3 scripts/test_docs_drift.py`
+Run `cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --` and `cargo test --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml`
 when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 ## Engineering rules
 
-- **Size is a review signal.** Aim for 200–400 lines per file and 8–10k
-  implementation lines per crate. Smaller units are welcome. Count maintained
-  production source, including comments and blank lines, excluding test-only
-  files and inline test modules, generated and vendored code, and fixtures.
-  Review test code separately for cohesion. Above 400 lines in a file or 10k in
-  a crate, look for distinct responsibilities and dependencies worth separating.
-  Keep a larger cohesive unit when splitting would make it harder to understand
-  or use. These are review guidelines with no automatic line-count gate.
+- **Rust style and size.** Apply [Rust development rules](../docs/rust-development.md)
+  to new and changed code. The architecture check prevents new or growing
+  violations; existing debt is recorded separately. Aim for 8–10k implementation
+  lines per crate; split larger crates only along cohesive responsibilities.
 - **Single responsibility and SOLID.** Give modules one clear responsibility
   and narrow contracts. Keep domain logic independent of HTTP, CLI, filesystem
   and inference backend details where possible. Direct dependencies toward
@@ -151,7 +147,7 @@ source of truth, and out-of-band uploads break SHA-pinned clients (e.g. Murmur).
 
 1. **Bump version** in `Cargo.toml` (`version = "x.y.z"`). Run `cargo check` so `Cargo.lock` updates.
 2. **Update `CHANGELOG.md`**: move the `## [Unreleased]` bullets into a new `## [x.y.z] - YYYY-MM-DD` section; leave an empty `## [Unreleased]` for the next cycle.
-3. **Verify locally**: `cargo test --workspace --lib --bins && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && python3 scripts/check-docs-drift.py`.
+3. **Verify locally**: `cargo test --workspace --lib --bins && cargo clippy --workspace --all-targets -- -D warnings && cargo fmt --all -- --check && cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --`.
 4. **Merge through a PR**: commit the release preparation, merge after required checks pass, and explicitly dispatch full CI on the exact resulting main commit (`full=true`),
    with an accepted ancestor SHA. Wait for performance and quality gates to pass.
 5. **Tag & push** (signed):
@@ -183,7 +179,7 @@ source of truth, and out-of-band uploads break SHA-pinned clients (e.g. Murmur).
    [Homebrew release updates](../docs/homebrew-release.md).
 7. **Verify the release page** on GitHub — all assets attached, release notes generated.
 8. **Publish to crates.io** (only after step 7, from the validated release commit).
-   Run `GITHUB_REPOSITORY=ekhodzitsky/gigastt python3 scripts/performance-gates.py release "$(git rev-parse HEAD)"`
+   Run `GITHUB_REPOSITORY=ekhodzitsky/gigastt cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- release "$(git rev-parse HEAD)"`
    with authenticated `gh` before publishing:
 
    ```sh

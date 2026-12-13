@@ -15,7 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
@@ -32,7 +32,7 @@ jobs:
           targets: aarch64-linux-android
       - name: Install protoc
         timeout-minutes: 8
-        run: bash scripts/install-ci-prerequisites.sh
+        run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: android

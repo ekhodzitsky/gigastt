@@ -26,3 +26,20 @@ until then. See [manual CI operation](performance-regressions.md#manual-ci-opera
 The manual path reads published checksums and does not depend on a previous
 workflow's artifact or run attempt. Release metadata artifacts remain available
 for provenance, but do not trigger a downstream workflow.
+
+## Moving to Homebrew core
+
+The current repository is a third-party tap. Keep its formula until a core
+formula is actually available; deleting it first would break existing installs.
+A core formula must build from a stable, checksummed source release rather than
+install the current prebuilt release tarballs, use locked Rust dependencies
+and declare native build/runtime libraries, including ONNX Runtime.
+
+Review the official [package acceptance policy](https://docs.brew.sh/Package-Acceptance-Policy),
+[formula requirements](https://docs.brew.sh/Acceptable-Formulae) and
+[Rust formula guidance](https://docs.brew.sh/Language-Specific-Formulae#rust).
+The notability requirements differ for self-submissions and independent
+submissions; meeting them does not guarantee acceptance. Validate the source
+build and a functional offline smoke test before proposing a core formula.
+After core accepts it, update installation instructions and retire the tap
+formula and its update workflow together.

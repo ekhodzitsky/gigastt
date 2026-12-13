@@ -22,7 +22,7 @@ Bytes, SHA-256, and the source duration are in
 The encoded files are
 [`benchmark/short_notes/encoded/`](../benchmark/short_notes/encoded/).
 To regenerate the encodes and repeat the timing run, use
-`python3 benchmark/measure_short_notes.py`. New encodes, reports, and logs
+`python3 benchmark/harness/measure_short_notes.py`. New encodes, reports, and logs
 go under the ignored `benchmark/results_local/short_notes/` directory.
 
 Every number below is an HTTP `POST /v1/transcribe` of the whole file against

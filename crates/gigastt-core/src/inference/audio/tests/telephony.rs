@@ -300,7 +300,7 @@ fn test_wave_g722_malformed_inputs() {
 fn test_decode_audio_bytes_g722_wav_ffmpeg_fixture_matches_reference() {
     // Independent-reference verification: `g722_tone.wav` was ENCODED by
     // ffmpeg (libavcodec G.722, tag 0x028F) and `g722_tone_ffmpeg.pcm` is
-    // ffmpeg's own DECODE of it (see scripts/generate_telephony_fixtures.sh).
+    // ffmpeg's own DECODE of it (see scripts/fixtures/generate_telephony_fixtures.sh).
     // Our ryf G.722 decode is compared against ffmpeg's decode, so the
     // fixed-point port is validated against a second implementation rather
     // than against itself. Tolerance: RMSE below 1% of full scale.

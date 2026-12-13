@@ -279,7 +279,7 @@ fn test_decode_audio_bytes_opus_ogg_matches_ffmpeg_reference() {
     // Independent-reference verification: `opus_tone.ogg` was ENCODED by
     // ffmpeg (libopus) and `opus_tone_ffmpeg.pcm` is ffmpeg's own DECODE
     // of it resampled to 16 kHz mono (see
-    // scripts/generate_opus_fixtures.sh). Our Opura decode is compared
+    // scripts/fixtures/generate_opus_fixtures.sh). Our Opura decode is compared
     // against libopus, so the pure-Rust port is validated against a
     // second implementation rather than against itself. We do not trim
     // the OpusHead pre-skip (ffmpeg does), so the comparison runs at the
@@ -343,7 +343,7 @@ fn test_decode_audio_bytes_webm_opus_live_matches_ffmpeg_reference() {
     // Cluster carry an unknown size, because the length is not known while
     // recording. Nothing ffmpeg writes has that shape, so the fixture is built
     // by rewriting each Cluster's size to the unknown-size vint (see
-    // scripts/generate_opus_fixtures.sh) — the byte layout a browser produces.
+    // scripts/fixtures/generate_opus_fixtures.sh) — the byte layout a browser produces.
     // Verified against ffmpeg's own decode of the same file.
     let webm = include_bytes!("../../../../tests/fixtures/opus/opus_tone_webm_live.webm");
     let reference_pcm =
@@ -409,7 +409,7 @@ fn test_opus_container_rate_tag_does_not_change_decoded_pcm() {
     // libopus always emits 48 kHz PCM (RFC 7845). These four files are one
     // encode of tone_src.wav; the 16 kHz copies only rewrite OpusHead's input
     // sample rate or the WebM SamplingFrequency (see
-    // scripts/generate_opus_fixtures.sh). A resampler built from the container
+    // scripts/fixtures/generate_opus_fixtures.sh). A resampler built from the container
     // tag treats that 48 kHz PCM as 16 kHz and returns ~3× as many samples,
     // which is what a browser MediaRecorder WebM does. 3 s at 16 kHz.
     let cases: &[(&str, &[u8])] = &[

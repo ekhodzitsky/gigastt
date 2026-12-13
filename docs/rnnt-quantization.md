@@ -26,7 +26,7 @@ MatMul-only recipe also improved both phrase loss and speed. VNNI did not remove
 the regression. These are reporter measurements, not independently reproduced
 results on that private recording.
 
-The [local public evidence](../benchmark/results/rnnt-quantization/2026-10-09/summary.json)
+The [local public evidence](../benchmark/results/quality/rnnt-quantization/2026-10-09/summary.json)
 uses Linux x86_64 on Ryzen AI 9 HX 370: 2714 reference words across 1154 seconds.
 RNN-T errors decrease from 200 to 197, e2e RNN-T from 160 to 158. Median paired
 warm wall time is 0.547x and 0.560x baseline; peak RSS is 1.233x and 1.221x.
@@ -35,7 +35,7 @@ excerpt the candidate has one more word error; the corpus total improves.
 Full transcripts are content-addressed beside each report. These observations
 cover this host and corpus, not every CPU or utterance.
 
-The additional [Golos short-form evidence](../benchmark/results/rnnt-quantization/2026-10-09/golos-report.json)
+The additional [Golos short-form evidence](../benchmark/results/quality/rnnt-quantization/2026-10-09/golos-report.json)
 uses the canonical `golos_crowd_1k` slice and existing benchmark normalization:
 992 non-empty references, 4732 normalized words; eight empty references are
 excluded by the existing corpus policy. RNN-T errors decrease from 139 to 138
@@ -57,7 +57,7 @@ useful intermediate model: this encoder contains no Gemm nodes and the old
 quantizer silently wrote the unmodified FP32 graph.
 
 Our public comparison uses all seven hash-pinned recordings in
-`benchmark/manifests/longform_stitch.json`, including four podcast excerpts.
+`benchmark/manifests/russian/longform_stitch.json`, including four podcast excerpts.
 It evaluates both RNN-T heads with the same native CPU binary, six encoder
 threads, serial file windows, no VAD, punctuation or ITN, one cold process and
 two cache-warm processes for each recording and model. Order alternates between
@@ -114,9 +114,9 @@ an overall speed improvement.
 Run locally on an otherwise idle Linux host:
 
 ```sh
-python3 scripts/prepare-model-bundle.py --binary target/release/gigastt --root /tmp/model-bundle
-python3 scripts/longform_stitch.py prepare --audio /tmp/model-audio
-python3 scripts/model-quality.py --binary target/release/gigastt --head e2e_rnnt \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin prepare-model-bundle -- --binary target/release/gigastt --root /tmp/model-bundle
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin longform-stitch -- prepare --audio /tmp/model-audio
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin model-quality -- --binary target/release/gigastt --head e2e_rnnt \
   --baseline /tmp/model-bundle/baseline/e2e_rnnt \
   --candidate /tmp/model-bundle/candidate/e2e_rnnt \
   --audio /tmp/model-audio --output /tmp/model-e2e-results
@@ -128,10 +128,10 @@ with resource measurements. Keep the complete evidence when a candidate fails.
 To reproduce short-form evidence with the existing Golos WAV corpus:
 
 ```sh
-python3 scripts/measure-model-short-quality.py --binary target/release/gigastt \
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin measure-model-short-quality -- --binary target/release/gigastt \
   --models /tmp/model-bundle --audio "$HOME/.gigastt/benchmarks/golos_wav" \
   --output /tmp/model-golos-results
-python3 scripts/model-short-quality.py
+cargo run --quiet --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml --bin model-short-quality --
 ```
 
 The second command checks the committed report selected by

@@ -10,12 +10,12 @@ Compare both profiles on your recordings before choosing one.
 
 ## Install
 
-Use Python 3.11 or newer and a build containing explicit FP32 manifest support.
+Use Rust/Cargo and a build containing explicit FP32 manifest support.
 Build the CPU binary with `cargo build --release -p gigastt` without accelerator
 features, then substitute `target/release/gigastt` for `gigastt` below.
 
 ```sh
-python3 scripts/install_e2e_fp32.py \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin install-e2e-fp32 -- \
   --destination "$HOME/.gigastt/models-e2e-fp32"
 ```
 
@@ -28,7 +28,7 @@ not exist. Failed verification leaves no partial destination.
 To install without downloading, supply those exact files locally:
 
 ```sh
-python3 scripts/install_e2e_fp32.py \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin install-e2e-fp32 -- \
   --source-dir /path/to/original-onnx-files \
   --destination "$HOME/.gigastt/models-e2e-fp32"
 ```

@@ -8,6 +8,8 @@ on-device Russian speech-to-text (GigaAM v3) — via the UniFFI Kotlin bindings.
 > assembly. Device execution, Maven publication, and release attachment have
 > not been tested. Validate device behavior before relying on a published artifact.
 
+For custom C ABI integrations instead of the AAR, see the [Android FFI guide](../../docs/android.md).
+
 ## What the AAR contains
 
 - `jniLibs/<abi>/libgigastt_uniffi.so` + `libonnxruntime.so` for `arm64-v8a`,
@@ -37,7 +39,7 @@ ORT_VER=$(python3 -c 'import json; print(json.load(open("packaging/android/onnxr
 curl -fsSL -o ort-android.aar \
   "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VER}/onnxruntime-android-${ORT_VER}.aar"
 cargo metadata --locked --format-version 1 > android-cargo-metadata.json
-python3 scripts/check-android-runtime.py --metadata android-cargo-metadata.json --aar ort-android.aar
+cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- --metadata android-cargo-metadata.json --aar ort-android.aar
 for abi in arm64-v8a armeabi-v7a x86_64; do
   mkdir -p "ort-lib/$abi"
   unzip -p ort-android.aar "jni/$abi/libonnxruntime.so" > "ort-lib/$abi/libonnxruntime.so"

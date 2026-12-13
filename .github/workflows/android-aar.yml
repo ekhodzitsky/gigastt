@@ -37,12 +37,13 @@ jobs:
       version: ${{ steps.source.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Resolve Android source and version
         id: source
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           ANDROID_PUBLISH: ${{ inputs.publish }}
-        run: python3 scripts/resolve-android.py
+        run: cargo run --quiet --locked --manifest-path scripts/ci/release-tools/Cargo.toml --bin resolve-android --
       - name: Require existing release for attachment
         if: ${{ inputs.tag != '' }}
         env:
@@ -68,7 +69,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
           sparse-checkout: |
-            scripts/check-android-runtime.py
+            scripts/runtime/check-tools/
             packaging/android/onnxruntime.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -114,11 +115,11 @@ jobs:
         run: |
           set -euo pipefail
           PIN=.workflow-tools/packaging/android/onnxruntime.json
-          ORT_VER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PIN")
+          ORT_VER=$(jq -er '.version | strings | select(length > 0)' "$PIN")
           curl -fsSL -o ort-android.aar \
             "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VER}/onnxruntime-android-${ORT_VER}.aar"
           cargo metadata --locked --format-version 1 > "$RUNNER_TEMP/android-cargo-metadata.json"
-          python3 .workflow-tools/scripts/check-android-runtime.py \
+          cargo run --quiet --locked --manifest-path .workflow-tools/scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- \
             --metadata "$RUNNER_TEMP/android-cargo-metadata.json" --pin "$PIN" --aar ort-android.aar
           for abi in arm64-v8a armeabi-v7a x86_64; do
             d="$RUNNER_TEMP/ort-lib/$abi"
@@ -169,7 +170,14 @@ jobs:
       - name: Stage Opura notices for AAR
         run: |
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
-            python3 scripts/stage-opura-notices.py packaging/android/gigastt/src/main/assets
+            if [ -f scripts/packaging/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin stage-opura-notices -- packaging/android/gigastt/src/main/assets
+            elif [ -f scripts/stage-opura-notices.py ]; then
+              python3 scripts/stage-opura-notices.py packaging/android/gigastt/src/main/assets
+            else
+              echo "::error ::Missing decoder notice tool in source checkout"
+              exit 1
+            fi
           fi
 
       - name: Assemble AAR
@@ -181,7 +189,14 @@ jobs:
           if grep -Eq '^name = "opura"[[:space:]]*$' Cargo.lock; then
             files=(packaging/android/gigastt/build/outputs/aar/*.aar)
             test "${#files[@]}" -eq 1
-            python3 scripts/check-opura-zip-notices.py "${files[0]}" --prefix assets
+            if [ -f scripts/packaging/notice-tools/Cargo.toml ]; then
+              cargo run --quiet --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --bin check-opura-zip-notices -- "${files[0]}" --prefix assets
+            elif [ -f scripts/check-opura-zip-notices.py ]; then
+              python3 scripts/check-opura-zip-notices.py "${files[0]}" --prefix assets
+            else
+              echo "::error ::Missing decoder notice tool in source checkout"
+              exit 1
+            fi
           fi
 
       - name: Upload AAR

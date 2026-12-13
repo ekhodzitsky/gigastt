@@ -39,17 +39,18 @@ permission to widen a threshold.
 ## Full model-free merge checks
 
 ```sh
-make check
-python3 scripts/check-docs-drift.py
-python3 scripts/test_docs_drift.py
-python3 scripts/check-publication.py
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace --lib --bins
+cargo run --locked --manifest-path scripts/maintenance/rust-policy/Cargo.toml
+cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
+cargo test --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml
+cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
 
-`make check` runs formatting, strict workspace/all-target Clippy and
-`cargo test --workspace --lib --bins`. The custom WER benchmark defaults to
-model-free self-tests; explicit `--run` is needed for corpus execution.
-Unit tests use synthetic inputs;
-model-dependent tests are explicitly ignored until selected below.
+The custom WER benchmark defaults to model-free self-tests; explicit `--run`
+is needed for corpus execution. Unit tests use synthetic inputs; model-dependent
+tests are explicitly ignored until selected below.
 
 For an ordinary commit, run the focused regression first. Stage the intended
 files and inspect the staged diff. Check that the worktree matches the index
@@ -57,9 +58,8 @@ with `git diff --exit-code` and that `git ls-files --others --exclude-standard`
 reports no untracked inputs.
 Run the documentation drift check and its tests. With `.githooks` enabled,
 the normal commit runs the full Rust suite above, checks staged public
-content and runs the installed typo checker. Use `make check` when you need
-standalone full verification. Count a full hook only after it exits
-successfully. Manual CI validates the resulting commit on GitHub.
+content and runs the installed typo checker. Count a full hook only after it
+exits successfully. Manual CI validates the resulting commit on GitHub.
 
 Keep the Cargo target directory owned by one worktree and revision. Record
 its path and allocated size alongside the toolchain, build flags, native
@@ -119,7 +119,7 @@ Model smoke and quality gates are separate from a full WER experiment. See
 The [whole-ASR comparison](performance-regressions.md#running-the-asr-check-locally)
 measures both RNN-T heads against the accepted revision on the same host.
 Its model-free failure-contract tests run with
-`python3 scripts/test-asr-performance.py`.
+`cargo test --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml`.
 A test that skips for missing assets is not evidence of model correctness.
 
 ## Load, soak and long-form quality
@@ -133,7 +133,7 @@ GIGASTT_SOAK_DURATION_SECS=300 \
 Long-form stitch quality requires the RuLS corpus (a multi-gigabyte download):
 
 ```sh
-python3 scripts/prepare_rulslib.py
+python -m benchmark.research.corpora.russian.prepare_rulslib
 cargo test --release -p gigastt --test longform_quality -- --ignored --test-threads=1
 ```
 

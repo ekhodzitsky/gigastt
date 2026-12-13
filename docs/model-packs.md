@@ -5,9 +5,9 @@ Both standalone installers are opt-in; legacy download behavior is unchanged.
 
 ## Multilingual small model pack
 
-`scripts/package_small_multilingual.py` builds and installs the validated
+`package-small-multilingual` in `scripts/models/small-pack-tools` builds and installs the validated
 selective-precision small multilingual model as a separate model directory.
-It uses the Python standard library (Python 3.11 or newer).
+It is a native Rust tool, with a locked dependency graph.
 
 The pack keeps MatMul weights in signed, per-channel reduced-range INT8 and
 the 51 convolutions in FP32. The encoder is 320,394,571 bytes. This is a
@@ -50,7 +50,7 @@ The builder requires those exact source hashes. It never downloads or modifies
 weights. Supply the local paths to the validated encoder and original vocabulary:
 
 ```sh
-python3 scripts/package_small_multilingual.py build \
+cargo run --quiet --release --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml --bin package-small-multilingual -- build \
   --encoder /path/to/validated/multilingual_ctc.int8.onnx \
   --vocab /path/to/multilingual_vocab.txt \
   --output /path/to/gigastt-small-multilingual-selective.tar.gz
@@ -59,7 +59,7 @@ python3 scripts/package_small_multilingual.py build \
 The builder verifies the finished archive before publishing it and writes a
 `.tar.gz.sha256` sidecar. Existing outputs are rejected. File ordering, tar
 owners, modes, timestamps, and gzip timestamp/name are fixed. Repeated builds
-with the same Python/zlib toolchain produce identical bytes; gzip implementations
+with the same Rust/zlib toolchain produce identical bytes; gzip implementations
 may differ across toolchains, so always use the digest of the actual archive.
 
 ## Install locally or from HTTPS
@@ -69,7 +69,7 @@ For the locally validated archive, it is
 `2de9e00e954b2bd4a0135f3a1036a44c224c42ca974136af358335459fd38bad`:
 
 ```sh
-python3 scripts/package_small_multilingual.py install \
+cargo run --quiet --release --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml --bin package-small-multilingual -- install \
   --archive /path/to/gigastt-small-multilingual-selective.tar.gz \
   --sha256 2de9e00e954b2bd4a0135f3a1036a44c224c42ca974136af358335459fd38bad \
   --destination "$HOME/.gigastt/models-small-selective"
@@ -109,7 +109,7 @@ unchanged. Punctuation and ITN are disabled to match the multilingual benchmark.
 Run the packaging checks with:
 
 ```sh
-python3 -m unittest discover -s scripts -p test_package_small_multilingual.py
+cargo test --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml
 ```
 
 ## Real telephone evidence

@@ -1,7 +1,7 @@
 use super::*;
 
 const EXAMPLE: &str =
-    include_str!("../../../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
+    include_str!("../../../../../models/templates/gigaam-multilingual-v2-streaming.toml");
 
 #[test]
 fn test_multilingual_streaming_descriptor_rejects_family_role_mode_and_index_conflicts() {

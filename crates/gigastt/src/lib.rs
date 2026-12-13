@@ -4,3 +4,6 @@ pub use gigastt_core::*;
 pub mod batch;
 pub mod boot;
 pub mod server;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+pub mod model_pack;

@@ -60,13 +60,13 @@ the same shapes is not sufficient. Preserve the upstream MIT license and notice
 with derived model artifacts.
 
 For manual packaging from exact local exports, start with the
-[exact manifest template](examples/gigaam-multilingual-v2.toml)
+[exact manifest template](../models/templates/gigaam-multilingual-v2.toml)
 as `manifest.toml`. The encoder references 501 external, flat regular
 initializer files whose basenames are part of the ONNX graph. Put them in the
-same directory and generate the separate pinned inventory (Python 3.11+):
+same directory and generate the separate pinned inventory with the Rust tooling:
 
 ```sh
-python3 scripts/multilingual-v2-external-index.py /path/to/multilingual-v2-pack \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin multilingual-v2-external-index -- /path/to/multilingual-v2-pack \
   > /path/to/multilingual-v2-pack/multilingual_v2_encoder_external_index.json
 ```
 
@@ -107,11 +107,11 @@ For manual packaging, use the official dynamic streaming export (FP32,
 maximum context 640 ms, left context 32 frames), the qualified split frontend and step graphs, both
 separate decoder and joiner pairs, their respective tokenizers and the three
 official metadata files. The token-only fused or advance graphs are not
-accepted. Use the [separate conditioned streaming manifest](examples/gigaam-multilingual-v2-streaming.toml)
+accepted. Use the [separate conditioned streaming manifest](../models/templates/gigaam-multilingual-v2-streaming.toml)
 as `manifest.toml`; its exact external-data closure is generated with:
 
 ```sh
-python3 scripts/multilingual-v2-external-index.py --streaming /path/to/multilingual-v2-streaming-pack \
+cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin multilingual-v2-external-index -- --streaming /path/to/multilingual-v2-streaming-pack \
   > /path/to/multilingual-v2-streaming-pack/multilingual_v2_stream_step_external_index.json
 ```
 

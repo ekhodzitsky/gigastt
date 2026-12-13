@@ -60,12 +60,12 @@ jobs:
       - name: Install Python dependencies
         run: |
           pip install --upgrade pip
-          pip install -r benchmark/requirements.lock.txt
+          pip install -r benchmark/harness/requirements.lock.txt
 
       - name: Run benchmark
         run: |
           cd benchmark
-          python benchmark.py \
+          python harness/benchmark.py \
             --max-samples ${{ github.event.inputs.max_samples || 100 }} \
             --runners ${{ github.event.inputs.runners || 'all' }} \
             --output results.json

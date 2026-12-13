@@ -26,7 +26,7 @@ Rule of thumb: a desktop app that owns its whole audio pipeline (an Electron
 recorder, a dictation tool) is simplest in-process; a setup shared by several
 clients, or one that must survive engine crashes, belongs behind the sidecar.
 For Electron, construct the `Engine` in the **main process** and keep one
-`Stream` per audio channel — see [`examples/electron_main.mjs`](../../examples/electron_main.mjs).
+`Stream` per audio channel.
 
 ## API
 

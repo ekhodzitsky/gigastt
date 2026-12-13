@@ -39,7 +39,7 @@
       }
     }
   },
-  "short_form_evidence": "benchmark/results/rnnt-quantization/2026-10-09/golos-report.json",
+  "short_form_evidence": "benchmark/results/quality/rnnt-quantization/2026-10-09/golos-report.json",
   "short_form_transition": {
     "e2e_rnnt": {
       "evidence_sha256": "f4057e08cb7eca8765d62a0646407de6592a872dccaf3025a6e03058c3c547b7",

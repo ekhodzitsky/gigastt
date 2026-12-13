@@ -12,12 +12,12 @@ Product path: **lean INT8 ORT** (no permanent F32 pack).
 
 ```sh
 # Competitive (rnnt, default quality head)
-python3 benchmark/dual_constraint_bench.py \
+cargo run --quiet --release --locked --manifest-path benchmark/tools/Cargo.toml --bin dual-constraint-bench -- \
   --binary ./target/release/gigastt --batches 3 \
   --model-variant rnnt --output post.json
 
 # Stretch (ml_ctc speed head — encoder-only, ~1.5× RTF)
-python3 benchmark/dual_constraint_bench.py \
+cargo run --quiet --release --locked --manifest-path benchmark/tools/Cargo.toml --bin dual-constraint-bench -- \
   --binary ./target/release/gigastt --batches 9 \
   --model-variant ml_ctc --output stretch_ml_ctc.json
 ```

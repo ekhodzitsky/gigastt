@@ -965,10 +965,10 @@ mod tests {
                         .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
                 );
             }
-            let full = include_str!("../../../docs/examples/gigaam-multilingual-v2.toml");
+            let full = include_str!("../../../models/templates/gigaam-multilingual-v2.toml");
             assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
             let streaming =
-                include_str!("../../../docs/examples/gigaam-multilingual-v2-streaming.toml");
+                include_str!("../../../models/templates/gigaam-multilingual-v2-streaming.toml");
             let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
             assert!(
                 gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()

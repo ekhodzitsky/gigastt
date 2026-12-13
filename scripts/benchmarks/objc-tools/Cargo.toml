@@ -1,0 +1,18 @@
+[package]
+name = "gigastt-objc-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+filetime = "0.2"
+gigastt-revision-tools = { path = "../revision-tools" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tar = "0.4"
+tempfile = "3"
+toml = "1"
+wait-timeout = "0.2"
