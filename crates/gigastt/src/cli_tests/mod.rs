@@ -10,6 +10,7 @@ mod batch;
 mod download;
 mod parse;
 mod serve;
+mod tests;
 mod transcribe;
 
 #[test]

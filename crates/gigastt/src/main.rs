@@ -26,7 +26,8 @@ use v4_cli::FamilyArgs;
 #[command(
     name = "gigastt",
     version,
-    about = "Local STT server powered by GigaAM v3",
+    about = "Local STT for audio files and live speech",
+    after_help = "Try gigastt transcribe recording.wav or gigastt serve.\nUse --help for all options.",
     after_long_help = "Engine and post-processing options (--model-variant, --punctuation, --itn, --vad, ...) are defined on the subcommands, not at the top level.\nSee `gigastt serve --help` or `gigastt transcribe --help` for the full list."
 )]
 struct Cli {
@@ -36,9 +37,7 @@ struct Cli {
     #[arg(long, global = true, default_value = "info")]
     log_level: String,
 
-    /// Air-gapped mode: refuse every network fetch (model download, punctuation /
-    /// diarization / VAD auto-fetch) with an instruction naming the missing file
-    /// instead of a connect timeout. Equivalent to GIGASTT_OFFLINE=1.
+    /// Never download missing models or other resources (GIGASTT_OFFLINE=1).
     #[arg(long, global = true)]
     offline: bool,
 
@@ -49,7 +48,7 @@ struct Cli {
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Commands {
-    /// Start WebSocket STT server (auto-downloads model if missing)
+    /// Start a local HTTP and WebSocket server (downloads missing models)
     Serve(ServeArgs),
 
     /// Download model without starting server
@@ -79,10 +78,7 @@ enum Commands {
         #[arg(long, default_value_t = model::default_model_dir())]
         model_dir: String,
 
-        /// Recognition head to download: `rnnt` (default — lower WER, bare
-        /// lowercase), `e2e_rnnt` (punctuation / casing / ITN), or `ml_ctc` /
-        /// `ml_ctc_large` (GigaAM Multilingual charwise CTC, 220M / 600M —
-        /// ru/en/kk/ky/uz, pre-quantized INT8 fetched directly).
+        /// Download rnnt (bare text), e2e_rnnt (formatted), ml_ctc or ml_ctc_large (multilingual).
         #[arg(
             long,
             env = "GIGASTT_MODEL_VARIANT",
@@ -96,10 +92,7 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         skip_diarization: bool,
 
-        /// Progress reporting format: `human` (default — interactive `\r`
-        /// progress on stderr) or `json` (NDJSON events on stdout, one object
-        /// per line, for sidecar integrators; human progress and tracing logs
-        /// stay off stdout in this mode).
+        /// Print human progress to stderr or JSON events to stdout (one per line).
         #[arg(
             long,
             env = "GIGASTT_DOWNLOAD_PROGRESS",
@@ -116,8 +109,7 @@ enum Commands {
         ane: bool,
     },
 
-    /// Packaging: quantize a local **FP32** encoder ONNX to INT8.
-    /// Runtime inference never uses FP32 — prefer `gigastt download` for INT8.
+    /// Convert a local FP32 encoder to INT8 for packaging
     #[cfg(feature = "quantize")]
     Quantize {
         /// Recognition head to rebuild (otherwise detected from local files)
@@ -142,10 +134,7 @@ enum Commands {
         quantize_conv: bool,
     },
 
-    /// Prune stale ONNX Runtime optimized graphs and stale CoreML compiled-model
-    /// caches (and optionally hardlink exact duplicate files) under the model
-    /// directory. Reclaims disk on multi-head / FP32-polluted installs and after
-    /// an ONNX Runtime upgrade, without changing accuracy.
+    /// Remove stale ONNX Runtime and CoreML caches
     CacheGc {
         /// Model directory
         #[arg(long, default_value_t = model::default_model_dir())]
@@ -160,15 +149,12 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         dedupe: bool,
 
-        /// Directory of the ORT optimized-graph cache to prune. Defaults to
-        /// `<model-dir>/optimized_cache`; set this when the cache was
-        /// relocated via `serve --optimized-cache-dir`. Env:
-        /// GIGASTT_OPTIMIZED_CACHE_DIR.
+        /// ORT cache to prune. Defaults to `<model-dir>/optimized_cache`.
         #[arg(long, env = "GIGASTT_OPTIMIZED_CACHE_DIR", value_name = "PATH")]
         optimized_cache_dir: Option<String>,
     },
 
-    /// Transcribe an audio file (offline)
+    /// Transcribe an audio file to text or subtitles
     Transcribe {
         /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
         file: String,
@@ -177,12 +163,9 @@ enum Commands {
         #[arg(long, default_value_t = model::default_model_dir())]
         model_dir: String,
 
-        /// Recognition head to use. Omit to auto-detect from the model
-        /// directory (existing install used as-is; only downloads if empty).
-        /// `rnnt` (lower WER, bare lowercase), `e2e_rnnt` (punctuation /
-        /// casing / ITN), or `ml_ctc` / `ml_ctc_large` (GigaAM Multilingual
-        /// charwise CTC, 220M / 600M — ru/en/kk/ky/uz, bare lowercase).
-        /// Env: GIGASTT_MODEL_VARIANT.
+        /// Use the installed model by default. Download rnnt if none is present.
+        /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
+        /// ml_ctc_large for multilingual recognition.
         #[arg(
             long,
             env = "GIGASTT_MODEL_VARIANT",
@@ -223,10 +206,8 @@ enum Commands {
         )]
         itn: ItnMode,
 
-        /// Contextual hotword biasing: path to a file of phrases to boost during
-        /// recognition (one phrase per line, optional `\t<weight>` suffix; blank
-        /// lines and `#` comments ignored). Off when unset. Env:
-        /// GIGASTT_HOTWORDS_FILE.
+        /// Boost phrases from a file, one per line with an optional tab-separated weight.
+        /// Blank lines and lines beginning with `#` are ignored.
         #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
         hotwords_file: Option<String>,
 
@@ -268,13 +249,8 @@ enum Commands {
         #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
         vad_model_dir: String,
 
-        /// Intra-op thread count for the encoder session on the CPU build. The
-        /// encoder dominates the single-utterance cost, so more threads speed up
-        /// long single-file jobs on weak CPUs. When unset, defaults to the logical
-        /// CPU count (offline transcription runs a single triplet). Do not set
-        /// `1` on multi-core hosts unless debugging — it is ~3× slower than auto.
-        /// An explicit value (flag or env, including `1`) is still honoured as-is
-        /// for debug passthrough. No effect on CoreML / CUDA builds.
+        /// CPU encoder threads. Defaults to the logical CPU count for a single session.
+        /// Setting 1 can slow down multi-core hosts. Ignored on CoreML and CUDA.
         #[arg(long, env = "GIGASTT_ENCODER_INTRA_THREADS")]
         encoder_intra_threads: Option<usize>,
 
@@ -285,7 +261,7 @@ enum Commands {
         #[arg(long, env = "GIGASTT_FILE_WINDOW_CONCURRENCY", default_value_t = 1)]
         file_window_concurrency: usize,
 
-        /// Export format: json, txt, srt, vtt, md [default: txt]
+        /// Export as txt, json, srt, vtt or md
         #[arg(short, long, env = "GIGASTT_FORMAT", default_value = "txt")]
         format: String,
 
@@ -305,15 +281,11 @@ enum Commands {
         #[arg(long, env = "GIGASTT_WORD_TIMESTAMPS", default_value_t = false)]
         word_timestamps: bool,
 
-        /// Transcribe left/right channels as separate speakers (channel 0 = speaker_0,
-        /// channel 1 = speaker_1). Falls back to mono for mono files, dual-mono stereo
-        /// files, and files with more than two channels. Env: GIGASTT_STEREO_SPEAKERS.
+        /// Treat distinct left and right channels as separate speakers.
         #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
         stereo_speakers: bool,
 
-        /// Attribute words to speakers using the local WeSpeaker model.
-        /// Legacy encoded file profiles only, up to 1800 seconds.
-        /// Env: GIGASTT_DIARIZATION.
+        /// Identify speakers with WeSpeaker (legacy encoded files up to 30 minutes).
         #[arg(long, env = "GIGASTT_DIARIZATION", default_value_t = false)]
         diarization: bool,
 
@@ -376,6 +348,29 @@ enum Commands {
     },
 }
 
+/// Keep advanced tuning available through long help and the same parser.
+fn command() -> clap::Command {
+    fn common(arg: clap::Arg) -> clap::Arg {
+        match arg.get_long() {
+            None
+            | Some(
+                "offline" | "model-dir" | "host" | "port" | "config" | "format" | "output"
+                | "diarization" | "stereo-speakers" | "skip-diarization",
+            ) => arg,
+            _ => arg.hide_short_help(true),
+        }
+    }
+
+    Cli::command()
+        .mut_args(common)
+        .mut_subcommands(|sub| match sub.get_name() {
+            "serve" | "transcribe" | "transcribe-batch" | "watch" | "download" => {
+                sub.mut_args(common)
+            }
+            _ => sub,
+        })
+}
+
 /// clap value parser for `--model-variant`. Accepts `rnnt` / `e2e_rnnt` /
 /// `ml_ctc` / `ml_ctc_large` (case-insensitive); see [`ModelVariant::from_str`].
 fn parse_model_variant(s: &str) -> Result<ModelVariant, String> {
@@ -389,7 +384,7 @@ fn parse_progress_mode(s: &str) -> Result<ProgressMode, String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let matches = Cli::command().get_matches();
+    let matches = command().get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
     if v4_pack::install_if_requested(&cli, &matches).await? {

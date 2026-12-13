@@ -1,8 +1,8 @@
 # CLI Reference
 
-For installation and common commands, see the [README](../README.md).
-
-Complete command-line interface for `gigastt`.
+Start with `gigastt transcribe recording.wav` or `gigastt serve`. Use `-h` for
+common options. Run `gigastt help serve` or `gigastt help transcribe` for every option.
+For installation and more examples, see the [README](../README.md).
 
 Most flags have a matching `GIGASTT_*` environment variable (noted on each
 option). A few are CLI-only — notably `--pool-size`.
