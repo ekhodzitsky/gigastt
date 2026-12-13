@@ -11,6 +11,8 @@ echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  $archive
 tar -xzf "$archive" -C "$cache_root" --strip-components=1 "$name/sccache"
 
 export SCCACHE_DIR="$cache_root/objects" SCCACHE_CACHE_SIZE=2G
+# The measurement phase can outlast the default idle timeout. Each job is bounded to one hour.
+export SCCACHE_IDLE_TIMEOUT=7200
 export SCCACHE_SERVER_PORT=46385
 export RUSTC_WRAPPER="$cache_root/registry-rustc"
 cat > "$RUSTC_WRAPPER" <<'WRAPPER'
