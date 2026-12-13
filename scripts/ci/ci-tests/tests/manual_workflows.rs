@@ -182,3 +182,19 @@ fn test_profile_caches_use_one_main_writer_per_platform() {
         );
     }
 }
+
+#[test]
+fn test_compiler_cache_is_local_to_physical_comparisons() {
+    let ci = workflow("ci");
+    let wrapper = "bash scripts/ci/with-registry-cache.sh ";
+    for (job, binary) in [
+        ("bench", "compare-benchmark-revisions"),
+        ("speaker-performance", "compare-speaker-revisions"),
+        ("asr-performance", "asr-performance"),
+    ] {
+        let job = ci_job(&ci, job);
+        assert!(job.contains(&format!("{wrapper}scripts/target/debug/{binary} ")));
+        assert_eq!(job.matches(wrapper).count(), 1);
+    }
+    assert_eq!(ci.matches(wrapper).count(), 3);
+}

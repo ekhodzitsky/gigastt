@@ -451,7 +451,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
+        run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -518,7 +518,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" scripts/target/debug/asr-performance --base "$BASE_SHA"
+        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -1142,7 +1142,7 @@ jobs:
           if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
             args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
           fi
-          scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
+          bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
         if: steps.identity.outputs.reused != 'true'

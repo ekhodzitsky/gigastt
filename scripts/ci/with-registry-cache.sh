@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# One empty compiler cache per comparison. Never cache project code or linked binaries.
+set -euo pipefail
+
+cache_root=$(mktemp -d "${RUNNER_TEMP:?}/gigastt-compiler.XXXXXX")
+name=sccache-v0.21.0-x86_64-unknown-linux-musl
+archive="$cache_root/$name.tar.gz"
+curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 60 --max-filesize 10586771 \
+    "https://github.com/mozilla/sccache/releases/download/v0.21.0/$name.tar.gz" -o "$archive"
+echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  $archive" | sha256sum --check
+tar -xzf "$archive" -C "$cache_root" --strip-components=1 "$name/sccache"
+
+export SCCACHE_DIR="$cache_root/objects" SCCACHE_CACHE_SIZE=2G
+export SCCACHE_SERVER_PORT=46385
+export RUSTC_WRAPPER="$cache_root/registry-rustc"
+cat > "$RUSTC_WRAPPER" <<'WRAPPER'
+#!/usr/bin/env bash
+case "${CARGO_MANIFEST_DIR:-}" in
+    "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*) exec "${0%/*}/sccache" "$@" ;;
+    *) exec "$@" ;;
+esac
+WRAPPER
+chmod +x "$RUSTC_WRAPPER"
+"$cache_root/sccache" --start-server
+trap '"$cache_root/sccache" --stop-server' EXIT
+"$@"
