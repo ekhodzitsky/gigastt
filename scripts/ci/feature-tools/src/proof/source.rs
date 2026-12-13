@@ -26,18 +26,33 @@ fn regex(pattern: &str) -> Result<Regex> {
     Ok(RegexBuilder::new(pattern).unicode(false).build()?)
 }
 
-/// The standalone proof executable is not linked by the checked workspace.
+/// Sources under separate Cargo builds are not linked by the checked workspace
+/// and cannot observe its feature labels.
 pub fn standalone_tool(path: &str) -> bool {
-    path.starts_with("scripts/ci/feature-tools/")
+    ["scripts/", "benchmark/", "fuzz/", "sdks/", "packaging/"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
+/// Reviewed workspace sources that enumerate the environment for reasons
+/// unrelated to Cargo feature labels. Exact hashes keep the exemption narrow.
+pub const REVIEWED_OBSERVERS: [(&str, &str); 1] = [(
+    "crates/gigastt/src/model_pack/filesystem.rs",
+    "8aa2684aea5f5a0fe5faac035b851c89575bb701543daec7af72de2933c3a449",
+)];
+
 fn reject_tool_reference(source: &[u8], path: &str) -> Result<()> {
-    // Workspace targets cannot use standalone tool sources indirectly through
-    // path attributes. Ordinary tracked .rs path attributes remain allowed.
-    let pattern = regex(r#"path\s*=\s*"[^"]*feature-tools[^"]*""#)?;
+    // Absolute paths and parent traversal can import unchecked standalone sources.
+    let pattern = regex(r#"path\s*=\s*"[^"]*feature-tools"#)?;
     ensure!(
         !pattern.is_match(source),
-        "unreviewed feature tool source path: {path}"
+        "unreviewed external source path: {path}"
+    );
+    let local = regex(r#"path\s*=\s*"(?:[\w-]+/)*[\w-]+\.rs""#)?;
+    let remaining = local.replace_all(source, b"".as_slice());
+    ensure!(
+        !regex(r"\#\s*\[\s*(?:cfg_attr[^\]]*?)?\bpath\s*=")?.is_match(&remaining),
+        "unreviewed source path: {path}"
     );
     Ok(())
 }
@@ -48,6 +63,13 @@ pub fn check_source(path: &str, source: &[u8]) -> Result<()> {
         ensure!(
             crate::digest(source) == *expected,
             "reviewed build script changed: {path}"
+        );
+        return Ok(());
+    }
+    if let Some((_, expected)) = REVIEWED_OBSERVERS.iter().find(|(name, _)| *name == path) {
+        ensure!(
+            crate::digest(source) == *expected,
+            "reviewed observer changed: {path}"
         );
         return Ok(());
     }
@@ -62,11 +84,6 @@ pub fn check_source(path: &str, source: &[u8]) -> Result<()> {
         "unreviewed generated source: {path}"
     );
     reject_tool_reference(&source, path)?;
-    let no_paths = regex(r#"path\s*=\s*"[^"\\]+\.rs""#)?.replace_all(&source, b"".as_slice());
-    ensure!(
-        !regex(r"\#\s*\[\s*(?:cfg_attr[^\]]*?)?\bpath\s*=")?.is_match(&no_paths),
-        "unreviewed source path: {path}"
-    );
     let observer = regex(
         r#"(?i)["'](?:unlace|extended[-_]aac)["']|CARGO_(?:CFG_)?FEATURE|\bvars(?:_os)?\b|feature\s*=\s*"[^"\n]*\\"#,
     )?;

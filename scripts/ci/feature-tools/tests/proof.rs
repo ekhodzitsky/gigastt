@@ -47,6 +47,15 @@ fn test_alias_is_only_a_label_and_dependency_is_not_alias() {
 }
 
 #[test]
+fn test_dedicated_feature_checks_are_witnessed() {
+    let commands = proof::witness_commands();
+    assert_eq!(
+        commands.len(),
+        proof::WITNESSES.len() + proof::FEATURE_CHECKS.len()
+    );
+}
+
+#[test]
 fn test_missing_coverage_fails() {
     let full = BTreeSet::from([("core".to_owned(), selected("a"))]);
     assert!(proof::compare_coverage(&full, &BTreeSet::new()).is_err());
@@ -82,6 +91,8 @@ fn test_source_alias_observation_fails() {
         "e::vars()",
         r#"include!("alias.inc")"#,
         r#"#[path="alias.inc"] mod foo;"#,
+        r#"#[path="../../../scripts/models/example.rs"] mod foo;"#,
+        r#"#[path="/tmp/observer.rs"] mod foo;"#,
         r#"#[path="../../scripts/ci/feature-tools/src/lib.rs"] mod foo;"#,
     ] {
         assert!(
@@ -95,6 +106,17 @@ fn test_source_alias_observation_fails() {
             br#"#[path="native.rs"] mod native; unlace::Reader"#
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn test_reviewed_observer_is_hash_pinned() {
+    assert!(
+        proof::check_source(
+            "crates/gigastt/src/model_pack/filesystem.rs",
+            b"std::env::vars_os();"
+        )
+        .is_err()
     );
 }
 
