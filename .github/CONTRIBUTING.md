@@ -80,8 +80,8 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 - **Rust style and size.** Apply [Rust development rules](../docs/rust-development.md)
   to new and changed code. The architecture check prevents new or growing
-  violations; existing debt is recorded separately. Aim for 8–10k implementation
-  lines per crate; split larger crates only along cohesive responsibilities.
+  violations. Existing debt can only shrink. Limit crates to 10,000 implementation
+  lines and split them along cohesive responsibilities.
 - **Single responsibility and SOLID.** Give modules one clear responsibility
   and narrow contracts. Keep domain logic independent of HTTP, CLI, filesystem
   and inference backend details where possible. Direct dependencies toward
@@ -94,9 +94,9 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
   abstractions or dependencies. Keep independent test oracles independent of
   the implementation they check.
 - **Safe Rust and explicit failures.** Use `#![forbid(unsafe_code)]` for
-  pure application crates and modules. Isolate necessary FFI and native
-  interoperability in narrow adapters with safe interfaces for Rust callers.
-  Each unsafe block needs a local `SAFETY` argument covering its ownership,
+  pure application crates and modules. New `unsafe` is forbidden everywhere,
+  including FFI, tests and macros. Keep existing native boundaries isolated.
+  Each existing unsafe block needs a local `SAFETY` argument covering its ownership,
   lifetime and validity obligations. Document unsafe API caller obligations.
   Avoid blanket lint exceptions. Handle expected failures with `Result` or
   `Option`, use typed public errors and propagate errors with `?` and context.

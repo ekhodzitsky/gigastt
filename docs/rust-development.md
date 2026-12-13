@@ -18,8 +18,9 @@ performance benefit or a concrete correctness requirement.
 - Return Result or Option for expected failures; add context at operation
   boundaries. Never unwrap or expect fallible production inputs. Tests may
   use assertions, unwrap and expect.
-- Keep pure Rust safe. Necessary FFI/native unsafe belongs behind narrow
-  safe interfaces with documented safety obligations.
+- Never add `unsafe`, including in FFI, macros, tests, benchmarks and tools.
+  Keep legacy native operations isolated behind documented safe interfaces.
+  Prefer a safe API or redesign the boundary when adding functionality.
 
 - Use Rust for independent project tooling. Python is restricted to concrete
   ML, data, and binding interoperability needs; see [Python scope](python-maintenance.md).
@@ -31,11 +32,15 @@ performance benefit or a concrete correctness requirement.
 | Function physical lines | 40 |
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
+| Crate implementation lines | 10,000 |
 | Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
-Aim for 20–40 lines per substantial function and 200–400 per source file;
-shorter is fine. Split by responsibility, not arbitrary forwarding helpers.
+Aim for 20–40 lines per substantial function, 200–400 per source file and
+8,000–10,000 implementation lines per crate. Smaller is fine. Split by responsibility.
+Prefer 2–4 arguments including `self`, or fewer. Exceed four only when unavoidable,
+for example for a fixed ABI. Document the constraint and obtain explicit review
+before recording a narrow exception. Prefer a simple expression for simple work.
 Use meaningful Rust names and avoid opaque boolean flags. Do not create an
 argument bundle solely to pass the limit. Preserve performance-sensitive
 interfaces and required ABI signatures when reviewing existing exceptions.
@@ -64,7 +69,13 @@ bash scripts/check-rust-tools.sh
 
 The architecture checker parses Rust syntax independently of inference builds
 and checks maintained Rust files, function spans, argument counts, inline
-tests and Markdown size. Existing violations are
+tests and Markdown size. It totals physical Rust lines under each package's
+`src/`, including binary targets and excluding separate tests (`tests/`,
+`tests.rs`, `*_tests.rs` and `proptests.rs`). Inline tests count until moved.
+It fingerprints explicit `unsafe` constructs in maintained Rust source by
+file, token content and occurrence count, before macro expansion. Never add
+an unsafe allowance. Remove entries as legacy constructs disappear.
+Existing violations are
 recorded in scripts/maintenance/rust-policy/baseline.tsv: they may remain or shrink, not
 grow. Reduced or resolved violations require reducing or removing baseline rows;
 do not regenerate the baseline to make a

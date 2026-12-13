@@ -9,8 +9,31 @@ use syn::visit::{self, Visit};
 
 mod directory_policy;
 mod python_scope;
+mod safety;
 
 type Findings = BTreeMap<String, usize>;
+
+fn separate_test(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part == "tests" || part == "tests.rs")
+}
+
+fn count_lines(sizes: &mut Findings, path: &str, lines: usize) {
+    if separate_test(path) || path.ends_with("_tests.rs") || path.ends_with("/proptests.rs") {
+        return;
+    }
+    if let Some((package, _)) = path.split_once("/src/") {
+        *sizes.entry(package.to_owned()).or_default() += lines;
+    }
+}
+
+fn oversized(sizes: Findings) -> Findings {
+    sizes
+        .into_iter()
+        .filter(|(_, lines)| *lines > 10_000)
+        .map(|(package, lines)| (format!("{package} | crate lines | - | 1"), lines))
+        .collect()
+}
 
 struct Audit<'a> {
     path: &'a str,
@@ -87,9 +110,7 @@ impl<'ast> Visit<'ast> for Audit<'_> {
 }
 
 fn scan_rust(path: &str, source: &str) -> Findings {
-    let separate_test = path
-        .split('/')
-        .any(|part| part == "tests" || part == "tests.rs");
+    let separate_test = separate_test(path);
     let mut audit = Audit {
         path,
         findings: Findings::new(),
@@ -99,6 +120,7 @@ fn scan_rust(path: &str, source: &str) -> Findings {
     audit.record("file lines", "-", source.lines().count());
     let syntax = syn::parse_file(source).unwrap_or_else(|error| panic!("{path}: {error}"));
     audit.visit_file(&syntax);
+    safety::audit(path, source, &mut audit.findings).unwrap_or_else(|error| panic!("{error}"));
     audit.findings
 }
 
@@ -124,6 +146,7 @@ fn maintained_paths(root: &Path) -> Vec<String> {
 }
 
 fn scan(root: &Path, paths: &[String]) -> Findings {
+    let mut sizes = Findings::new();
     let mut findings = Findings::new();
     for path in paths {
         if path == "CHANGELOG.md" {
@@ -131,6 +154,7 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
         }
         if path.ends_with(".rs") {
             let source = fs::read_to_string(root.join(path)).expect("read Rust source");
+            count_lines(&mut sizes, path, source.lines().count());
             findings.extend(scan_rust(path, &source));
         } else if path.ends_with(".md") {
             let source = fs::read_to_string(root.join(path)).expect("read Markdown");
@@ -140,6 +164,7 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
             }
         }
     }
+    findings.extend(oversized(sizes));
     findings
 }
 
