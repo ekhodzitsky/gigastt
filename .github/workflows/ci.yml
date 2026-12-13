@@ -53,8 +53,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/target/debug/manual-statuses ci --start
 
+  # The reporting jobs wait for status initialization. Independent checks can start now.
   comparison-base:
-    needs: status-start
     name: Comparison baseline
     runs-on: ubuntu-latest
     outputs:
@@ -75,7 +75,6 @@ jobs:
           printf 'sha=%s\n' "$BASE_SHA" >> "$GITHUB_OUTPUT"
 
   fmt:
-    needs: status-start
     runs-on: ubuntu-latest
     name: Format
     steps:
@@ -140,7 +139,6 @@ jobs:
             harness/tests/test_cache.py harness/tests/test_recompute_wer.py harness/tests/test_short_notes.py -q --tb=short
 
   clippy:
-    needs: status-start
     runs-on: ubuntu-latest
     name: Clippy
     steps:
@@ -161,8 +159,9 @@ jobs:
           cargo metadata --locked --offline --filter-platform x86_64-unknown-linux-gnu --format-version 1 > "$RUNNER_TEMP/android-cargo-metadata.json"
           cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-android-runtime -- --metadata "$RUNNER_TEMP/android-cargo-metadata.json"
 
+  # Rust cache keys include OS and architecture. Seed each profile from one
+  # main job per platform so shorter jobs cannot publish incomplete dependency sets.
   unit-tests:
-    needs: status-start
     runs-on: ubuntu-latest
     name: Unit Tests
     steps:
@@ -178,7 +177,7 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
+          shared-key: ci-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --lib --bins
       - name: Legacy WebM Opus compatibility audio tests
@@ -247,7 +246,7 @@ jobs:
         run: brew install protobuf
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
+          shared-key: ci-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release -p gigastt --features coreml
 
@@ -302,7 +301,7 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
+          shared-key: ci-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release -p gigastt --features cuda
 
@@ -317,8 +316,8 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-release
+          save-if: false
       - run: cargo build --release -p gigastt --features diarization
 
   build-candle:
@@ -331,8 +330,8 @@ jobs:
         run: brew install protobuf
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-dev
+          save-if: false
       - run: cargo build -p gigastt-core --features candle
       - run: cargo clippy -p gigastt-core --features candle -- -D warnings
       - run: cargo test -p gigastt-core --features candle --lib
@@ -354,7 +353,7 @@ jobs:
         run: brew install protobuf
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
+          shared-key: ci-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p gigastt --features ane
       - run: cargo clippy -p gigastt --features ane --all-targets -- -D warnings
@@ -452,7 +451,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
+        run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -519,7 +518,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" scripts/target/debug/asr-performance --base "$BASE_SHA"
+        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -556,8 +555,8 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-dev
+          save-if: false
       - name: Identify the pinned recognition model files
         id: recognition-models
         run: cargo run --quiet --locked --manifest-path scripts/models/model-tools/Cargo.toml --bin recognition-models -- --cache-key >> "$GITHUB_OUTPUT"
@@ -614,8 +613,8 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-dev
+          save-if: false
 
       - name: Cache model
         id: cache-model
@@ -632,11 +631,11 @@ jobs:
         run: cargo test -p gigastt --test e2e_rest --test e2e_ws --test e2e_errors --test e2e_shutdown --test e2e_rate_limit --test e2e_jobs --test e2e_cli --test e2e_admin_reload --test e2e_http_cov -- --ignored --test-threads=1
         timeout-minutes: 45
 
+  # Each full-mode job provisions its own model. None consumes E2E test output.
   quality-gate:
     # Model-gated multi-metric gate (WER / RTF / RSS / cold-start). Runs on
     # Full manual run; every manual CI includes the model-free self-test.
     if: inputs.full
-    needs: [e2e-tests]
     runs-on: ubuntu-latest
     name: Quality Gate (WER/RTF/RSS)
     steps:
@@ -647,8 +646,8 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-release
+          save-if: false
 
       - name: Cache model
         id: cache-model
@@ -1143,7 +1142,7 @@ jobs:
           if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
             args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
           fi
-          scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
+          bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
         if: steps.identity.outputs.reused != 'true'
@@ -1220,7 +1219,6 @@ jobs:
     # E2E coverage runs in full mode because it needs the model and
     # serial execution (--test-threads=1), which makes the job slow (~20 min).
     if: inputs.full
-    needs: [e2e-tests]
     runs-on: ubuntu-latest
     name: Coverage (E2E)
     steps:

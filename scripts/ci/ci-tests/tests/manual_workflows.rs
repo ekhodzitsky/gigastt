@@ -126,3 +126,75 @@ fn test_credentialed_steps_do_not_compile_native_tools() {
         }
     }
 }
+
+fn ci_job<'a>(ci: &'a str, name: &str) -> &'a str {
+    let pattern = format!(r"(?m)^  {name}:\n((?:    .*\n|\n)+)");
+    block(ci, &pattern)
+}
+
+#[test]
+fn test_independent_checks_start_before_status_reporting() {
+    let ci = workflow("ci");
+    for name in ["comparison-base", "fmt", "clippy", "unit-tests"] {
+        lacks(ci_job(&ci, name), "    needs:");
+    }
+    for name in ["e2e-tests", "quality-gate", "coverage-e2e"] {
+        let job = ci_job(&ci, name);
+        lacks(job, "    needs:");
+        has_all(job, &["if: inputs.full", "Cache model", "Download model"]);
+    }
+    for (name, dependencies) in [
+        (
+            "status-quick",
+            "needs: [status-start, fmt, clippy, unit-tests]",
+        ),
+        ("status-finish", "needs: [status-start, model-smoke]"),
+    ] {
+        has_all(
+            ci_job(&ci, name),
+            &["if: always()", dependencies, "toJSON(needs)"],
+        );
+    }
+}
+
+#[test]
+fn test_profile_caches_use_one_main_writer_per_platform() {
+    let ci = workflow("ci");
+    for (name, key, writer) in [
+        ("unit-tests", "ci-dev", true),
+        ("recognition-smoke", "ci-dev", false),
+        ("e2e-tests", "ci-dev", false),
+        ("build-ane", "ci-dev", true),
+        ("build-candle", "ci-dev", false),
+        ("build-coreml", "ci-release", true),
+        ("build-cuda", "ci-release", true),
+        ("build-diarization", "ci-release", false),
+        ("quality-gate", "ci-release", false),
+    ] {
+        let policy = if writer {
+            "save-if: ${{ github.ref == 'refs/heads/main' }}"
+        } else {
+            "save-if: false"
+        };
+        has_all(
+            ci_job(&ci, name),
+            &[&format!("shared-key: {key}\n"), policy],
+        );
+    }
+}
+
+#[test]
+fn test_compiler_cache_is_local_to_physical_comparisons() {
+    let ci = workflow("ci");
+    let wrapper = "bash scripts/ci/with-registry-cache.sh ";
+    for (job, binary) in [
+        ("bench", "compare-benchmark-revisions"),
+        ("speaker-performance", "compare-speaker-revisions"),
+        ("asr-performance", "asr-performance"),
+    ] {
+        let job = ci_job(&ci, job);
+        assert!(job.contains(&format!("{wrapper}scripts/target/debug/{binary} ")));
+        assert_eq!(job.matches(wrapper).count(), 1);
+    }
+    assert_eq!(ci.matches(wrapper).count(), 3);
+}
