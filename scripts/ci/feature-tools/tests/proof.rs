@@ -91,6 +91,8 @@ fn test_source_alias_observation_fails() {
         "e::vars()",
         r#"include!("alias.inc")"#,
         r#"#[path="alias.inc"] mod foo;"#,
+        r#"#[path="../../../scripts/models/example.rs"] mod foo;"#,
+        r#"#[path="/tmp/observer.rs"] mod foo;"#,
         r#"#[path="../../scripts/ci/feature-tools/src/lib.rs"] mod foo;"#,
     ] {
         assert!(
