@@ -230,13 +230,13 @@ five explicit alias witnesses and reused the candidate speaker executable.
 | ASR performance | 30m 37s | 30m 47s |
 | Dispatch to workflow completion | 121m 29s | 31m 41s |
 
-The second run was a physical bootstrap: all three performance comparisons
-actually ran and produced identity receipts. No comparison was skipped.
-These durations are observations from separate hosted runs, not a controlled
-same-runner measurement or a promise of these timings on another revision.
-The reduced inventory removes redundant alias combinations only; reviewed
-canonical classes and explicit feature witnesses remain required. The current
-153-command inventory (417 canonical) is not measured by the durations above.
+All three physical comparisons in PR 584 produced identity receipts. These
+hosted timings are descriptive and runner conditions vary between runs.
+In [PR 592](https://github.com/ekhodzitsky/gigastt/actions/runs/49118205457),
+the 153-command inventory (417 canonical) with dedicated feature checks took
+3m 56s, 5m 21s and 6m 05s across three parallel shards. Including queue time,
+the feature aggregate passed 14m 48s after dispatch. This measures the feature
+jobs only. The table above predates the change in combination coverage.
 
 A subsequent [documentation-only run (PR 585)](https://github.com/ekhodzitsky/gigastt/actions/runs/48037523650)
 under the original direct-baseline identity policy reused the accepted
