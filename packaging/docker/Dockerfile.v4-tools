@@ -7,7 +7,11 @@ RUN cargo build --release --locked --manifest-path scripts/models/model-pack-too
 
 # Exact compiler/toolchain for the pinned MKL bridge profile; no Python runtime.
 FROM ubuntu@sha256:0d5255be560e2d2ddcfbfda88549e9e815ef29e7cd7fc62183d5709e6e2963c6
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Rolling mirrors drop superseded libc builds. Keep the signed package indexes
+# that supplied the reviewed bridge toolchain, including transitive dependencies.
+COPY --from=tools /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's|^URIs:.*|URIs: https://snapshot.ubuntu.com/ubuntu/20261209T000000Z/|' /etc/apt/sources.list.d/ubuntu.sources && \
+    apt-get update && apt-get install -y --no-install-recommends \
     gcc-15=15.2.0-16ubuntu1 binutils=2.46-3ubuntu2.1 libc6-dev=2.43-2ubuntu2.7 \
     minisign=0.12-1build1 zlib1g && \
     rm -rf /var/lib/apt/lists/*

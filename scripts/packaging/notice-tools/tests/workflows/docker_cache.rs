@@ -294,3 +294,12 @@ fn assert_v4_runtime(runtime: &[&str]) {
             .any(|line| line.contains("gigaam_v4_frontend.LICENSE"))
     );
 }
+
+#[test]
+fn test_v4_bridge_compiler_uses_a_frozen_ubuntu_archive() {
+    let source = docker_source("Dockerfile.v4-tools");
+    assert!(source.contains("https://snapshot.ubuntu.com/ubuntu/20261209T000000Z/"));
+    assert!(source.contains("libc6-dev=2.43-2ubuntu2.7"));
+    assert!(source.contains("gcc-15=15.2.0-16ubuntu1"));
+    assert!(source.contains("binutils=2.46-3ubuntu2.1"));
+}
