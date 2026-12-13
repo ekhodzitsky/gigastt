@@ -53,13 +53,7 @@ cmp crates/gigastt-core/src/inference/v4/frontend/gigaam_v4_frontend.LICENSE "$w
 # The bridge profile pins compiler output bytes. Ubuntu Resolute is used only by
 # this temporary validation helper; the product image contains neither MKL nor Python.
 helper_src="$work/helper-source"
-for tool in model-pack-tools container-tools; do
-    mkdir -p "$helper_src/scripts/$tool"
-    cp "scripts/$tool/Cargo.toml" "scripts/$tool/Cargo.lock" "$helper_src/scripts/$tool/"
-    cp -R "scripts/$tool/src" "$helper_src/scripts/$tool/"
-done
-mkdir -p "$helper_src/crates/gigastt/src"
-cp -R crates/gigastt/src/model_pack "$helper_src/crates/gigastt/src/"
+bash scripts/runtime/stage-v4-tools.sh "$helper_src"
 docker buildx build --progress plain --platform linux/amd64 --load -t "$helper" \
     -f "$source_root/packaging/docker/Dockerfile.v4-tools" "$helper_src"
 rm -rf "$helper_src"

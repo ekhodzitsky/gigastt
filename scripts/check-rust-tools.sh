@@ -9,3 +9,10 @@ for manifest in scripts/Cargo.toml benchmark/Cargo.toml scripts/packaging/notice
     cargo clippy --locked --manifest-path "$manifest" --workspace --all-targets -- -D warnings
 done
 cargo run --locked --manifest-path scripts/maintenance/rust-policy/Cargo.toml
+
+# Exercise the exact Docker helper context before the expensive Linux image build.
+helper_src="$(mktemp -d)"
+trap 'rm -rf -- "$helper_src"' EXIT
+bash scripts/runtime/stage-v4-tools.sh "$helper_src"
+cargo metadata --locked --offline --no-deps --format-version 1 \
+    --manifest-path "$helper_src/scripts/Cargo.toml" >/dev/null
