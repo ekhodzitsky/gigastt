@@ -34,3 +34,44 @@ fn baseline_debt_cannot_grow_or_become_stale() {
     assert_eq!(changes(&Findings::new(), &allowed).len(), 1);
     assert_eq!(changes(&allowed, &Findings::new()).len(), 1);
 }
+
+#[test]
+fn test_unsafe_in_macros_tests_and_ffi_is_counted() {
+    let source = r#"
+        // unsafe {}
+        const LABEL: &str = "unsafe";
+        macro_rules! invoke { () => { unsafe { call() } } }
+        #[unsafe(no_mangle)] pub unsafe extern "C" fn f() {}
+        unsafe impl Send for Handle {}
+        unsafe trait Marker {}
+        unsafe extern "C" { fn call(); }
+    "#;
+    assert_eq!(scan_rust("src/tests.rs", source).len(), 6);
+}
+
+#[test]
+fn test_unsafe_allowance_rejects_replacement_and_duplication() {
+    let scan = |body: &str| scan_rust("src/lib.rs", &format!("fn f() {{ {body} }}"));
+    let old = scan("unsafe { f() }");
+    assert_eq!(old, scan("unsafe{f()}"));
+    assert!(!changes(&scan("unsafe { g() }"), &old).is_empty());
+    assert!(!changes(&scan("unsafe { f() } unsafe { f() }"), &old).is_empty());
+}
+
+#[test]
+fn test_crate_limit_counts_implementation_across_files() {
+    let mut sizes = BTreeMap::new();
+    for (path, lines) in [
+        ("a/src/lib.rs", 6000),
+        ("a/src/nested/mod.rs", 4000),
+        ("a/src/tests.rs", 500),
+        ("a/src/tests/helper.rs", 100),
+        ("a/tests/check.rs", 800),
+        ("b/src/lib.rs", 10_000),
+    ] {
+        count_lines(&mut sizes, path, lines);
+    }
+    assert!(oversized(sizes.clone()).is_empty());
+    count_lines(&mut sizes, "a/src/bin/tool.rs", 1);
+    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 10_001);
+}

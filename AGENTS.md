@@ -77,6 +77,14 @@ still apply to merging and publishing; see
 
 ## Rust and API conventions
 
+- Write efficient Rust that a Python or JavaScript developer can follow.
+  Add complexity only for correctness or a measured benefit. No new `unsafe`,
+  including tests, macros and FFI. Reduce existing debt when possible.
+- Aim for 20–40 lines per function, 200–400 per file, 8–10k implementation
+  lines per crate and 2–4 arguments including `self`. Shorter is fine. Respect
+  the upper limits. More than four arguments requires demonstrated necessity
+  and explicit review. Put tests in separate files.
+
 - Use `anyhow` for internal errors and typed `GigasttError` at the public API.
   Convert ORT errors to `RuntimeError` at the runtime seam.
 - Use `tracing`, not `println!`, in library code.
