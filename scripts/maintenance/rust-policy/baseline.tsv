@@ -861,48 +861,12 @@ crates/gigastt/src/server/http/transcribe.rs | inline test | test_duration_ceili
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_failed_maps_to_pipeline_error | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_no_speaker_model_reason_without_numbers | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_response_omits_diarization_field_when_absent | 1	1
-crates/gigastt/src/server/http/v4.rs | arguments | execute | 1	5
+crates/gigastt/src/server/http/v4/jobs.rs | arguments | execute | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_multilingual_v2_files | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_multilingual_v2_files_with_streaming | 1	6
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_ctc_files_with_streaming | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_gigaam_vad | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_streaming | 1	5
-crates/gigastt/src/server/http/v4.rs | arguments | serve_file_profile | 1	6
-crates/gigastt/src/server/http/v4.rs | file lines | - | 1	2121
-crates/gigastt/src/server/http/v4.rs | function lines | execute | 1	57
-crates/gigastt/src/server/http/v4.rs | function lines | openai | 1	45
-crates/gigastt/src/server/http/v4.rs | function lines | parse | 1	46
-crates/gigastt/src/server/http/v4.rs | function lines | serve_file_profile | 1	246
-crates/gigastt/src/server/http/v4.rs | function lines | stream | 1	53
-crates/gigastt/src/server/http/v4.rs | function lines | test_multilingual_job_uses_submission_hint_not_server_default | 1	58
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_cancel_running_keeps_permit_until_native_completion | 1	61
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_file_vad_uses_one_file_runner_for_all_consumers | 1	181
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_metrics_are_opt_in_and_separate | 1	120
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_metrics_listener_released_when_server_aborted | 1	49
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_pool_checkout_timeout_semaphore_waits | 1	58
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_pool_checkout_timeout_upload_retry_hint | 1	91
-crates/gigastt/src/server/http/v4.rs | function lines | test_v4_timeout_and_disconnect_abort_without_releasing_native_slot | 1	71
-crates/gigastt/src/server/http/v4.rs | function lines | validate_params | 1	83
-crates/gigastt/src/server/http/v4.rs | inline test module | tests | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_ctc_selectors_reject_rnnt_and_unsupported_decoding | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_multilingual_job_uses_submission_hint_not_server_default | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_multilingual_openai_query_does_not_silently_drop_language | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_multilingual_query_hint_is_scoped_and_validated | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_cancel_running_keeps_permit_until_native_completion | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_cancelled_waiter_never_decodes | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_file_vad_uses_one_file_runner_for_all_consumers | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_metrics_are_opt_in_and_separate | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_metrics_listener_released_when_server_aborted | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_metrics_reject_nonloopback_and_bind_failure | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_pool_checkout_timeout_semaphore_waits | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_pool_checkout_timeout_upload_retry_hint | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_query_profile_and_unsupported_options | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_timeout_and_disconnect_abort_without_releasing_native_slot | 1	1
-crates/gigastt/src/server/http/v4.rs | inline test | test_v4_timeout_marker_matches_job_error_contract | 1	1
-crates/gigastt/src/server/http/v4/native_metrics_tests.rs | function lines | start | 1	56
-crates/gigastt/src/server/http/v4/native_metrics_tests.rs | inline test | test_v4_native_ws_metrics_default_disabled | 1	1
-crates/gigastt/src/server/http/v4/native_metrics_tests.rs | inline test | test_v4_native_ws_metrics_failure_releases_count | 1	1
-crates/gigastt/src/server/http/v4/native_metrics_tests.rs | inline test | test_v4_native_ws_metrics_lifecycle | 1	1
 crates/gigastt/src/server/jobs/executor.rs | arguments | execute | 1	5
 crates/gigastt/src/server/jobs/executor.rs | function lines | execute | 1	242
 crates/gigastt/src/server/jobs/executor.rs | inline test module | tests | 1	1
@@ -1135,7 +1099,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	21204
+crates/gigastt | crate lines | - | 1	20538
 crates/gigastt-core | crate lines | - | 1	44394
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

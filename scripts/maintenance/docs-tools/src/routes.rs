@@ -8,6 +8,8 @@ const ROUTE_SOURCES: &[&str] = &[
     "crates/gigastt/src/server/router.rs",
     "crates/gigastt/src/server/listen.rs",
     "crates/gigastt/src/server/http/v4.rs",
+    "crates/gigastt/src/server/http/v4/router.rs",
+    "crates/gigastt/src/server/http/v4/service.rs",
 ];
 const REQUIRED: &[&str] = &[
     "/health",

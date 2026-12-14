@@ -92,12 +92,12 @@ Server surfaces (single process, one primary port unless metrics is enabled):
 | Admin | `POST /v1/admin/reload` | **Loopback peers only** |
 | Metrics | `GET /metrics` | Separate `--metrics-listen` (default `127.0.0.1:9090`) |
 
-The internal server Rust subscription seam uses
-`gigastt::server::jobs::job_event_channel()` to create the bounded sender and
-receiver. Custom `JobStore` implementations of `subscribe` take a
-`JobEventSender` rather than an unbounded Tokio sender; publish through
-`JobEventSender::publish` under the same lifecycle lock as job transitions.
-The HTTP event format is unchanged.
+The [v4 file server](../crates/gigastt/src/server/http/v4.rs) binds both enabled listeners before starting jobs.
+Its [router](../crates/gigastt/src/server/http/v4/router.rs) applies admission and request limits.
+The [runner](../crates/gigastt/src/server/http/v4/runner.rs) holds the file slot until native decoding ends, even after a timeout.
+Custom `JobStore::subscribe` implementations use the bounded `JobEventSender` from
+`gigastt::server::jobs::job_event_channel()`. Call `JobEventSender::publish`
+under the job transition lock. The HTTP event format is unchanged.
 
 ### Application Rust safety
 
