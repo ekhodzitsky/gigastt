@@ -328,9 +328,9 @@ The Linux CPU comparison uses Rust tooling and builds two immutable revisions
 in release mode, each
 with its own `Cargo.lock`. It installs the identical public-API probe as a
 dedicated integration-test target in both clean source checkouts and compiles
-that target alone using `--release --locked`. Both builds use separate Cargo
-targets keyed by role and immutable revision. Neither production inference
-code nor release settings are changed. Provision both pinned
+that target alone using `--release --locked`. Local target paths include the
+revision. Hosted comparisons reserve fresh role directories under runner temp
+and verify the run, attempt and revision before accepting artifacts. Provision both pinned
 model bundles, then compare against the accepted ancestor:
 
 ```sh
@@ -429,17 +429,17 @@ On Linux, run the mandatory comparison with an immutable base commit:
 cargo run --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-speaker-revisions -- --base <base-commit-sha> --candidate-model-checks
 ```
 
-The CI command runs the same candidate oracle and both resource tests in separate
-processes using the already-built candidate revision probe executable. Each
-test has an exact listing and result check; binary identity is verified against
-the build receipt. The oracle and resource checks run before the seven revision
-pairs, retaining `speaker-performance.log` and `speaker-resources-*.log`.
-Without `--candidate-model-checks`, the script runs only the revision comparison;
-the standalone commands remain available.
+Both temporary checkouts build a fresh `speaker_revision` integration target
+with the locked release profile. The overlay widens visibility for the private
+speaker and runtime entry points only in these copies. It includes the original
+model tests and golden vectors. The library uses production configuration,
+so compare timings and RSS within a run. Unit jobs retain the full test suite.
+CI checks the candidate oracle and both resource modes in separate processes
+before the seven pairs. Each check verifies the listing, result and binary hash.
+Without `--candidate-model-checks` only the paired comparison runs.
 
-Both builds complete before timing. The script adds the identical test-only
-probe to temporary checkouts, without replacing either production implementation,
-and retains raw process logs and `target/speaker-revisions/report.json`.
+Both builds finish before timing. Logs include `speaker-performance.log`,
+`speaker-resources-*.log` and `target/speaker-revisions/report.json`.
 Embeddings use the same nine prefixes; offline and streaming timings include the
 full pipeline on the concatenated clips with silence gaps. Each path is warmed
 before timing. Model hashing warms the filesystem cache before measuring load.

@@ -776,6 +776,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-revision-tools",
  "gigastt-tokenizer-tools",
  "serde",
  "serde_json",
@@ -868,6 +869,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-revision-tools",
  "libloading",
  "nix 0.31.3",
  "num-bigint",

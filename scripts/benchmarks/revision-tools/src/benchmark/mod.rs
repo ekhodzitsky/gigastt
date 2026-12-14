@@ -190,6 +190,13 @@ pub fn separate_empty_directories(paths: &[&Path]) -> Result<()> {
     Ok(())
 }
 
+fn benchmark_target(root: &Path, role: &str, revision: &str) -> Result<PathBuf> {
+    match crate::runner::reserve(role, revision)? {
+        Some(target) => Ok(target),
+        None => build::target_directory(&root.join("target/benchmark-builds"), role, revision),
+    }
+}
+
 fn build_benchmarks(
     root: &Path,
     sources: [&Path; 2],
@@ -203,11 +210,7 @@ fn build_benchmarks(
     ];
     let compile = |index: usize| {
         let role = ROLES[index];
-        let target = build::target_directory(
-            &root.join("target/benchmark-builds"),
-            role,
-            revisions[index],
-        )?;
+        let target = benchmark_target(root, role, revisions[index])?;
         let result = build::build(
             sources[index],
             &target,
@@ -233,10 +236,9 @@ fn tokenizer_plan(
     revisions: [&str; 2],
     output: &Path,
 ) -> Result<PairedMeasurement> {
-    let builds = root.join("target/benchmark-builds");
     let targets = [
-        build::target_directory(&builds, ROLES[0], revisions[0])?,
-        build::target_directory(&builds, ROLES[1], revisions[1])?,
+        benchmark_target(root, ROLES[0], revisions[0])?,
+        benchmark_target(root, ROLES[1], revisions[1])?,
     ];
     for target in &targets {
         fs::create_dir_all(target)?;

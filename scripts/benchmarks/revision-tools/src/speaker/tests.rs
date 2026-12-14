@@ -1,22 +1,53 @@
 //! Speaker injection, exact alternate order and measurement output guards.
 use super::*;
 
+fn fixture() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let core = dir.path().join("crates/gigastt-core");
+    fs::create_dir_all(core.join("tests")).unwrap();
+    let root = crate::repository_root()
+        .unwrap()
+        .join("crates/gigastt-core");
+    for file in [
+        "lib.rs",
+        "inference/mod.rs",
+        "inference/diarization.rs",
+        "inference/diarization/speaker.rs",
+        "runtime/ort/factory.rs",
+        "inference/diarization/model_tests.rs",
+    ] {
+        let path = core.join("src").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::copy(root.join("src").join(file), path).unwrap();
+    }
+    dir
+}
+
 #[test]
 fn test_probe_overlay_is_exact_and_collision_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let module = temp.path().join(MODULE);
-    fs::create_dir_all(module.parent().unwrap()).unwrap();
-    fs::write(&module, b"original").unwrap();
-    inject(temp.path(), b"harness").unwrap();
-    assert_eq!(
-        fs::read(module.with_file_name("speaker_revision_probe.rs")).unwrap(),
-        b"harness"
-    );
-    assert_eq!(
-        fs::read_to_string(&module).unwrap(),
-        format!("original{OVERLAY}")
-    );
-    assert!(inject(temp.path(), b"overwrite").is_err());
+    let dir = fixture();
+    let source = dir.path();
+    let core = source.join("crates/gigastt-core");
+    let oracle = core.join("src/inference/diarization/model_tests.rs");
+    let before = fs::read(&oracle).unwrap();
+    inject(source, &overlay::driver(b"// original harness\n")).unwrap();
+    assert_eq!(fs::read(oracle).unwrap(), before);
+    let probe = core.join("tests/speaker_revision.rs");
+    let body = fs::read_to_string(&probe).unwrap();
+    assert!(body.contains("mod model_tests;"));
+    assert!(body.contains("// original harness\n"));
+    assert!(inject(source, b"overwrite").is_err());
+    assert_eq!(fs::read_to_string(probe).unwrap(), body);
+}
+
+#[test]
+fn test_probe_refuses_an_unrecognized_loader_boundary() {
+    let dir = fixture();
+    let module = dir
+        .path()
+        .join("crates/gigastt-core/src/inference/diarization.rs");
+    fs::write(module, "mod changed;").unwrap();
+    assert!(inject(dir.path(), b"// probe").is_err());
 }
 
 #[test]
@@ -53,8 +84,8 @@ fn probe_record(file: build::FileIdentity, target: &Path) -> BuildRecord {
         target_dir: target.to_path_buf(),
         executables: vec![build::Executable {
             file,
-            target: "gigastt_core".into(),
-            kind: vec!["lib".into()],
+            target: "speaker_revision".into(),
+            kind: vec!["test".into()],
             test: true,
             fresh: false,
         }],
@@ -81,6 +112,12 @@ fn test_copied_probe_hash_matches_build_receipt() {
         log: root.join("log"),
         copy: root.join("copy"),
     };
+    record.executables[0].fresh = true;
+    assert!(copy_probe(&role, &mut record).is_err());
+    record.executables[0].fresh = false;
+    record.executables[0].target = "wrong".into();
+    assert!(copy_probe(&role, &mut record).is_err());
+    record.executables[0].target = "speaker_revision".into();
     let probe = copy_probe(&role, &mut record).unwrap();
     assert_eq!(
         record.measured_binary_sha256.as_deref(),

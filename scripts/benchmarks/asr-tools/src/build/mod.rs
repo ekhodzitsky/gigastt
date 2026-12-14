@@ -65,6 +65,25 @@ pub struct RoleBuild {
     pub command: Vec<String>,
 }
 
+fn build_target(tree: &Path, target_dir: &Path, side: &str, revision: &str) -> Result<PathBuf> {
+    ensure!(
+        ["base", "candidate"].contains(&side) && hex_sha(revision, 40),
+        "invalid ASR build role/revision"
+    );
+    let target = match gigastt_revision_tools::runner::reserve(side, revision)? {
+        Some(path) => path,
+        None => resolve_path(target_dir)?
+            .join("asr-builds")
+            .join(side)
+            .join(revision),
+    };
+    ensure!(
+        resolve_path(&target)? == target && !target.starts_with(tree.canonicalize()?),
+        "ASR build target is not isolated"
+    );
+    Ok(target)
+}
+
 /// Keep build outputs isolated by immutable revision and role.
 pub fn build_role_args(
     tree: &Path,
@@ -72,18 +91,7 @@ pub fn build_role_args(
     side: &str,
     revision: &str,
 ) -> Result<RoleBuild> {
-    ensure!(
-        ["base", "candidate"].contains(&side) && hex_sha(revision, 40),
-        "invalid ASR build role/revision"
-    );
-    let target = resolve_path(target_dir)?
-        .join("asr-builds")
-        .join(side)
-        .join(revision);
-    ensure!(
-        resolve_path(&target)? == target && !target.starts_with(tree.canonicalize()?),
-        "ASR build target is not isolated"
-    );
+    let target = build_target(tree, target_dir, side, revision)?;
     let manifest = tree.join("Cargo.toml");
     let command = [
         "cargo",
@@ -199,6 +207,10 @@ impl BuildRequest<'_> {
         let mut command = Command::new("cargo");
         command.current_dir(self.tree).args(&role.command[1..]);
         commands::logged(&mut command, &build_log, &errors, Duration::from_secs(1800))?;
+        if let Some(expected) = gigastt_revision_tools::runner::expected(self.side, self.revision)?
+        {
+            ensure!(expected == role.target, "ASR build target changed");
+        }
         let artifacts = build_artifacts(&build_log)?;
         let original = dedicated_executable(&artifacts, self.tree, &role.target)?;
         let (binary, hash) = self.copy_and_list(&original)?;

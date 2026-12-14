@@ -454,6 +454,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           CARGO_BUILD_JOBS: 2
+          GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - &registry-save
@@ -530,6 +531,7 @@ jobs:
         if: steps.identity.outputs.reused != 'true'
         env:
           CARGO_BUILD_JOBS: 2
+          GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
       - *registry-save
@@ -1161,6 +1163,7 @@ jobs:
         id: compare
         env:
           CARGO_BUILD_JOBS: 2
+          GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
@@ -1179,6 +1182,7 @@ jobs:
         id: gate
         if: steps.identity.outputs.reused != 'true'
         env:
+          GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}

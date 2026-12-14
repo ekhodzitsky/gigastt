@@ -6,6 +6,7 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
+gigastt-revision-tools = { path = "../revision-tools" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 num-bigint = "0.4"
