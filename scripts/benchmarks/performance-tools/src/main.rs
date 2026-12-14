@@ -3,7 +3,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use gigastt_performance_tools::{
     criterion,
-    paired::{self, Comparison},
+    paired::{self, Comparison, Shard},
     read_json, release, speaker,
 };
 use std::path::PathBuf;
@@ -18,6 +18,27 @@ struct Cli {
     command: Gate,
 }
 
+#[derive(clap::Args)]
+struct Reports {
+    directory: PathBuf,
+    tokenizer_directory: PathBuf,
+    #[arg(long)]
+    base: String,
+    #[arg(long)]
+    candidate: String,
+}
+
+impl Reports {
+    fn comparison(&self, retained_only: bool) -> Comparison<'_> {
+        Comparison {
+            root: &self.directory,
+            paired: &self.tokenizer_directory,
+            revisions: [&self.base, &self.candidate],
+            retained_only,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Gate {
     /// Historical Criterion reports.
@@ -26,17 +47,20 @@ enum Gate {
     },
     /// Required production comparison.
     CriterionPaired {
-        directory: PathBuf,
-        tokenizer_directory: PathBuf,
-        #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
+        #[command(flatten)]
+        reports: Reports,
         #[arg(
             long,
             help = "Require exactly the seven non-tokenizer executables (no shadow build)"
         )]
         retained_only: bool,
+    },
+    /// Validate one independent partition on its measurement host.
+    CriterionShard {
+        #[command(flatten)]
+        reports: Reports,
+        #[arg(long, value_enum)]
+        shard: Shard,
     },
     SpeakerRevisions {
         report: PathBuf,
@@ -54,20 +78,15 @@ fn run(gate: Gate) -> Result<()> {
             println!("Validated {count} benchmark comparisons and tokenizer order controls");
         }
         Gate::CriterionPaired {
-            directory,
-            tokenizer_directory,
-            base,
-            candidate,
+            reports,
             retained_only,
         } => {
-            let comparison = Comparison {
-                root: &directory,
-                paired: &tokenizer_directory,
-                revisions: [&base, &candidate],
-                retained_only,
-            };
-            let count = paired::check_paired_criterion(&comparison)?;
+            let count = paired::check_paired_criterion(&reports.comparison(retained_only))?;
             println!("Validated {count} benchmark comparisons and paired tokenizer controls");
+        }
+        Gate::CriterionShard { reports, shard } => {
+            let count = paired::check_shard(&reports.comparison(true), shard)?;
+            println!("Validated {count} comparisons in the selected shard");
         }
         Gate::SpeakerRevisions { report } => {
             println!(

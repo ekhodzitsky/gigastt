@@ -3,6 +3,8 @@ use super::*;
 use crate::build::{Executable, FileIdentity};
 use std::cell::Cell;
 
+mod shards;
+
 const BASE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const CANDIDATE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -18,7 +20,7 @@ fn metadata(names: Vec<String>) -> Value {
 fn test_paired_build_exact_seven_and_manifest_preflight() {
     let calls = Cell::new(0);
     for source in [Path::new("base"), Path::new("candidate")] {
-        let args = build_args_with(source, true, &|path| {
+        let args = build_args_with(source, Some(&RETAINED_BENCHMARKS), &|path| {
             calls.set(calls.get() + 1);
             assert_eq!(path, source);
             names_from_metadata(&metadata(legacy_names().into_iter().collect()))
@@ -57,13 +59,13 @@ fn test_changed_or_duplicate_manifest_benchmark_inventory_fails_closed() {
             _ => unreachable!(),
         }
         assert!(
-            build_args_with(Path::new("source"), true, &|_| names_from_metadata(
-                &metadata(names.clone())
-            ))
+            build_args_with(Path::new("source"), Some(&RETAINED_BENCHMARKS), &|_| {
+                names_from_metadata(&metadata(names.clone()))
+            })
             .is_err()
         );
     }
-    let args = build_args_with(Path::new("source"), false, &|_| {
+    let args = build_args_with(Path::new("source"), None, &|_| {
         panic!("legacy builds don't filter metadata")
     })
     .unwrap();
@@ -119,6 +121,7 @@ impl Fixture {
             reports: self.reports.clone(),
             paired: paired.then(|| self.paired.clone()),
             shadow: shadow.then(|| self.shadow.clone()),
+            shard: None,
         }
     }
 

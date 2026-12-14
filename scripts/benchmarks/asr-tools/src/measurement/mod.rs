@@ -54,23 +54,28 @@ impl Experiment<'_> {
         report: &mut Report,
         trees: &mut Worktrees<'_>,
     ) -> Result<BTreeMap<String, Built>> {
-        let mut builds = BTreeMap::new();
-        for side in SIDES {
-            let revision = string(&report.data["revisions"], side)?.to_owned();
-            let tree = self.temporary.join(side);
-            trees.add(&tree, &revision)?;
-            build::install_probe(&self.config.root, &tree, &revision, self.harness)?;
-            let request = BuildRequest {
+        let paths = SIDES.map(|side| self.temporary.join(side));
+        for (side, tree) in SIDES.into_iter().zip(&paths) {
+            let revision = string(&report.data["revisions"], side)?;
+            trees.add(tree, revision)?;
+            build::install_probe(&self.config.root, tree, revision, self.harness)?;
+        }
+        let results = gigastt_revision_tools::pair::parallel(|index| {
+            let side = SIDES[index];
+            BuildRequest {
                 config: self.config,
-                tree: &tree,
+                tree: &paths[index],
                 target_dir: self.target_dir,
                 output: self.output,
                 temporary: self.temporary,
                 side,
-                revision: &revision,
+                revision: string(&report.data["revisions"], side)?,
                 harness_sha: string(&report.data, "harness_sha256")?,
-            };
-            let built = request.build()?;
+            }
+            .build()
+        })?;
+        let mut builds = BTreeMap::new();
+        for (side, built) in SIDES.into_iter().zip(results) {
             report.data["binary_sha256"][side] = json!(built.hash);
             report.data["build_receipts"][side] = built.receipt.clone();
             report.save()?;

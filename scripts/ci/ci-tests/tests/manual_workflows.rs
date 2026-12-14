@@ -198,3 +198,87 @@ fn test_compiler_cache_is_local_to_physical_comparisons() {
     }
     assert_eq!(ci.matches(wrapper).count(), 3);
 }
+
+#[test]
+fn test_standalone_tool_checks_are_not_repeated_in_unrelated_jobs() {
+    let ci = workflow("ci");
+    for tool in [
+        "ci/feature-tools",
+        "ci/release-tools",
+        "models/model-tools",
+        "runtime/check-tools",
+    ] {
+        let command = format!("cargo test --locked --manifest-path scripts/{tool}/Cargo.toml");
+        assert_eq!(ci.matches(&command).count(), 1, "{tool}");
+    }
+    lacks(ci_job(&ci, "hack-shards"), "cargo test --locked");
+    has_all(ci_job(&ci, "hack"), &["cargo test --locked", "aggregate"]);
+    for job in ["unit-tests", "benchmark-pytest"] {
+        lacks(ci_job(&ci, job), "ci/release-tools/Cargo.toml");
+    }
+}
+
+#[test]
+fn test_benchmark_gate_requires_all_shards_of_the_same_attempt() {
+    let ci = workflow("ci");
+    has_all(
+        ci_job(&ci, "bench"),
+        &[
+            r#"["decode","mel","resample","tokenizer"]"#,
+            "fail-fast: false",
+            "criterion-shard",
+            "if-no-files-found: error",
+        ],
+    );
+    has_all(
+        ci_job(&ci, "bench-gate"),
+        &[
+            "name: Benchmarks (regression gate)",
+            "needs: [comparison-base, bench]",
+            "needs.bench.result",
+            "github.run_attempt",
+            "decode mel resample tokenizer",
+            "cmp",
+        ],
+    );
+    has_all(ci_job(&ci, "model-smoke"), &["needs.bench-gate.result"]);
+}
+
+#[test]
+fn test_real_benchmark_gate_rejects_missing_stale_and_mixed_results() {
+    let ci = workflow("ci");
+    let gate = ci_job(&ci, "bench-gate");
+    let script = gate.rsplit_once("run: |").unwrap().1;
+    let temp = tempfile::tempdir().unwrap();
+    let reports = temp.path().join("verified-benchmarks");
+    let run = |pilot: bool| {
+        std::process::Command::new("bash")
+            .args(["-c", script])
+            .env("RUNNER_TEMP", temp.path())
+            .env("GITHUB_RUN_ID", "45")
+            .env("GITHUB_RUN_ATTEMPT", "2")
+            .env("BASE_SHA", "base")
+            .env("GITHUB_SHA", "candidate")
+            .env("PILOT", pilot.to_string())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    for name in ["decode", "mel", "resample", "tokenizer"] {
+        assert!(!run(false));
+        let folder = reports.join(format!("verified-bench-45-2-{name}"));
+        fs::create_dir_all(&folder).unwrap();
+        let data = format!("{name}\nbase\ncandidate\n45\n2\n");
+        fs::write(folder.join("verified"), data).unwrap();
+        fs::write(folder.join("compiler"), "release: 1.100.1\n").unwrap();
+    }
+    assert!(run(false));
+    assert!(!run(true));
+    let mel = reports.join("verified-bench-45-2-mel");
+    fs::write(mel.join("compiler"), "release: 1.100.2\n").unwrap();
+    assert!(!run(false));
+    fs::write(mel.join("compiler"), "release: 1.100.1\n").unwrap();
+    fs::write(mel.join("verified"), "mel\nbase\ncandidate\n45\n1\n").unwrap();
+    assert!(!run(false));
+}

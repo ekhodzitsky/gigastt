@@ -81,7 +81,6 @@ struct Role<'a> {
 }
 
 fn build_probe(role: &Role<'_>, harness: &[u8]) -> Result<BuildRecord> {
-    inject(role.source, harness)?;
     let args = [
         "test",
         "-p",
@@ -273,13 +272,16 @@ impl Comparison<'_> {
     }
 
     fn build_probes(&self, worktrees: &Worktrees, report: &mut Value) -> Result<[Probe; 2]> {
+        let roles = [self.role(worktrees, 0)?, self.role(worktrees, 1)?];
+        for role in &roles {
+            inject(role.source, self.harness)?;
+        }
+        let records = crate::pair::parallel(|index| build_probe(&roles[index], self.harness))?;
         let mut probes = Vec::new();
-        for index in 0..2 {
-            let role = self.role(worktrees, index)?;
-            let mut provenance = build_probe(&role, self.harness)?;
+        for (role, mut provenance) in roles.iter().zip(records) {
             report["builds"][role.name] = serde_json::to_value(&provenance)?;
             write_json(&self.output.join("report.json"), report)?;
-            let probe = copy_probe(&role, &mut provenance)?;
+            let probe = copy_probe(role, &mut provenance)?;
             report["builds"][role.name] = serde_json::to_value(&provenance)?;
             listing(self.root, &probe, role.name)?;
             probes.push(probe);

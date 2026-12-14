@@ -41,6 +41,32 @@ struct Identity {
     names: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Inventory {
+    Full,
+    Retained,
+    Shard(&'static [&'static str]),
+}
+
+impl Inventory {
+    fn strict(self) -> bool {
+        !matches!(self, Self::Full)
+    }
+
+    fn required(self) -> BTreeSet<String> {
+        let names = match self {
+            Self::Shard(names) => names,
+            _ => &BENCHMARK_TARGETS,
+        };
+        names
+            .iter()
+            .copied()
+            .filter(|name| !self.strict() || *name != "tokenizer")
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 struct Source<'a> {
     side: &'a str,
     revision: &'a str,
@@ -51,7 +77,7 @@ fn validate_identity(
     root: &Path,
     source: &Source<'_>,
     record: &Value,
-    retained_only: bool,
+    inventory: Inventory,
 ) -> Result<Identity> {
     let side = source.side;
     ensure!(
@@ -77,24 +103,20 @@ fn validate_identity(
         target == expected,
         "{side} benchmark target does not match its revision"
     );
-    let names = validate_artifacts(&target, side, record, retained_only)?;
-    validate_names(&names, side, retained_only)?;
+    let names = validate_artifacts(&target, side, record, inventory.strict())?;
+    validate_names(&names, side, inventory)?;
     Ok(Identity { target, names })
 }
 
-fn validate_names(names: &BTreeSet<String>, side: &str, retained_only: bool) -> Result<()> {
-    let required = BENCHMARK_TARGETS
-        .into_iter()
-        .filter(|name| !retained_only || *name != "tokenizer")
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
+fn validate_names(names: &BTreeSet<String>, side: &str, inventory: Inventory) -> Result<()> {
+    let required = inventory.required();
     ensure!(
         required.is_subset(names),
         "missing {side} benchmark targets: {:?}",
         required.difference(names).collect::<Vec<_>>()
     );
     ensure!(
-        !retained_only || names == &required,
+        !inventory.strict() || names == &required,
         "unexpected {side} benchmark targets: {:?}",
         names.difference(&required).collect::<Vec<_>>()
     );
@@ -195,6 +217,20 @@ pub(crate) fn validate_provenance(
     retained_only: bool,
     tree_of: impl Fn(&str) -> Result<String>,
 ) -> Result<()> {
+    let inventory = if retained_only {
+        Inventory::Retained
+    } else {
+        Inventory::Full
+    };
+    validate_inventory(root, revisions, inventory, tree_of)
+}
+
+pub(crate) fn validate_inventory(
+    root: &Path,
+    revisions: [&str; 2],
+    inventory: Inventory,
+    tree_of: impl Fn(&str) -> Result<String>,
+) -> Result<()> {
     let records = read_json(&root.join("build-provenance.json"))?;
     let object = records
         .as_object()
@@ -211,12 +247,7 @@ pub(crate) fn validate_provenance(
             revision,
             tree: &tree,
         };
-        identities.push(validate_identity(
-            root,
-            &source,
-            &records[side],
-            retained_only,
-        )?);
+        identities.push(validate_identity(root, &source, &records[side], inventory)?);
     }
     let base = &identities[0];
     let candidate = &identities[1];

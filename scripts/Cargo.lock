@@ -607,6 +607,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-revision-tools",
  "nix 0.31.3",
  "percent-encoding",
  "regex",

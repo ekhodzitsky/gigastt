@@ -60,6 +60,7 @@ fn run() -> Result<()> {
     let target_dir = args
         .target_dir
         .unwrap_or_else(|| config.root.join("target"));
+    gigastt_revision_tools::install_cancellation()?;
     measurement::compare(
         &config,
         &measurement::Args {

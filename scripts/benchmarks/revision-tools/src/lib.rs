@@ -11,8 +11,9 @@ use std::{
 
 pub mod benchmark;
 mod cancel;
-pub use cancel::install as install_cancellation;
+pub use cancel::{check as check_cancellation, install as install_cancellation};
 pub mod build;
+pub mod pair;
 pub mod speaker;
 pub mod worktrees;
 

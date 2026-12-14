@@ -7,7 +7,7 @@ use crate::{
     write_json,
 };
 use anyhow::{Context, Result, ensure};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,6 +37,33 @@ pub struct BenchmarkArgs {
     pub tokenizer_paired_dir: Option<PathBuf>,
     #[arg(long)]
     pub tokenizer_shadow_dir: Option<PathBuf>,
+    /// Run one paired CI partition, with both revisions on this machine.
+    #[arg(
+        long,
+        value_enum,
+        requires = "tokenizer_paired_dir",
+        conflicts_with = "tokenizer_shadow_dir"
+    )]
+    pub shard: Option<Shard>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum Shard {
+    Decode,
+    Mel,
+    Resample,
+    Tokenizer,
+}
+
+impl Shard {
+    fn targets(self) -> &'static [&'static str] {
+        match self {
+            Self::Decode => &["decode", "ctc_beam"],
+            Self::Mel => &["mel", "file_scheduling"],
+            Self::Resample => &["resample", "raw_telephony", "transcript_snapshot"],
+            Self::Tokenizer => &[],
+        }
+    }
 }
 
 pub fn legacy_names() -> BTreeSet<String> {
@@ -89,12 +116,13 @@ fn declared_benchmark_targets(source: &Path) -> Result<BTreeSet<String>> {
 }
 
 pub fn benchmark_build_args(source: &Path, retain_only: bool) -> Result<Vec<String>> {
-    build_args_with(source, retain_only, &declared_benchmark_targets)
+    let targets = retain_only.then_some(RETAINED_BENCHMARKS.as_slice());
+    build_args_with(source, targets, &declared_benchmark_targets)
 }
 
 fn build_args_with(
     source: &Path,
-    retain_only: bool,
+    targets: Option<&[&str]>,
     metadata: &impl Fn(&Path) -> Result<BTreeSet<String>>,
 ) -> Result<Vec<String>> {
     let mut args = [
@@ -108,16 +136,22 @@ fn build_args_with(
     ]
     .map(str::to_owned)
     .to_vec();
-    if retain_only {
-        ensure!(
-            metadata(source)? == legacy_names(),
-            "declared benchmark target set differs from the paired inventory"
-        );
-        for name in RETAINED_BENCHMARKS {
+    if let Some(targets) = targets {
+        check_inventory(metadata(source)?)?;
+        ensure!(!targets.is_empty(), "empty ordinary benchmark selection");
+        for &name in targets {
             args.extend(["--bench".into(), name.into()]);
         }
     }
     Ok(args)
+}
+
+fn check_inventory(declared: BTreeSet<String>) -> Result<()> {
+    ensure!(
+        declared == legacy_names(),
+        "declared benchmark target set differs from the paired inventory"
+    );
+    Ok(())
 }
 
 pub fn benchmark_executables(record: &BuildRecord) -> Result<BTreeMap<String, PathBuf>> {
@@ -162,13 +196,13 @@ fn build_benchmarks(
     revisions: [&str; 2],
     paths: &MeasurementPaths,
 ) -> Result<[BuildRecord; 2]> {
-    let retention = paths.retain_only();
+    let targets = paths.retain_only().then(|| paths.targets());
     let args = [
-        benchmark_build_args(sources[0], retention)?,
-        benchmark_build_args(sources[1], retention)?,
+        build_args_with(sources[0], targets, &declared_benchmark_targets)?,
+        build_args_with(sources[1], targets, &declared_benchmark_targets)?,
     ];
-    let mut records = Vec::new();
-    for (index, role) in ROLES.into_iter().enumerate() {
+    let compile = |index: usize| {
+        let role = ROLES[index];
         let target = build::target_directory(
             &root.join("target/benchmark-builds"),
             role,
@@ -184,11 +218,35 @@ fn build_benchmarks(
             result.source_revision == revisions[index],
             "source revision changed during comparison"
         );
-        records.push(result);
+        Ok(result)
+    };
+    if paths.shard.is_some() {
+        crate::pair::parallel(compile)
+    } else {
+        Ok([compile(0)?, compile(1)?])
     }
-    records
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("missing comparison build"))
+}
+
+fn tokenizer_plan(
+    root: &Path,
+    sources: [&Path; 2],
+    revisions: [&str; 2],
+    output: &Path,
+) -> Result<PairedMeasurement> {
+    let builds = root.join("target/benchmark-builds");
+    let targets = [
+        build::target_directory(&builds, ROLES[0], revisions[0])?,
+        build::target_directory(&builds, ROLES[1], revisions[1])?,
+    ];
+    for target in &targets {
+        fs::create_dir_all(target)?;
+    }
+    Ok(PairedMeasurement {
+        revisions: revisions.map(str::to_owned),
+        sources: sources.map(Path::to_owned),
+        targets,
+        output: output.to_owned(),
+    })
 }
 
 fn compare(
@@ -197,6 +255,15 @@ fn compare(
     revisions: [&str; 2],
     paths: &MeasurementPaths,
 ) -> Result<()> {
+    if paths.shard == Some(Shard::Tokenizer) {
+        for source in sources {
+            check_inventory(declared_benchmark_targets(source)?)?;
+        }
+        let output = paths.paired.as_deref().context("missing paired output")?;
+        let paired = tokenizer_plan(root, sources, revisions, output)?;
+        paired.warmup()?;
+        return paired.run(root);
+    }
     let records = build_benchmarks(root, sources, revisions, paths)?;
     measure_and_verify(&records, sources, paths, &mut |plan| plan.execute(root))
 }
@@ -246,9 +313,9 @@ pub fn run(root: &Path, args: BenchmarkArgs) -> Result<()> {
         reports,
         paired,
         shadow,
+        shard: args.shard,
     };
-    paths.validate()?;
-    fs::create_dir_all(&paths.reports)?;
+    paths.prepare()?;
     let worktrees = Worktrees::create(root, [&base, &candidate], "gigastt-benchmark-revisions-")?;
     let result = compare(root, worktrees.sources(), [&base, &candidate], &paths);
     worktrees.complete(result)

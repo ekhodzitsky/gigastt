@@ -182,3 +182,25 @@ fn test_unrelated_malformed_job_or_artifact_inventory_fails_closed() {
     let invalid = json!({"total_count":2,"artifacts":[row,{"id":7}]});
     assert!(api::select_artifact(&invalid, Role::Bench, 1).is_err());
 }
+
+#[test]
+fn test_distributed_measurement_cannot_claim_one_machine_identity() {
+    let mut jobs = physical_jobs();
+    let comparison = jobs[0].clone();
+    jobs[0]["steps"] = json!([
+        {"name":"Require every comparison to succeed","status":"completed","conclusion":"success"},
+        {"name":"Verify all benchmark shards","status":"completed","conclusion":"success"}
+    ]);
+    for shard in ["decode", "mel", "resample", "tokenizer"] {
+        let mut job = comparison.clone();
+        job["name"] = json!(format!("Benchmark comparison ({shard})"));
+        job["steps"].as_array_mut().unwrap().truncate(2);
+        jobs.push(job);
+    }
+    assert!(api::check_jobs(&jobs, Role::Speaker).unwrap());
+    assert!(!api::check_jobs(&jobs, Role::Bench).unwrap());
+    jobs[4]["steps"][1]["conclusion"] = json!("skipped");
+    assert!(api::check_jobs(&jobs, Role::Speaker).is_err());
+    jobs.pop();
+    assert!(api::check_jobs(&jobs, Role::Asr).is_err());
+}

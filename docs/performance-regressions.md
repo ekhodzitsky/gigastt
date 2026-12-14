@@ -30,8 +30,8 @@ missing, renamed and removed benchmark results require investigation.
   See [the quantization protocol](rnnt-quantization.md).
 
 - **Benchmarks (regression gate)** runs in every manually dispatched CI.
-  It measures the explicitly selected immutable ancestor and the candidate
-  on the same runner with locked dependencies. All non-tokenizer Criterion
+  Each group measures the immutable ancestor and candidate on one runner
+  with locked dependencies. All non-tokenizer Criterion
   targets and measured cases retain their original comparison and 5% lower
   confidence bound of the mean-increase limit. Missing or invalid comparisons,
   changed executable identities and failed builds/runs fail the gate.
@@ -76,15 +76,14 @@ validator before `cargo publish` or any publication outside these workflows.
 
 ## Required tokenizer comparison
 
-The two revisions are built from separate detached checkouts in their own
-Cargo target directories. Both complete the seven non-tokenizer benchmark
-builds before their comparisons. The default paired route verifies the full
-benchmark target inventory in both manifests, then builds exactly those seven
-targets; the unused standalone Criterion tokenizer executable is not linked.
-The historical route and opt-in tokenizer shadow still build all benchmark
-targets, including the legacy tokenizer. A target inventory change in either
-revision requires an explicit update to the paired build selection rather than
-silently omitting a benchmark. The paired tokenizer step
+CI assigns decode, mel, resample and tokenizer to separate runners. Each
+checks the complete inventory in both manifests. The first three groups
+collectively build all seven retained targets. The fourth prepares both
+core libraries before the guarded tokenizer comparison. ASR, speaker and
+benchmark groups compile the two revisions concurrently in separate detached
+checkouts and Cargo target directories. Both builds must finish before timing.
+Each pair is measured sequentially on its own host. The optional pilot keeps
+the original single-host comparison with the legacy shadow. The tokenizer step
 adds the same test-only C ABI wrapper to each owned revision checkout,
 builds each library using its own existing role target, verifies exactly
 which independently built libraries are mapped in one process and restores
@@ -108,12 +107,11 @@ real decode-work controls at +8.333% and +25% must have lower bounds above
 below +5%. Missing, malformed, nonfinite, misidentified or incomplete
 measurements, an invalid control or a resource/build failure fail closed.
 
-The production checker is explicitly invoked as
-`performance-gates criterion-paired`. The default no-shadow CI route
-passes `--retained-only` to require exactly the seven independent benchmark
-executables in each role. The optional shadow route and archived full-inventory
-checks retain the legacy tokenizer build requirement. In either mode the
-checker requires the ordinary non-tokenizer Criterion results and the separate paired tokenizer report
+The default `performance-gates criterion-shard` validates local executables,
+the exact assigned cases and the paired tokenizer controls on their hosts.
+The aggregate requires every group from one run and attempt, matching compiler
+identities and exact revisions. Rerun the whole matrix after a shard failure.
+The pilot retains `performance-gates criterion-paired` and all shadow checks
 for the exact base and candidate. Raw measurements, provenance and
 qualification controls are retained in separate CI artifacts. Reports retain
 wall durations for the measurement child and the first raw recomputation, plus
@@ -176,7 +174,9 @@ necessary, rerun all feature partitions in the same attempt; previous-attempt
 receipts are not accepted. The standalone unpartitioned script remains
 available for local full-matrix checks.
 
-The Linux performance jobs also support a narrow, proof-gated identity lane
+ASR and speaker checks support proof-gated reuse. Distributed benchmark
+results always require physical comparisons because hosts can differ.
+The remaining identity checks allow reuse only
 for changes confined to the reviewed feature-matrix scripts and this document.
 All workflow changes and other changes run the ordinary physical
 comparisons, as do explicit full, container and measurement-pilot runs. The

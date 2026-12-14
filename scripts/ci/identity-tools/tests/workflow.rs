@@ -24,7 +24,8 @@ fn test_identity_conditionals_confined_to_performance_jobs() {
         .filter(|(_, block)| block.contains("steps.identity.outputs"))
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names, ["asr-performance", "bench", "speaker-performance"]);
+    assert_eq!(names, ["asr-performance", "speaker-performance"]);
+    assert!(!sections["bench"].contains("performance-identity"));
     let coverage = sections["coverage-e2e"];
     for fragment in [
         "if: inputs.full",

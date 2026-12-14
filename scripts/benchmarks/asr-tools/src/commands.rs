@@ -6,7 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
     process::{Child, Command, ExitStatus, Output},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wait_timeout::ChildExt;
 
@@ -60,12 +60,20 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
 }
 
 fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus> {
-    let Some(status) = child.wait_timeout(timeout)? else {
-        child.kill()?;
-        child.wait()?;
-        bail!("subprocess exceeded {} seconds", timeout.as_secs());
-    };
-    Ok(status)
+    let start = Instant::now();
+    loop {
+        let remaining = timeout.saturating_sub(start.elapsed());
+        let cancellation = gigastt_revision_tools::check_cancellation();
+        if remaining.is_zero() || cancellation.is_err() {
+            child.kill()?;
+            child.wait()?;
+            cancellation?;
+            bail!("subprocess exceeded {} seconds", timeout.as_secs());
+        }
+        if let Some(status) = child.wait_timeout(remaining.min(Duration::from_millis(100)))? {
+            return Ok(status);
+        }
+    }
 }
 
 fn contents(file: &mut File) -> Result<Vec<u8>> {
