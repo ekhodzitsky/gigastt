@@ -274,7 +274,8 @@ fn test_apple_dev_runs_candle_after_ane_measurements() {
     let ci = workflow("ci");
     lacks(&ci, "  build-candle:");
     let job = ci_job(&ci, "build-ane");
-    has_all(job, &["runs-on: macos-15", "needs: comparison-base"]);
+    has_all(job, &["runs-on: macos-26", "needs: comparison-base"]);
+    has_all(ci_job(&ci, "build-coreml"), &["runs-on: macos-26"]);
     assert_eq!(job.matches("Swatinem/rust-cache@").count(), 1);
     let mut remaining = job;
     for command in [

@@ -248,7 +248,7 @@ jobs:
       - run: cargo test --workspace --lib --bins
 
   build-coreml:
-    runs-on: macos-15
+    runs-on: macos-26
     name: Build (CoreML)
     steps:
       - uses: actions/checkout@v7
@@ -333,7 +333,7 @@ jobs:
 
   build-ane:
     needs: comparison-base
-    runs-on: macos-15
+    runs-on: macos-26
     name: Build (ANE and Candle/Metal)
     timeout-minutes: 60
     steps:

@@ -33,7 +33,7 @@ const DEPENDENCIES: [(&str, &str); 5] = [
 
 #[test]
 fn test_ci_runner_supports_pinned_model() {
-    assert!(job(&workflow(), "build-ane").contains("runs-on: macos-15"));
+    assert!(job(&workflow(), "build-ane").contains("runs-on: macos-26"));
 }
 
 #[test]
