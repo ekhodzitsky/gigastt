@@ -59,6 +59,7 @@ pub(super) enum Scope {
 
 #[derive(Debug, Clone)]
 pub struct MeasurementPair {
+    target: String,
     pub first: PathBuf,
     pub second: PathBuf,
     pub first_source: PathBuf,
@@ -210,9 +211,15 @@ pub struct BenchmarkPlan {
     pub paired: Option<PairedMeasurement>,
 }
 
-fn simple_pair(binaries: [PathBuf; 2], sources: [&Path; 2], reports: &Path) -> MeasurementPair {
+fn simple_pair(
+    target: &str,
+    binaries: [PathBuf; 2],
+    sources: [&Path; 2],
+    reports: &Path,
+) -> MeasurementPair {
     let [first, second] = binaries;
     MeasurementPair {
+        target: target.into(),
         first,
         second,
         first_source: sources[0].into(),
@@ -227,14 +234,16 @@ fn legacy_pairs(
     sources: [&Path; 2],
     reports: &Path,
 ) -> Vec<MeasurementPair> {
-    let primary = simple_pair(binaries.clone(), sources, reports);
+    let primary = simple_pair("tokenizer", binaries.clone(), sources, reports);
     let mut reverse = simple_pair(
+        "tokenizer",
         [binaries[1].clone(), binaries[0].clone()],
         [sources[1], sources[0]],
         &reports.join("order-check/reverse"),
     );
     reverse.scope = Scope::ShortTokenizer;
     let mut control = simple_pair(
+        "tokenizer",
         [binaries[0].clone(), binaries[0].clone()],
         [sources[0], sources[0]],
         &reports.join("order-check/control"),
@@ -290,7 +299,7 @@ impl BenchmarkPlan {
             let second = candidate
                 .remove(&name)
                 .context("missing comparable benchmark target")?;
-            let mut pair = simple_pair([first, second], sources, &paths.reports);
+            let mut pair = simple_pair(&name, [first, second], sources, &paths.reports);
             if paths.shard == Some(Shard::Decode) && name == "decode" {
                 pair.scope = Scope::ByCase;
             }
@@ -311,7 +320,7 @@ impl BenchmarkPlan {
         Ok(Self { ordinary, paired })
     }
 
-    pub fn execute(&self, root: &Path) -> Result<()> {
+    pub fn execute(&self, root: &Path) -> Result<Vec<String>> {
         self.execute_with(&mut MeasurementPair::run, &mut |measurement| {
             measurement.run(root)
         })
@@ -321,13 +330,15 @@ impl BenchmarkPlan {
         &self,
         pair: &mut impl FnMut(&MeasurementPair) -> Result<()>,
         paired: &mut impl FnMut(&PairedMeasurement) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
+        let mut completed = Vec::with_capacity(self.ordinary.len());
         for measurement in &self.ordinary {
             pair(measurement)?;
+            completed.push(measurement.target.clone());
         }
         if let Some(measurement) = &self.paired {
             paired(measurement)?;
         }
-        Ok(())
+        Ok(completed)
     }
 }

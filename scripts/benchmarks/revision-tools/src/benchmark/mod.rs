@@ -52,15 +52,17 @@ pub enum Shard {
     Decode,
     Mel,
     Resample,
+    Transcript,
     Tokenizer,
 }
 
 impl Shard {
     fn targets(self) -> &'static [&'static str] {
         match self {
-            Self::Decode => &["decode", "ctc_beam"],
+            Self::Decode => &["decode"],
             Self::Mel => &["mel", "file_scheduling"],
-            Self::Resample => &["resample", "raw_telephony", "transcript_snapshot"],
+            Self::Resample => &["resample", "raw_telephony"],
+            Self::Transcript => &["ctc_beam", "transcript_snapshot"],
             Self::Tokenizer => &[],
         }
     }
@@ -273,7 +275,7 @@ fn measure_and_verify(
     records: &[BuildRecord; 2],
     sources: [&Path; 2],
     paths: &MeasurementPaths,
-    run: &mut impl FnMut(&BenchmarkPlan) -> Result<()>,
+    run: &mut impl FnMut(&BenchmarkPlan) -> Result<Vec<String>>,
 ) -> Result<()> {
     write_json(
         &paths.reports.join("build-provenance.json"),
@@ -284,10 +286,20 @@ fn measure_and_verify(
     for record in records {
         record.verify_executables()?;
     }
-    run(&plan)?;
+    let completed = run(&plan)?;
     crate::cancel::check()?;
     for record in records {
         record.verify_executables()?;
+    }
+    if paths.shard == Some(Shard::Transcript) {
+        ensure!(
+            completed == paths.targets(),
+            "incomplete transcript probe pairs"
+        );
+        write_json(
+            &paths.reports.join("transcript-runs.json"),
+            &BTreeMap::from(ROLES.map(|side| (side, &completed))),
+        )?;
     }
     Ok(())
 }

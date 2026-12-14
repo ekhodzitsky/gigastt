@@ -50,7 +50,15 @@ fn test_failed_record_removes_stale_receipt_without_reuse_output() {
 
 #[test]
 fn test_each_shard_has_an_independent_receipt_and_honors_force() {
-    for role in ["decode", "mel", "resample", "tokenizer", "rnnt", "e2e-rnnt"] {
+    for role in [
+        "decode",
+        "mel",
+        "resample",
+        "transcript",
+        "tokenizer",
+        "rnnt",
+        "e2e-rnnt",
+    ] {
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("output");
         let dir = root.path().join("target/performance-identity");

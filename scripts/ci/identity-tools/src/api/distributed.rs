@@ -3,7 +3,13 @@ use super::{PHYSICAL_STEPS, conclusion, matching, named, physically_measured};
 use crate::{Result, Role, missing, require};
 use serde_json::Value;
 
-const SHARDS: [Role; 4] = [Role::Decode, Role::Mel, Role::Resample, Role::Tokenizer];
+const SHARDS: [Role; 5] = [
+    Role::Decode,
+    Role::Mel,
+    Role::Resample,
+    Role::Transcript,
+    Role::Tokenizer,
+];
 
 fn worker_count(jobs: &[Value], prefix: &str) -> usize {
     jobs.iter()

@@ -18,12 +18,10 @@ fn test_shard_requires_paired_output_and_excludes_shadow() {
 fn test_shard_builds_cover_every_retained_target_once() {
     let mut targets = BTreeSet::new();
     for (shard, expected) in [
-        (Shard::Decode, vec!["decode", "ctc_beam"]),
+        (Shard::Decode, vec!["decode"]),
         (Shard::Mel, vec!["mel", "file_scheduling"]),
-        (
-            Shard::Resample,
-            vec!["resample", "raw_telephony", "transcript_snapshot"],
-        ),
+        (Shard::Resample, vec!["resample", "raw_telephony"]),
+        (Shard::Transcript, vec!["ctc_beam", "transcript_snapshot"]),
     ] {
         let selection = Some(shard.targets());
         let args =
@@ -52,15 +50,15 @@ fn test_shard_builds_cover_every_retained_target_once() {
 fn test_ordinary_shard_requires_matching_exact_artifacts_and_skips_tokenizer() {
     let mut fixture = Fixture::new();
     let mut paths = fixture.paths(true, false);
-    paths.shard = Some(Shard::Decode);
+    paths.shard = Some(Shard::Transcript);
     paths.prepare().unwrap();
     let sources = fixture.sources.each_ref().map(PathBuf::as_path);
     let plan = |records: &[BuildRecord; 2]| BenchmarkPlan::new(records, sources, &paths);
     assert!(plan(&fixture.records).is_err());
     for record in &mut fixture.records {
-        record
-            .executables
-            .retain(|artifact| matches!(artifact.target.as_str(), "ctc_beam" | "decode"));
+        record.executables.retain(|artifact| {
+            matches!(artifact.target.as_str(), "ctc_beam" | "transcript_snapshot")
+        });
     }
     let selected = plan(&fixture.records).unwrap();
     assert_eq!(selected.ordinary.len(), 2);
@@ -108,9 +106,70 @@ fn test_decode_shard_uses_adjacent_pairs_only_for_criterion() {
     paths.shard = Some(Shard::Decode);
     let sources = fixture.sources.each_ref().map(PathBuf::as_path);
     let plan = BenchmarkPlan::new(&fixture.records, sources, &paths).unwrap();
-    assert_eq!(plan.ordinary.len(), 2);
-    assert_eq!(plan.ordinary[0].scope, plan::Scope::Whole);
-    assert_eq!(plan.ordinary[1].scope, plan::Scope::ByCase);
+    assert_eq!(plan.ordinary.len(), 1);
+    assert_eq!(plan.ordinary[0].scope, plan::Scope::ByCase);
+}
+
+#[cfg(unix)]
+fn transcript_fixture(last_command: &str) -> (Fixture, MeasurementPaths) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new();
+    let mut paths = fixture.paths(true, false);
+    paths.shard = Some(Shard::Transcript);
+    paths.prepare().unwrap();
+    for (index, record) in fixture.records.iter_mut().enumerate() {
+        fs::create_dir(&fixture.sources[index]).unwrap();
+        fs::create_dir_all(&record.target_dir).unwrap();
+        record
+            .executables
+            .retain(|a| paths.targets().contains(&a.target.as_str()));
+        for artifact in &mut record.executables {
+            let path = &artifact.file.path;
+            let command = if index == 1 && artifact.target == "transcript_snapshot" {
+                last_command
+            } else {
+                "exit 0"
+            };
+            let script = format!("#!/bin/sh\necho {} >> runs\n{command}\n", artifact.target);
+            fs::write(path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            artifact.file = build::executable_record(path, &record.target_dir).unwrap();
+        }
+    }
+    (fixture, paths)
+}
+
+#[cfg(unix)]
+#[test]
+fn test_transcript_receipt_requires_both_probe_pairs_and_final_binary_hashes() {
+    for command in ["exit 1", "echo changed >> \"$0\"", "exit 0"] {
+        let (fixture, paths) = transcript_fixture(command);
+        let sources = fixture.sources.each_ref().map(PathBuf::as_path);
+        let receipt = paths.reports.join("transcript-runs.json");
+        let result = measure_and_verify(&fixture.records, sources, &paths, &mut |plan| {
+            plan.execute(&fixture.root)
+        });
+        for source in sources {
+            assert_eq!(
+                fs::read_to_string(source.join("runs")).unwrap(),
+                "ctc_beam\ntranscript_snapshot\n"
+            );
+        }
+        if command == "exit 0" {
+            result.unwrap();
+            let runs: Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+            assert_eq!(
+                runs,
+                json!({
+                    "base": ["ctc_beam", "transcript_snapshot"],
+                    "candidate": ["ctc_beam", "transcript_snapshot"]
+                })
+            );
+        } else {
+            assert!(result.is_err());
+            assert!(!receipt.exists());
+        }
+    }
 }
 
 #[cfg(unix)]

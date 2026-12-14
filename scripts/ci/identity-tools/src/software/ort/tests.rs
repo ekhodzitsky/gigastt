@@ -23,7 +23,7 @@ fn test_shard_uses_both_native_receipts_from_its_own_output() {
     }
     let verify = |role| verify_physical_links(&context, role, library);
     fs::write(criterion.join("candidate-build.jsonl"), &row).unwrap();
-    for shard in [Role::Decode, Role::Mel, Role::Resample] {
+    for shard in [Role::Decode, Role::Mel, Role::Resample, Role::Transcript] {
         verify(shard).unwrap();
     }
     assert!(verify(Role::Tokenizer).is_err());
@@ -33,5 +33,6 @@ fn test_shard_uses_both_native_receipts_from_its_own_output() {
     verify(Role::Bench).unwrap();
     fs::write(criterion.join("base-build.jsonl"), "").unwrap();
     assert!(verify(Role::Decode).is_err());
+    assert!(verify(Role::Transcript).is_err());
     verify(Role::Tokenizer).unwrap();
 }
