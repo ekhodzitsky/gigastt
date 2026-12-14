@@ -261,8 +261,9 @@ fn test_historical_and_explicit_shadow_measurement_order() {
         assert_eq!(plan.ordinary[0].first.file_name().unwrap(), "tokenizer");
         assert_eq!(plan.ordinary[1].first_source, fixture.sources[1]);
         assert_eq!(plan.ordinary[2].second_source, fixture.sources[0]);
-        assert!(plan.ordinary[1].short_tokenizer && plan.ordinary[2].short_tokenizer);
-        assert!(!plan.ordinary[0].short_tokenizer);
+        assert_eq!(plan.ordinary[1].scope, plan::Scope::ShortTokenizer);
+        assert_eq!(plan.ordinary[2].scope, plan::Scope::ShortTokenizer);
+        assert_eq!(plan.ordinary[0].scope, plan::Scope::Whole);
         assert_eq!(plan.paired.is_some(), paired);
     }
 }

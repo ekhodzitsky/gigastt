@@ -1,4 +1,5 @@
 //! Model-free fixtures for exact statistical and source receipt checks.
+mod capture;
 mod estimator;
 mod provenance;
 mod reports;

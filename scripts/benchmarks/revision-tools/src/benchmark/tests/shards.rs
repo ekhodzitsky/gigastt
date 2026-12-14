@@ -95,3 +95,71 @@ fn test_tokenizer_shard_creates_exact_role_directories_and_no_ordinary_report() 
     }
     assert!(fs::read_dir(&fixture.reports).unwrap().next().is_none());
 }
+
+#[test]
+fn test_decode_shard_uses_adjacent_pairs_only_for_criterion() {
+    let mut fixture = Fixture::new();
+    for record in &mut fixture.records {
+        record
+            .executables
+            .retain(|artifact| Shard::Decode.targets().contains(&artifact.target.as_str()));
+    }
+    let mut paths = fixture.paths(true, false);
+    paths.shard = Some(Shard::Decode);
+    let sources = fixture.sources.each_ref().map(PathBuf::as_path);
+    let plan = BenchmarkPlan::new(&fixture.records, sources, &paths).unwrap();
+    assert_eq!(plan.ordinary.len(), 2);
+    assert_eq!(plan.ordinary[0].scope, plan::Scope::Whole);
+    assert_eq!(plan.ordinary[1].scope, plan::Scope::ByCase);
+}
+
+#[cfg(unix)]
+fn fake_decode(path: &Path, inventory: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$2" = "--list" ]; then
+  printf '%s' '{inventory}'
+else
+  printf '%s %s %s\n' "$3" "$5" "$6" >> "$CRITERION_HOME/order"
+fi
+"#
+    );
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn test_decode_runs_each_baseline_immediately_before_its_candidate() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(false, false).unwrap();
+    let pair = plan
+        .ordinary
+        .iter()
+        .find(|pair| pair.first.ends_with("decode"))
+        .unwrap();
+    for dir in [&pair.reports, &pair.first_source, &pair.second_source] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let names = "pcm: benchmark\ng722: benchmark\n";
+    fake_decode(&pair.first, names);
+    let order = pair.reports.join("order");
+    for invalid in [
+        "",
+        "pcm: benchmark\n",
+        "bad",
+        "pcm: benchmark\npcm: benchmark\n",
+    ] {
+        fake_decode(&pair.second, invalid);
+        assert!(pair.run_cases().is_err());
+        assert!(!order.exists());
+    }
+    fake_decode(&pair.second, names);
+    pair.run_cases().unwrap();
+    assert_eq!(
+        fs::read_to_string(order).unwrap(),
+        "--save-baseline --exact pcm\n--baseline --exact pcm\n--save-baseline --exact g722\n--baseline --exact g722\n"
+    );
+}
