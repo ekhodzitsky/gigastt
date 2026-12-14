@@ -1,15 +1,15 @@
 //! Qualified Linux single-process measurement driver.
 use crate::{
     identity::file_record,
-    paired::{self, Block, Row, Sample},
+    paired::{self, Block, Sample},
 };
 use anyhow::{Context, Result, ensure};
 use clap::Args;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
-    io::Write,
+    fs::{self, OpenOptions},
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
@@ -110,34 +110,23 @@ fn sample(lib: &Library, block: &Block, label: u8, extra: u32) -> Result<Sample>
     })
 }
 
-fn sample_block(libs: &[Library; 3], block: &Block) -> Result<Row> {
-    let mut samples = Vec::with_capacity(4);
-    for label in block.labels.bytes() {
-        let perturbed = paired::arm_is_perturbed(label, block.direction)?;
-        let library = if !perturbed {
-            &libs[0]
-        } else {
-            match block.contrast {
-                "duplicate" => &libs[1],
-                "revision" => &libs[2],
-                _ => &libs[0],
-            }
-        };
-        let extra = if perturbed {
-            paired::extra_every(block.contrast)?
-        } else {
-            0
-        };
-        samples.push(sample(library, block, label, extra)?);
-    }
-    Ok(Row {
-        block: block.block,
-        contrast: block.contrast.to_owned(),
-        direction: block.direction.to_owned(),
-        length: block.length,
-        labels: block.labels.to_owned(),
-        samples,
-    })
+fn sample_arm(libs: &[Library; 3], block: &Block, label: u8) -> Result<Sample> {
+    let perturbed = paired::arm_is_perturbed(label, block.direction)?;
+    let library = if !perturbed {
+        &libs[0]
+    } else {
+        match block.contrast {
+            "duplicate" => &libs[1],
+            "revision" => &libs[2],
+            _ => &libs[0],
+        }
+    };
+    let extra = if perturbed {
+        paired::extra_every(block.contrast)?
+    } else {
+        0
+    };
+    sample(library, block, label, extra)
 }
 
 fn allowed_cpus() -> Result<Vec<usize>> {
@@ -167,10 +156,9 @@ fn pin(cpu: usize) -> Result<()> {
     Ok(())
 }
 
-fn write_row(output: &mut File, value: &impl serde::Serialize) -> Result<()> {
+fn write_row(output: &mut impl Write, value: &impl serde::Serialize) -> Result<()> {
     serde_json::to_writer(&mut *output, value)?;
     output.write_all(b"\n")?;
-    output.flush()?;
     Ok(())
 }
 
@@ -193,26 +181,32 @@ fn timed(args: &DriverArgs, libs: &[Library; 3], receipt: &mut Value) -> Result<
     let allowed = allowed_cpus()?;
     let cpu = *allowed.first().context("no allowed CPU")?;
     pin(cpu)?;
-    let mut output = OpenOptions::new()
+    let file = OpenOptions::new()
         .create_new(true)
         .write(true)
         .open(&args.output)?;
+    let mut output = BufWriter::new(file);
     let addresses = libs.each_ref().map(|lib| lib.address);
     let header = json!({"protocol":paired::PROTOCOL,"blocks_per_cell":paired::BLOCKS,"vm_slot":0,
         "cpu":cpu,"allowed_cpus":allowed,"library_addresses":addresses,"base_sha":args.base_sha,
         "candidate_sha":args.candidate_sha});
     write_row(&mut output, &header)?;
-    warmup(libs)?;
-    let mut rows = Vec::new();
-    for block in paired::planned_blocks(0)? {
-        let row = sample_block(libs, &block)?;
-        write_row(&mut output, &row)?;
-        rows.push(row);
-    }
+    output.flush()?;
+    let rows = crate::capture::collect(
+        &paired::planned_blocks(0)?,
+        || warmup(libs),
+        |block, label| sample_arm(libs, block, label),
+    )?;
     ensure!(allowed_cpus()? == [cpu], "affinity changed");
+    for row in &rows {
+        write_row(&mut output, row)?;
+    }
+    output.flush()?;
     receipt["after"] = json!(verify_snapshot(libs)?);
     write_verification(&args.verification_output, receipt)?;
-    write_row(&mut output, &paired::assess(0, &rows)?)
+    write_row(&mut output, &paired::assess(0, &rows)?)?;
+    output.flush()?;
+    Ok(())
 }
 
 pub fn run(args: DriverArgs) -> Result<()> {

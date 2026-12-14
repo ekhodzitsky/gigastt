@@ -50,6 +50,13 @@ impl MeasurementPaths {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Whole,
+    ShortTokenizer,
+    ByCase,
+}
+
 #[derive(Debug, Clone)]
 pub struct MeasurementPair {
     pub first: PathBuf,
@@ -57,31 +64,106 @@ pub struct MeasurementPair {
     pub first_source: PathBuf,
     pub second_source: PathBuf,
     pub reports: PathBuf,
-    pub short_tokenizer: bool,
+    pub(super) scope: Scope,
 }
 
 impl MeasurementPair {
     fn run(&self) -> Result<()> {
-        let selections = if self.short_tokenizer {
-            vec!["--exact", "tokenizer_decode/decode_64_ids"]
-        } else {
-            vec![]
-        };
+        match self.scope {
+            Scope::Whole => self.run_pair(&[], None),
+            Scope::ShortTokenizer => {
+                self.run_pair(&["--exact", "tokenizer_decode/decode_64_ids"], None)
+            }
+            Scope::ByCase => self.run_cases(),
+        }
+    }
+
+    // Avoid a full suite's worth of drift between the two G.722 observations.
+    // The gate independently requires the complete reviewed case inventory.
+    pub(super) fn run_cases(&self) -> Result<()> {
+        let cases = list_cases(&self.first, &self.first_source)?;
+        ensure!(
+            cases == list_cases(&self.second, &self.second_source)?,
+            "decode case inventories differ"
+        );
+        let cpu = decode_cpu()?;
+        for case in cases {
+            self.run_pair(&["--exact", &case], cpu)?;
+        }
+        Ok(())
+    }
+
+    fn run_pair(&self, selections: &[&str], cpu: Option<usize>) -> Result<()> {
         for (binary, source, operation) in [
             (&self.first, &self.first_source, "--save-baseline"),
             (&self.second, &self.second_source, "--baseline"),
         ] {
             crate::cancel::check()?;
-            checked(
+            let mut command = if let Some(cpu) = cpu {
+                let mut pinned = Command::new("taskset");
+                pinned.args(["--cpu-list", &cpu.to_string()]).arg(binary);
+                pinned
+            } else {
                 Command::new(binary)
+            };
+            checked(
+                command
                     .current_dir(source)
                     .env("CRITERION_HOME", &self.reports)
                     .args(["--bench", "--noplot", operation, "main"])
-                    .args(&selections),
+                    .args(selections),
             )?;
         }
         Ok(())
     }
+}
+
+// Constrain only the two measured child processes, never compiler parallelism.
+#[cfg(target_os = "linux")]
+fn decode_cpu() -> Result<Option<usize>> {
+    use nix::{
+        sched::{CpuSet, sched_getaffinity},
+        unistd::Pid,
+    };
+    let allowed = sched_getaffinity(Pid::from_raw(0))?;
+    for cpu in (0..CpuSet::count()).rev() {
+        if allowed.is_set(cpu)? {
+            eprintln!("Decode comparison CPU: {cpu}");
+            return Ok(Some(cpu));
+        }
+    }
+    anyhow::bail!("no allowed CPU for decode comparisons")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn decode_cpu() -> Result<Option<usize>> {
+    Ok(None)
+}
+
+fn list_cases(binary: &Path, source: &Path) -> Result<Vec<String>> {
+    crate::cancel::check()?;
+    let output = Command::new(binary)
+        .current_dir(source)
+        .args(["--bench", "--list", "--format", "terse"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "Criterion listing failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut cases = Vec::new();
+    for line in std::str::from_utf8(&output.stdout)?.lines() {
+        let name = line
+            .strip_suffix(": benchmark")
+            .context("invalid Criterion listing")?;
+        ensure!(
+            !name.is_empty() && !name.starts_with('-') && !cases.iter().any(|entry| entry == name),
+            "empty, duplicate or invalid Criterion case: {name}"
+        );
+        cases.push(name.to_owned());
+    }
+    ensure!(!cases.is_empty(), "empty Criterion listing");
+    Ok(cases)
 }
 
 #[derive(Debug)]
@@ -136,7 +218,7 @@ fn simple_pair(binaries: [PathBuf; 2], sources: [&Path; 2], reports: &Path) -> M
         first_source: sources[0].into(),
         second_source: sources[1].into(),
         reports: reports.into(),
-        short_tokenizer: false,
+        scope: Scope::Whole,
     }
 }
 
@@ -151,13 +233,13 @@ fn legacy_pairs(
         [sources[1], sources[0]],
         &reports.join("order-check/reverse"),
     );
-    reverse.short_tokenizer = true;
+    reverse.scope = Scope::ShortTokenizer;
     let mut control = simple_pair(
         [binaries[0].clone(), binaries[0].clone()],
         [sources[0], sources[0]],
         &reports.join("order-check/control"),
     );
-    control.short_tokenizer = true;
+    control.scope = Scope::ShortTokenizer;
     vec![primary, reverse, control]
 }
 
@@ -208,7 +290,11 @@ impl BenchmarkPlan {
             let second = candidate
                 .remove(&name)
                 .context("missing comparable benchmark target")?;
-            ordinary.push(simple_pair([first, second], sources, &paths.reports));
+            let mut pair = simple_pair([first, second], sources, &paths.reports);
+            if paths.shard == Some(Shard::Decode) && name == "decode" {
+                pair.scope = Scope::ByCase;
+            }
+            ordinary.push(pair);
         }
         let paired = paths
             .paired

@@ -31,9 +31,9 @@ missing, renamed and removed benchmark results require investigation.
 
 - **Benchmarks (regression gate)** runs in every manually dispatched CI.
   Each group measures the immutable ancestor and candidate on one runner
-  with locked dependencies. All non-tokenizer Criterion
-  targets and measured cases retain their original comparison and 5% lower
-  confidence bound of the mean-increase limit. Missing or invalid comparisons,
+  with locked dependencies. The decode shard checks both case inventories
+  and runs each pair consecutively on one Linux CPU. All ordinary Criterion
+  cases retain the 5% lower confidence bound limit. Missing or invalid comparisons,
   changed executable identities and failed builds/runs fail the gate.
   Tokenizer decode (64 and 1024 synthetic IDs) uses an independently qualified
   same-process arithmetic paired comparison instead. The workflow chooses
@@ -98,7 +98,7 @@ the paired method. Other CI jobs keep their existing toolchain selection.
 For both 64 and 1024 IDs, both order directions and both wall and thread
 CPU time, 144 globally interleaved blocks per cell (72 ABBA and 72 BAAB)
 feed the fixed arithmetic ratio-of-means and paired block bootstrap. These
-produce 95% confidence intervals without changing the workload or thresholds. An actual candidate lower confidence
+produce 95% confidence intervals. The actual candidate lower confidence
 bound above +5% in either direction fails. Reverse ratios are inverted to
 candidate/base coordinates. Both same-pointer and distinct-copy identical
 library controls require the entire interval within ±5%. Known additional
@@ -120,11 +120,11 @@ quarter ratios per cell. Those diagnostics do not change decisions or exclude
 observations. The paired stage retains its 20-minute cap and the benchmark job
 its 60-minute cap.
 
-The live checker requires the 144-block v2 paired report. To analyze an
-archived 48-block v1 paired artifact, use the raw estimator from the exact
-revision that produced it, offline; this does not supply a current CI gate
-result. The historical `criterion` checker remains available for replaying
-unpaired Criterion reports; its old
+The driver allocates rows before warmup and writes them after the timed series.
+The live checker requires the 144-block v2 report. Analyze archived 48-block
+v1 reports offline with the original revision's estimator. These cannot
+qualify a current run. The historical `criterion` checker can replay unpaired
+Criterion reports. Its old
 tokenizer primary/reverse/same-binary results are not an alternative route
 to pass the new gate. The opt-in measurement pilot also retains historical
 tokenizer shadow results in a separate directory, never mixed into or used

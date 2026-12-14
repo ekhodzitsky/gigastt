@@ -10,6 +10,8 @@ use std::{
     process::Command,
 };
 
+#[cfg(any(test, target_os = "linux"))]
+mod capture;
 #[cfg(target_os = "linux")]
 pub mod driver;
 pub mod identity;
