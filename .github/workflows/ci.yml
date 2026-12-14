@@ -1130,8 +1130,24 @@ jobs:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'decode' }}
 
-      # Each shard measures its own pair. A single host receipt cannot describe all four.
+      # Each comparison must prove its own source, runner and tool identities.
+      - name: Build performance identity tool
+        run: cargo build --quiet --locked --manifest-path scripts/ci/identity-tools/Cargo.toml --bin performance-identity
+      - name: Check accepted physical performance identity
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+        run: |
+          if [[ "$SHARD" == pilot ]]; then
+            echo 'reused=false' >> "$GITHUB_OUTPUT"
+          else
+            scripts/target/debug/performance-identity check "$SHARD" --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+          fi
       - name: Build qualified measurement tools
+        if: steps.identity.outputs.reused != 'true'
         env:
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
         run: |
@@ -1141,6 +1157,7 @@ jobs:
           cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-benchmark-revisions
       - *registry-restore
       - name: Compare independently built revisions
+        if: steps.identity.outputs.reused != 'true'
         id: compare
         env:
           CARGO_BUILD_JOBS: 2
@@ -1159,6 +1176,8 @@ jobs:
           bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
+        id: gate
+        if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
@@ -1171,9 +1190,35 @@ jobs:
           else
             cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- criterion-shard target/criterion target/tokenizer-paired "${args[@]}" --shard "$SHARD"
           fi
+      - *registry-save
+      - name: Record physical performance identity
+        if: steps.identity.outputs.reused != 'true' && matrix.shard != 'pilot'
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: scripts/target/debug/performance-identity record "$SHARD" --base "$BASE_SHA"
+      - name: Upload physical performance identity
+        if: steps.identity.outputs.reused != 'true' && matrix.shard != 'pilot'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: performance-identity-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: target/performance-identity/${{ matrix.shard }}.json
+          if-no-files-found: ignore
+      - name: Bind successful comparison to this attempt
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          REUSED: ${{ steps.identity.outputs.reused }}
+          COMPARE: ${{ steps.compare.outcome }}
+          GATE: ${{ steps.gate.outcome }}
+        run: |
+          case "$REUSED:$COMPARE:$GATE" in
+            false:success:success) ;;
+            true:skipped:skipped) test "$SHARD" != pilot ;;
+            *) exit 1 ;;
+          esac
           printf '%s\n' "$SHARD" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/verified"
           rustc -vV > "$RUNNER_TEMP/compiler"
-      - *registry-save
       - name: Retain verified benchmark shard
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1203,7 +1248,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload criterion report
-        if: always() && matrix.shard != 'tokenizer'
+        if: always() && steps.identity.outputs.reused != 'true' && matrix.shard != 'tokenizer'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: criterion-report-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -1211,7 +1256,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload required paired tokenizer report
-        if: always() && (matrix.shard == 'tokenizer' || matrix.shard == 'pilot')
+        if: always() && steps.identity.outputs.reused != 'true' && (matrix.shard == 'tokenizer' || matrix.shard == 'pilot')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tokenizer-paired-report

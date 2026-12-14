@@ -43,6 +43,8 @@ pub fn verify_link_rows(body: &str, library: &Path) -> Result<()> {
 fn verify_physical_links(context: &Context, role: Role, library: &Path) -> Result<()> {
     let roots: &[&str] = match role {
         Role::Bench => &["target/criterion", "target/tokenizer-paired"],
+        Role::Decode | Role::Mel | Role::Resample => &["target/criterion"],
+        Role::Tokenizer => &["target/tokenizer-paired"],
         Role::Speaker => &["target/speaker-revisions"],
         Role::Asr => &["target/asr-revisions"],
     };
@@ -122,3 +124,6 @@ pub(super) fn native_ort(context: &Context, role: Role, record: bool) -> Result<
     }
     Ok(ORT_STATIC.to_owned())
 }
+
+#[cfg(test)]
+mod tests;

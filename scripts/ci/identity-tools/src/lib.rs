@@ -20,6 +20,10 @@ pub const ANCHOR_SEARCH_SECONDS: u64 = 90;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
 pub enum Role {
     Bench,
+    Decode,
+    Mel,
+    Resample,
+    Tokenizer,
     Speaker,
     Asr,
 }
@@ -28,6 +32,10 @@ impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Bench => "bench",
+            Self::Decode => "decode",
+            Self::Mel => "mel",
+            Self::Resample => "resample",
+            Self::Tokenizer => "tokenizer",
             Self::Speaker => "speaker",
             Self::Asr => "asr",
         })
