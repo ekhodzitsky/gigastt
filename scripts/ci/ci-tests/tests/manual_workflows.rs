@@ -164,8 +164,7 @@ fn test_profile_caches_use_one_main_writer_per_platform() {
         ("unit-tests", "ci-dev", true),
         ("recognition-smoke", "ci-dev", false),
         ("e2e-tests", "ci-dev", false),
-        ("build-ane", "ci-dev", true),
-        ("build-candle", "ci-dev", false),
+        ("build-ane", "ci-apple-dev", true),
         ("build-coreml", "ci-release", true),
         ("build-cuda", "ci-release", true),
         ("build-diarization", "ci-release", false),
@@ -336,5 +335,47 @@ fn test_short_jobs_leave_capacity_for_early_performance_checks() {
     }
     for name in ["bench", "asr-performance", "speaker-performance"] {
         has_all(ci_job(&ci, name), &["needs: comparison-base"]);
+    }
+}
+
+#[test]
+fn test_apple_dev_runs_candle_after_ane_measurements() {
+    let ci = workflow("ci");
+    lacks(&ci, "  build-candle:");
+    let job = ci_job(&ci, "build-ane");
+    has_all(job, &["runs-on: macos-15", "needs: comparison-base"]);
+    assert_eq!(job.matches("Swatinem/rust-cache@").count(), 1);
+    let mut remaining = job;
+    for command in [
+        "cargo build -p gigastt --features ane",
+        "cargo clippy -p gigastt --features ane --all-targets -- -D warnings",
+        "cargo test -p gigastt-core --lib --features ane",
+        "Compare affected Core ML bridge revisions",
+        "Collect paired Core ML cached-load pilot evidence",
+        "cargo check -p gigastt-core --no-default-features --features ane",
+        "cargo build -p gigastt-core --features candle",
+        "cargo clippy -p gigastt-core --features candle -- -D warnings",
+        "cargo test -p gigastt-core --features candle --lib",
+    ] {
+        remaining = remaining.split_once(&format!("{command}\n")).unwrap().1;
+    }
+}
+
+#[test]
+fn test_candle_diagnostics_survive_ane_failure_without_hiding_it() {
+    let ci = workflow("ci");
+    let job = ci_job(&ci, "build-ane");
+    lacks(job, "continue-on-error");
+    let setup = job.split_once("id: apple-setup").unwrap().1;
+    let candle: Vec<_> = setup
+        .split("\n      - ")
+        .filter(|step| step.contains("--features candle"))
+        .collect();
+    assert_eq!(candle.len(), 3);
+    for step in candle {
+        support::has(
+            step,
+            "if: ${{ !cancelled() && steps.apple-setup.outcome == 'success' }}",
+        );
     }
 }

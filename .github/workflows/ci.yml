@@ -324,26 +324,10 @@ jobs:
           save-if: false
       - run: cargo build --release -p gigastt --features diarization
 
-  build-candle:
-    runs-on: macos-15
-    name: Build (Candle/Metal)
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install protoc
-        run: brew install protobuf
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci-dev
-          save-if: false
-      - run: cargo build -p gigastt-core --features candle
-      - run: cargo clippy -p gigastt-core --features candle -- -D warnings
-      - run: cargo test -p gigastt-core --features candle --lib
-
   build-ane:
     needs: comparison-base
     runs-on: macos-15
-    name: Build (ANE)
+    name: Build (ANE and Candle/Metal)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -356,8 +340,9 @@ jobs:
       - name: Install protoc
         run: brew install protobuf
       - uses: Swatinem/rust-cache@v2
+        id: apple-setup
         with:
-          shared-key: ci-dev
+          shared-key: ci-apple-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p gigastt --features ane
       - run: cargo clippy -p gigastt --features ane --all-targets -- -D warnings
@@ -402,6 +387,17 @@ jobs:
           if-no-files-found: ignore
       # Warning-free with the lean core (no default features) + ane only.
       - run: cargo check -p gigastt-core --no-default-features --features ane
+      # Keep Candle separate from the ANE feature set and outside timed comparisons.
+      # Report Candle diagnostics after ANE failures without suppressing either result.
+      - name: Build Candle with Metal
+        if: ${{ !cancelled() && steps.apple-setup.outcome == 'success' }}
+        run: cargo build -p gigastt-core --features candle
+      - name: Lint Candle with Metal
+        if: ${{ !cancelled() && steps.apple-setup.outcome == 'success' }}
+        run: cargo clippy -p gigastt-core --features candle -- -D warnings
+      - name: Test Candle with Metal
+        if: ${{ !cancelled() && steps.apple-setup.outcome == 'success' }}
+        run: cargo test -p gigastt-core --features candle --lib
 
   speaker-performance:
     needs: comparison-base
