@@ -125,12 +125,12 @@ enum Commands {
         force: bool,
 
         /// Leave Conv in FP32 (the default); retained for existing scripts.
-        #[arg(long, conflicts_with = "quantize_conv")]
+        #[arg(long, hide_short_help = true, conflicts_with = "quantize_conv")]
         skip_conv: bool,
 
         /// Experimental legacy recipe: also quantize Conv; may lose phrases and run slower.
         /// Env: GIGASTT_QUANTIZE_CONV (packaging only).
-        #[arg(long, env = "GIGASTT_QUANTIZE_CONV")]
+        #[arg(long, hide_short_help = true, env = "GIGASTT_QUANTIZE_CONV")]
         quantize_conv: bool,
     },
 
@@ -364,9 +364,8 @@ fn command() -> clap::Command {
     Cli::command()
         .mut_args(common)
         .mut_subcommands(|sub| match sub.get_name() {
-            "serve" | "transcribe" | "transcribe-batch" | "watch" | "download" => {
-                sub.mut_args(common)
-            }
+            "serve" => sub.mut_args(common).mut_args(serve::help::group),
+            "transcribe" | "transcribe-batch" | "watch" | "download" => sub.mut_args(common),
             _ => sub,
         })
 }

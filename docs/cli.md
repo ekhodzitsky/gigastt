@@ -113,11 +113,11 @@ gigastt serve [OPTIONS]
                             (e.g. 7.5) improve WER on phrases longer than the
                             window, at a linear per-stride encoder-cost increase.
                             Env: GIGASTT_STREAM_MAX_WINDOW_SECS.
-  --stream-stable-prefix    Commit only hypothesis-stable prefixes at the window
-                            cap (two consecutive decodes must agree, edge words
-                            wait): fewer lost/replaced words at slide boundaries
-                            without widening the window [default: true].
-                            Opt out with --stream-stable-prefix=false.
+  --stream-stable-prefix[=true|false]  At the window cap, commit only the prefix
+                            two consecutive decodes agree on [default: true].
+                            Use --stream-stable-prefix=false to disable it.
+                            The bare flag and =true enable it even when the
+                            environment disables it. Use = to specify a value.
                             Env: GIGASTT_STREAM_STABLE_PREFIX.
   --v4-streaming-model-dir <PATH> Qualified same-family native streaming pack (optional).
                             Env: GIGASTT_V4_STREAMING_MODEL_DIR.
@@ -421,8 +421,8 @@ gigastt quantize [OPTIONS]          # packaging only (local FP32 source; quantiz
   --model-variant <HEAD> Rebuild this head; otherwise detect from local files.
                          Env: GIGASTT_MODEL_VARIANT. Use this in mixed-head dirs.
   --force                Required to replace an existing INT8 encoder
-  --skip-conv            Compatibility flag: Conv remains FP32 by default;
-                         MatMul and Gemm weights use per-channel INT8.
+  --skip-conv            Kept for older scripts. Conv stays FP32 by default, with
+                         per-channel INT8 for MatMul and Gemm. Both Conv flags appear in long help only.
   --quantize-conv        Experimental legacy ConvInteger recipe. May increase
                          phrase loss and latency; conflicts with --skip-conv.
                          Env: GIGASTT_QUANTIZE_CONV (packaging only).
