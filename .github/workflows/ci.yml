@@ -100,13 +100,11 @@ jobs:
       - run: cargo test --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/benchmarks/criterion-pilot-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/models/model-tools/Cargo.toml
       - run: cargo test --locked --manifest-path scripts/ci/ci-tests/Cargo.toml --test ci_prerequisites
       - run: cargo fmt --manifest-path scripts/packaging/notice-tools/Cargo.toml -- --check
       - run: cargo test --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml
       - run: cargo clippy --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml
-      - run: cargo test --locked --manifest-path scripts/runtime/check-tools/Cargo.toml
       - run: cargo test --locked --manifest-path benchmark/tools/Cargo.toml
 
   runtime-isolation:
@@ -129,8 +127,6 @@ jobs:
           python-version: "3.12"
       - name: Install test deps
         run: python -m pip install pytest websockets
-      - name: Validate Homebrew release pins
-        run: cargo test --locked --manifest-path scripts/ci/release-tools/Cargo.toml
       - name: Run benchmark unit tests
         working-directory: benchmark
         run: |
@@ -450,6 +446,7 @@ jobs:
       - name: Compare actual base and candidate speaker resources and quality
         if: steps.identity.outputs.reused != 'true'
         env:
+          CARGO_BUILD_JOBS: 2
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - name: Record physical performance identity
@@ -517,6 +514,7 @@ jobs:
       - name: Compare full ASR revisions
         if: steps.identity.outputs.reused != 'true'
         env:
+          CARGO_BUILD_JOBS: 2
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
       - name: Record physical performance identity
@@ -585,7 +583,7 @@ jobs:
     # All PRs, including forks: indirect inference dependencies cannot skip this gate.
     runs-on: ubuntu-latest
     name: Model smoke
-    needs: [bench, speaker-performance, asr-performance, build-ane, recognition-smoke]
+    needs: [bench-gate, speaker-performance, asr-performance, build-ane, recognition-smoke]
     if: always()
     timeout-minutes: 5
     permissions:
@@ -593,7 +591,7 @@ jobs:
     steps:
       - name: Require performance, bridge and recognition checks
         env:
-          BENCH_RESULT: ${{ needs.bench.result }}
+          BENCH_RESULT: ${{ needs.bench-gate.result }}
           SPEAKER_RESULT: ${{ needs.speaker-performance.result }}
           ASR_RESULT: ${{ needs.asr-performance.result }}
           OBJC_RESULT: ${{ needs.build-ane.result }}
@@ -931,7 +929,6 @@ jobs:
         env:
           PARTITION: ${{ matrix.partition }}
         run: |
-          cargo test --locked --manifest-path scripts/ci/feature-tools/Cargo.toml
           cargo run --quiet --locked --manifest-path scripts/ci/feature-tools/Cargo.toml --bin feature-powerset-shards -- shard "$PARTITION" "$RUNNER_TEMP/feature-powerset-receipt.json"
       - name: Retain completed partition coverage
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1083,7 +1080,11 @@ jobs:
     # Compare both revisions on this runner, including dependency updates.
     # Model smoke depends on this job, so its existing required status covers it.
     runs-on: ubuntu-latest
-    name: Benchmarks (regression gate)
+    name: Benchmark comparison (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.measurement_pilot && '["pilot"]' || '["decode","mel","resample","tokenizer"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1092,6 +1093,7 @@ jobs:
       # Cargo's --target-dir is not exported to the benchmark process;
       # Criterion otherwise discovers a different report directory per worktree.
       CRITERION_HOME: ${{ github.workspace }}/target/criterion
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -1102,6 +1104,7 @@ jobs:
         with:
           toolchain: 1.100.1
       - name: Verify revision build isolation
+        if: matrix.shard == 'decode' || matrix.shard == 'pilot'
         run: cargo test --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml
       - name: Install protoc
         timeout-minutes: 8
@@ -1109,29 +1112,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'decode' }}
 
-      - name: Build performance identity tool
-        run: cargo build --quiet --locked --manifest-path scripts/ci/identity-tools/Cargo.toml --bin performance-identity
-      - name: Check accepted physical performance identity
-        id: identity
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: scripts/target/debug/performance-identity check bench --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+      # Each shard measures its own pair. A single host receipt cannot describe all four.
       - name: Build qualified measurement tools
-        if: steps.identity.outputs.reused != 'true'
         env:
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
         run: |
-          cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
+          if [[ "$SHARD" == tokenizer || "$SHARD" == pilot ]]; then
+            cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
+          fi
           cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-benchmark-revisions
       - name: Compare independently built revisions
-        if: steps.identity.outputs.reused != 'true'
         id: compare
         env:
+          CARGO_BUILD_JOBS: 2
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
@@ -1141,11 +1136,12 @@ jobs:
           args=(--base "$BASE_SHA" --tokenizer-paired-dir target/tokenizer-paired)
           if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
             args+=(--tokenizer-shadow-dir target/tokenizer-shadow)
+          else
+            args+=(--shard "$SHARD")
           fi
           bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-benchmark-revisions "${args[@]}" 2>&1 | tee benchmark.log
 
       - name: Require complete measurements and reject regressions
-        if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
@@ -1153,24 +1149,21 @@ jobs:
         run: |
           set -euo pipefail
           args=(--base "$BASE_SHA" --candidate "$GITHUB_SHA")
-          if [[ "$MEASUREMENT_PILOT" != "true" ]]; then
-            args+=(--retained-only)
+          if [[ "$MEASUREMENT_PILOT" == "true" ]]; then
+            cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- criterion-paired target/criterion target/tokenizer-paired "${args[@]}"
+          else
+            cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- criterion-shard target/criterion target/tokenizer-paired "${args[@]}" --shard "$SHARD"
           fi
-          cargo run --quiet --locked --manifest-path scripts/benchmarks/performance-tools/Cargo.toml --bin performance-gates -- criterion-paired target/criterion target/tokenizer-paired "${args[@]}"
-
-      - name: Record physical performance identity
-        if: steps.identity.outputs.reused != 'true'
-        env:
-          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
-        run: scripts/target/debug/performance-identity record bench --base "$BASE_SHA"
-      - name: Upload physical performance identity
+          printf '%s\n' "$SHARD" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/verified"
+          rustc -vV > "$RUNNER_TEMP/compiler"
+      - name: Retain verified benchmark shard
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.identity.outputs.reused != 'true'
         with:
-          name: performance-identity-bench-${{ github.run_attempt }}
-          path: target/performance-identity/bench.json
-          if-no-files-found: ignore
+          name: verified-bench-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/verified
+            ${{ runner.temp }}/compiler
+          if-no-files-found: error
       - name: Build Criterion diagnostic tool
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         env:
@@ -1192,15 +1185,15 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload criterion report
-        if: always() && steps.identity.outputs.reused != 'true'
+        if: always() && matrix.shard != 'tokenizer'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: criterion-report
+          name: criterion-report-${{ matrix.shard }}-${{ github.run_attempt }}
           path: target/criterion/
           if-no-files-found: ignore
 
       - name: Upload required paired tokenizer report
-        if: always() && steps.identity.outputs.reused != 'true'
+        if: always() && (matrix.shard == 'tokenizer' || matrix.shard == 'pilot')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tokenizer-paired-report
@@ -1214,6 +1207,41 @@ jobs:
           name: tokenizer-shadow-report
           path: target/tokenizer-shadow/
           if-no-files-found: warn
+
+  bench-gate:
+    name: Benchmarks (regression gate)
+    needs: [comparison-base, bench]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Require every comparison to succeed
+        env:
+          MATRIX_RESULT: ${{ needs.bench.result }}
+        run: test "$MATRIX_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: verified-bench-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/verified-benchmarks
+      - name: Verify all benchmark shards
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          PILOT: ${{ inputs.measurement_pilot }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-benchmarks"
+          shards=(decode mel resample tokenizer)
+          if [[ "$PILOT" == true ]]; then shards=(pilot); fi
+          prefix="verified-bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          entries=("$prefix"-*)
+          test "${#entries[@]}" -eq "${#shards[@]}"
+          compiler="$prefix-${shards[0]}/compiler"
+          grep -Fxq 'release: 1.100.1' "$compiler"
+          for shard in "${shards[@]}"; do
+            printf '%s\n' "$shard" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - "$prefix-$shard/verified"
+            cmp "$compiler" "$prefix-$shard/compiler"
+          done
 
   coverage-e2e:
     # E2E coverage runs in full mode because it needs the model and

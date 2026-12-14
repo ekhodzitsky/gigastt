@@ -277,3 +277,41 @@ fn test_package_uri_matches_python_pathlib() {
         "file:///tmp/path%20%23/%D1%84%D0%B0%D0%B9%D0%BB~.rs"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_parallel_failure_retains_both_logs_before_worktree_cleanup() {
+    let f = GitFixture::new();
+    let stage = tempfile::tempdir().unwrap();
+    let sides = gigastt_asr_tools::SIDES;
+    let paths = sides.map(|side| stage.path().join(side));
+    let failure = with_worktrees(&f.root, |trees| {
+        for tree in &paths {
+            trees.add(tree, &f.revision)?;
+            build::install_probe(&f.root, tree, &f.revision, b"test probe")?;
+        }
+        gigastt_revision_tools::pair::parallel(|index| {
+            let side = sides[index];
+            let mut child = Command::new("sh");
+            child.current_dir(&paths[index]).args([
+                "-c",
+                "echo \"$0\"; cat crates/gigastt-core/tests/asr_revision_probe.rs >&2; test \"$0\" = base",
+                side,
+            ]);
+            commands::logged(
+                &mut child,
+                &stage.path().join(format!("{side}-build.jsonl")),
+                &stage.path().join(format!("{side}-build.stderr")),
+                Duration::from_secs(10),
+            )
+        })
+    });
+    assert!(failure.unwrap_err().to_string().contains("candidate"));
+    for (tree, side) in paths.iter().zip(sides) {
+        assert!(!tree.exists());
+        let log = stage.path().join(format!("{side}-build.jsonl"));
+        let errors = stage.path().join(format!("{side}-build.stderr"));
+        assert_eq!(fs::read_to_string(log).unwrap().trim(), side);
+        assert_eq!(fs::read_to_string(errors).unwrap(), "test probe");
+    }
+}

@@ -27,12 +27,12 @@ fn test_workflow_shares_only_measurements() {
     assert!(bench.contains("path: target/tokenizer-paired/"));
 }
 
-fn assert_only_identity_guard(step: &str) {
+fn assert_unconditional(step: &str) {
     let conditions = step
         .lines()
         .filter_map(|line| line.trim().strip_prefix("if: "))
         .collect::<Vec<_>>();
-    assert_eq!(conditions, ["steps.identity.outputs.reused != 'true'"]);
+    assert!(conditions.is_empty());
     assert!(
         !step
             .lines()
@@ -52,7 +52,7 @@ fn test_measurement_and_gate_are_fail_closed() {
     let gate = section(
         bench,
         "- name: Require complete measurements and reject regressions",
-        "- name: Record physical performance identity",
+        "- name: Retain verified benchmark shard",
     );
     assert!(
         compare
@@ -60,25 +60,15 @@ fn test_measurement_and_gate_are_fail_closed() {
     );
     assert!(compare.contains("if [[ \"$MEASUREMENT_PILOT\" == \"true\" ]]; then"));
     assert!(compare.contains("args+=(--tokenizer-shadow-dir target/tokenizer-shadow)"));
-    assert_only_identity_guard(compare);
-    assert_only_identity_guard(gate);
-    let proof = section(
-        bench,
-        "- name: Check accepted physical performance identity",
-        "- name: Build qualified measurement tools",
-    );
-    assert!(proof.contains("id: identity"));
-    assert!(proof.contains("scripts/target/debug/performance-identity check bench"));
-    assert!(
-        !proof
-            .lines()
-            .any(|line| line.trim_start().starts_with("continue-on-error:")
-                || line.trim_start().starts_with("if:"))
-    );
+    assert_unconditional(compare);
+    assert_unconditional(gate);
+    assert!(!bench.contains("steps.identity.outputs"));
+    assert!(compare.contains("args+=(--shard \"$SHARD\")"));
     assert!(gate.contains("args=(--base \"$BASE_SHA\" --candidate \"$GITHUB_SHA\")"));
     assert!(gate.contains("MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}"));
-    assert!(gate.contains("if [[ \"$MEASUREMENT_PILOT\" != \"true\" ]]; then"));
-    assert!(gate.contains("args+=(--retained-only)"));
+    assert!(gate.contains("if [[ \"$MEASUREMENT_PILOT\" == \"true\" ]]; then"));
+    assert!(gate.contains("criterion-shard target/criterion target/tokenizer-paired"));
+    assert!(gate.contains("--shard \"$SHARD\""));
 }
 
 #[test]

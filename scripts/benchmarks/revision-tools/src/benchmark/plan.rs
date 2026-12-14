@@ -1,5 +1,5 @@
 //! Explicit ordinary, shadow and paired measurement order without fallback.
-use super::{RETAINED_BENCHMARKS, benchmark_executables, separate_empty_directories};
+use super::{RETAINED_BENCHMARKS, Shard, benchmark_executables, separate_empty_directories};
 use crate::{build::BuildRecord, checked};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -12,14 +12,23 @@ pub struct MeasurementPaths {
     pub reports: PathBuf,
     pub paired: Option<PathBuf>,
     pub shadow: Option<PathBuf>,
+    pub shard: Option<Shard>,
 }
 
 impl MeasurementPaths {
+    pub(super) fn targets(&self) -> &'static [&'static str] {
+        self.shard.map_or(&RETAINED_BENCHMARKS, Shard::targets)
+    }
+
     pub fn retain_only(&self) -> bool {
         self.paired.is_some() && self.shadow.is_none()
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.shard.is_none() || self.retain_only(),
+            "shards require paired output without shadow measurements"
+        );
         ensure!(
             self.shadow.is_none() || self.paired.is_some(),
             "tokenizer shadow requires explicit paired measurement"
@@ -29,6 +38,15 @@ impl MeasurementPaths {
             .chain(self.shadow.as_deref())
             .collect::<Vec<_>>();
         separate_empty_directories(&paths)
+    }
+
+    pub(super) fn prepare(&self) -> Result<()> {
+        self.validate()?;
+        std::fs::create_dir_all(&self.reports)?;
+        if self.shard.is_some() {
+            std::fs::create_dir_all(self.paired.as_ref().context("missing paired output")?)?;
+        }
+        Ok(())
     }
 }
 
@@ -75,7 +93,26 @@ pub struct PairedMeasurement {
 }
 
 impl PairedMeasurement {
-    fn run(&self, root: &Path) -> Result<()> {
+    pub(super) fn warmup_command(&self, index: usize) -> Command {
+        let source = &self.sources[index];
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(source)
+            .args(["build", "--release", "--locked", "--manifest-path"])
+            .arg(source.join("crates/gigastt-core/Cargo.toml"))
+            .args(["--features", "__internals", "--lib", "--target-dir"])
+            .arg(&self.targets[index]);
+        command
+    }
+
+    // The full comparison normally warms both release targets with Criterion.
+    // Keep the guarded wrapper builds and measurements in their original order.
+    pub(super) fn warmup(&self) -> Result<()> {
+        crate::pair::parallel(|index| checked(&mut self.warmup_command(index)))?;
+        Ok(())
+    }
+
+    pub(super) fn run(&self, root: &Path) -> Result<()> {
         crate::cancel::check()?;
         let tool = root.join("scripts/benchmarks/tokenizer-tools");
         let binary = root.join("scripts/target/release/tokenizer-comparison");
@@ -151,12 +188,9 @@ fn legacy_or_retained(
 ) -> Result<Vec<MeasurementPair>> {
     let mut ordinary = Vec::new();
     if paths.retain_only() {
-        let required = RETAINED_BENCHMARKS
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<BTreeSet<_>>();
+        let required = paths.targets().iter().copied().collect::<BTreeSet<_>>();
         ensure!(
-            base.keys().cloned().collect::<BTreeSet<_>>() == required,
+            !required.is_empty() && base.keys().map(String::as_str).eq(required),
             "built benchmark target set differs from the paired inventory"
         );
     } else {
@@ -195,14 +229,18 @@ impl BenchmarkPlan {
                 .context("missing comparable benchmark target")?;
             ordinary.push(simple_pair([first, second], sources, &paths.reports));
         }
-        let paired = paths.paired.as_ref().map(|output| PairedMeasurement {
-            revisions: records
-                .each_ref()
-                .map(|record| record.source_revision.clone()),
-            sources: sources.map(Path::to_path_buf),
-            targets: records.each_ref().map(|record| record.target_dir.clone()),
-            output: output.clone(),
-        });
+        let paired = paths
+            .paired
+            .as_ref()
+            .filter(|_| paths.shard.is_none())
+            .map(|output| PairedMeasurement {
+                revisions: records
+                    .each_ref()
+                    .map(|record| record.source_revision.clone()),
+                sources: sources.map(Path::to_path_buf),
+                targets: records.each_ref().map(|record| record.target_dir.clone()),
+                output: output.clone(),
+            });
         Ok(Self { ordinary, paired })
     }
 
