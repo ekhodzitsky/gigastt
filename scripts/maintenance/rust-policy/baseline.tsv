@@ -830,7 +830,7 @@ crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_s
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_stereo_speakers_defaults_off | 1	1
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_stereo_speakers_flag | 1	1
 crates/gigastt/src/cli_tests/transcribe.rs | inline test | test_cli_transcribe_subtitle_options | 1	1
-crates/gigastt/src/main.rs | file lines | - | 1	567
+crates/gigastt/src/main.rs | file lines | - | 1	566
 crates/gigastt/src/main.rs | function lines | main | 1	177
 crates/gigastt/src/packaging.rs | arguments | run_download | 1	5
 crates/gigastt/src/packaging.rs | function lines | run_cache_gc | 1	51
@@ -845,7 +845,7 @@ crates/gigastt/src/packaging.rs | inline test | test_run_quantize_refuses_existi
 crates/gigastt/src/packaging.rs | inline test | test_run_quantize_refuses_versioned_pack_even_with_legacy_encoder | 1	1
 crates/gigastt/src/serve.rs | arguments | build_limits | 1	15
 crates/gigastt/src/serve.rs | arguments | build_server_config | 1	10
-crates/gigastt/src/serve.rs | file lines | - | 1	724
+crates/gigastt/src/serve.rs | file lines | - | 1	704
 crates/gigastt/src/serve.rs | function lines | build_limits | 1	69
 crates/gigastt/src/serve.rs | function lines | run_serve | 1	150
 crates/gigastt/src/serve/tests.rs | function lines | test_stream_ctc_envelope_and_default_off | 1	46
@@ -1188,7 +1188,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	21626
+crates/gigastt | crate lines | - | 1	21624
 crates/gigastt-core | crate lines | - | 1	44710
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

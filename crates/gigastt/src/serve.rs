@@ -1,7 +1,6 @@
 //! `gigastt serve` flag bag, bind gates, and boot path.
-//!
-//! Split out of `main.rs` so the clap struct and its runtime mapping stay
-//! together without bloating the CLI dispatcher.
+
+pub(crate) mod help;
 
 use anyhow::Context;
 use clap::parser::ValueSource;
@@ -14,13 +13,7 @@ use gigastt::server::{OriginPolicy, RuntimeLimits, ServerConfig};
 use gigastt_core::model;
 use gigastt_core::model::ModelVariant;
 
-// `Serve` carries many optional CLI flags, so it is much larger than the other
-// variants. The enum is parsed once at startup and never stored in bulk, so
-// boxing the fields would only hurt readability.
-
-/// Optional deploy profile for `serve`. `Edge` applies weak-host defaults
-/// (`--pool-size 1`, `--vad`) only when the operator did not set those flags
-/// explicitly.
+/// Explicit options take precedence over profile defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum ServeProfile {
     /// Stock defaults (pool=2, VAD off unless `--vad`).
@@ -31,9 +24,6 @@ pub(crate) enum ServeProfile {
 }
 
 /// CLI arguments for `gigastt serve`.
-///
-/// Extracted so `run_serve` takes a typed flag bag and compile-time
-/// exhaustiveness catches forgotten mappings.
 #[derive(Args)]
 pub(crate) struct ServeArgs {
     /// Port to listen on
@@ -223,12 +213,12 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_STREAM_MAX_WINDOW_SECS", default_value_t = 2.5)]
     pub(crate) stream_max_window_secs: f64,
 
-    /// Stable-prefix commits at the streaming window cap: only the prefix two
-    /// consecutive window hypotheses agree on becomes stable; the rest stays
-    /// revisable. Reduces long-phrase streaming WER loss at slide boundaries
-    /// without widening the window. Default on; opt out with
-    /// `--stream-stable-prefix=false`. Env: GIGASTT_STREAM_STABLE_PREFIX.
-    #[arg(long, env = "GIGASTT_STREAM_STABLE_PREFIX", default_value_t = true)]
+    /// At the window cap, commit only the prefix two consecutive decodes agree on.
+    /// Words near the boundary remain revisable until both decodes agree.
+    /// Enabled by default. Use `--stream-stable-prefix=false` to disable.
+    #[arg(long, env = "GIGASTT_STREAM_STABLE_PREFIX", action = clap::ArgAction::Set,
+        num_args = 0..=1, require_equals = true, default_missing_value = "true",
+        default_value_t = true)]
     pub(crate) stream_stable_prefix: bool,
 
     /// Number of concurrent inference sessions. The INT8 encoder is
@@ -291,25 +281,15 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_JOBS_RETRY")]
     pub(crate) jobs_retry: Option<u32>,
 
-    /// Intra-op thread count for the encoder session on the CPU build. The
-    /// encoder dominates the single-utterance cost, so more threads speed up
-    /// weak CPUs / long single-file jobs. When unset, defaults to the logical
-    /// CPU count divided across the concurrently-running pool triplets
-    /// (`pool_size + batch_pool_size`), so a default install uses every core.
-    /// Do not set `1` on multi-core hosts unless debugging — it is ~3× slower
-    /// than auto. An explicit value (flag or env, including `1`) is still
-    /// honoured as-is for debug passthrough. The resolved value is auto-
-    /// clamped so `pool_size * threads` can't exceed the logical CPU count.
-    /// No effect on CoreML / CUDA builds.
+    /// CPU threads per encoder. By default, sessions share the logical cores.
+    /// The server caps the total at the logical CPU count. Setting 1 can slow
+    /// down multi-core hosts. Ignored on CoreML and CUDA.
     #[arg(long, env = "GIGASTT_ENCODER_INTRA_THREADS")]
     pub(crate) encoder_intra_threads: Option<usize>,
 
-    /// Max pooled triplets one file transcription may hold to decode
-    /// overlapping 24 s windows in parallel. Default `1` is the historical
-    /// serial loop. `2` with `--pool-size 2` lets a long file use an idle
-    /// extra slot (try-checkout, never waits — two long files each holding
-    /// one slot stay serial). File path only; WebSocket is unchanged.
-    /// Env: GIGASTT_FILE_WINDOW_CONCURRENCY.
+    /// Sessions per file. Use 2 with --pool-size 2 to decode overlapping
+    /// windows in parallel when a spare slot is available. Files never wait
+    /// for extra slots. WebSocket sessions are unaffected.
     #[arg(long, env = "GIGASTT_FILE_WINDOW_CONCURRENCY", default_value_t = 1)]
     pub(crate) file_window_concurrency: usize,
 

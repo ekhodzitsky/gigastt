@@ -45,3 +45,66 @@ fn test_short_help_does_not_change_advanced_argument_parsing() {
     let serve = parsed.subcommand_matches("serve").unwrap();
     assert_eq!(serve.get_one::<usize>("pool_size"), Some(&3));
 }
+
+fn stable_prefix(args: &[&str]) -> bool {
+    let matches = command()
+        .try_get_matches_from(["gigastt", "serve"].iter().chain(args))
+        .unwrap();
+    matches
+        .subcommand_matches("serve")
+        .unwrap()
+        .get_flag("stream_stable_prefix")
+}
+
+super::isolated_env_test!(test_stream_stable_prefix_respects_explicit_values,
+    [("GIGASTT_STREAM_STABLE_PREFIX", None)] => {
+        assert!(stable_prefix(&[]));
+        assert!(stable_prefix(&["--stream-stable-prefix"]));
+        assert!(stable_prefix(&["--stream-stable-prefix=true"]));
+        assert!(!stable_prefix(&["--stream-stable-prefix=false"]));
+        let invalid = ["gigastt", "serve", "--stream-stable-prefix=invalid"];
+        assert!(command().try_get_matches_from(invalid).is_err());
+    },
+    [("GIGASTT_STREAM_STABLE_PREFIX", Some("false"))] => {
+        assert!(!stable_prefix(&[]));
+        assert!(stable_prefix(&["--stream-stable-prefix"]));
+        assert!(stable_prefix(&["--stream-stable-prefix=true"]));
+    },
+    [("GIGASTT_STREAM_STABLE_PREFIX", Some("true"))] => {
+        assert!(!stable_prefix(&["--stream-stable-prefix=false"]));
+    },
+);
+
+#[cfg(feature = "quantize")]
+#[test]
+fn test_quantize_short_help_hides_compatibility_and_experimental_options() {
+    let short = help(&["quantize", "-h"]);
+    let full = help(&["quantize", "--help"]);
+    assert!(short.contains("--force"));
+    for flag in ["--skip-conv", "--quantize-conv"] {
+        assert!(!short.contains(flag), "{short}");
+        assert!(full.contains(flag), "{full}");
+    }
+}
+
+#[test]
+fn test_serve_full_help_groups_advanced_settings() {
+    let short = help(&["serve", "-h"]);
+    let full = help(&["serve", "--help"]);
+    for (heading, flag) in [
+        ("Background jobs:", "--jobs-ttl-secs"),
+        ("Voice activity detection:", "--vad-threshold"),
+        ("Streaming:", "--stream-stable-prefix"),
+        ("Metrics:", "--metrics-listen"),
+        ("Vocabulary:", "--hotwords-file"),
+    ] {
+        assert!(!short.contains(heading));
+        let section = full.split_once(heading).unwrap().1;
+        assert!(
+            section
+                .lines()
+                .take_while(|line| line.is_empty() || line.starts_with(' '))
+                .any(|line| line.contains(flag))
+        );
+    }
+}
