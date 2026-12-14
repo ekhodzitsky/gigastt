@@ -78,8 +78,8 @@ validator before `cargo publish` or any publication outside these workflows.
 
 CI splits decode, mel, resample and tokenizer across four hosts. Each verifies
 both manifest inventories. Three groups cover all seven retained targets.
-The fourth builds `ctc_beam` to warm both dev dependency graphs before the
-guarded tokenizer comparison. Only main saves registry compiler objects.
+The fourth builds both tokenizer libraries directly under one time and
+disk budget. Only main saves registry compiler objects.
 ASR, speaker and benchmark pairs build concurrently in separate detached
 checkouts with independent Cargo targets. Both builds finish before timing.
 Each pair runs sequentially on one host. The pilot keeps its single-host

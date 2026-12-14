@@ -92,30 +92,6 @@ fn test_tokenizer_shard_creates_exact_role_directories_and_no_ordinary_report() 
             .join(revisions[index]);
         assert_eq!(paired.targets[index], target);
         assert!(target.is_dir());
-        assert_warmup(&paired.warmup_command(index), sources[index], &target);
     }
     assert!(fs::read_dir(&fixture.reports).unwrap().next().is_none());
-}
-
-fn assert_warmup(command: &Command, source: &Path, target: &Path) {
-    assert_eq!(command.get_current_dir(), Some(source));
-    assert_eq!(command.get_program(), "cargo");
-    let manifest = source.join("crates/gigastt-core/Cargo.toml");
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        [
-            "build",
-            "--profile",
-            "bench",
-            "--locked",
-            "--manifest-path",
-            manifest.to_str().unwrap(),
-            "--features",
-            "__internals",
-            "--bench",
-            "ctc_beam",
-            "--target-dir",
-            target.to_str().unwrap()
-        ]
-    );
 }

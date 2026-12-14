@@ -312,3 +312,29 @@ fn test_registry_cache_has_one_main_writer_per_build_kind() {
         &["/registry/src/*", "exec \"$@\"", "gigastt-registry"],
     );
 }
+
+#[test]
+fn test_short_jobs_leave_capacity_for_early_performance_checks() {
+    let ci = workflow("ci");
+    for name in [
+        "release-source",
+        "runtime-isolation",
+        "benchmark-pytest",
+        "coverage",
+        "audit",
+        "deny",
+        "typos",
+        "docs-drift",
+        "docs",
+        "msrv",
+        "fuzz",
+        "sdk-tests",
+    ] {
+        let job = ci_job(&ci, name);
+        has_all(job, &["needs: clippy", "if: ${{ !cancelled() }}"]);
+        lacks(job, "continue-on-error: true");
+    }
+    for name in ["bench", "asr-performance", "speaker-performance"] {
+        has_all(ci_job(&ci, name), &["needs: comparison-base"]);
+    }
+}

@@ -16,6 +16,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Child, Command},
+    sync::Mutex,
     thread,
     time::Duration,
 };
@@ -184,7 +185,7 @@ fn terminate(child: &mut Child) -> Result<()> {
 fn guarded_build(
     role: &Role<'_>,
     args: &[String],
-    guard: &mut ResourceGuard,
+    guard: &Mutex<&mut ResourceGuard>,
     overlay: &Overlay<'_>,
 ) -> Result<()> {
     let mut child = Command::new("cargo")
@@ -206,7 +207,10 @@ fn guarded_build(
                 return Ok(());
             }
             super::cancel::check()?;
-            guard.check()?;
+            guard
+                .lock()
+                .map_err(|_| anyhow::anyhow!("resource guard poisoned"))?
+                .check()?;
             thread::sleep(Duration::from_secs(2));
         }
     })();
@@ -259,7 +263,7 @@ fn artifact_receipt(
 fn build_applied(
     role: &Role<'_>,
     env: &BuildEnv<'_>,
-    guard: &mut ResourceGuard,
+    guard: &Mutex<&mut ResourceGuard>,
     applied: &Applied<'_>,
 ) -> Result<Value> {
     let locations = locations_after_overlay(role, env.runner)?;
@@ -281,7 +285,7 @@ fn build_applied(
 pub fn build_library(
     role: &Role<'_>,
     env: &BuildEnv<'_>,
-    guard: &mut ResourceGuard,
+    guard: &Mutex<&mut ResourceGuard>,
 ) -> Result<Value> {
     let identity = env
         .repository

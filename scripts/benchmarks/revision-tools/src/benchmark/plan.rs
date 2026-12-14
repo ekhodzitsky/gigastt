@@ -93,31 +93,6 @@ pub struct PairedMeasurement {
 }
 
 impl PairedMeasurement {
-    pub(super) fn warmup_command(&self, index: usize) -> Command {
-        let source = &self.sources[index];
-        let mut command = Command::new("cargo");
-        command
-            .current_dir(source)
-            .args(["build", "--profile", "bench", "--locked", "--manifest-path"])
-            .arg(source.join("crates/gigastt-core/Cargo.toml"))
-            .args([
-                "--features",
-                "__internals",
-                "--bench",
-                "ctc_beam",
-                "--target-dir",
-            ])
-            .arg(&self.targets[index]);
-        command
-    }
-
-    // Building a bench also resolves dev dependencies used by the wrapper example.
-    // A library-only warmup leaves that work to the two serial guarded builds.
-    pub(super) fn warmup(&self) -> Result<()> {
-        crate::pair::parallel(|index| checked(&mut self.warmup_command(index)))?;
-        Ok(())
-    }
-
     pub(super) fn run(&self, root: &Path) -> Result<()> {
         crate::cancel::check()?;
         let tool = root.join("scripts/benchmarks/tokenizer-tools");
