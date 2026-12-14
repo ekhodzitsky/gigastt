@@ -443,12 +443,26 @@ jobs:
       - name: Build speaker comparison tool
         if: steps.identity.outputs.reused != 'true'
         run: cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-speaker-revisions
+      - &registry-restore
+        name: Restore Rust registry objects
+        id: registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/gigastt-registry
+          key: registry-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'scripts/ci/with-registry-cache.sh') }}
       - name: Compare actual base and candidate speaker resources and quality
         if: steps.identity.outputs.reused != 'true'
         env:
           CARGO_BUILD_JOBS: 2
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
+      - &registry-save
+        name: Save Rust registry objects from main
+        if: github.ref == 'refs/heads/main' && steps.registry.outputs.cache-hit != 'true' && (github.job != 'bench' || env.SHARD == 'tokenizer') && steps.registry.outputs.cache-primary-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/gigastt-registry
+          key: ${{ steps.registry.outputs.cache-primary-key }}
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -511,12 +525,14 @@ jobs:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
         run: scripts/target/debug/performance-identity check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+      - *registry-restore
       - name: Compare full ASR revisions
         if: steps.identity.outputs.reused != 'true'
         env:
           CARGO_BUILD_JOBS: 2
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
+      - *registry-save
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
@@ -1123,6 +1139,7 @@ jobs:
             cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
           fi
           cargo build --quiet --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml --bin compare-benchmark-revisions
+      - *registry-restore
       - name: Compare independently built revisions
         id: compare
         env:
@@ -1156,6 +1173,7 @@ jobs:
           fi
           printf '%s\n' "$SHARD" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/verified"
           rustc -vV > "$RUNNER_TEMP/compiler"
+      - *registry-save
       - name: Retain verified benchmark shard
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

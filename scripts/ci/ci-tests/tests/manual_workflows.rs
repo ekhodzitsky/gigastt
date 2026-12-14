@@ -282,3 +282,33 @@ fn test_real_benchmark_gate_rejects_missing_stale_and_mixed_results() {
     fs::write(mel.join("verified"), "mel\nbase\ncandidate\n45\n1\n").unwrap();
     assert!(!run(false));
 }
+
+#[test]
+fn test_registry_cache_has_one_main_writer_per_build_kind() {
+    let ci = workflow("ci");
+    for name in ["speaker-performance", "asr-performance", "bench"] {
+        let job = ci_job(&ci, name);
+        let restore = job.find("registry-restore").unwrap();
+        let compare = job.find("bash scripts/ci/with-registry-cache.sh").unwrap();
+        let save = job.find("registry-save").unwrap();
+        assert!(restore < compare && compare < save);
+    }
+    let job = ci_job(&ci, "speaker-performance");
+    has_all(
+        job,
+        &[
+            "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+            "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+            "github.ref == 'refs/heads/main'",
+            "steps.registry.outputs.cache-hit != 'true'",
+            "github.job != 'bench' || env.SHARD == 'tokenizer'",
+            "hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'scripts/ci/with-registry-cache.sh')",
+            "steps.registry.outputs.cache-primary-key",
+        ],
+    );
+    let script = support::read("scripts/ci/with-registry-cache.sh");
+    has_all(
+        &script,
+        &["/registry/src/*", "exec \"$@\"", "gigastt-registry"],
+    );
+}

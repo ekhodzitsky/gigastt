@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One empty compiler cache per comparison. Never cache project code or linked binaries.
+# Only registry dependencies can use the compiler cache. Never cache project targets.
 set -euo pipefail
 
 cache_root=$(mktemp -d "${RUNNER_TEMP:?}/gigastt-compiler.XXXXXX")
@@ -10,7 +10,7 @@ curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --ma
 echo "178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  $archive" | sha256sum --check
 tar -xzf "$archive" -C "$cache_root" --strip-components=1 "$name/sccache"
 
-export SCCACHE_DIR="$cache_root/objects" SCCACHE_CACHE_SIZE=2G
+export SCCACHE_DIR="$RUNNER_TEMP/gigastt-registry" SCCACHE_CACHE_SIZE=2G
 # The measurement phase can outlast the default idle timeout. Each job is bounded to one hour.
 export SCCACHE_IDLE_TIMEOUT=7200
 export SCCACHE_SERVER_PORT=46385

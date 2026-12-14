@@ -105,13 +105,15 @@ fn assert_warmup(command: &Command, source: &Path, target: &Path) {
         command.get_args().collect::<Vec<_>>(),
         [
             "build",
-            "--release",
+            "--profile",
+            "bench",
             "--locked",
             "--manifest-path",
             manifest.to_str().unwrap(),
             "--features",
             "__internals",
-            "--lib",
+            "--bench",
+            "ctc_beam",
             "--target-dir",
             target.to_str().unwrap()
         ]

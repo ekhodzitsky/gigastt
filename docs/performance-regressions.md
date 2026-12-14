@@ -76,14 +76,14 @@ validator before `cargo publish` or any publication outside these workflows.
 
 ## Required tokenizer comparison
 
-CI assigns decode, mel, resample and tokenizer to separate runners. Each
-checks the complete inventory in both manifests. The first three groups
-collectively build all seven retained targets. The fourth prepares both
-core libraries before the guarded tokenizer comparison. ASR, speaker and
-benchmark groups compile the two revisions concurrently in separate detached
-checkouts and Cargo target directories. Both builds must finish before timing.
-Each pair is measured sequentially on its own host. The optional pilot keeps
-the original single-host comparison with the legacy shadow. The tokenizer step
+CI splits decode, mel, resample and tokenizer across four hosts. Each verifies
+both manifest inventories. Three groups cover all seven retained targets.
+The fourth builds `ctc_beam` to warm both dev dependency graphs before the
+guarded tokenizer comparison. Only main saves registry compiler objects.
+ASR, speaker and benchmark pairs build concurrently in separate detached
+checkouts with independent Cargo targets. Both builds finish before timing.
+Each pair runs sequentially on one host. The pilot keeps its single-host
+comparison and legacy shadow. The tokenizer step
 adds the same test-only C ABI wrapper to each owned revision checkout,
 builds each library using its own existing role target, verifies exactly
 which independently built libraries are mapped in one process and restores
