@@ -178,9 +178,7 @@ ASR, speaker and each benchmark group require separate physical evidence.
 Only edits to existing guides in the [reviewed list](../scripts/ci/identity-tools/src/git.rs)
 can reuse results. Each group checks its own CPU, software, revision and
 measurement history. Missing or ambiguous evidence triggers fresh measurements.
-All workflow changes and other changes run the ordinary physical
-comparisons, as do explicit full, container and measurement-pilot runs. The
-first ordinary CI adopting the identity policy must run all comparisons.
+Any other change, full run, container qualification or pilot forces measurement.
 
 Reuse searches at most eight accepted first-parent merges for an exact
 physical receipt for the requested performance role. The current main merge
@@ -192,8 +190,7 @@ to 32 commits; every transition is checked
 against the reviewed modified-path allowlist. A changed input stops the
 search at that boundary, even when a later commit reverts it. A changed
 identity policy or workflow always requires fresh physical measurements.
-The proof also checks
-software/native tool and compiler identities, runner image and visible
+The proof checks software, native tools, compiler, runner image and visible
 hardware identity, locked build inputs, and verified pinned model and ORT
 inputs. The small receipt is recorded only after successful physical checks.
 A known inherited role is not a physical anchor: no receipt is read for that
@@ -208,14 +205,17 @@ the existing Rust cache action tag. Its actual bounded runner-extracted
 source tree is hashed in both the physical receipt and the identity check;
 a changed or unavailable action source requires physical measurements.
 
-An identity result is not a fresh performance measurement or a guarantee
-of identical scheduling or noise. Recognition smoke and ANE checks still
-run. A prior identity-only run does not become a new physical receipt;
-without an exact physical anchor in the verified bounded accepted history,
-the next run measures again. No regression limit or protected status is
-removed.
+Reuse carries forward an earlier result with its original provenance and
+noise limitations. Recognition smoke, ANE and all protected checks still run.
 
 ### Observed CI optimization results
+
+The [distributed rollout](https://github.com/ekhodzitsky/gigastt/actions/runs/49235794344)
+took 27m 05s. The [first run recording all six identities](https://github.com/ekhodzitsky/gigastt/actions/runs/49246549176)
+took 23m 14s including queues. Its tokenizer job took 12m 36s and ASR took
+14m 15s. Runner placement and cache state varied. To verify reuse, inspect
+each identity step and its original run ID before citing a result.
+Only a physical comparison produces a new performance receipt.
 
 Two successful ordinary manual CI runs provide a descriptive comparison.
 The first used the full 2,625-command feature inventory and separate candidate
