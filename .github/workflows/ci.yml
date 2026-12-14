@@ -1202,7 +1202,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.measurement_pilot && '["pilot"]' || '["decode","mel","resample","tokenizer"]') }}
+        shard: ${{ fromJSON(inputs.measurement_pilot && '["pilot"]' || '["decode","mel","resample","transcript","tokenizer"]') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1399,7 +1399,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/verified-benchmarks"
-          shards=(decode mel resample tokenizer)
+          shards=(decode mel resample transcript tokenizer)
           if [[ "$PILOT" == true ]]; then shards=(pilot); fi
           prefix="verified-bench-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           entries=("$prefix"-*)

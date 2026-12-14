@@ -43,7 +43,7 @@ pub fn verify_link_rows(body: &str, library: &Path) -> Result<()> {
 fn verify_physical_links(context: &Context, role: Role, library: &Path) -> Result<()> {
     let roots: &[&str] = match role {
         Role::Bench => &["target/criterion", "target/tokenizer-paired"],
-        Role::Decode | Role::Mel | Role::Resample => &["target/criterion"],
+        Role::Decode | Role::Mel | Role::Resample | Role::Transcript => &["target/criterion"],
         Role::Tokenizer => &["target/tokenizer-paired"],
         Role::Speaker => &["target/speaker-revisions"],
         Role::Asr | Role::Rnnt | Role::E2eRnnt => &["target/asr-revisions"],

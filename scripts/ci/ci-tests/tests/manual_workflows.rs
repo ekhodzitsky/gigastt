@@ -184,7 +184,7 @@ fn test_benchmark_gate_requires_all_shards_of_the_same_attempt() {
     has_all(
         ci_job(&ci, "bench"),
         &[
-            r#"["decode","mel","resample","tokenizer"]"#,
+            r#"["decode","mel","resample","transcript","tokenizer"]"#,
             "fail-fast: false",
             "criterion-shard",
             "if-no-files-found: error",
@@ -197,7 +197,7 @@ fn test_benchmark_gate_requires_all_shards_of_the_same_attempt() {
             "needs: [comparison-base, bench]",
             "needs.bench.result",
             "github.run_attempt",
-            "decode mel resample tokenizer",
+            "decode mel resample transcript tokenizer",
             "cmp",
         ],
     );
@@ -225,7 +225,7 @@ fn test_real_benchmark_gate_rejects_missing_stale_and_mixed_results() {
             .status
             .success()
     };
-    for name in ["decode", "mel", "resample", "tokenizer"] {
+    for name in ["decode", "mel", "resample", "tokenizer", "transcript"] {
         assert!(!run(false));
         let folder = reports.join(format!("verified-bench-45-2-{name}"));
         fs::create_dir_all(&folder).unwrap();

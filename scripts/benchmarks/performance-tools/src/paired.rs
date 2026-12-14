@@ -27,15 +27,17 @@ pub enum Shard {
     Decode,
     Mel,
     Resample,
+    Transcript,
     Tokenizer,
 }
 
 impl Shard {
     fn targets(self) -> &'static [&'static str] {
         match self {
-            Self::Decode => &["decode", "ctc_beam"],
+            Self::Decode => &["decode"],
             Self::Mel => &["mel", "file_scheduling"],
-            Self::Resample => &["resample", "raw_telephony", "transcript_snapshot"],
+            Self::Resample => &["resample", "raw_telephony"],
+            Self::Transcript => &["ctc_beam", "transcript_snapshot"],
             Self::Tokenizer => &[],
         }
     }
@@ -47,7 +49,7 @@ impl Shard {
                 Self::Decode => name.starts_with("decode_"),
                 Self::Mel => name.starts_with("mel_spectrogram/"),
                 Self::Resample => name.starts_with("resample/"),
-                Self::Tokenizer => false,
+                Self::Transcript | Self::Tokenizer => false,
             })
     }
 }
@@ -175,7 +177,10 @@ fn check_shard_with(
         tokenizer(&resolved.paired, comparison.revisions)?;
         return Ok(2);
     }
-    let count = check_ordinary(&resolved.root, Some(shard))?;
+    let count = match shard {
+        Shard::Transcript => check_transcript_runs(&resolved.root)?,
+        _ => check_ordinary(&resolved.root, Some(shard))?,
+    };
     provenance::validate_inventory(
         &resolved.root,
         comparison.revisions,
@@ -183,6 +188,41 @@ fn check_shard_with(
         tree_of,
     )?;
     Ok(count)
+}
+
+// These two standalone probes do not produce Criterion estimates.
+fn check_transcript_runs(root: &Path) -> Result<usize> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Runs {
+        base: Vec<String>,
+        candidate: Vec<String>,
+    }
+
+    let expected = [
+        "base-build.jsonl",
+        "build-provenance.json",
+        "candidate-build.jsonl",
+        "transcript-runs.json",
+    ];
+    let mut files = Vec::new();
+    for entry in root.read_dir()? {
+        let entry = entry?;
+        ensure!(entry.file_type()?.is_file(), "mixed transcript reports");
+        files.push(entry.file_name());
+    }
+    files.sort();
+    ensure!(
+        files == expected,
+        "missing or unexpected transcript evidence"
+    );
+    let runs: Runs = serde_json::from_slice(&std::fs::read(root.join("transcript-runs.json"))?)?;
+    let targets = Shard::Transcript.targets();
+    ensure!(
+        runs.base == targets && runs.candidate == targets,
+        "incomplete transcript runs"
+    );
+    Ok(targets.len())
 }
 
 #[cfg(test)]

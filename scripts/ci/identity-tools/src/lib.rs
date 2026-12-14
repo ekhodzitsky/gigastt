@@ -23,6 +23,7 @@ pub enum Role {
     Decode,
     Mel,
     Resample,
+    Transcript,
     Tokenizer,
     Speaker,
     /// Historical combined measurements have no per-head runner identity.
@@ -50,6 +51,7 @@ impl fmt::Display for Role {
             Self::Decode => "decode",
             Self::Mel => "mel",
             Self::Resample => "resample",
+            Self::Transcript => "transcript",
             Self::Tokenizer => "tokenizer",
             Self::Speaker => "speaker",
             Self::Asr => "asr",

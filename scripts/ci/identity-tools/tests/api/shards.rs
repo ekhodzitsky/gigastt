@@ -1,7 +1,16 @@
 //! Separate physical witnesses across a complete, verified benchmark matrix.
 use super::{Role, Value, WORKFLOW, api, json, physical_jobs, run};
 
-const SHARDS: [Role; 4] = [Role::Decode, Role::Mel, Role::Resample, Role::Tokenizer];
+const SHARDS: [Role; 5] = [
+    Role::Decode,
+    Role::Mel,
+    Role::Resample,
+    Role::Transcript,
+    Role::Tokenizer,
+];
+const FIRST_SHARD: usize = 4;
+const RNNT: usize = FIRST_SHARD + SHARDS.len();
+const E2E_RNNT: usize = RNNT + 1;
 
 fn sharded_jobs() -> Vec<Value> {
     let mut jobs = physical_jobs();
@@ -13,7 +22,7 @@ fn sharded_jobs() -> Vec<Value> {
         {"name":"Require every comparison to succeed","status":"completed","conclusion":"success"},
         {"name":"Verify all benchmark shards","status":"completed","conclusion":"success"}
     ]);
-    for name in ["decode", "mel", "resample", "tokenizer"] {
+    for name in ["decode", "mel", "resample", "transcript", "tokenizer"] {
         shard["name"] = json!(format!("Benchmark comparison ({name})"));
         jobs.push(shard.clone());
     }
@@ -27,7 +36,7 @@ fn test_each_shard_can_only_reuse_its_own_physical_measurement() {
         assert!(!api::check_jobs(&physical_jobs(), role).unwrap());
         assert!(api::check_jobs(&jobs, role).unwrap());
         for step in [0, 1, 3, 4] {
-            jobs[index + 4]["steps"][step]["conclusion"] = json!("skipped");
+            jobs[index + FIRST_SHARD]["steps"][step]["conclusion"] = json!("skipped");
         }
         for other in SHARDS {
             assert_eq!(api::check_jobs(&jobs, other).unwrap(), other != role);
@@ -74,7 +83,7 @@ fn paired_asr() -> Vec<Value> {
 
 #[test]
 fn test_asr_workers_do_not_share_receipts_or_override_other_roles() {
-    for (index, role) in [(8, Role::Rnnt), (9, Role::E2eRnnt)] {
+    for (index, role) in [(RNNT, Role::Rnnt), (E2E_RNNT, Role::E2eRnnt)] {
         let mut jobs = paired_asr();
         assert!(!api::check_jobs(&sharded_jobs(), role).unwrap());
         assert!(api::check_jobs(&jobs, role).unwrap());
@@ -127,12 +136,12 @@ fn test_asr_gate_rejects_mixed_missing_and_duplicate_heads() {
         .push(physical_jobs()[2]["steps"][1].clone());
     rejected(&jobs);
     let mut jobs = paired_asr();
-    jobs[9] = jobs[8].clone();
+    jobs[E2E_RNNT] = jobs[RNNT].clone();
     rejected(&jobs);
     let mut jobs = paired_asr();
-    jobs.push(jobs[9].clone());
+    jobs.push(jobs[E2E_RNNT].clone());
     rejected(&jobs);
-    for index in [2, 8, 9] {
+    for index in [2, RNNT, E2E_RNNT] {
         let mut jobs = paired_asr();
         jobs[index]["conclusion"] = json!("failure");
         rejected(&jobs);
@@ -143,7 +152,7 @@ fn test_asr_gate_rejects_mixed_missing_and_duplicate_heads() {
 
 #[test]
 fn test_every_asr_step_must_unambiguously_support_the_outcome() {
-    for index in [2, 8, 9] {
+    for index in [2, RNNT, E2E_RNNT] {
         for step in 0..paired_asr()[index]["steps"].as_array().unwrap().len() {
             for state in ["skipped", "failure"] {
                 let mut jobs = paired_asr();
@@ -164,7 +173,7 @@ fn test_every_asr_step_must_unambiguously_support_the_outcome() {
 
 #[test]
 fn test_bad_step_or_partial_enrollment_invalidates_all_anchors() {
-    for index in 4..8 {
+    for index in FIRST_SHARD..RNNT {
         for step in 0..6 {
             for state in ["failure", "skipped"] {
                 let mut jobs = sharded_jobs();
@@ -187,7 +196,7 @@ fn test_bad_step_or_partial_enrollment_invalidates_all_anchors() {
 
 #[test]
 fn test_aggregate_and_every_shard_must_succeed() {
-    for index in 0..8 {
+    for index in 0..sharded_jobs().len() {
         let mut jobs = sharded_jobs();
         jobs[index]["conclusion"] = json!("failure");
         rejected(&jobs);
@@ -199,7 +208,7 @@ fn test_aggregate_and_every_shard_must_succeed() {
     jobs[0] = physical_jobs()[0].clone();
     rejected(&jobs);
     let mut jobs = sharded_jobs();
-    let mut extra = jobs[4].clone();
+    let mut extra = jobs[FIRST_SHARD].clone();
     extra["name"] = json!("Benchmark comparison (pilot)");
     jobs.push(extra);
     rejected(&jobs);
@@ -232,7 +241,7 @@ fn test_mixed_run_attempt_or_commit_is_rejected_for_unrelated_roles() {
         ("run_attempt", json!(2)),
         ("head_sha", json!("b".repeat(40))),
     ] {
-        for index in [2, 7, 8, 9] {
+        for index in 0..jobs.len() {
             let mut mixed = jobs.clone();
             mixed[index][field] = value.clone();
             assert!(find(&mixed).is_err(), "{field}");

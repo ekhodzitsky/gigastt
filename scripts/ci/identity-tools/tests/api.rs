@@ -194,7 +194,7 @@ fn test_distributed_measurement_cannot_claim_one_machine_identity() {
         {"name":"Require every comparison to succeed","status":"completed","conclusion":"success"},
         {"name":"Verify all benchmark shards","status":"completed","conclusion":"success"}
     ]);
-    for shard in ["decode", "mel", "resample", "tokenizer"] {
+    for shard in ["decode", "mel", "resample", "transcript", "tokenizer"] {
         let mut job = comparison.clone();
         job["name"] = json!(format!("Benchmark comparison ({shard})"));
         job["steps"].as_array_mut().unwrap().truncate(2);
