@@ -349,7 +349,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         id: apple-setup
         with:
-          shared-key: ci-apple-dev
+          shared-key: ci-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build -p gigastt --features ane
       - run: cargo clippy -p gigastt --features ane --all-targets -- -D warnings
@@ -427,8 +427,9 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: speaker-performance
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: scripts
+          shared-key: ci-perf-tools
+          save-if: false
       - name: Cache speaker model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -529,7 +530,9 @@ jobs:
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: asr-performance
+          # Only cache tool dependencies. Each measured revision gets a fresh target.
+          workspaces: scripts
+          shared-key: ci-perf-tools
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.head == 'rnnt' }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -1218,16 +1221,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.100.1
-      - name: Verify revision build isolation
-        if: matrix.shard == 'decode' || matrix.shard == 'pilot'
-        run: cargo test --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard == 'decode' }}
+          workspaces: scripts
+          shared-key: ci-perf-tools
+          save-if: false
+      - name: Verify revision build isolation
+        if: matrix.shard == 'decode' || matrix.shard == 'pilot'
+        run: cargo test --locked --manifest-path scripts/benchmarks/revision-tools/Cargo.toml
 
       # Each comparison must prove its own source, runner and tool identities.
       - name: Build performance identity tool

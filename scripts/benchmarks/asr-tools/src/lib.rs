@@ -9,12 +9,12 @@ pub mod quality;
 pub mod wav;
 
 use anyhow::{Context, Result};
+pub use gigastt_revision_tools::{digest as hash_bytes, hex, sha as digest};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Component, Path, PathBuf},
 };
 
@@ -69,33 +69,6 @@ pub fn repository_root() -> Result<PathBuf> {
 pub fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_reader(File::open(path).with_context(|| format!("open {}", path.display()))?)
         .with_context(|| format!("parse {}", path.display()))
-}
-
-/// SHA-256 streaming verification, never holding model files in memory.
-pub fn digest(path: &Path) -> Result<String> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    Ok(hex(&hash.finalize()))
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    let mut value = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(&mut value, "{byte:02x}");
-    }
-    value
-}
-
-pub fn hash_bytes(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
 }
 
 pub fn hex_sha(value: &str, length: usize) -> bool {

@@ -612,7 +612,6 @@ dependencies = [
  "percent-encoding",
  "regex",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "toml",
  "wait-timeout",
