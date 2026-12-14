@@ -98,15 +98,21 @@ impl PairedMeasurement {
         let mut command = Command::new("cargo");
         command
             .current_dir(source)
-            .args(["build", "--release", "--locked", "--manifest-path"])
+            .args(["build", "--profile", "bench", "--locked", "--manifest-path"])
             .arg(source.join("crates/gigastt-core/Cargo.toml"))
-            .args(["--features", "__internals", "--lib", "--target-dir"])
+            .args([
+                "--features",
+                "__internals",
+                "--bench",
+                "ctc_beam",
+                "--target-dir",
+            ])
             .arg(&self.targets[index]);
         command
     }
 
-    // The full comparison normally warms both release targets with Criterion.
-    // Keep the guarded wrapper builds and measurements in their original order.
+    // Building a bench also resolves dev dependencies used by the wrapper example.
+    // A library-only warmup leaves that work to the two serial guarded builds.
     pub(super) fn warmup(&self) -> Result<()> {
         crate::pair::parallel(|index| checked(&mut self.warmup_command(index)))?;
         Ok(())
