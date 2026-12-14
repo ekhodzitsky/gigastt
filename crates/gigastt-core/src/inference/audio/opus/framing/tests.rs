@@ -1,0 +1,169 @@
+use super::*;
+
+/// TOC config 31 (CELT fullband, 20 ms frames) with the requested frame
+/// code — the configuration Chromium's `MediaRecorder` emits.
+fn celt_toc(code: u8) -> u8 {
+    (31 << 3) | code
+}
+
+fn split(packet: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let framing = split_opus_packet(packet)?;
+    Ok(framing.frames().iter().map(|f| f.to_vec()).collect())
+}
+
+#[test]
+fn test_samples_per_frame_covers_the_toc_table() {
+    // SILK 10/20/40/60 ms.
+    assert_eq!(opus_samples_per_frame(0b0000_0000), 480);
+    assert_eq!(opus_samples_per_frame(0b0001_1000), 2880);
+    // Hybrid 10 ms (config 12).
+    assert_eq!(opus_samples_per_frame(0b0110_0000), 480);
+    // CELT 2.5 ms (config 16) and CELT fullband 20 ms (config 31).
+    assert_eq!(opus_samples_per_frame(0b1000_0000), 120);
+    assert_eq!(opus_samples_per_frame(celt_toc(0)), 960);
+}
+
+#[test]
+fn test_split_code0_is_one_frame() {
+    let packet = [celt_toc(0), 1, 2, 3];
+    let framing = split_opus_packet(&packet).expect("code 0");
+    assert_eq!(framing.frames(), [&[1u8, 2, 3][..]]);
+    assert_eq!(framing.packet_samples(), 960);
+}
+
+#[test]
+fn test_split_code1_halves_the_payload() {
+    assert_eq!(
+        split(&[celt_toc(1), 1, 2, 3, 4]).expect("code 1"),
+        vec![vec![1, 2], vec![3, 4]]
+    );
+    // 120 ms cap: two 20 ms frames is fine, and the duration doubles.
+    let packet = [celt_toc(1), 1, 2];
+    let framing = split_opus_packet(&packet).expect("code 1");
+    assert_eq!(framing.packet_samples(), 1920);
+}
+
+#[test]
+fn test_split_code1_odd_payload_is_rejected() {
+    assert!(split_opus_packet(&[celt_toc(1), 1, 2, 3]).is_err());
+}
+
+#[test]
+fn test_split_code2_reads_a_one_byte_length() {
+    assert_eq!(
+        split(&[celt_toc(2), 2, 1, 2, 3, 4]).expect("code 2"),
+        vec![vec![1, 2], vec![3, 4]]
+    );
+}
+
+#[test]
+fn test_split_code2_reads_a_two_byte_length() {
+    // RFC 6716 §3.2.1: a first byte of 252 or more means a second byte
+    // follows and the length is `second * 4 + first`. The original decoder instead
+    // treated bit 7 as a continuation flag, so it mis-sliced here and at
+    // every explicit length of 128 bytes or more.
+    let first_len = 253 + 4; // 253 + 1 * 4, encoded as [253, 1]
+    let mut packet = vec![celt_toc(2), 253, 1];
+    packet.extend(std::iter::repeat_n(0xAA, first_len));
+    packet.extend([1, 2, 3]);
+    let frames = split(&packet).expect("code 2 with a long first frame");
+    assert_eq!(frames[0].len(), first_len);
+    assert_eq!(frames[1], vec![1, 2, 3]);
+}
+
+#[test]
+fn test_split_code2_length_overrunning_the_packet_is_rejected() {
+    assert!(split_opus_packet(&[celt_toc(2), 9, 1, 2]).is_err());
+}
+
+#[test]
+fn test_split_code3_cbr_divides_the_payload_evenly() {
+    // The shape Chromium emits: three 20 ms frames, CBR, no padding.
+    let mut packet = vec![celt_toc(3), 3];
+    packet.extend([1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        split(&packet).expect("code 3 CBR"),
+        vec![vec![1, 2], vec![3, 4], vec![5, 6]]
+    );
+}
+
+#[test]
+fn test_split_code3_cbr_uneven_payload_is_rejected() {
+    let mut packet = vec![celt_toc(3), 3];
+    packet.extend([1, 2, 3, 4, 5]);
+    assert!(split_opus_packet(&packet).is_err());
+}
+
+#[test]
+fn test_split_code3_vbr_reads_lengths_for_all_but_the_last_frame() {
+    // VBR flag set: the first two frames carry explicit lengths, the last
+    // takes the remainder.
+    let mut packet = vec![celt_toc(3), 0x80 | 3, 1, 2];
+    packet.extend([1, 2, 2, 3, 4, 5]);
+    assert_eq!(
+        split(&packet).expect("code 3 VBR"),
+        vec![vec![1], vec![2, 2], vec![3, 4, 5]]
+    );
+}
+
+#[test]
+fn test_split_code3_cbr_strips_padding() {
+    // Padding flag set, one padding byte declaring two bytes of padding.
+    let mut packet = vec![celt_toc(3), 0x40 | 2, 2];
+    packet.extend([1, 2, 3, 4]);
+    packet.extend([0, 0]);
+    assert_eq!(
+        split(&packet).expect("code 3 CBR with padding"),
+        vec![vec![1, 2], vec![3, 4]]
+    );
+}
+
+#[test]
+fn test_split_code3_padding_count_of_255_continues() {
+    // A padding byte of 255 contributes 254 and reads another byte.
+    let mut packet = vec![celt_toc(3), 0x40 | 1, 255, 1];
+    packet.extend([7, 7, 7]);
+    packet.extend(std::iter::repeat_n(0, 255));
+    assert_eq!(
+        split(&packet).expect("code 3 with a long padding run"),
+        vec![vec![7, 7, 7]]
+    );
+}
+
+#[test]
+fn test_split_code3_vbr_strips_padding() {
+    let mut packet = vec![celt_toc(3), 0xC0 | 2, 2, 1];
+    packet.extend([9, 8, 7]);
+    packet.extend([0, 0]);
+    assert_eq!(
+        split(&packet).expect("code 3 VBR with padding"),
+        vec![vec![9], vec![8, 7]]
+    );
+}
+
+#[test]
+fn test_split_code3_zero_frame_count_is_rejected() {
+    assert!(split_opus_packet(&[celt_toc(3), 0]).is_err());
+}
+
+#[test]
+fn test_split_code3_over_120ms_is_rejected() {
+    // Seven 20 ms frames is 140 ms, past the RFC 6716 packet maximum.
+    let mut packet = vec![celt_toc(3), 7];
+    packet.extend(std::iter::repeat_n(1, 7));
+    assert!(split_opus_packet(&packet).is_err());
+}
+
+#[test]
+fn test_split_code3_truncated_headers_are_rejected() {
+    // Frame count byte missing, padding count missing, and VBR lengths
+    // that run past the end.
+    assert!(split_opus_packet(&[celt_toc(3)]).is_err());
+    assert!(split_opus_packet(&[celt_toc(3), 0x40 | 1]).is_err());
+    assert!(split_opus_packet(&[celt_toc(3), 0x80 | 3, 200, 200, 1]).is_err());
+}
+
+#[test]
+fn test_split_empty_packet_is_rejected() {
+    assert!(split_opus_packet(&[]).is_err());
+}
