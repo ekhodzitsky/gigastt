@@ -14,6 +14,7 @@ mod cancel;
 pub use cancel::{check as check_cancellation, install as install_cancellation};
 pub mod build;
 pub mod pair;
+pub mod runner;
 pub mod speaker;
 pub mod worktrees;
 

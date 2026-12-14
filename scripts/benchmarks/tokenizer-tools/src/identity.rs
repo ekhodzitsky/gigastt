@@ -61,6 +61,9 @@ impl<'a> Repository<'a> {
     }
 
     pub fn expected_target(&self, role: &str, revision: &str) -> Result<PathBuf> {
+        if let Some(target) = gigastt_revision_tools::runner::expected(role, revision)? {
+            return Ok(target);
+        }
         absolute(
             &self
                 .root

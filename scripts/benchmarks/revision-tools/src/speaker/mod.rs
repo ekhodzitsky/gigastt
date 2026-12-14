@@ -10,19 +10,18 @@ use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::{
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
 mod capture;
 mod checks;
+mod overlay;
 use capture::{Invocation, capture};
+use overlay::inject;
 
 pub const TEST: &str = "inference::diarization::revision_probe::test_speaker_revision_probe";
-const MODULE: &str = "crates/gigastt-core/src/inference/diarization.rs";
-const OVERLAY: &str = "\n#[cfg(all(test, feature = \"file-decode\", target_os = \"linux\"))]\n#[path = \"speaker_revision_probe.rs\"]\nmod revision_probe;\n";
 
 #[derive(Parser)]
 pub struct SpeakerArgs {
@@ -52,25 +51,6 @@ impl Probe {
     }
 }
 
-fn inject(source: &Path, harness: &[u8]) -> Result<()> {
-    let module = source.join(MODULE);
-    ensure!(
-        module.is_file() && !module.is_symlink(),
-        "invalid speaker probe module"
-    );
-    let probe = module.with_file_name("speaker_revision_probe.rs");
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&probe)?
-        .write_all(harness)?;
-    OpenOptions::new()
-        .append(true)
-        .open(module)?
-        .write_all(OVERLAY.as_bytes())?;
-    Ok(())
-}
-
 struct Role<'a> {
     name: &'a str,
     source: &'a Path,
@@ -87,7 +67,8 @@ fn build_probe(role: &Role<'_>, harness: &[u8]) -> Result<BuildRecord> {
         "gigastt-core",
         "--release",
         "--locked",
-        "--lib",
+        "--test",
+        "speaker_revision",
         "--no-run",
     ]
     .map(str::to_owned);
@@ -96,6 +77,10 @@ fn build_probe(role: &Role<'_>, harness: &[u8]) -> Result<BuildRecord> {
         provenance.source_revision == role.revision,
         "source revision changed during comparison"
     );
+    let driver = role
+        .source
+        .join("crates/gigastt-core/tests/speaker_revision.rs");
+    ensure!(fs::read(driver)? == harness, "speaker driver changed");
     provenance.injected_harness_sha256 = Some(digest(harness));
     Ok(provenance)
 }
@@ -111,7 +96,12 @@ fn copy_probe(role: &Role<'_>, record: &mut BuildRecord) -> Result<Probe> {
         "expected one test executable for {}",
         role.name
     );
-    let artifact = &tests[0].file;
+    let test = tests[0];
+    ensure!(
+        test.target == "speaker_revision" && test.kind == ["test"] && !test.fresh,
+        "expected a freshly linked speaker target"
+    );
+    let artifact = &test.file;
     let original = executable_record(&artifact.path, &role.target)?;
     ensure!(
         original == *artifact,
@@ -258,9 +248,13 @@ impl Comparison<'_> {
     fn role<'a>(&'a self, worktrees: &'a Worktrees, index: usize) -> Result<Role<'a>> {
         let name = ROLES[index];
         let revision = self.revisions[index];
-        let target =
-            build::target_directory(&self.root.join("target/speaker-builds"), name, revision)?
-                .join(digest(self.harness));
+        let target = match crate::runner::reserve(name, revision)? {
+            Some(path) => path,
+            None => {
+                build::target_directory(&self.root.join("target/speaker-builds"), name, revision)?
+                    .join(digest(self.harness))
+            }
+        };
         Ok(Role {
             name,
             source: worktrees.sources()[index],
@@ -279,6 +273,9 @@ impl Comparison<'_> {
         let records = crate::pair::parallel(|index| build_probe(&roles[index], self.harness))?;
         let mut probes = Vec::new();
         for (role, mut provenance) in roles.iter().zip(records) {
+            if let Some(expected) = crate::runner::expected(role.name, role.revision)? {
+                ensure!(role.target == expected, "speaker target revision changed");
+            }
             report["builds"][role.name] = serde_json::to_value(&provenance)?;
             write_json(&self.output.join("report.json"), report)?;
             let probe = copy_probe(role, &mut provenance)?;
@@ -309,8 +306,8 @@ pub fn run(root: &Path, args: SpeakerArgs) -> Result<()> {
             .unwrap_or_else(|| root.join("target/speaker-revisions")),
     )?;
     fs::create_dir_all(&output)?;
-    let harness =
-        fs::read(root.join("scripts/benchmarks/revision-tools/speaker-revision-probe.rs"))?;
+    let probe = fs::read(root.join("scripts/benchmarks/revision-tools/speaker-revision-probe.rs"))?;
+    let harness = overlay::driver(&probe);
     let base = immutable_revision(root, &args.base)?;
     let candidate = immutable_revision(root, &args.candidate)?;
     let rustc = Command::new("rustc")
@@ -319,7 +316,7 @@ pub fn run(root: &Path, args: SpeakerArgs) -> Result<()> {
         .output()?;
     ensure!(rustc.status.success(), "rustc version check failed");
     let mut report = json!({"base_revision":base,"candidate_revision":candidate,"harness_sha256":digest(&harness),
-        "rustc":String::from_utf8(rustc.stdout)?.trim(),"base":[],"candidate":[]});
+        "probe_sha256":digest(&probe),"rustc":String::from_utf8(rustc.stdout)?.trim(),"base":[],"candidate":[]});
     write_json(&output.join("report.json"), &report)?;
     let worktrees = Worktrees::create(root, [&base, &candidate], "gigastt-speaker-revisions-")?;
     let comparison = Comparison {

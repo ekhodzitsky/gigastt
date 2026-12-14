@@ -92,13 +92,16 @@ fn validate_identity(
             .context("missing target dir")?,
     )
     .canonicalize()?;
-    let expected = root
-        .parent()
-        .context("missing report parent")?
-        .join("benchmark-builds")
-        .join(side)
-        .join(source.revision)
-        .canonicalize()?;
+    let expected = match gigastt_revision_tools::runner::expected(side, source.revision)? {
+        Some(path) => path,
+        None => root
+            .parent()
+            .context("missing report parent")?
+            .join("benchmark-builds")
+            .join(side)
+            .join(source.revision)
+            .canonicalize()?,
+    };
     ensure!(
         target == expected,
         "{side} benchmark target does not match its revision"

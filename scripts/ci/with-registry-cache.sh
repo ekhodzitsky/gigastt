@@ -18,9 +18,21 @@ export RUSTC_WRAPPER="$cache_root/registry-rustc"
 cat > "$RUSTC_WRAPPER" <<'WRAPPER'
 #!/usr/bin/env bash
 case "${CARGO_MANIFEST_DIR:-}" in
-    "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*) exec "${0%/*}/sccache" "$@" ;;
+    "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*) ;;
     *) exec "$@" ;;
 esac
+
+# These versions use OUT_DIR to include generated Rust. Keep content and native
+# library hashes in the key, but remove the per-revision target directory.
+case "${CARGO_PKG_NAME:-}@${CARGO_PKG_VERSION:-}" in
+    tract-linalg@0.23.8|serde@1.0.230|serde_core@1.0.230|serde_json@1.0.157|thiserror@2.0.21)
+        if [[ ${OUT_DIR:-} == /*/release/build/"$CARGO_PKG_NAME"-*/out ]]; then
+            export SCCACHE_BASEDIRS="${OUT_DIR%/release/build/*}"
+            export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+        fi
+        ;;
+esac
+exec "${0%/*}/sccache" "$@"
 WRAPPER
 chmod +x "$RUSTC_WRAPPER"
 "$cache_root/sccache" --start-server
