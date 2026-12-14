@@ -25,7 +25,22 @@ pub enum Role {
     Resample,
     Tokenizer,
     Speaker,
+    /// Historical combined measurements have no per-head runner identity.
     Asr,
+    Rnnt,
+    #[value(name = "e2e-rnnt")]
+    E2eRnnt,
+}
+
+impl Role {
+    /// Names in the ASR report use underscores, whereas CLI and receipt names use hyphens.
+    pub fn asr_head(self) -> Option<&'static str> {
+        match self {
+            Self::Rnnt => Some("rnnt"),
+            Self::E2eRnnt => Some("e2e_rnnt"),
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for Role {
@@ -38,6 +53,8 @@ impl fmt::Display for Role {
             Self::Tokenizer => "tokenizer",
             Self::Speaker => "speaker",
             Self::Asr => "asr",
+            Self::Rnnt => "rnnt",
+            Self::E2eRnnt => "e2e-rnnt",
         })
     }
 }

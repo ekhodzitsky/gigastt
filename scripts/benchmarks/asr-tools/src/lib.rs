@@ -25,6 +25,18 @@ pub const TEST: &str = "test_asr_revision_probe";
 pub const PROBE: &str = "crates/gigastt-core/tests/asr_revision_probe.rs";
 pub const ROUNDS: usize = 7;
 
+/// The request determines coverage independently of the untrusted report.
+pub(crate) fn measured_heads(selected: Option<&str>) -> Result<&'static [&'static str]> {
+    let Some(name) = selected else {
+        return Ok(&HEADS);
+    };
+    let index = HEADS
+        .iter()
+        .position(|&head| head == name)
+        .context("unknown ASR head")?;
+    Ok(&HEADS[index..=index])
+}
+
 pub struct Config {
     pub root: PathBuf,
     pub assets: Value,

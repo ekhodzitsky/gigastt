@@ -138,15 +138,21 @@ fn model_inputs(context: &Context, role: Role) -> Result<BTreeMap<String, String
         require(actual == SPEAKER_MODEL, "speaker model hash differs")?;
         models.insert("speaker".to_owned(), actual);
     }
-    if role == Role::Asr {
+    if matches!(role, Role::Asr | Role::Rnnt | Role::E2eRnnt) {
         let manifest: Value = serde_json::from_slice(&fs::read(
             context
                 .root
                 .join("scripts/benchmarks/asr-tools/asr-performance-assets.json"),
         )?)?;
         let heads = manifest["models"].as_object().ok_or_else(crate::missing)?;
+        require(
+            heads.len() == 2 && heads.contains_key("rnnt") && heads.contains_key("e2e_rnnt"),
+            "ASR requires both pinned heads",
+        )?;
         for (head, files) in heads {
-            for (name, expected) in files.as_object().ok_or_else(crate::missing)? {
+            let files = files.as_object().ok_or_else(crate::missing)?;
+            require(!files.is_empty(), "missing ASR model files")?;
+            for (name, expected) in files {
                 let path = context
                     .home()?
                     .join(".gigastt/asr-performance-models")

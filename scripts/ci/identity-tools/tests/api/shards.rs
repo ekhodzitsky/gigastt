@@ -39,11 +39,126 @@ fn test_each_shard_can_only_reuse_its_own_physical_measurement() {
 }
 
 fn rejected(jobs: &[Value]) {
-    for role in SHARDS
-        .into_iter()
-        .chain([Role::Asr, Role::Speaker, Role::Bench])
-    {
+    for role in SHARDS.into_iter().chain([
+        Role::Asr,
+        Role::Rnnt,
+        Role::E2eRnnt,
+        Role::Speaker,
+        Role::Bench,
+    ]) {
         assert!(api::check_jobs(jobs, role).is_err(), "{role}");
+    }
+}
+
+fn paired_asr() -> Vec<Value> {
+    let mut jobs = sharded_jobs();
+    let mut worker = jobs[2].clone();
+    for step in [
+        "Bind ASR evidence to this attempt",
+        "Retain verified ASR head",
+    ] {
+        worker["steps"].as_array_mut().unwrap().push(json!({
+            "name":step,"status":"completed","conclusion":"success"
+        }));
+    }
+    jobs[2]["steps"] = json!([
+        {"name":"Require both heads to succeed","status":"completed","conclusion":"success"},
+        {"name":"Verify both ASR heads","status":"completed","conclusion":"success"}
+    ]);
+    for head in ["rnnt", "e2e_rnnt"] {
+        worker["name"] = json!(format!("ASR comparison ({head})"));
+        jobs.push(worker.clone());
+    }
+    jobs
+}
+
+#[test]
+fn test_asr_workers_do_not_share_receipts_or_override_other_roles() {
+    for (index, role) in [(8, Role::Rnnt), (9, Role::E2eRnnt)] {
+        let mut jobs = paired_asr();
+        assert!(!api::check_jobs(&sharded_jobs(), role).unwrap());
+        assert!(api::check_jobs(&jobs, role).unwrap());
+        for step in [1, 3, 4] {
+            jobs[index]["steps"][step]["conclusion"] = json!("skipped");
+        }
+        for other in [Role::Rnnt, Role::E2eRnnt, Role::Speaker, Role::Decode] {
+            assert_eq!(api::check_jobs(&jobs, other).unwrap(), role != other);
+        }
+        assert!(!api::check_jobs(&jobs, Role::Asr).unwrap());
+        assert!(!api::check_jobs(&jobs, Role::Bench).unwrap());
+    }
+}
+
+#[test]
+fn test_asr_evidence_must_match_the_selected_head_and_revisions() {
+    use gigastt_identity_tools::receipt::verify_asr_measurement;
+    let base = "a".repeat(40);
+    let candidate = "b".repeat(40);
+    let report = json!({
+        "protocol":2, "inputs_verified":true, "heads":{"rnnt":{}}, "selected_head":"rnnt",
+        "revisions":{"base":base, "candidate":candidate}
+    });
+    let verify = |report: &Value| verify_asr_measurement(report, "rnnt", &base, &candidate);
+    verify(&report).unwrap();
+    assert!(verify_asr_measurement(&report, "e2e_rnnt", &base, &candidate).is_err());
+    for (field, invalid) in [
+        ("protocol", json!(1)),
+        ("inputs_verified", json!(false)),
+        ("selected_head", json!("e2e_rnnt")),
+        ("heads", json!({"rnnt":{}, "e2e_rnnt":{}})),
+        ("heads", json!({"e2e_rnnt":{}})),
+        ("revisions", json!({"base":candidate,"candidate":base})),
+    ] {
+        let mut changed = report.clone();
+        changed[field] = invalid;
+        assert!(verify(&changed).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn test_asr_gate_rejects_mixed_missing_and_duplicate_heads() {
+    let mut jobs = paired_asr();
+    jobs[2] = physical_jobs()[2].clone();
+    rejected(&jobs);
+    let mut jobs = paired_asr();
+    jobs[2]["steps"]
+        .as_array_mut()
+        .unwrap()
+        .push(physical_jobs()[2]["steps"][1].clone());
+    rejected(&jobs);
+    let mut jobs = paired_asr();
+    jobs[9] = jobs[8].clone();
+    rejected(&jobs);
+    let mut jobs = paired_asr();
+    jobs.push(jobs[9].clone());
+    rejected(&jobs);
+    for index in [2, 8, 9] {
+        let mut jobs = paired_asr();
+        jobs[index]["conclusion"] = json!("failure");
+        rejected(&jobs);
+        jobs.remove(index);
+        rejected(&jobs);
+    }
+}
+
+#[test]
+fn test_every_asr_step_must_unambiguously_support_the_outcome() {
+    for index in [2, 8, 9] {
+        for step in 0..paired_asr()[index]["steps"].as_array().unwrap().len() {
+            for state in ["skipped", "failure"] {
+                let mut jobs = paired_asr();
+                jobs[index]["steps"][step]["conclusion"] = json!(state);
+                rejected(&jobs);
+            }
+            let mut jobs = paired_asr();
+            let removed = jobs[index]["steps"].as_array_mut().unwrap().remove(step);
+            rejected(&jobs);
+            jobs[index]["steps"]
+                .as_array_mut()
+                .unwrap()
+                .extend([removed.clone(), removed]);
+            rejected(&jobs);
+        }
     }
 }
 
@@ -105,7 +220,7 @@ fn find(jobs: &[Value]) -> gigastt_identity_tools::Result<(Value, bool)> {
 
 #[test]
 fn test_mixed_run_attempt_or_commit_is_rejected_for_unrelated_roles() {
-    let mut jobs = sharded_jobs();
+    let mut jobs = paired_asr();
     for job in &mut jobs {
         job["run_id"] = json!(7);
         job["run_attempt"] = json!(1);
@@ -117,8 +232,10 @@ fn test_mixed_run_attempt_or_commit_is_rejected_for_unrelated_roles() {
         ("run_attempt", json!(2)),
         ("head_sha", json!("b".repeat(40))),
     ] {
-        let mut mixed = jobs.clone();
-        mixed[7][field] = value;
-        assert!(find(&mixed).is_err(), "{field}");
+        for index in [2, 7, 8, 9] {
+            let mut mixed = jobs.clone();
+            mixed[index][field] = value.clone();
+            assert!(find(&mixed).is_err(), "{field}");
+        }
     }
 }

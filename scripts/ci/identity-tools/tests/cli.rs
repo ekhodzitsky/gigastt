@@ -50,7 +50,7 @@ fn test_failed_record_removes_stale_receipt_without_reuse_output() {
 
 #[test]
 fn test_each_shard_has_an_independent_receipt_and_honors_force() {
-    for role in ["decode", "mel", "resample", "tokenizer"] {
+    for role in ["decode", "mel", "resample", "tokenizer", "rnnt", "e2e-rnnt"] {
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("output");
         let dir = root.path().join("target/performance-identity");
@@ -59,15 +59,47 @@ fn test_each_shard_has_an_independent_receipt_and_honors_force() {
         let aggregate = dir.join("bench.json");
         fs::write(&receipt, "stale").unwrap();
         fs::write(&aggregate, "other role").unwrap();
-        let result = Command::new(env!("CARGO_BIN_EXE_performance-identity"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_performance-identity"));
+        if matches!(role, "rnnt" | "e2e-rnnt") {
+            command
+                .env("ASR_HEAD", role.replace('-', "_"))
+                .env("ASR_ROLE", role);
+        }
+        let result = command
             .args(["check", role, "--force", "true"])
             .current_dir(root.path())
             .env("GITHUB_OUTPUT", &output)
             .output()
             .unwrap();
         assert!(result.status.success(), "{role}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("explicit full or pilot run"));
         assert_eq!(fs::read_to_string(output).unwrap(), "reused=false\n");
         assert!(!receipt.exists());
         assert!(aggregate.is_file());
+    }
+}
+
+#[test]
+fn test_crossed_asr_roles_require_physical_measurement() {
+    for (role, head, worker) in [
+        ("rnnt", "e2e_rnnt", "rnnt"),
+        ("e2e-rnnt", "e2e_rnnt", "rnnt"),
+        ("asr", "rnnt", "asr"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("output");
+        let result = Command::new(env!("CARGO_BIN_EXE_performance-identity"))
+            .args(["check", role])
+            .current_dir(root.path())
+            .env("ASR_HEAD", head)
+            .env("ASR_ROLE", worker)
+            .env("GITHUB_OUTPUT", &output)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("ASR worker and receipt role differ")
+        );
+        assert_eq!(fs::read_to_string(output).unwrap(), "reused=false\n");
     }
 }

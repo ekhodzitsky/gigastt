@@ -26,7 +26,7 @@ fn job(workflow: &str, name: &str) -> String {
 const DEPENDENCIES: [(&str, &str); 5] = [
     ("BENCH_RESULT", "bench-gate"),
     ("SPEAKER_RESULT", "speaker-performance"),
-    ("ASR_RESULT", "asr-performance"),
+    ("ASR_RESULT", "asr-gate"),
     ("OBJC_RESULT", "build-ane"),
     ("SMOKE_RESULT", "recognition-smoke"),
 ];

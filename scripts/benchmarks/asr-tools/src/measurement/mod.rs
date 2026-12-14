@@ -21,6 +21,7 @@ use worktrees::{Worktrees, with_worktrees};
 
 pub struct Args {
     pub base: String,
+    pub head: Option<String>,
     pub candidate: String,
     pub output: PathBuf,
     pub target_dir: PathBuf,
@@ -28,6 +29,7 @@ pub struct Args {
 
 struct Experiment<'a> {
     config: &'a Config,
+    head: Option<&'a str>,
     output: &'a Path,
     temporary: &'a Path,
     models: PathBuf,
@@ -117,7 +119,7 @@ impl Experiment<'_> {
         self.verify_inputs(report, &builds)?;
         report.data["inputs_verified"] = json!(true);
         report.save()?;
-        let result = quality::check(self.config, &mut report.data);
+        let result = quality::check_selected(self.config, &mut report.data, self.head);
         report.save()?;
         let ratios = result?;
         println!(
@@ -135,7 +137,8 @@ pub fn compare(config: &Config, args: &Args) -> Result<()> {
     ensure!(cfg!(target_os = "linux"), "RSS protocol requires Linux");
     let output = resolve_path(&args.output)?;
     fs::create_dir_all(&output)?;
-    let mut report = Report::new(config, &output)?;
+    let head = args.head.as_deref();
+    let mut report = Report::new(config, &output, head)?;
     let harness = fs::read(
         config
             .root
@@ -147,6 +150,7 @@ pub fn compare(config: &Config, args: &Args) -> Result<()> {
         .tempdir()?;
     let experiment = Experiment {
         config,
+        head,
         output: &output,
         temporary: temporary.path(),
         models: temporary.path().join("models"),
@@ -157,3 +161,6 @@ pub fn compare(config: &Config, args: &Args) -> Result<()> {
     experiment.prepare(&mut report)?;
     with_worktrees(&config.root, |trees| experiment.measure(&mut report, trees))
 }
+
+#[cfg(test)]
+mod tests;
