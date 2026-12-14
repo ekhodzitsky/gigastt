@@ -4,10 +4,10 @@ mod reviews;
 mod sample;
 
 use crate::{
-    CASES, Config, HEADS, ROUNDS, SIDES,
+    CASES, Config, ROUNDS, SIDES,
     affinity::{affinity_label, report_cpus},
     assets::pinned_audio_hashes,
-    exactly_keys, field, hex_sha, integer, string,
+    exactly_keys, field, hex_sha, integer, measured_heads, string,
 };
 use anyhow::{Context, Result, ensure};
 pub use sample::positive;
@@ -23,11 +23,12 @@ const WARM_LIMIT: f64 = 1.10;
 
 struct Header {
     protocol: u64,
+    heads: &'static [&'static str],
     cpus: Vec<u64>,
     affinity: String,
 }
 
-fn validate_header(config: &Config, report: &Value) -> Result<Header> {
+fn validate_header(config: &Config, report: &Value, selected: Option<&str>) -> Result<Header> {
     let cpus = report_cpus(field(report, "cpu_affinity")?)?;
     let affinity = affinity_label(&cpus)?;
     ensure!(
@@ -43,14 +44,21 @@ fn validate_header(config: &Config, report: &Value) -> Result<Header> {
         "missing probe fingerprint"
     );
     let protocol = integer(field(report, "protocol")?)?;
+    let heads = measured_heads(selected)?;
+    let scope_matches = match selected {
+        Some(head) => protocol == 2 && report["selected_head"] == head,
+        None => report.get("selected_head").is_none(),
+    };
     ensure!(
         matches!(protocol, 1 | 2)
+            && scope_matches
             && report["assets"] == config.assets
-            && exactly_keys(&report["heads"], &HEADS),
+            && exactly_keys(&report["heads"], heads),
         "incompatible ASR protocol/assets/heads"
     );
     Ok(Header {
         protocol,
+        heads,
         cpus,
         affinity,
     })
@@ -203,7 +211,7 @@ impl Comparison<'_> {
     fn validate(&self, applied: &mut Vec<Value>) -> Result<Value> {
         validate_revisions(self.report)?;
         let mut ratios = Map::new();
-        for head in HEADS {
+        for &head in self.header.heads {
             self.check_head(head, applied, &mut ratios)?;
         }
         Ok(Value::Object(ratios))
@@ -212,7 +220,12 @@ impl Comparison<'_> {
 
 /// Return measured ratios; update applied review evidence even on a later failed gate.
 pub fn check(config: &Config, report: &mut Value) -> Result<Value> {
-    let header = validate_header(config, report)?;
+    check_selected(config, report, None)
+}
+
+/// Require a matching explicit selection for partial reports. Full reports remain the default.
+pub fn check_selected(config: &Config, report: &mut Value, head: Option<&str>) -> Result<Value> {
+    let header = validate_header(config, report, head)?;
     let reviews = reviews::reviewed_texts(config, report, header.protocol)?;
     let mut applied = Vec::new();
     let comparison = Comparison {

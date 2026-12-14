@@ -46,7 +46,7 @@ fn verify_physical_links(context: &Context, role: Role, library: &Path) -> Resul
         Role::Decode | Role::Mel | Role::Resample => &["target/criterion"],
         Role::Tokenizer => &["target/tokenizer-paired"],
         Role::Speaker => &["target/speaker-revisions"],
-        Role::Asr => &["target/asr-revisions"],
+        Role::Asr | Role::Rnnt | Role::E2eRnnt => &["target/asr-revisions"],
     };
     for root in roots {
         for side in ["base", "candidate"] {

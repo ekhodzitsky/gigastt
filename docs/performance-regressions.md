@@ -52,10 +52,10 @@ missing, renamed and removed benchmark results require investigation.
   turns. Median paired increases above 20% for load, embedding, offline or streaming
   time, or above 10% for RSS/peak RSS, fail the check. This catches changes shared
   by the live oracle and candidate, including an ONNX Runtime upgrade.
-- **ASR performance** compares complete file recognition in the accepted and candidate
-  binaries on both `rnnt` and `e2e_rnnt`, using pinned INT8 models and speech
-  fixtures. It rejects missing evidence, changed transcripts and resource or
-  latency regressions. The local protocol and limits are described below.
+- **ASR performance** requires both `rnnt` and `e2e_rnnt` from the same
+  run, attempt, compiler and revisions. Each head compares both binaries on
+  one worker using pinned INT8 models and fixtures. Missing evidence, unreviewed
+  transcript changes and resource or latency regressions fail the gate.
 - **Model smoke** explicitly requires all three Linux performance jobs and the macOS
   bridge job to succeed. It
   runs even if a dependency fails, and fails itself in that case. This is
@@ -174,7 +174,7 @@ necessary, rerun all feature partitions in the same attempt; previous-attempt
 receipts are not accepted. The standalone unpartitioned script remains
 available for local full-matrix checks.
 
-ASR, speaker and each benchmark group require separate physical evidence.
+Each ASR head, speaker and each benchmark group require separate physical evidence.
 Only edits to existing guides in the [reviewed list](../scripts/ci/identity-tools/src/git.rs)
 can reuse results. Each group checks its own CPU, software, revision and
 measurement history. Missing or ambiguous evidence triggers fresh measurements.
@@ -393,9 +393,9 @@ retroactively accepted by adding a review. New measurements use protocol 2;
 
 The physical comparison verifies the exact Cargo artifact, dedicated test
 listing and single-test invocation, and checks executable and build-receipt
-hashes before accepting measurements. Raw build/process logs, immutable commit
-and executable hashes, probe hash, asset hashes and measurements are retained under `target/asr-revisions/` and in
-the manual CI artifact. Revalidate a report with
+hashes before accepting measurements. Each job retains logs, commit IDs,
+binary, probe and asset hashes and measurements in `target/asr-revisions/`.
+For CI reports append `--head rnnt` or `--head e2e_rnnt` to the two-head command
 `cargo run --quiet --locked --manifest-path scripts/benchmarks/asr-tools/Cargo.toml --bin asr-performance -- --check target/asr-revisions/report.json`.
 Run without other CPU-intensive tasks. A failed rerun overwrites the old report
 with incomplete evidence instead of leaving stale passing measurements.

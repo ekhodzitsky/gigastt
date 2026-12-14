@@ -1,6 +1,6 @@
 //! Retain the exact raw measurement report, replacing stale passing evidence first.
 
-use crate::{Config, HEADS, commands, digest, hash_bytes};
+use crate::{Config, commands, digest, hash_bytes, measured_heads};
 use anyhow::{Result, ensure};
 use serde_json::{Map, Value, json};
 use std::{
@@ -14,8 +14,8 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn new(config: &Config, output: &Path) -> Result<Self> {
-        let heads: Map<String, Value> = HEADS
+    pub fn new(config: &Config, output: &Path, head: Option<&str>) -> Result<Self> {
+        let heads: Map<String, Value> = measured_heads(head)?
             .iter()
             .map(|head| ((*head).to_owned(), json!({"base":[],"candidate":[]})))
             .collect();
@@ -24,6 +24,9 @@ impl Report {
             data: json!({"protocol":2,"applied_text_reviews":[],
             "assets":config.assets,"revisions":{},"binary_sha256":{},"build_receipts":{},"heads":heads}),
         };
+        if let Some(selected) = head {
+            report.data["selected_head"] = json!(selected);
+        }
         // Invalidate stale evidence even if the review source can no longer be read.
         report.save()?;
         report.data["reviewed_text_sha256"] = json!(digest(&config.review_file)?);

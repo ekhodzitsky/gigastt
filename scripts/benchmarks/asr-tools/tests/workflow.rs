@@ -22,8 +22,17 @@ fn test_ci_and_release_require_comparison() {
         .split("\n  e2e-tests:")
         .next()
         .unwrap();
-    assert!(smoke.contains("asr-performance"));
-    assert!(smoke.contains("ASR_RESULT: ${{ needs.asr-performance.result }}"));
+    let aggregate = workflow
+        .split_once("  asr-gate:")
+        .unwrap()
+        .1
+        .split("\n  model-smoke:")
+        .next()
+        .unwrap();
+    assert!(aggregate.contains("asr-performance"));
+    assert!(workflow.contains("--head \"$ASR_HEAD\""));
+    assert!(smoke.contains("asr-gate"));
+    assert!(smoke.contains("ASR_RESULT: ${{ needs.asr-gate.result }}"));
     assert!(smoke.contains("test \"$ASR_RESULT\" = success"));
     assert!(
         fs::read_to_string(root.join("scripts/benchmarks/performance-tools/src/release.rs"))

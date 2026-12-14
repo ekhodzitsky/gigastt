@@ -25,6 +25,26 @@ pub struct Evidence {
     pub attempt: u64,
 }
 
+/// Bind a completed head-specific comparison to its exact revisions before recording it.
+/// The comparison command owns quality checks and invalidates prior reports at startup.
+pub fn verify_asr_measurement(
+    report: &Value,
+    head: &str,
+    base: &str,
+    candidate: &str,
+) -> Result<()> {
+    let heads = report["heads"].as_object().ok_or_else(crate::missing)?;
+    require(
+        report["protocol"] == 2
+            && report["inputs_verified"] == true
+            && report["selected_head"] == head
+            && heads.len() == 1
+            && heads.contains_key(head)
+            && report["revisions"] == json!({"base":base, "candidate":candidate}),
+        "ASR report differs from the physical comparison",
+    )
+}
+
 /// Compare types, exact keys and collection lengths before trusting an older receipt.
 pub fn same_structure(previous: &Value, current: &Value) -> bool {
     match (previous, current) {

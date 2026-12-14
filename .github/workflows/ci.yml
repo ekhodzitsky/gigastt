@@ -467,7 +467,7 @@ jobs:
         run: bash scripts/ci/with-registry-cache.sh scripts/target/debug/compare-speaker-revisions --base "$BASE_SHA" --candidate-model-checks
       - &registry-save
         name: Save Rust registry objects from main
-        if: github.ref == 'refs/heads/main' && steps.registry.outputs.cache-hit != 'true' && (github.job != 'bench' || env.SHARD == 'tokenizer') && steps.registry.outputs.cache-primary-key != ''
+        if: github.ref == 'refs/heads/main' && steps.registry.outputs.cache-hit != 'true' && (github.job != 'bench' || env.SHARD == 'tokenizer') && env.ASR_HEAD != 'e2e_rnnt' && steps.registry.outputs.cache-primary-key != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ runner.temp }}/gigastt-registry
@@ -495,9 +495,20 @@ jobs:
           if-no-files-found: error
 
   asr-performance:
-    name: ASR performance
+    name: ASR comparison (${{ matrix.head }})
     needs: comparison-base
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - head: rnnt
+            role: rnnt
+          - head: e2e_rnnt
+            role: e2e-rnnt
+    env:
+      ASR_HEAD: ${{ matrix.head }}
+      ASR_ROLE: ${{ matrix.role }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -516,7 +527,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: asr-performance
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.head == 'rnnt' }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gigastt/asr-performance-models
@@ -533,34 +544,93 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-        run: scripts/target/debug/performance-identity check asr --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
+        run: scripts/target/debug/performance-identity check "$ASR_ROLE" --base "$BASE_SHA" --force "$FORCE_PHYSICAL"
       - *registry-restore
       - name: Compare full ASR revisions
+        id: compare
         if: steps.identity.outputs.reused != 'true'
         env:
           CARGO_BUILD_JOBS: 2
           GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA"
+        run: GIGASTT_ASR_MODELS="$HOME/.gigastt/asr-performance-models" bash scripts/ci/with-registry-cache.sh scripts/target/debug/asr-performance --base "$BASE_SHA" --head "$ASR_HEAD"
       - *registry-save
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-        run: scripts/target/debug/performance-identity record asr --base "$BASE_SHA"
+        run: scripts/target/debug/performance-identity record "$ASR_ROLE" --base "$BASE_SHA"
       - name: Upload physical performance identity
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.identity.outputs.reused != 'true'
         with:
-          name: performance-identity-asr-${{ github.run_attempt }}
-          path: target/performance-identity/asr.json
+          name: performance-identity-${{ matrix.role }}-${{ github.run_attempt }}
+          path: target/performance-identity/${{ matrix.role }}.json
           if-no-files-found: ignore
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always() && steps.identity.outputs.reused != 'true'
         with:
-          name: asr-performance
+          name: asr-performance-${{ matrix.head }}-${{ github.run_attempt }}
           path: target/asr-revisions/
           if-no-files-found: error
+      - name: Bind ASR evidence to this attempt
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+          REUSED: ${{ steps.identity.outputs.reused }}
+          COMPARE: ${{ steps.compare.outcome }}
+        run: |
+          set -euo pipefail
+          case "$REUSED:$COMPARE" in
+            false:success)
+              jq -e --arg base "$BASE_SHA" --arg candidate "$GITHUB_SHA" --arg head "$ASR_HEAD" \
+                '.revisions == {base: $base, candidate: $candidate} and .selected_head == $head and .inputs_verified == true' \
+                target/asr-revisions/report.json
+              scripts/target/debug/asr-performance --check target/asr-revisions/report.json --head "$ASR_HEAD"
+              ;;
+            true:skipped) ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' "$ASR_HEAD" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/verified"
+          rustc -vV > "$RUNNER_TEMP/compiler"
+      - name: Retain verified ASR head
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-asr-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.head }}
+          path: |
+            ${{ runner.temp }}/verified
+            ${{ runner.temp }}/compiler
+          if-no-files-found: error
+
+  asr-gate:
+    name: ASR performance
+    needs: [comparison-base, asr-performance]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    steps:
+      - name: Require both heads to succeed
+        env:
+          MATRIX_RESULT: ${{ needs.asr-performance.result }}
+        run: test "$MATRIX_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: verified-asr-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/verified-asr
+      - name: Verify both ASR heads
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/verified-asr"
+          prefix="verified-asr-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          entries=("$prefix"-*)
+          test "${#entries[@]}" -eq 2
+          test -s "$prefix-rnnt/compiler"
+          for head in rnnt e2e_rnnt; do
+            printf '%s\n' "$head" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - "$prefix-$head/verified"
+            cmp "$prefix-rnnt/compiler" "$prefix-$head/compiler"
+          done
 
   recognition-smoke:
     name: Pinned recognition smoke
@@ -609,7 +679,7 @@ jobs:
     # All PRs, including forks: indirect inference dependencies cannot skip this gate.
     runs-on: ubuntu-latest
     name: Model smoke
-    needs: [bench-gate, speaker-performance, asr-performance, build-ane, recognition-smoke]
+    needs: [bench-gate, speaker-performance, asr-gate, build-ane, recognition-smoke]
     if: always()
     timeout-minutes: 5
     permissions:
@@ -619,7 +689,7 @@ jobs:
         env:
           BENCH_RESULT: ${{ needs.bench-gate.result }}
           SPEAKER_RESULT: ${{ needs.speaker-performance.result }}
-          ASR_RESULT: ${{ needs.asr-performance.result }}
+          ASR_RESULT: ${{ needs.asr-gate.result }}
           OBJC_RESULT: ${{ needs.build-ane.result }}
           SMOKE_RESULT: ${{ needs.recognition-smoke.result }}
         run: test "$SMOKE_RESULT" = success && test "$BENCH_RESULT" = success && test "$SPEAKER_RESULT" = success && test "$ASR_RESULT" = success && test "$OBJC_RESULT" = success

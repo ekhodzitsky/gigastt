@@ -183,10 +183,13 @@ pub fn check_jobs(jobs: &[Value], role: Role) -> Result<bool> {
         let job = matching(jobs, name, "physical job unavailable")?;
         require(job["conclusion"] == "success", "physical job unavailable")?;
         // A distributed comparison has no single reusable CPU identity.
-        if index == 0
-            && let Some(measured) = distributed::check(jobs, job, role)?
-        {
-            physical = measured;
+        let distributed = match index {
+            0 => distributed::check(jobs, job, role)?,
+            2 => distributed::asr(jobs, job, role)?,
+            _ => None,
+        };
+        if let Some(measured) = distributed {
+            physical |= measured;
             continue;
         }
         let measured = physically_measured(job, index, steps)?;

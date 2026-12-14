@@ -2,10 +2,10 @@
 
 use super::{Experiment, report::Report};
 use crate::{
-    CASES, HEADS, ROUNDS, TEST,
+    CASES, ROUNDS, TEST,
     affinity::pinned_cpus,
     build::{Built, check_invocation},
-    commands, digest,
+    commands, digest, measured_heads,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ impl Samples<'_> {
     }
 
     fn collect(&self, report: &mut Report) -> Result<()> {
-        for head in HEADS {
+        for &head in measured_heads(self.experiment.head)? {
             for index in 0..ROUNDS {
                 let order = if index % 2 == 0 {
                     ["base", "candidate"]

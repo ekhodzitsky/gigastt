@@ -5,7 +5,7 @@ use gigastt_identity_tools::{
     Result, Role,
     commands::{Context, python_json},
     hex_sha,
-    receipt::{Evidence, receipt},
+    receipt::{Evidence, receipt, verify_asr_measurement},
     require,
     search::check,
     software::software_identity,
@@ -64,6 +64,11 @@ fn record(context: &Context, args: &Args, destination: &Path) -> Result<()> {
         "physical baseline invalid",
     )?;
     context.git(&["merge-base", "--is-ancestor", &args.base, head])?;
+    if let Some(selected) = args.role.asr_head() {
+        let path = context.root.join("target/asr-revisions/report.json");
+        let report = serde_json::from_slice(&fs::read(path)?)?;
+        verify_asr_measurement(&report, selected, &args.base, head)?;
+    }
     let software = software_identity(context, args.role, true)?;
     let evidence = Evidence {
         head: head.to_owned(),
@@ -86,6 +91,17 @@ fn run(args: &Args) -> Result<()> {
     let destination = Path::new("target/performance-identity").join(format!("{}.json", args.role));
     unlink(&destination)?;
     let context = Context::current()?;
+    let head = args.role.asr_head();
+    if head.is_some()
+        || context.environment.contains_key("ASR_HEAD")
+        || context.environment.contains_key("ASR_ROLE")
+    {
+        require(
+            Some(context.env("ASR_HEAD")?) == head
+                && context.env("ASR_ROLE")? == args.role.to_string(),
+            "ASR worker and receipt role differ",
+        )?;
+    }
     match args.mode {
         Mode::Check => check(&context, args.role, &args.base, args.force == Force::True),
         Mode::Record => record(&context, args, &destination),
