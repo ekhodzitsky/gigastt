@@ -56,9 +56,9 @@ missing, renamed and removed benchmark results require investigation.
   run, attempt, compiler and revisions. Each head compares both binaries on
   one worker using pinned INT8 models and fixtures. Missing evidence, unreviewed
   transcript changes and resource or latency regressions fail the gate.
-- **Model smoke** explicitly requires all three Linux performance jobs and the macOS
-  bridge job to succeed. It
-  runs even if a dependency fails, and fails itself in that case. This is
+- **Model smoke** requires all three Linux performance gates and the combined
+  macOS job. Candle/Metal builds, lints and tests run after ANE measurements.
+  Model smoke runs and fails when a dependency fails. This is
   necessary because a skipped required GitHub job can otherwise permit merge.
   Keep `Model smoke` required in branch protection.
 - **Quality Gate (WER/RTF/RSS)** continues to exercise the bundled recognition
