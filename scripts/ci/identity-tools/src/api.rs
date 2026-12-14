@@ -12,6 +12,8 @@ use std::{
 };
 use zip::{ZipReadOptions, read::Config, unstable::read::ZipIterable};
 
+mod distributed;
+
 pub const PHYSICAL_STEPS: [(&str, &[&str]); 4] = [
     (
         "Benchmarks (regression gate)",
@@ -174,50 +176,24 @@ fn physically_measured(job: &Value, role_index: usize, required: &[&str]) -> Res
     Ok(success)
 }
 
-fn distributed_benchmarks(jobs: &[Value], gate: &Value) -> Result<bool> {
-    let rows = gate["steps"].as_array().ok_or_else(missing)?;
-    let verify = "Verify all benchmark shards";
-    if named(rows, verify)?.is_empty() {
-        return Ok(false);
-    }
-    for step in ["Require every comparison to succeed", verify] {
-        require(
-            conclusion(rows, step)? == "success",
-            "incomplete benchmark gate",
-        )?;
-    }
-    for shard in ["decode", "mel", "resample", "tokenizer"] {
-        let name = format!("Benchmark comparison ({shard})");
-        let job = matching(jobs, &name, "missing benchmark shard")?;
-        require(job["conclusion"] == "success", "failed benchmark shard")?;
-        let steps = job["steps"].as_array().ok_or_else(missing)?;
-        for step in PHYSICAL_STEPS[0].1 {
-            require(
-                conclusion(steps, step)? == "success",
-                "missing shard measurement",
-            )?;
-        }
-    }
-    Ok(true)
-}
-
 /// Check every physical job, even when looking for a single independent role witness.
 pub fn check_jobs(jobs: &[Value], role: Role) -> Result<bool> {
-    let requested = match role {
-        Role::Bench => 0,
-        Role::Speaker => 1,
-        Role::Asr => 2,
-    };
     let mut physical = false;
     for (index, (name, steps)) in PHYSICAL_STEPS.iter().enumerate() {
         let job = matching(jobs, name, "physical job unavailable")?;
         require(job["conclusion"] == "success", "physical job unavailable")?;
         // A distributed comparison has no single reusable CPU identity.
-        if index == 0 && distributed_benchmarks(jobs, job)? {
+        if index == 0
+            && let Some(measured) = distributed::check(jobs, job, role)?
+        {
+            physical = measured;
             continue;
         }
         let measured = physically_measured(job, index, steps)?;
-        if index == requested {
+        if matches!(
+            (index, role),
+            (0, Role::Bench) | (1, Role::Speaker) | (2, Role::Asr)
+        ) {
             physical = measured;
         }
     }
@@ -287,7 +263,20 @@ pub fn find_run_with(
         "actions/runs/{latest_id}/attempts/{attempt}/jobs?per_page=100"
     ))?;
     let rows = complete_inventory(&jobs, "jobs", false, "incomplete job inventory")?;
+    verify_attempt(rows, &run)?;
     Ok((run, check_jobs(rows, role)?))
+}
+
+fn verify_attempt(rows: &[Value], run: &Value) -> Result<()> {
+    for job in rows {
+        require(
+            job["run_id"] == run["id"]
+                && job["run_attempt"] == run["run_attempt"]
+                && job["head_sha"] == run["head_sha"],
+            "job differs from accepted run, attempt or revision",
+        )?;
+    }
+    Ok(())
 }
 
 pub fn artifact_name(role: Role, attempt: u64) -> String {

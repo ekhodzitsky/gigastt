@@ -174,10 +174,10 @@ necessary, rerun all feature partitions in the same attempt; previous-attempt
 receipts are not accepted. The standalone unpartitioned script remains
 available for local full-matrix checks.
 
-ASR and speaker checks support proof-gated reuse. Distributed benchmark
-results always require physical comparisons because hosts can differ.
-The remaining identity checks allow reuse only
-for changes confined to the reviewed feature-matrix scripts and this document.
+ASR, speaker and each benchmark group require separate physical evidence.
+Only edits to existing guides in the [reviewed list](../scripts/ci/identity-tools/src/git.rs)
+can reuse results. Each group checks its own CPU, software, revision and
+measurement history. Missing or ambiguous evidence triggers fresh measurements.
 All workflow changes and other changes run the ordinary physical
 comparisons, as do explicit full, container and measurement-pilot runs. The
 first ordinary CI adopting the identity policy must run all comparisons.

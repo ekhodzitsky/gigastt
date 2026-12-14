@@ -27,12 +27,12 @@ fn test_workflow_shares_only_measurements() {
     assert!(bench.contains("path: target/tokenizer-paired/"));
 }
 
-fn assert_unconditional(step: &str) {
+fn assert_only_identity_guard(step: &str) {
     let conditions = step
         .lines()
         .filter_map(|line| line.trim().strip_prefix("if: "))
         .collect::<Vec<_>>();
-    assert!(conditions.is_empty());
+    assert_eq!(conditions, ["steps.identity.outputs.reused != 'true'"]);
     assert!(
         !step
             .lines()
@@ -52,7 +52,7 @@ fn test_measurement_and_gate_are_fail_closed() {
     let gate = section(
         bench,
         "- name: Require complete measurements and reject regressions",
-        "- name: Retain verified benchmark shard",
+        "- name: Record physical performance identity",
     );
     assert!(
         compare
@@ -60,9 +60,14 @@ fn test_measurement_and_gate_are_fail_closed() {
     );
     assert!(compare.contains("if [[ \"$MEASUREMENT_PILOT\" == \"true\" ]]; then"));
     assert!(compare.contains("args+=(--tokenizer-shadow-dir target/tokenizer-shadow)"));
-    assert_unconditional(compare);
-    assert_unconditional(gate);
-    assert!(!bench.contains("steps.identity.outputs"));
+    assert_only_identity_guard(compare);
+    assert_only_identity_guard(gate);
+    assert!(bench.contains(
+        "performance-identity check \"$SHARD\" --base \"$BASE_SHA\" --force \"$FORCE_PHYSICAL\""
+    ));
+    assert!(bench.contains(
+        "inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot"
+    ));
     assert!(compare.contains("args+=(--shard \"$SHARD\")"));
     assert!(gate.contains("args=(--base \"$BASE_SHA\" --candidate \"$GITHUB_SHA\")"));
     assert!(gate.contains("MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}"));

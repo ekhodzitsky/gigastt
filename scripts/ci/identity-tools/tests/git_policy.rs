@@ -7,7 +7,7 @@ use gigastt_identity_tools::{
 };
 use std::fs;
 
-const ALLOWED: &str = "scripts/feature_powerset.py";
+const ALLOWED: &str = "docs/cli.md";
 const DOC: &str = "docs/performance-regressions.md";
 
 struct Fixture {
@@ -117,12 +117,18 @@ fn test_only_reviewed_modified_paths() {
         ("M", "Cargo.lock"),
         ("M", "crates/gigastt-core/build.rs"),
         ("M", "models/templates/model.toml"),
+        ("M", "docs/new.md"),
+        ("M", "docs/openapi.yaml"),
+        ("M", "scripts/feature_powerset.py"),
+        ("M", "scripts/ci/feature-tools/src/lib.rs"),
+        ("M", "benchmark/README.md"),
         ("M", SELF),
         ("M", WORKFLOW),
     ] {
         assert!(check_paths(&[item]).is_err(), "{item:?}");
     }
     assert!(check_paths(&[]).is_err());
+    assert!(check_paths(&[("M", ALLOWED), ("M", "Cargo.toml")]).is_err());
 }
 
 #[test]

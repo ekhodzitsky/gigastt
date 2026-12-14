@@ -6,13 +6,19 @@ use crate::{
     hex_sha, require,
 };
 
-const ALLOWED: [&str; 3] = [
-    "scripts/feature_powerset.py",
-    "scripts/test_feature_powerset.py",
+// Reviewed prose only. Executable inputs, API schemas and new paths always run.
+const ALLOWED: &[&str] = &[
+    "docs/README.md",
+    "docs/api.md",
+    "docs/architecture.md",
+    "docs/cli.md",
+    "docs/deployment.md",
     "docs/performance-regressions.md",
+    "docs/rust-development.md",
+    "docs/testing.md",
 ];
 
-/// The original exact allowlist is retained, not widened to any unreviewed Rust source.
+/// Require a nonempty diff consisting only of modifications to reviewed guides.
 pub fn check_paths(changes: &[(&str, &str)]) -> Result<()> {
     require(!changes.is_empty(), "no distinct reviewed changes")?;
     require(

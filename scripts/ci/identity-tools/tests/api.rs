@@ -12,6 +12,9 @@ use std::{
 };
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+#[path = "api/shards.rs"]
+mod shards;
+
 fn run() -> Value {
     json!({"id":7, "workflow_id":9, "path":WORKFLOW, "event":"workflow_dispatch",
         "status":"completed", "conclusion":"success", "run_attempt":1, "head_sha":"a".repeat(40),
