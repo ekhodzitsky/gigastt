@@ -85,7 +85,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: bash scripts/check-rust-tools.sh
 
+  # Leave slots for performance pairs when the baseline resolves. Short checks
+  # start after Clippy on either outcome, including a failed lint run.
   release-source:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Release source validation
     permissions:
@@ -108,6 +112,8 @@ jobs:
       - run: cargo test --locked --manifest-path benchmark/tools/Cargo.toml
 
   runtime-isolation:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Runtime Isolation
     steps:
@@ -117,6 +123,8 @@ jobs:
         run: cargo run --quiet --locked --manifest-path scripts/runtime/check-tools/Cargo.toml --bin check-runtime-isolation --
 
   benchmark-pytest:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Benchmark harness tests
     steps:
@@ -739,6 +747,8 @@ jobs:
           exclude: gigastt
 
   coverage:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Coverage
     steps:
@@ -774,6 +784,8 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
 
   audit:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Security Audit
     # audit-check posts results as a check run; without `checks: write` it fails
@@ -802,6 +814,8 @@ jobs:
           ignore: ${{ steps.advisories.outputs.ignore }}
 
   deny:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Cargo Deny
     steps:
@@ -815,6 +829,8 @@ jobs:
           command: check
 
   typos:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Typos
     steps:
@@ -822,6 +838,8 @@ jobs:
       - uses: crate-ci/typos@v1
 
   docs-drift:
+    needs: clippy
+    if: ${{ !cancelled() }}
     # Gate against documentation drift (scripts/maintenance/docs-tools):
     # CLI flags vs cli.md, WS error codes vs asyncapi.yaml/api.md, audio
     # formats, OpenAPI routes, relative links and version pins.
@@ -898,6 +916,8 @@ jobs:
           allow-dependencies-licenses: pkg:cargo/filetime, pkg:cargo/objc2, pkg:cargo/objc2-core-ml, pkg:cargo/objc2-foundation, pkg:cargo/half, pkg:cargo/tar, pkg:pypi/soundfile
 
   docs:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Doc Build
     steps:
@@ -1050,6 +1070,8 @@ jobs:
           dry_run gigastt --no-verify
 
   msrv:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: MSRV (1.94)
     steps:
@@ -1068,6 +1090,8 @@ jobs:
       - run: cargo check --workspace --locked
 
   fuzz:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: Fuzz Build
     steps:
@@ -1554,6 +1578,8 @@ jobs:
           cache-to: ${{ steps.ghcr-login.outcome == 'success' && format('type=registry,ref=ghcr.io/ekhodzitsky/gigastt-buildcache:{0},mode=max', matrix.name) || '' }}
 
   sdk-tests:
+    needs: clippy
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     name: SDK Tests
     permissions:

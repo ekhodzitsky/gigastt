@@ -263,7 +263,6 @@ fn compare(
         }
         let output = paths.paired.as_deref().context("missing paired output")?;
         let paired = tokenizer_plan(root, sources, revisions, output)?;
-        paired.warmup()?;
         return paired.run(root);
     }
     let records = build_benchmarks(root, sources, revisions, paths)?;

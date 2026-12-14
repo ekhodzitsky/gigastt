@@ -97,17 +97,20 @@ fn paired_builds(
     env: &BuildEnv<'_>,
     guard: &mut ResourceGuard,
 ) -> Result<Value> {
-    let mut provenance = json!({});
-    for index in 0..2 {
+    // Both builds share one deadline and one disk budget. Only resource
+    // sampling needs serialization. The timed driver starts after both joins.
+    let shared = std::sync::Mutex::new(&mut *guard);
+    let [base, candidate] = gigastt_revision_tools::pair::parallel(|index| {
         super::cancel::check()?;
-        let role = measurement.role(index);
-        provenance[role.name] = build_library(&role, env, guard)?;
-        write_json(
-            &measurement.output.join("build-provenance.json"),
-            &provenance,
-        )?;
-        guard.check()?;
-    }
+        build_library(&measurement.role(index), env, &shared)
+    })?;
+    super::cancel::check()?;
+    let provenance = json!({"base":base, "candidate":candidate});
+    write_json(
+        &measurement.output.join("build-provenance.json"),
+        &provenance,
+    )?;
+    guard.check()?;
     ensure!(
         provenance["base"]["dynamic_sha256"] == provenance["candidate"]["dynamic_sha256"],
         "tokenizer native closure differs"
