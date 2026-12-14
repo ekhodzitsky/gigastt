@@ -1,8 +1,10 @@
 //! Exercise the real native upgrade handler and separate metrics listener.
 use super::*;
 use crate::server::ws::native_v4::NativeTestMode;
+use axum::http::StatusCode;
 use futures_util::{SinkExt, StreamExt};
 use gigastt_core::protocol::native_v4::SUBPROTOCOL;
+use std::{net::SocketAddr, time::Duration};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio_tungstenite::{
@@ -41,10 +43,8 @@ impl TestServer {
         let decode: NativeRun =
             Arc::new(|_, _, _, _| panic!("file inference is not part of this test"));
         let (stop, shutdown) = oneshot::channel();
-        let task = tokio::spawn(serve_file_profile(
-            decode,
-            TranscriptStyle::Raw,
-            FileFamily::V4,
+        let profile = FileProfile::new(decode, TranscriptStyle::Raw, FileFamily::V4);
+        let task = tokio::spawn(profile.serve(
             config,
             Some(NativeV4Streaming::mock_for_metrics(mode)),
             Some(shutdown),
@@ -53,11 +53,25 @@ impl TestServer {
             .timeout(Duration::from_secs(2))
             .build()
             .unwrap();
+        let server = Self {
+            address,
+            metrics_address,
+            client,
+            stop,
+            task,
+            occupied_metrics,
+        };
+        server.wait_until_ready().await;
+        server
+    }
+
+    async fn wait_until_ready(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                assert!(!task.is_finished());
-                if client
-                    .get(format!("http://{address}/ready"))
+                assert!(!self.task.is_finished());
+                if self
+                    .client
+                    .get(format!("http://{}/ready", self.address))
                     .send()
                     .await
                     .is_ok_and(|r| r.status().is_success())
@@ -69,14 +83,6 @@ impl TestServer {
         })
         .await
         .unwrap();
-        Self {
-            address,
-            metrics_address,
-            client,
-            stop,
-            task,
-            occupied_metrics,
-        }
     }
 
     async fn connect(

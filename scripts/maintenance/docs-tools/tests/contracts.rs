@@ -224,3 +224,16 @@ fn test_missing_wire_markers_and_missing_version_fail() {
     write(root, "Cargo.toml", "no version");
     assert!(version::check_pins(root).is_err());
 }
+
+#[test]
+fn test_v4_router_is_included_in_openapi_inventory() {
+    let dir = fixture();
+    let root = dir.path();
+    let route_file = root.join(ROUTE_PATH);
+    let v4 = root.join("crates/gigastt/src/server/http/v4/router.rs");
+    fs::create_dir_all(v4.parent().unwrap()).unwrap();
+    fs::rename(route_file, &v4).unwrap();
+    assert!(routes::check_openapi(root).unwrap().is_empty());
+    fs::write(v4, "").unwrap();
+    assert!(!routes::check_openapi(root).unwrap().is_empty());
+}
