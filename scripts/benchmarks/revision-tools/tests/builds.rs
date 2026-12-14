@@ -189,3 +189,14 @@ fn test_role_target_symlink_alias_rejected_before_build() {
     std::os::unix::fs::symlink(root.join("base"), root.join("candidate")).unwrap();
     assert!(target_directory(root, "candidate", &revision).is_err());
 }
+
+#[test]
+fn test_streaming_and_memory_sha256_match_million_a_vector() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("input");
+    let bytes = vec![b'a'; 1_000_000];
+    fs::write(&file, &bytes).unwrap();
+    let expected = "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0";
+    assert_eq!(gigastt_revision_tools::digest(&bytes), expected);
+    assert_eq!(gigastt_revision_tools::sha(&file).unwrap(), expected);
+}
