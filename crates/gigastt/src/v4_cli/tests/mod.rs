@@ -106,12 +106,7 @@ crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explic
             ])
             .unwrap();
         let selection = super::validate_command(&args);
-        if cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )) {
+        if cfg!(v4_inference) {
             assert!(selection.is_ok());
         } else {
             assert!(
@@ -195,7 +190,7 @@ crate::test_env::isolated_env_test!(test_v4_metrics_cli_configuration,
         ("GIGASTT_METRICS_LISTEN", None),
     ] => {
         use clap::CommandFactory;
-        let supported = cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
+        let supported = cfg!(v4_inference);
         for (family, head) in [
             ("gigaam_v4", "rnnt"),
             ("gigaam_v4", "ctc"),
@@ -312,13 +307,5 @@ fn test_v4_explicit_raw_profile_requires_supported_build() {
         ])
         .unwrap();
     let result = super::validate_command(&m);
-    assert_eq!(
-        result.is_ok(),
-        cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        ))
-    );
+    assert_eq!(result.is_ok(), cfg!(v4_inference));
 }
