@@ -1,5 +1,7 @@
 //! Session-owned, native cached v4 RNNT and CTC streaming. No legacy window cursor.
 
+mod model_loading;
+
 mod slots;
 
 use anyhow::{Context, Result as AnyResult, ensure};
@@ -546,38 +548,6 @@ pub struct V4StreamingEngine {
     profile: StreamProfile,
 }
 impl V4StreamingEngine {
-    /// Load a side-loaded verified streaming pack and explicit local MKL runtime.
-    pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
-        let pack = QualifiedV4StreamingPack::load(pack_dir)
-            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
-        Self::from_pack(&pack, mkl_runtime_dir)
-    }
-    /// Load verified graph/tokenizer bytes from a validated streaming pack.
-    pub fn from_pack(
-        pack: &QualifiedV4StreamingPack,
-        mkl_runtime_dir: &Path,
-    ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::from_streaming_pack(pack, mkl_runtime_dir)?;
-            Ok(Self {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
-                front: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
-                step: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
-                e2e: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::E2e)?)),
-                raw: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::Raw)?)),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::V4,
-            })
-        };
-        load().map_err(|e| {
-            model_error(
-                format!("qualified v4 streaming pack {}", pack.identity()),
-                e,
-            )
-        })
-    }
     /// Explicitly load a distinct pinned CTC streaming profile. No RNNT fallback.
     pub fn load_ctc(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
         let pack = QualifiedV4CtcStreamingPack::load(pack_dir)
