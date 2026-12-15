@@ -98,3 +98,66 @@ pub(in super::super) fn exact_full_context_archive(summary: &Value, archived: &V
     }
     exact
 }
+
+const RNNT_TIMING_PIECES: [&str; 11] = [
+    "▁«",
+    "мир",
+    "!»",
+    "▁",
+    "…",
+    "▁Да,",
+    "。",
+    "▁$",
+    "！",
+    "▁",
+    "слово",
+];
+
+#[test]
+fn test_rnnt_word_timing_uses_lexical_pieces() {
+    let grid = V4FrameGrid::new(6400, 6400).unwrap();
+    let tokens = [0, 1, 4, 5, 6, 6, 7, 7, 8, 8, 9]
+        .into_iter()
+        .zip([0.25, 1.0, 0.25, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
+        .enumerate()
+        .map(|(id, (frame, confidence))| super::V4Token {
+            id,
+            frame,
+            confidence,
+        })
+        .collect::<Vec<_>>();
+    let (words, spans) =
+        super::super::words::rnnt_words(&RNNT_TIMING_PIECES, &tokens, &grid).unwrap();
+    let expected = [
+        ("«мир!»", 1, 1),
+        ("…", 5, 6),
+        ("Да,。", 6, 6),
+        ("$！", 7, 7),
+        ("слово", 9, 9),
+    ];
+    assert_eq!(spans, [0..3, 3..5, 5..7, 7..9, 9..11]);
+    assert_eq!(words.len(), expected.len());
+    for (word, (text, start, end)) in words.iter().zip(expected) {
+        assert_eq!(word.word, text);
+        assert_eq!(word.start, grid.frame_bounds(start).unwrap().0);
+        assert_eq!(word.end, grid.frame_bounds(end).unwrap().1);
+        assert_eq!(word.confidence, 0.5);
+    }
+}
+
+#[test]
+fn test_author_projection_rejects_incorrect_live_word_end() {
+    let grid = V4FrameGrid::new(6400, 6400).unwrap();
+    let (start, end) = grid.frame_bounds(1).unwrap();
+    let author_end = grid.frame_bounds(4).unwrap().1;
+    let valid = WordInfo::new("я!", start, end, 0.5, None);
+    let span = 0..2;
+    let spans = std::slice::from_ref(&span);
+    let timing = (&[1, 4][..], |i| i == 0);
+    let (groups, _) = author_word_report(std::slice::from_ref(&valid), spans, timing, &grid);
+    assert_eq!(groups[0]["end"], author_end);
+    let invalid = WordInfo::new("я!", start, author_end, 0.5, None);
+    assert!(
+        std::panic::catch_unwind(|| author_word_report(&[invalid], spans, timing, &grid)).is_err()
+    );
+}

@@ -84,7 +84,7 @@ pub struct V4Transcription {
     pub text: String,
     /// All emitted nonblank tokens with frames and model probabilities.
     pub tokens: Vec<V4Token>,
-    /// Literal author-style word groups on the valid timestamp grid.
+    /// Author-style word groups with intervals bounded by spoken pieces.
     /// Confidence is gigastt's mean selected token confidence per group;
     /// the author's public text API does not expose confidence.
     pub words: Vec<WordInfo>,
@@ -92,7 +92,7 @@ pub struct V4Transcription {
     pub grid: V4FrameGrid,
     /// Valid audio duration in seconds.
     pub duration_s: f64,
-    /// Duration-weighted word confidence, or None with no lexical groups.
+    /// Duration-weighted confidence, absent when no word groups are emitted.
     pub confidence: Option<f32>,
     #[cfg(test)]
     trace: decode::Trace,
