@@ -12,34 +12,14 @@ mod validation;
 use validation::validate_command;
 pub(crate) use validation::validate_requested_profile;
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod native;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use native::{batch_transcribe_fn, serve, transcribe};
 
-#[cfg(not(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-)))]
+#[cfg(not(v4_inference))]
 mod unsupported;
-#[cfg(not(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-)))]
+#[cfg(not(v4_inference))]
 pub(crate) use unsupported::{batch_transcribe_fn, serve, transcribe};
 
 #[cfg(test)]
