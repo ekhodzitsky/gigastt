@@ -332,7 +332,7 @@ crates/gigastt-core/src/inference/v4.rs | function lines | from_profile | 1	41
 crates/gigastt-core/src/inference/v4.rs | function lines | group_word_spans_at | 1	55
 crates/gigastt-core/src/inference/v4/engine/ctc.rs | arguments | transcribe_bytes_with_limit | 1	5
 crates/gigastt-core/src/inference/v4/engine/ctc.rs | function lines | interpret | 1	90
-crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | function lines | head_output | 1	101
+crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | function lines | head_output | 1	98
 crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | function lines | test_v4_ctc_native_matches_frozen_author_and_split | 1	92
 crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | function lines | test_v4_ctc_native_route_input_bits | 1	52
 crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | inline test | test_v4_ctc_native_matches_frozen_author_and_split | 1	1
@@ -955,7 +955,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18151
-crates/gigastt-core | crate lines | - | 1	43820
+crates/gigastt-core | crate lines | - | 1	43815
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
