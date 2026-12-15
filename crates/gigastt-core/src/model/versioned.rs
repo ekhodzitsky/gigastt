@@ -38,12 +38,7 @@ pub use streaming::{
     V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
     V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
 };
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use {
     ctc::VerifiedV4CtcGraph, ctc_streaming::VerifiedV4CtcStreamingGraph,
     multilingual::VerifiedMultilingualV2Graph,
@@ -782,22 +777,12 @@ pub struct V4HeadFiles {
     pub cache_identity: String,
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedV4Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedV4Graph {
     pub(crate) fn role(&self) -> ArtifactRole {
         self.role
@@ -828,12 +813,7 @@ impl QualifiedV4Pack {
         self.read_verified_artifact_bytes(role)
     }
 
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph_bytes(&self, role: ArtifactRole) -> Result<VerifiedV4Graph> {
         ensure!(
             !matches!(

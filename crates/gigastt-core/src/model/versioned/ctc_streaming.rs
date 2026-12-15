@@ -280,12 +280,7 @@ impl QualifiedV4CtcStreamingPack {
         );
         Ok(pieces)
     }
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph(
         &self,
         role: CtcStreamingArtifactRole,
@@ -310,22 +305,12 @@ fn vocabulary(style: TranscriptStyle) -> Vec<char> {
     v.chars().collect()
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedV4CtcStreamingGraph {
     role: CtcStreamingArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedV4CtcStreamingGraph {
     pub(crate) fn role(&self) -> CtcStreamingArtifactRole {
         self.role

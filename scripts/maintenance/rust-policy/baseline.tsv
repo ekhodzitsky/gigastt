@@ -486,11 +486,10 @@ crates/gigastt-core/src/model/tests/download.rs | function lines | test_stream_t
 crates/gigastt-core/src/model/tests/download.rs | function lines | test_versioned_markers_refuse_all_legacy_download_paths_without_fetch | 1	56
 crates/gigastt-core/src/model/tests/progress.rs | function lines | test_progress_event_ndjson_schema | 1	52
 crates/gigastt-core/src/model/variant.rs | file lines | - | 1	456
-crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	915
+crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	895
 crates/gigastt-core/src/model/versioned.rs | function lines | select | 1	44
 crates/gigastt-core/src/model/versioned.rs | function lines | validate_profile | 1	64
 crates/gigastt-core/src/model/versioned/ctc.rs | function lines | validate_profile | 1	54
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | file lines | - | 1	405
 crates/gigastt-core/src/model/versioned/ctc_streaming.rs | function lines | validate_profile | 1	53
 crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test | test_v4_ctc_streaming_descriptor_rejects_wrong_profile_and_role_pins | 1	1
@@ -516,7 +515,7 @@ crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_verifies_all_roles_and_rechecks_consumption | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_profile_cache_and_outlet_contract | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_v4_streaming_pack_exact_local_bytes | 1	1
-crates/gigastt-core/src/model/versioned/tests.rs | file lines | - | 1	471
+crates/gigastt-core/src/model/versioned/tests.rs | file lines | - | 1	466
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_descriptor_rejects_unsupported_declared_contracts | 1	50
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_checks_all_artifact_bytes_and_selected_paths | 1	49
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_selection_rejects_unqualified_mode_precision_provider_and_batch | 1	49
@@ -954,7 +953,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18151
-crates/gigastt-core | crate lines | - | 1	43718
+crates/gigastt-core | crate lines | - | 1	43658
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
