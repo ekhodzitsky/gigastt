@@ -392,7 +392,7 @@ crates/gigastt-core/src/inference/v4/stream.rs | arguments | advance | 2	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | encode | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | process | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | start_internal | 1	5
-crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1244
+crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1212
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | acoustic_outputs | 1	43
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	138
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | encode | 1	87
@@ -944,7 +944,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18151
-crates/gigastt-core | crate lines | - | 1	43717
+crates/gigastt-core | crate lines | - | 1	43733
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

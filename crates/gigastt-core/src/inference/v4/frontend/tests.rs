@@ -20,6 +20,14 @@ fn test_v4_portable_fft_matches_mkl_impulses_bitwise() {
 }
 
 #[test]
+fn test_v4_frontend_requires_portable_feature_to_omit_mkl() {
+    assert_eq!(
+        V4Frontend::with_mkl_dir(None).is_ok(),
+        cfg!(feature = "v4-portable")
+    );
+}
+
+#[test]
 fn test_v4_portable_frontend_padded_features() {
     let frontend = V4Frontend::portable().unwrap();
     let mut pcm = [0.0; 960];

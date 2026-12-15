@@ -548,38 +548,6 @@ pub struct V4StreamingEngine {
     profile: StreamProfile,
 }
 impl V4StreamingEngine {
-    /// Explicitly load a distinct pinned CTC streaming profile. No RNNT fallback.
-    pub fn load_ctc(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
-        let pack = QualifiedV4CtcStreamingPack::load(pack_dir)
-            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
-        Self::from_ctc_pack(&pack, mkl_runtime_dir)
-    }
-    /// Load the exact verified native CTC graph group and independent heads.
-    pub fn from_ctc_pack(
-        pack: &QualifiedV4CtcStreamingPack,
-        mkl_runtime_dir: &Path,
-    ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::from_ctc_streaming_pack(pack, mkl_runtime_dir)?;
-            Ok(Self {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
-                front: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Frontend)?)?,
-                step: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Step)?)?,
-                e2e: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::E2e)?),
-                raw: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::Raw)?),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::Ctc,
-            })
-        };
-        load().map_err(|e| {
-            model_error(
-                format!("qualified v4 CTC streaming pack {}", pack.identity()),
-                e,
-            )
-        })
-    }
     /// Recognition architecture of this loaded streaming graph group.
     pub fn head(&self) -> PackHead {
         self.profile.head()

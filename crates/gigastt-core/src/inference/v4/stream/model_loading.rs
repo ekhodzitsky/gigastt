@@ -51,4 +51,52 @@ impl V4StreamingEngine {
             )
         })
     }
+    /// Explicitly load a distinct pinned CTC streaming profile. No RNNT fallback.
+    pub fn load_ctc(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_ctc_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_ctc_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
+        let pack = QualifiedV4CtcStreamingPack::load(pack_dir)
+            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
+        Self::from_ctc_pack_with_runtime(&pack, mkl_runtime_dir)
+    }
+    /// Load the exact verified native CTC graph group and independent heads.
+    pub fn from_ctc_pack(
+        pack: &QualifiedV4CtcStreamingPack,
+        mkl_runtime_dir: &Path,
+    ) -> Result<Self, GigasttError> {
+        Self::from_ctc_pack_with_runtime(pack, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn from_ctc_pack_with_runtime(
+        pack: &QualifiedV4CtcStreamingPack,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
+        let load = || -> AnyResult<Self> {
+            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
+            Ok(Self {
+                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+                front: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Frontend)?)?,
+                step: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Step)?)?,
+                e2e: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::E2e)?),
+                raw: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::Raw)?),
+                request: Mutex::new(()),
+                active: AtomicUsize::new(0),
+                pack_identity: pack.identity().to_owned(),
+                profile: StreamProfile::Ctc,
+            })
+        };
+        load().map_err(|e| {
+            model_error(
+                format!("qualified v4 CTC streaming pack {}", pack.identity()),
+                e,
+            )
+        })
+    }
 }
