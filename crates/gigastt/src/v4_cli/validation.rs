@@ -22,8 +22,8 @@ pub(crate) fn validate_requested_profile(
     {
         ensure!(
             selection.is_some_and(V4Selection::supports_gigaam_vad),
-            "GigaAM VAD requires explicit --model-family gigaam_v4, --model-head rnnt, \
-             --model-precision fp32 and --transcript-style raw"
+            "GigaAM VAD requires explicit --model-family gigaam_v4, \
+             --model-head rnnt and --transcript-style raw"
         );
         ensure!(
             command == "transcribe" || !args.get_flag("delete_source"),

@@ -22,7 +22,7 @@ Options:
   --model-head <HEAD>     Explicit v4 head: rnnt or ctc. Env: GIGASTT_MODEL_HEAD.
   --transcript-style <STYLE>  Explicit v4 style: raw | e2e.
                          Env: GIGASTT_TRANSCRIPT_STYLE.
-  --model-precision <PRECISION>  Explicit v4 precision: fp32.
+  --model-precision <PRECISION>  fp32 only. Optional for gigaam_v4, required for gigaam_multilingual_v2.
                          Env: GIGASTT_MODEL_PRECISION.
   --language-hint <TAGS> Multilingual-v2 conditioning (auto or hyphen-separated tags).
                          Env: GIGASTT_LANGUAGE_HINT. Default: auto in that family only.
@@ -455,18 +455,18 @@ gigastt cache-gc [OPTIONS]
 
 Build the server with the optional Cargo feature `v4-mkl` in release mode
 on GNU Linux x86-64 and supply the [qualified v4 pack and MKL runtime](v4-pack-validation.md).
-Global model family/head/style/precision options do not change the legacy
-defaults. Each v4 full-context profile requires all five explicit options together
-and a local model directory. All qualified heads support `serve` and `transcribe`.
+The default family remains v3. Select `gigaam_v4` explicitly with a head,
+style, MKL runtime and local model directory. RNNT and CTC use FP32 even
+when `--model-precision fp32` is omitted. Both support `serve` and `transcribe`.
 The bilingual RNNT and CTC heads also support serial batch transcription ([RNNT](#explicit-v4-rnnt-offline-batch), [CTC](#explicit-v4-ctc-offline-batch)).
 
 ```sh
 gigastt transcribe audio.wav --model-dir /path/to/v4-pack \
-  --model-family gigaam_v4 --model-head rnnt --model-precision fp32 \
+  --model-family gigaam_v4 --model-head rnnt \
   --transcript-style e2e --v4-mkl-runtime-dir /path/to/runtime --format json
 
 gigastt serve --model-dir /path/to/v4-pack --model-family gigaam_v4 \
-  --model-head rnnt --model-precision fp32 --transcript-style raw \
+  --model-head rnnt --transcript-style raw \
   --v4-mkl-runtime-dir /path/to/runtime --enable-jobs
 
 ```
