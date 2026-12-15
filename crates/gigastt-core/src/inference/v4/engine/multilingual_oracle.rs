@@ -84,10 +84,10 @@ fn head(
         .iter()
         .map(|t| t.confidence)
         .collect::<Vec<_>>();
-    let words = word_report(&actual.words, &actual.word_spans);
+    let (words, author_confidence) = word_report(actual, &frames);
     let mut arrays = serde_json::Map::new();
     let mut checks = serde_json::Map::new();
-    let mut pass = actual.style == style && actual.words.len() == actual.word_spans.len();
+    let mut pass = actual.style == style;
     let metadata_valid = actual.duration_s == actual.grid.valid_samples() as f64 / 16_000.0
         && actual.words.iter().all(|w| {
             w.speaker.is_none()
@@ -123,7 +123,7 @@ fn head(
             });
         let confidence = number_array_equal(&probs, &reference["confidence"], 0.001);
         let aggregate = match (
-            actual.confidence,
+            author_confidence,
             reference["aggregate_confidence"].as_f64(),
         ) {
             (None, None) => reference["aggregate_confidence"].is_null(),
@@ -170,7 +170,7 @@ fn head(
     }
     Ok(
         json!({"pass":pass,"text":actual.text,"tokens":ids,"token_frames":frames,"confidence":probs,
-        "words":words,"duration_s":actual.duration_s,"aggregate_confidence":actual.confidence,
+        "words":words,"duration_s":actual.duration_s,"aggregate_confidence":author_confidence,
         "predictor_inputs":trace.predictor_inputs,"joint_inputs":trace.joint_inputs,
         "predictor_calls":predictors,"joiner_calls":joins,"joint_scored_rows":joins*8,
         "valid_joint_rows":rows,"checks":checks,"arrays":arrays,"metadata_valid":metadata_valid}),

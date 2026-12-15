@@ -106,7 +106,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
     let ids: Vec<_> = result.tokens.iter().map(|t| t.id).collect();
     let frames: Vec<_> = result.tokens.iter().map(|t| t.frame).collect();
     let confidences: Vec<_> = result.tokens.iter().map(|t| t.confidence).collect();
-    let groups = word_report(&result.words, &result.word_spans);
+    let (groups, author_confidence) = word_report(result, &frames);
     let mut arrays = serde_json::Map::new();
     let mut checks = serde_json::Map::new();
     let mut pass = true;
@@ -135,7 +135,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
                 && w.end <= result.duration_s + 1e-9
         });
     let reference_weighted = reference_weighted_confidence(reference)?;
-    let confidence_aggregate_ok = match (result.confidence, reference_weighted) {
+    let confidence_aggregate_ok = match (author_confidence, reference_weighted) {
         (None, None) => true,
         (Some(a), Some(b)) => (f64::from(a) - b).abs() <= 0.001,
         _ => false,
@@ -204,7 +204,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
         );
     }
     Ok(
-        json!({"pass":pass,"exact_official":exact,"metadata_ok":metadata_ok,"aggregate_confidence_ok":confidence_aggregate_ok,"duration_s":result.duration_s,"style":match result.style { TranscriptStyle::Raw => "raw", TranscriptStyle::E2e => "e2e" },"aggregate_confidence":result.confidence,"official_words":official_words,"official_counts":official_counts,"text":result.text,"tokens":ids,"token_frames":frames,"confidence":confidences,"words":groups,"predictor_inputs":result.trace.predictor_inputs,"joint_inputs":result.trace.joint_inputs,"predictor_calls":result.trace.predictor_inputs.len(),"joiner_calls":result.trace.joint_inputs.len(),"joint_scored_rows":result.trace.joint_inputs.len()*8,"valid_joint_rows":result.trace.joint_inputs.iter().map(|x|x[3]).sum::<usize>(),"arrays":arrays,"checks":checks}),
+        json!({"pass":pass,"exact_official":exact,"metadata_ok":metadata_ok,"aggregate_confidence_ok":confidence_aggregate_ok,"duration_s":result.duration_s,"style":match result.style { TranscriptStyle::Raw => "raw", TranscriptStyle::E2e => "e2e" },"aggregate_confidence":author_confidence,"official_words":official_words,"official_counts":official_counts,"text":result.text,"tokens":ids,"token_frames":frames,"confidence":confidences,"words":groups,"predictor_inputs":result.trace.predictor_inputs,"joint_inputs":result.trace.joint_inputs,"predictor_calls":result.trace.predictor_inputs.len(),"joiner_calls":result.trace.joint_inputs.len(),"joint_scored_rows":result.trace.joint_inputs.len()*8,"valid_joint_rows":result.trace.joint_inputs.iter().map(|x|x[3]).sum::<usize>(),"arrays":arrays,"checks":checks}),
     )
 }
 fn evaluate(

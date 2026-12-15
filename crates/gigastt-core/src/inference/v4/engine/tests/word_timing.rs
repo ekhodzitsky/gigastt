@@ -1,14 +1,51 @@
-use super::WordInfo;
+use super::{V4FrameGrid, V4Transcription, WordInfo, aggregate_confidence};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::ops::Range;
 
-pub(in super::super) fn word_report(words: &[WordInfo], spans: &[Range<usize>]) -> Vec<Value> {
+pub(in super::super) fn word_report(
+    result: &V4Transcription,
+    frames: &[usize],
+) -> (Vec<Value>, Option<f32>) {
+    assert_eq!(result.confidence, aggregate_confidence(&result.words));
+    author_word_report(
+        &result.words,
+        &result.word_spans,
+        (frames, |_| true),
+        &result.grid,
+    )
+}
+
+/// Compare the live word intervals before projecting groups onto the author timeline.
+pub(in super::super) fn author_word_report(
+    words: &[WordInfo],
+    spans: &[Range<usize>],
+    timing: (&[usize], impl Fn(usize) -> bool),
+    grid: &V4FrameGrid,
+) -> (Vec<Value>, Option<f32>) {
+    let (frames, is_spoken) = timing;
     assert_eq!(words.len(), spans.len());
-    words.iter().zip(spans).map(|(word, span)| json!({
-        "text": word.word, "start": word.start, "end": word.end, "confidence": word.confidence,
-        "speaker": word.speaker, "token_indices": span.clone().collect::<Vec<_>>(),
-    })).collect()
+    let frame = |index: usize| grid.frame_bounds(frames[index]).unwrap();
+    let mut groups = Vec::with_capacity(words.len());
+    let mut author_words = words.to_vec();
+    for (word, span) in author_words.iter_mut().zip(spans) {
+        assert!(!span.is_empty());
+        let start = frame(span.start).0;
+        let end = frame(span.end - 1).1;
+        let mut spoken = span.clone().filter(|&i| is_spoken(i));
+        assert_eq!(
+            word.start,
+            spoken.clone().next().map_or(start, |i| frame(i).0)
+        );
+        assert_eq!(word.end, spoken.next_back().map_or(end, |i| frame(i).1));
+        word.start = start;
+        word.end = end;
+        groups.push(json!({
+            "text": word.word, "start": start, "end": end, "confidence": word.confidence,
+            "speaker": word.speaker, "token_indices": span.clone().collect::<Vec<_>>(),
+        }));
+    }
+    (groups, aggregate_confidence(&author_words))
 }
 
 pub(in super::super) fn reference_weighted_confidence(reference: &Value) -> Result<Option<f64>> {
