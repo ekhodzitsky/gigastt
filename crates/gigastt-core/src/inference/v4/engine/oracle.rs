@@ -1,6 +1,9 @@
 //! Opt-in local model-backed differential test with externally frozen author data.
 //! Inputs and outputs are private operator-supplied files, not test fixtures in git.
-use super::*;
+use super::{
+    tests::{reference_weighted_confidence, word_report},
+    *,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -103,7 +106,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
     let ids: Vec<_> = result.tokens.iter().map(|t| t.id).collect();
     let frames: Vec<_> = result.tokens.iter().map(|t| t.frame).collect();
     let confidences: Vec<_> = result.tokens.iter().map(|t| t.confidence).collect();
-    let groups:Vec<_>=result.words.iter().zip(&result.word_spans).map(|(w,s)|json!({"text":w.word,"start":w.start,"end":w.end,"confidence":w.confidence,"speaker":w.speaker,"token_indices":s.clone().collect::<Vec<_>>() })).collect();
+    let groups = word_report(&result.words, &result.word_spans);
     let mut arrays = serde_json::Map::new();
     let mut checks = serde_json::Map::new();
     let mut pass = true;
@@ -131,25 +134,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
                 && w.end >= w.start
                 && w.end <= result.duration_s + 1e-9
         });
-    let reference_weighted = {
-        let refs = reference["author_word_confidence_groups"]
-            .as_array()
-            .context("missing confidence groups")?;
-        if refs.is_empty() {
-            None
-        } else {
-            let mut weighted = 0.0;
-            let mut weights = 0.0;
-            for word in refs {
-                let weight = word["end"].as_f64().context("word end")?
-                    - word["start"].as_f64().context("word start")?;
-                weighted += weight * word["confidence"].as_f64().context("word confidence")?;
-                weights += weight;
-            }
-            ensure!(weights > 0.0, "zero reference word durations");
-            Some(weighted / weights)
-        }
-    };
+    let reference_weighted = reference_weighted_confidence(reference)?;
     let confidence_aggregate_ok = match (result.confidence, reference_weighted) {
         (None, None) => true,
         (Some(a), Some(b)) => (f64::from(a) - b).abs() <= 0.001,

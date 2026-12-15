@@ -1,6 +1,6 @@
 //! Opt-in local comparison to the frozen CPU author and split Multilingual-v2 oracles.
 
-use super::{oracle::*, *};
+use super::{oracle::*, tests::word_report, *};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -84,10 +84,7 @@ fn head(
         .iter()
         .map(|t| t.confidence)
         .collect::<Vec<_>>();
-    let words:Vec<_> = actual.words.iter().zip(&actual.word_spans)
-        .map(|(w, s)| json!({"text":w.word,"start":w.start,"end":w.end,
-            "confidence":w.confidence,"speaker":w.speaker,"token_indices":s.clone().collect::<Vec<_>>() }))
-        .collect();
+    let words = word_report(&actual.words, &actual.word_spans);
     let mut arrays = serde_json::Map::new();
     let mut checks = serde_json::Map::new();
     let mut pass = actual.style == style && actual.words.len() == actual.word_spans.len();

@@ -355,3 +355,6 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
     assert!(third.tokens.is_empty());
     assert_eq!(predicts.load(Ordering::Relaxed), 2);
 }
+
+mod word_timing;
+pub(super) use word_timing::{reference_weighted_confidence, word_report};
