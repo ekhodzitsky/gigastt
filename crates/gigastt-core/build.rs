@@ -3,12 +3,14 @@ use std::{env, error::Error, io, path::PathBuf, process::Command};
 fn configure_v4() {
     println!("cargo:rustc-check-cfg=cfg(v4_inference)");
     println!("cargo:rustc-check-cfg=cfg(v4_mkl_runtime)");
-    if env::var_os("CARGO_FEATURE_V4_MKL").is_some()
+    let mkl = env::var_os("CARGO_FEATURE_V4_MKL").is_some()
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
-        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
-    {
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
+    if mkl {
         println!("cargo:rustc-cfg=v4_mkl_runtime");
+    }
+    if mkl || env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some() {
         println!("cargo:rustc-cfg=v4_inference");
     }
 }

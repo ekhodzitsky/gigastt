@@ -124,7 +124,7 @@ impl V4Frontend {
         match pack.descriptor().abi {
             PackAbi::V4RnntSplitV1 => {}
         }
-        Self::open(runtime_dir)
+        Self::with_mkl_dir(Some(runtime_dir))
     }
 
     /// Select the same verified author coefficient profile explicitly from
@@ -166,6 +166,17 @@ impl V4Frontend {
     /// Build the verified v4 acoustic frontend without a oneMKL runtime.
     pub fn portable() -> Result<Self> {
         Self::with_runtime(Fourier::Portable)
+    }
+
+    pub(super) fn with_mkl_dir(runtime_dir: Option<&Path>) -> Result<Self> {
+        if let Some(runtime_dir) = runtime_dir {
+            return Self::open(runtime_dir);
+        }
+        ensure!(
+            cfg!(feature = "v4-portable"),
+            "v4-mkl requires an explicit oneMKL runtime directory"
+        );
+        Self::portable()
     }
 
     fn with_runtime(runtime: Fourier) -> Result<Self> {
