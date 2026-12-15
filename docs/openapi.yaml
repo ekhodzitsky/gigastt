@@ -1174,18 +1174,18 @@ components:
           type: string
           example: gigaam-v3-rnnt
           description: >-
-            Stable identifier of the head actually loaded
-            (`gigaam-v3-rnnt`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, or `gigaam-multilingual-large-ctc`). During first-run model
+            Explicit v4 and Multilingual-v2 profiles use the full variant ID. Legacy IDs are
+            `gigaam-v3-rnnt`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc` and `gigaam-multilingual-large-ctc`. During first-run model
             download (prequantized INT8 bundle) the bootstrap responder reports `loading`.
         variant:
           type: string
-          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32]
+          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32, gigaam-multilingual-v2-rnnt-raw-fp32, gigaam-multilingual-v2-rnnt-e2e-fp32]
           example: rnnt
           description: Recognition head in use
         family:
           type: string
-          enum: [gigaam_v4]
-          description: Present for the explicit v4 file profile
+          enum: [gigaam_v4, gigaam_multilingual_v2]
+          description: Present for explicit v4 and Multilingual-v2 profiles
         head:
           type: string
           enum: [rnnt, ctc]
@@ -1197,7 +1197,9 @@ components:
           enum: [fp32]
         streaming:
           type: boolean
-          description: False for the explicit v4 file profile
+          description: True when the server also loaded a native WebSocket profile.
+        native_v4:
+          $ref: '#/components/schemas/NativeV4'
         file_vad:
           $ref: '#/components/schemas/V4FileVad'
         version:
@@ -1213,6 +1215,21 @@ components:
           example: true
           description: Whether inverse text normalization (numbers → digits) is active
 
+    NativeV4:
+      type: object
+      description: Native WebSocket defaults, present only when the matching streaming pack is loaded.
+      properties:
+        model_family: {type: string, enum: [gigaam_v4, gigaam_multilingual_v2]}
+        model_head: {type: string, enum: [rnnt, ctc]}
+        model_precision: {type: string, enum: [fp32]}
+        transcript_style: {type: string, enum: [raw, e2e]}
+        future_context_ms: {type: integer, enum: [160, 320, 640]}
+        supported_future_context_ms:
+          type: array
+          items: {type: integer, enum: [160, 320, 640]}
+        max_packet_bytes: {type: integer}
+        endpoint_mode: {type: string, enum: [manual]}
+        language_conditioning: {type: object, description: Multilingual-v2 conditioning settings}
     V4FileVad:
       type: object
       required: [type, max_audio_seconds]
@@ -1276,20 +1293,20 @@ components:
           type: string
           example: gigaam-v3-rnnt
           description: >-
-            Stable identifier of the head actually loaded
-            (`gigaam-v3-rnnt`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc`, or `gigaam-multilingual-large-ctc`).
+            Explicit v4 and Multilingual-v2 profiles use the full variant ID. Legacy IDs are
+            `gigaam-v3-rnnt`, `gigaam-v3-e2e-rnnt`, `gigaam-multilingual-ctc` and `gigaam-multilingual-large-ctc`.
         name:
           type: string
           example: GigaAM v3 RNN-T
         variant:
           type: string
-          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32]
+          enum: [rnnt, e2e_rnnt, ml_ctc, ml_ctc_large, gigaam-v4-rnnt-raw-fp32, gigaam-v4-rnnt-e2e-fp32, gigaam-v4-ctc-raw-fp32, gigaam-v4-ctc-e2e-fp32, gigaam-multilingual-v2-rnnt-raw-fp32, gigaam-multilingual-v2-rnnt-e2e-fp32]
           example: rnnt
           description: Recognition head in use
         family:
           type: string
-          enum: [gigaam_v4]
-          description: Present for the explicit v4 file profile
+          enum: [gigaam_v4, gigaam_multilingual_v2]
+          description: Present for explicit v4 and Multilingual-v2 profiles
         head:
           type: string
           enum: [rnnt, ctc]
@@ -1301,7 +1318,9 @@ components:
           enum: [fp32]
         streaming:
           type: boolean
-          description: False for the explicit v4 file profile
+          description: True when the server also loaded a native WebSocket profile.
+        native_v4:
+          $ref: '#/components/schemas/NativeV4'
         mode:
           type: string
           enum: [full_context]

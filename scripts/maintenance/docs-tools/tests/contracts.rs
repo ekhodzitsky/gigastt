@@ -253,8 +253,10 @@ fn openapi_block<'a>(source: &'a str, header: &str) -> &'a str {
 }
 
 #[test]
-fn test_openapi_model_heads_are_optional_and_allow_only_rnnt_and_ctc() {
+fn test_openapi_discovery_profiles_keep_legacy_metadata_optional() {
     let spec = include_str!("../../../../docs/openapi.yaml");
+    let capability = openapi_block(spec, "    NativeV4");
+    assert!(capability.contains("        future_context_ms:"));
     for (route, schema) in [("/health", "HealthResponse"), ("/v1/models", "ModelInfo")] {
         let path = openapi_block(spec, &format!("  {route}"));
         let success = openapi_block(path, "        \"200\"");
@@ -263,13 +265,36 @@ fn test_openapi_model_heads_are_optional_and_allow_only_rnnt_and_ctc() {
 
         let body = openapi_block(spec, &format!("    {schema}"));
         let required = openapi_block(body, "      required");
-        assert!(
-            !required.lines().any(|line| line.trim() == "- head"),
-            "{route}"
-        );
+        for key in ["head", "family", "streaming", "native_v4"] {
+            let item = format!("- {key}");
+            assert!(!required.lines().any(|line| line.trim() == item), "{route}");
+        }
+        check_choices(body);
+        assert!(openapi_block(body, "        streaming").contains("type: boolean"));
+        assert!(openapi_block(body, "        native_v4").contains("#/components/schemas/NativeV4"));
+    }
+}
 
-        let head = openapi_block(body, "        head");
-        let values = head
+fn check_choices(body: &str) {
+    let variants = [
+        "rnnt",
+        "e2e_rnnt",
+        "ml_ctc",
+        "ml_ctc_large",
+        "gigaam-v4-rnnt-raw-fp32",
+        "gigaam-v4-rnnt-e2e-fp32",
+        "gigaam-v4-ctc-raw-fp32",
+        "gigaam-v4-ctc-e2e-fp32",
+        "gigaam-multilingual-v2-rnnt-raw-fp32",
+        "gigaam-multilingual-v2-rnnt-e2e-fp32",
+    ];
+    for (field, expected) in [
+        ("variant", variants.as_slice()),
+        ("head", &["rnnt", "ctc"]),
+        ("family", &["gigaam_v4", "gigaam_multilingual_v2"]),
+    ] {
+        let property = openapi_block(body, &format!("        {field}"));
+        let values = property
             .lines()
             .find_map(|line| line.trim().strip_prefix("enum: ["))
             .unwrap();
@@ -279,6 +304,6 @@ fn test_openapi_model_heads_are_optional_and_allow_only_rnnt_and_ctc() {
             .split(',')
             .map(str::trim)
             .collect();
-        assert_eq!(allowed, ["rnnt", "ctc"].into(), "{route}");
+        assert_eq!(allowed, expected.iter().copied().collect(), "{field}");
     }
 }
