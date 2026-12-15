@@ -1,11 +1,6 @@
 //! Independently pinned, language-conditioned Multilingual-v2 streaming pack.
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 use super::multilingual::read_checked;
 use super::multilingual::{
     FilePin, checked_bytes, open_regular, parse_external_index, verify_file,
@@ -311,12 +306,7 @@ impl QualifiedMultilingualStreamingPack {
             TranscriptStyle::E2e => Role::E2eTokenizer,
         })
     }
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: Role,
@@ -342,30 +332,15 @@ impl QualifiedMultilingualStreamingPack {
     }
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 type ExternalBuffers = Vec<(String, std::sync::Arc<[u8]>)>;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedMultilingualStreamingGraph {
     role: Role,
     bytes: Vec<u8>,
     external: ExternalBuffers,
 }
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedMultilingualStreamingGraph {
     pub(crate) fn into_parts(self) -> (Role, Vec<u8>, ExternalBuffers) {
         (self.role, self.bytes, self.external)

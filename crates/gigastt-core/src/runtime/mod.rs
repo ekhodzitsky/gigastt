@@ -39,12 +39,7 @@ pub use ort::selection::ExecutionProviderChoice;
 pub(crate) use ort::selection::{
     auto_backend_name, bind_after_primary_failure, resolve_ort_provider,
 };
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use ort::v4::load_multilingual_cpu;
 #[allow(unused_imports)]
 pub use session::RuntimeSession;

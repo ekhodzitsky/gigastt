@@ -1,15 +1,7 @@
 //! Explicit qualified cached v4 streaming pack; full-context and legacy loaders
 //! do not admit this separate ABI.
 
-#[cfg(any(
-    test,
-    all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    )
-))]
+#[cfg(any(test, v4_inference))]
 use super::read_artifact_bytes;
 use super::{
     CHECKPOINT_SHA256, MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, MODEL_REVISION, PackArtifact,
@@ -453,27 +445,14 @@ impl QualifiedV4StreamingPack {
     pub fn identity(&self) -> &str {
         &self.identity
     }
-    #[cfg(any(
-        test,
-        all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )
-    ))]
+    #[cfg(any(test, v4_inference))]
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
         self.read_verified_bytes(match style {
             TranscriptStyle::Raw => StreamingArtifactRole::RawTokenizer,
             TranscriptStyle::E2e => StreamingArtifactRole::E2eTokenizer,
         })
     }
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: StreamingArtifactRole,
@@ -487,15 +466,7 @@ impl QualifiedV4StreamingPack {
             bytes: self.read_verified_bytes(role)?,
         })
     }
-    #[cfg(any(
-        test,
-        all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )
-    ))]
+    #[cfg(any(test, v4_inference))]
     fn read_verified_bytes(&self, role: StreamingArtifactRole) -> Result<Vec<u8>> {
         let artifact = self
             .descriptor
@@ -510,22 +481,12 @@ impl QualifiedV4StreamingPack {
     }
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedV4StreamingGraph {
     role: StreamingArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedV4StreamingGraph {
     pub(crate) fn role(&self) -> StreamingArtifactRole {
         self.role

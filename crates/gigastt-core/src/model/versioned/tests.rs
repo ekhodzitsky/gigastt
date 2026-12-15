@@ -422,12 +422,7 @@ fn test_qualified_v4_split_pack_local_hash_only() {
     }
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 #[test]
 fn test_versioned_graph_reverified_bytes_and_role() {
     let dir = tempfile::tempdir().unwrap();

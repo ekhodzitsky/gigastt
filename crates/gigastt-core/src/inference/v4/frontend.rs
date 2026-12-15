@@ -1,4 +1,4 @@
-//! Explicit v4 CPU MKL frontend; no legacy inference dispatch.
+//! v4 CPU log-mel extraction with explicit oneMKL and Rust frontends.
 
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
@@ -9,6 +9,7 @@ use crate::model::{
     QualifiedV4StreamingPack,
 };
 
+mod fft320;
 mod mkl;
 
 const WINDOW: usize = 320;
@@ -66,7 +67,7 @@ fn log_energy(energy: f32) -> f32 {
 pub(super) fn validate_pcm(samples: &[f32], valid_samples: usize) -> Result<V4FrameGrid> {
     ensure!(
         samples.len() <= MAX_SAMPLES,
-        "v4 MKL frontend supports at most 30 seconds per full-context buffer"
+        "v4 frontend supports at most 30 seconds per full-context buffer"
     );
     let grid = V4FrameGrid::new(samples.len(), valid_samples)?;
     ensure!(
@@ -101,12 +102,9 @@ struct MelBand {
     weights: Vec<f32>,
 }
 
-/// Explicitly side-loaded MKL frontend for the verified v4 split pack.
-///
-/// This is a synchronous full-context feature extractor, not inference or
-/// a streaming frontend. The runtime is one process-lifetime isolated group.
+/// Synchronous log-mel extraction for the verified v4 geometry.
 pub struct V4Frontend {
-    runtime: &'static mkl::MklRuntime,
+    runtime: Option<&'static mkl::MklRuntime>,
     window: Vec<f32>,
     bands: Vec<MelBand>,
 }
@@ -146,7 +144,15 @@ impl V4Frontend {
     // Both independently qualified profiles pin exactly these coefficients
     // and the same window, mel, FFT and accumulation semantics.
     pub(super) fn open(runtime_dir: &Path) -> Result<Self> {
-        let runtime = mkl::MklRuntime::open(runtime_dir)?;
+        Self::with_runtime(Some(mkl::MklRuntime::open(runtime_dir)?))
+    }
+
+    /// Build the verified v4 acoustic frontend without a oneMKL runtime.
+    pub fn portable() -> Result<Self> {
+        Self::with_runtime(None)
+    }
+
+    fn with_runtime(runtime: Option<&'static mkl::MklRuntime>) -> Result<Self> {
         let coeff: Vec<f32> = COEFFICIENTS
             .as_chunks::<4>()
             .0
@@ -190,30 +196,11 @@ impl V4Frontend {
     pub fn compute_padded(&self, samples: &[f32], valid_samples: usize) -> Result<V4Features> {
         let grid = validate_pcm(samples, valid_samples)?;
         let frames = grid.mel_frames();
-        let mut input = AlignedFloats::new(frames * WINDOW, 0.0)?;
-        let mut spectrum = AlignedFloats::new(frames * BINS * 2, f32::NAN)?;
-        for (frame, row) in input
-            .as_mut_slice()
-            .as_chunks_mut::<WINDOW>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
-            let start = frame * HOP;
-            for (i, value) in row.iter_mut().enumerate() {
-                *value = samples[start + i] * self.window[i];
-            }
-        }
-        self.runtime.forward(&mut input, &mut spectrum, frames)?;
+        let (_input, spectrum) = self.transform(samples, frames)?;
         // This is the qualified Rust post-FFT arithmetic, independent of the
         // original v3 MelSpectrogram's coefficient and FFT policies.
-        let power: Vec<f32> = spectrum
-            .as_slice()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|z| z[0] * z[0] + z[1] * z[1])
-            .collect();
+        let bins = spectrum.as_slice().as_chunks::<2>().0;
+        let power: Vec<f32> = bins.iter().map(|&[re, im]| re * re + im * im).collect();
         let mut values = vec![0.0_f32; MELS * frames];
         #[cfg(test)]
         let mut mel = values.clone();
@@ -239,12 +226,39 @@ impl V4Frontend {
             grid,
             #[cfg(test)]
             trace: FeatureTrace {
-                windowed: input.as_slice().to_vec(),
+                windowed: _input.as_slice().to_vec(),
                 spectrum: spectrum.as_slice().to_vec(),
                 power,
                 mel,
             },
         })
+    }
+
+    fn transform(&self, samples: &[f32], frames: usize) -> Result<(AlignedFloats, AlignedFloats)> {
+        let mut input = AlignedFloats::new(frames * WINDOW, 0.0)?;
+        let mut spectrum = AlignedFloats::new(frames * BINS * 2, f32::NAN)?;
+        for (frame, row) in input
+            .as_mut_slice()
+            .as_chunks_mut::<WINDOW>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let start = frame * HOP;
+            for (i, value) in row.iter_mut().enumerate() {
+                *value = samples[start + i] * self.window[i];
+            }
+        }
+        if let Some(runtime) = self.runtime {
+            runtime.forward(&mut input, &mut spectrum, frames)?;
+        } else {
+            let rows = input.as_slice().as_chunks::<WINDOW>().0;
+            let bins = spectrum.as_mut_slice().as_chunks_mut::<{ BINS * 2 }>().0;
+            for (row, slot) in rows.iter().zip(bins) {
+                slot.copy_from_slice(fft320::fft(row).as_flattened());
+            }
+        }
+        Ok((input, spectrum))
     }
 }
 

@@ -14,19 +14,9 @@
 
 mod cache;
 mod download;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod gigaam_vad;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use gigaam_vad::VerifiedGigaamVadGraph;
 mod manifest;
 mod progress;
@@ -59,12 +49,7 @@ pub use versioned::{
     V4StreamContext, VersionedPackDescriptor, ctc_classes, multilingual_streaming_graph_specs,
     multilingual_v2_abi,
 };
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use versioned::{
     VerifiedMultilingualStreamingGraph, VerifiedMultilingualV2Graph, VerifiedV4CtcGraph,
     VerifiedV4CtcStreamingGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,
