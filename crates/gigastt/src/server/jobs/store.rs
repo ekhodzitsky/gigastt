@@ -358,12 +358,7 @@ pub trait JobStore: Send + Sync + 'static {
 
 struct JobEntry {
     job: Job,
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     language_hint: Option<gigastt_core::inference::v4::LanguageHint>,
 }
 
@@ -371,12 +366,7 @@ impl JobEntry {
     fn legacy(job: Job) -> Self {
         Self {
             job,
-            #[cfg(all(
-                feature = "v4-mkl",
-                target_os = "linux",
-                target_arch = "x86_64",
-                target_env = "gnu"
-            ))]
+            #[cfg(v4_inference)]
             language_hint: None,
         }
     }
@@ -454,12 +444,7 @@ impl InMemoryJobStore {
         Ok(id)
     }
 
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn create_with_language_hint(
         &self,
         job: Job,
@@ -471,12 +456,7 @@ impl InMemoryJobStore {
         })
     }
 
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn language_hint(
         &self,
         id: &str,

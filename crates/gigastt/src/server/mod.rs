@@ -18,23 +18,13 @@ mod ws;
 
 pub use config::{OriginPolicy, RuntimeLimits, ServerConfig};
 pub use http::EngineBuilder;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use http::v4::{
     run_multilingual_v2_files, run_multilingual_v2_files_with_streaming, run_v4_ctc_files,
     run_v4_ctc_files_with_streaming, run_v4_files, run_v4_files_with_gigaam_vad,
     run_v4_files_with_streaming, v4_ctc_result, v4_result,
 };
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use ws::native_v4::NativeV4Streaming;
 
 use anyhow::Result;
