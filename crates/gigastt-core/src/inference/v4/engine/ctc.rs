@@ -219,9 +219,17 @@ pub struct V4CtcEngine {
 impl V4CtcEngine {
     /// Verify a local CTC pack and load its CPU graphs and MKL frontend.
     pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let pack = QualifiedV4CtcPack::load(pack_dir)
             .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
-        Self::from_pack(&pack, mkl_runtime_dir)
+        Self::from_pack_with_runtime(&pack, mkl_runtime_dir)
     }
 
     /// Load a validated CTC pack, reverifying the consumed configuration and graphs.
@@ -229,9 +237,17 @@ impl V4CtcEngine {
         pack: &QualifiedV4CtcPack,
         mkl_runtime_dir: &Path,
     ) -> Result<Self, GigasttError> {
+        Self::from_pack_with_runtime(pack, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn from_pack_with_runtime(
+        pack: &QualifiedV4CtcPack,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
             Ok(Self {
-                frontend: V4Frontend::from_ctc_pack(pack, mkl_runtime_dir)?,
+                frontend: V4Frontend::with_mkl_dir(mkl_runtime_dir)?,
                 encoder: load_verified_ctc_cpu(pack.read_graph(CtcArtifactRole::Encoder)?)?,
                 raw: CtcHead::load(pack, TranscriptStyle::Raw)?,
                 e2e: CtcHead::load(pack, TranscriptStyle::E2e)?,

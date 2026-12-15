@@ -109,9 +109,17 @@ impl GigaamVad {
     /// Verify and load the exact local VAD ONNX file and pinned MKL runtime.
     /// No default path resolution, download, mutable model cache or fallback.
     pub fn load(graph: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(graph, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        graph: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let load = || -> anyhow::Result<Self> {
             let graph = VerifiedGigaamVadGraph::read(graph)?;
-            let frontend = V4Frontend::open(mkl_runtime_dir)?;
+            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let session = load_verified_vad_cpu(graph)?;
             Ok(Self {
                 frontend,
