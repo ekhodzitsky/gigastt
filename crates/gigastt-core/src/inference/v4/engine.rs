@@ -221,16 +221,32 @@ pub struct V4Engine {
 impl V4Engine {
     /// Load the exact local versioned pack and explicit qualified MKL runtime.
     pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let pack = QualifiedV4Pack::load(pack_dir)
             .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
-        Self::from_pack(&pack, mkl_runtime_dir)
+        Self::from_pack_with_runtime(&pack, mkl_runtime_dir)
     }
     /// Build from a validated pack snapshot. The tokenizer and graph bytes are
     /// reverified at their actual parser/session boundary. The encoder bytes
     /// are loaded from memory, not a later unverified path open.
     pub fn from_pack(pack: &QualifiedV4Pack, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::from_pack_with_runtime(pack, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn from_pack_with_runtime(
+        pack: &QualifiedV4Pack,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::from_pack(pack, mkl_runtime_dir)?;
+            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let encoder = load_verified_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
             let raw = Head::load(pack, TranscriptStyle::Raw)?;
             let e2e = Head::load(pack, TranscriptStyle::E2e)?;

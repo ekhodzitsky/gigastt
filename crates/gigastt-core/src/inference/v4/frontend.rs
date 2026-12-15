@@ -10,6 +10,7 @@ use crate::model::{
 };
 
 mod fft320;
+#[cfg(v4_mkl_runtime)]
 mod mkl;
 
 const WINDOW: usize = 320;
@@ -52,6 +53,7 @@ impl AlignedFloats {
     fn as_slice(&self) -> &[f32] {
         &self.storage[self.offset..self.offset + self.len]
     }
+    #[cfg(any(test, v4_mkl_runtime))]
     fn guards_intact(&self) -> bool {
         self.storage[..self.offset]
             .iter()
@@ -102,9 +104,15 @@ struct MelBand {
     weights: Vec<f32>,
 }
 
+enum Fourier {
+    Portable,
+    #[cfg(v4_mkl_runtime)]
+    Mkl(&'static mkl::MklRuntime),
+}
+
 /// Synchronous log-mel extraction for the verified v4 geometry.
 pub struct V4Frontend {
-    runtime: Option<&'static mkl::MklRuntime>,
+    runtime: Fourier,
     window: Vec<f32>,
     bands: Vec<MelBand>,
 }
@@ -116,7 +124,7 @@ impl V4Frontend {
         match pack.descriptor().abi {
             PackAbi::V4RnntSplitV1 => {}
         }
-        Self::open(runtime_dir)
+        Self::with_mkl_dir(Some(runtime_dir))
     }
 
     /// Select the same verified author coefficient profile explicitly from
@@ -144,15 +152,34 @@ impl V4Frontend {
     // Both independently qualified profiles pin exactly these coefficients
     // and the same window, mel, FFT and accumulation semantics.
     pub(super) fn open(runtime_dir: &Path) -> Result<Self> {
-        Self::with_runtime(Some(mkl::MklRuntime::open(runtime_dir)?))
+        #[cfg(v4_mkl_runtime)]
+        {
+            Self::with_runtime(Fourier::Mkl(mkl::MklRuntime::open(runtime_dir)?))
+        }
+        #[cfg(not(v4_mkl_runtime))]
+        anyhow::bail!(
+            "oneMKL runtime at {} requires GNU/Linux x86-64",
+            runtime_dir.display()
+        )
     }
 
     /// Build the verified v4 acoustic frontend without a oneMKL runtime.
     pub fn portable() -> Result<Self> {
-        Self::with_runtime(None)
+        Self::with_runtime(Fourier::Portable)
     }
 
-    fn with_runtime(runtime: Option<&'static mkl::MklRuntime>) -> Result<Self> {
+    pub(super) fn with_mkl_dir(runtime_dir: Option<&Path>) -> Result<Self> {
+        if let Some(runtime_dir) = runtime_dir {
+            return Self::open(runtime_dir);
+        }
+        ensure!(
+            cfg!(feature = "v4-portable"),
+            "v4-mkl requires an explicit oneMKL runtime directory"
+        );
+        Self::portable()
+    }
+
+    fn with_runtime(runtime: Fourier) -> Result<Self> {
         let coeff: Vec<f32> = COEFFICIENTS
             .as_chunks::<4>()
             .0
@@ -249,13 +276,15 @@ impl V4Frontend {
                 *value = samples[start + i] * self.window[i];
             }
         }
-        if let Some(runtime) = self.runtime {
-            runtime.forward(&mut input, &mut spectrum, frames)?;
-        } else {
-            let rows = input.as_slice().as_chunks::<WINDOW>().0;
-            let bins = spectrum.as_mut_slice().as_chunks_mut::<{ BINS * 2 }>().0;
-            for (row, slot) in rows.iter().zip(bins) {
-                slot.copy_from_slice(fft320::fft(row).as_flattened());
+        match self.runtime {
+            #[cfg(v4_mkl_runtime)]
+            Fourier::Mkl(runtime) => runtime.forward(&mut input, &mut spectrum, frames)?,
+            Fourier::Portable => {
+                let rows = input.as_slice().as_chunks::<WINDOW>().0;
+                let bins = spectrum.as_mut_slice().as_chunks_mut::<{ BINS * 2 }>().0;
+                for (row, slot) in rows.iter().zip(bins) {
+                    slot.copy_from_slice(fft320::fft(row).as_flattened());
+                }
             }
         }
         Ok((input, spectrum))

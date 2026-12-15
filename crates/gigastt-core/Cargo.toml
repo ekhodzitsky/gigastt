@@ -65,6 +65,7 @@ ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxru
 quantize = ["dep:gigastt-quantize"]
 # Explicit side-loaded oneMKL frontend for qualified v4 packs (GNU Linux x86-64 only).
 v4-mkl = []
+v4-portable = ["v4-mkl"]
 candle = ["dep:candle-core", "dep:candle-nn", "dep:safetensors"]
 ane = ["dep:tar", "dep:objc2", "dep:objc2-core-ml", "dep:objc2-foundation", "dep:half"]
 # Private/unstable: exposes internal items (tokenizer module + synthetic

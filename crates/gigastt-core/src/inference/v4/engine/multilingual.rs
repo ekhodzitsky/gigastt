@@ -28,9 +28,17 @@ pub struct MultilingualV2Engine {
 impl MultilingualV2Engine {
     /// Verify and load an explicit local split pack and MKL runtime directory.
     pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let pack = QualifiedMultilingualV2Pack::load(pack_dir)
             .map_err(|error| model_error(pack_dir.display().to_string(), error))?;
-        Self::from_pack(&pack, mkl_runtime_dir)
+        Self::from_pack_with_runtime(&pack, mkl_runtime_dir)
     }
 
     /// Create sessions from the exact graph and external-data bytes reverified
@@ -39,8 +47,16 @@ impl MultilingualV2Engine {
         pack: &QualifiedMultilingualV2Pack,
         mkl_runtime_dir: &Path,
     ) -> Result<Self, GigasttError> {
+        Self::from_pack_with_runtime(pack, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn from_pack_with_runtime(
+        pack: &QualifiedMultilingualV2Pack,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::open(mkl_runtime_dir)?;
+            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let encoder = load_multilingual_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
             let load_head = |style, decoder, joint| -> AnyResult<Head> {
                 Ok(Head {
