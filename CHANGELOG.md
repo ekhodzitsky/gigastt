@@ -13,6 +13,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Respect a custom `manifest.toml` in `gigastt download`. Reject conflicting model selections before fetching files.
 - Document Multilingual-v2 model identifiers and native WebSocket capabilities in the health and model discovery schemas.
 - Show runnable examples in the help for single files, batch transcription and directory watching.
 - Fix `gigastt serve --stream-stable-prefix=false`. The bare flag still enables stable prefixes. Group advanced server settings by topic and keep both Conv options in long help only.

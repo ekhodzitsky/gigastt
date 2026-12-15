@@ -103,21 +103,14 @@ fn prune_coreml(dir: &std::path::Path, dry_run: bool, action: &str) -> anyhow::R
     Ok(())
 }
 
-async fn fetch_assets(args: crate::DownloadArgs) -> anyhow::Result<()> {
+async fn fetch_assets(args: crate::DownloadArgs, explicit_variant: bool) -> anyhow::Result<()> {
     let model_dir = args.model_dir;
-    let model_variant = args.model_variant;
-    if model_variant.is_ctc() {
-        // CTC heads: HF pre-quantized INT8 encoder (+ vocab) directly.
-        model::ensure_model_variant(Some(model_variant), &model_dir).await?;
-    } else {
-        // RNN-T: lean INT8 bundle from the pinned Release.
-        model::ensure_prequantized_model_variant(Some(model_variant), &model_dir).await?;
-    }
+    let manifest = std::path::Path::new(&model_dir).join(model::MANIFEST_FILE);
+    let requested = (explicit_variant || !manifest.try_exists()?).then_some(args.model_variant);
+    model::ensure_model_variant(requested, &model_dir).await?;
     #[cfg(feature = "diarization")]
-    {
-        if !args.skip_diarization {
-            model::ensure_speaker_model(&model_dir).await?;
-        }
+    if !args.skip_diarization {
+        model::ensure_speaker_model(&model_dir).await?;
     }
     #[cfg(feature = "ane")]
     if args.ane {
@@ -157,11 +150,18 @@ fn report_download(model_dir: String, result: anyhow::Result<()>) {
 }
 
 /// Keep synchronous hashing off the task that listens for Ctrl-C.
-pub(crate) async fn run_download(args: crate::DownloadArgs) -> anyhow::Result<()> {
+pub(crate) async fn run_download(
+    args: crate::DownloadArgs,
+    matches: &clap::ArgMatches,
+) -> anyhow::Result<()> {
+    let explicit_variant = matches
+        .subcommand_matches("download")
+        .and_then(|m| m.value_source("model_variant"))
+        != Some(clap::parser::ValueSource::DefaultValue);
     model::set_progress_mode(args.progress);
     let model_dir = args.model_dir.clone();
     tokio::select! {
-        joined = tokio::spawn(fetch_assets(args)) => {
+        joined = tokio::spawn(fetch_assets(args, explicit_variant)) => {
             let result = joined.map_err(|e| anyhow::anyhow!("download task failed: {e}")).and_then(|r| r);
             report_download(model_dir, result);
         }
