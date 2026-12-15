@@ -2,9 +2,9 @@
 
 use anyhow::Result as AnyResult;
 use parking_lot::{Mutex, MutexGuard};
-use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use std::{ops::Range, path::Path};
 
 use super::{
     LanguageHint, V4Features, V4FrameGrid, V4Frontend, V4Tokenizer, frontend::validate_pcm,
@@ -15,6 +15,7 @@ use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
 use crate::transcript::{WordInfo, aggregate_confidence};
 
 mod ctc;
+mod words;
 pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
 pub(super) mod decode;
 mod vad_file;
@@ -96,7 +97,7 @@ pub struct V4Transcription {
     #[cfg(test)]
     trace: decode::Trace,
     #[cfg(test)]
-    word_spans: Vec<std::ops::Range<usize>>,
+    word_spans: Vec<Range<usize>>,
 }
 
 /// Both independent output styles from a single shared acoustic encoder call.
@@ -168,13 +169,14 @@ impl Head {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
         let ids: Vec<usize> = trajectory.tokens.iter().map(|t| t.id).collect();
-        let frames: Vec<usize> = trajectory.tokens.iter().map(|t| t.frame).collect();
-        let probabilities: Vec<f64> = trajectory.tokens.iter().map(|t| t.confidence).collect();
         let text = self.tokenizer.decode(&ids).map_err(inference_error)?;
-        let (words, _word_spans) = self
-            .tokenizer
-            .word_infos(&ids, &frames, &probabilities, &grid)
+        let pieces = ids
+            .iter()
+            .map(|&id| self.tokenizer.id_to_piece(id))
+            .collect::<AnyResult<Vec<_>>>()
             .map_err(inference_error)?;
+        let (words, _word_spans) =
+            words::rnnt_words(&pieces, &trajectory.tokens, &grid).map_err(inference_error)?;
         let confidence = aggregate_confidence(&words);
         decode::check_cancel(cancel)?;
         Ok(V4Transcription {

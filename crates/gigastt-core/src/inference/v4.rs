@@ -351,44 +351,6 @@ impl V4Tokenizer {
             .collect::<Result<Vec<_>>>()?;
         group_words(pieces.into_iter(), frames, grid)
     }
-
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
-    fn word_infos(
-        &self,
-        ids: &[usize],
-        frames: &[usize],
-        probabilities: &[f64],
-        grid: &V4FrameGrid,
-    ) -> Result<(
-        Vec<crate::transcript::WordInfo>,
-        Vec<std::ops::Range<usize>>,
-    )> {
-        ensure!(
-            probabilities.len() == ids.len()
-                && probabilities.iter().all(|v| (0.0..=1.0).contains(v)),
-            "invalid v4 token confidence"
-        );
-        let pieces = ids
-            .iter()
-            .map(|&id| self.id_to_piece(id))
-            .collect::<Result<Vec<_>>>()?;
-        let mut words = Vec::new();
-        let mut spans = Vec::new();
-        for (word, span) in group_word_spans(pieces.into_iter(), frames, grid)? {
-            let confidence =
-                (probabilities[span.clone()].iter().sum::<f64>() / span.len() as f64) as f32;
-            words.push(crate::transcript::WordInfo::new(
-                word.text, word.start, word.end, confidence, None,
-            ));
-            spans.push(span);
-        }
-        Ok((words, spans))
-    }
 }
 
 fn group_words<'a>(
