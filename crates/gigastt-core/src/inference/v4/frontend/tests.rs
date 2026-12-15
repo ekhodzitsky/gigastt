@@ -240,3 +240,16 @@ fn test_v4_mkl_pinned_author_frontend_parity() {
     fake.check(2);
     println!("V4_MKL_BASE_FAKE_UNCHANGED PASS");
 }
+
+#[path = "fft320/fft32.rs"]
+mod radix32;
+#[path = "fft320/fft5.rs"]
+mod radix5;
+#[test]
+fn test_v4_fft_radices_keep_impulse_flat() {
+    let impulse = |i| if i == 0 { [1., 0.] } else { [0., 0.] };
+    let (mut large, mut small) = (std::array::from_fn(impulse), std::array::from_fn(impulse));
+    radix32::fft32(&mut large);
+    radix5::fft5(&mut small);
+    assert_eq!((large, small), ([[1., 0.]; 32], [[1., 0.]; 5]));
+}
