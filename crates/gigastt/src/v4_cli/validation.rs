@@ -92,7 +92,7 @@ fn validate_runtime(command: &str, args: &ArgMatches, directory: bool) -> Result
     }
     ensure!(
         cfg!(v4_inference),
-        "v4 requires a GNU Linux x86-64 build with --features v4-mkl"
+        "v4 requires a GNU Linux x86-64 build with --features v4-mkl or --features v4-portable"
     );
     Ok(())
 }

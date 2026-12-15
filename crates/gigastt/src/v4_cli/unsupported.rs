@@ -3,7 +3,8 @@ use super::{ServerModels, V4Selection};
 use anyhow::{Result, bail};
 use std::path::PathBuf;
 
-const MISSING_RUNTIME: &str = "v4 requires a GNU Linux x86-64 build with --features v4-mkl";
+const MISSING_RUNTIME: &str =
+    "v4 requires a GNU Linux x86-64 build with --features v4-mkl or --features v4-portable";
 
 pub(crate) async fn transcribe(
     _selection: V4Selection,

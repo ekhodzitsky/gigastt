@@ -774,7 +774,7 @@ crates/gigastt/src/server/metrics.rs | function lines | render_prometheus | 1	93
 crates/gigastt/src/server/middleware.rs | arguments | observe_http_request | 1	5
 crates/gigastt/src/server/middleware.rs | function lines | origin_middleware | 1	61
 crates/gigastt/src/server/middleware/tests.rs | function lines | test_origin_middleware_integration | 1	97
-crates/gigastt/src/server/openai/mod.rs | file lines | - | 1	500
+crates/gigastt/src/server/openai/mod.rs | file lines | - | 1	495
 crates/gigastt/src/server/openai/mod.rs | function lines | apply_openai_form_field | 1	50
 crates/gigastt/src/server/openai/mod.rs | function lines | parse_openai_multipart_mode | 1	102
 crates/gigastt/src/server/openai/mod.rs | function lines | render_openai_response | 1	41
@@ -943,7 +943,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	18123
+crates/gigastt | crate lines | - | 1	18119
 crates/gigastt-core | crate lines | - | 1	43752
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
