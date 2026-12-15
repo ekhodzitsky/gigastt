@@ -19,14 +19,7 @@ pub(crate) const PACK_IDS: [&str; 5] = [
     VAD_PACK,
 ];
 
-pub(crate) fn validate_options(
-    args: &ArgMatches,
-    progress: ProgressMode,
-    offline: bool,
-    pack: &str,
-    archive: Option<&Path>,
-    pack_index: Option<&Path>,
-) -> Result<()> {
+fn reject_legacy_options(args: &ArgMatches) -> Result<()> {
     for id in [
         "model_dir",
         "model_variant",
@@ -50,26 +43,42 @@ pub(crate) fn validate_options(
             id.replace('_', "-")
         );
     }
+    Ok(())
+}
+
+pub(crate) fn validate_options(
+    args: &ArgMatches,
+    download: &crate::DownloadArgs,
+    offline: bool,
+) -> Result<()> {
+    reject_legacy_options(args)?;
+    let pack = download
+        .pack
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("missing pack"))?;
     ensure!(
-        progress == ProgressMode::Human,
+        download.progress == ProgressMode::Human,
         "Explicit pack installation requires --progress human"
     );
     let offline = offline
         || std::env::var_os("GIGASTT_OFFLINE")
             .is_some_and(|value| !value.is_empty() && value != "0");
     if pack == RNNT_PACK {
-        ensure!(pack_index.is_none(), "The RNNT pack uses --archive FILE");
         ensure!(
-            !offline || archive.is_some(),
+            download.pack_index.is_none(),
+            "The RNNT pack uses --archive FILE"
+        );
+        ensure!(
+            !offline || download.archive.is_some(),
             "Offline mode requires --archive FILE for explicit pack installation"
         );
     } else {
         ensure!(
-            archive.is_none(),
+            download.archive.is_none(),
             "Supplemental packs use --pack-index FILE"
         );
         ensure!(
-            !offline || pack_index.is_some(),
+            !offline || download.pack_index.is_some(),
             "Offline mode requires --pack-index FILE for supplemental pack installation"
         );
     }
@@ -78,32 +87,27 @@ pub(crate) fn validate_options(
 
 /// Handle explicit signed pack downloads before the legacy inference CLI.
 pub(crate) async fn install_if_requested(cli: &crate::Cli, matches: &ArgMatches) -> Result<bool> {
-    let crate::Commands::Download {
-        pack: Some(pack),
-        destination,
-        archive,
-        pack_index,
-        progress,
-        ..
-    } = &cli.command
-    else {
+    let crate::Commands::Download(download) = &cli.command else {
+        return Ok(false);
+    };
+    let Some(pack) = download.pack.as_deref() else {
         return Ok(false);
     };
     let args = matches
         .subcommand_matches("download")
         .ok_or_else(|| anyhow::anyhow!("missing download arguments"))?;
-    let destination = destination
+    let destination = download
+        .destination
         .as_deref()
         .ok_or_else(|| anyhow::anyhow!("--pack requires --destination PATH"))?;
-    validate_options(
-        args,
-        *progress,
-        cli.offline,
+    validate_options(args, download, cli.offline)?;
+    install(
+        destination,
         pack,
-        archive.as_deref(),
-        pack_index.as_deref(),
-    )?;
-    install(destination, pack, archive.as_deref(), pack_index.as_deref()).await?;
+        download.archive.as_deref(),
+        download.pack_index.as_deref(),
+    )
+    .await?;
     Ok(true)
 }
 

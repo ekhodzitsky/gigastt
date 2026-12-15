@@ -1,4 +1,4 @@
-//! CLI parse tests for `gigastt` subcommands. Homed next to `main.rs`.
+//! CLI parse tests for `gigastt` subcommands.
 
 pub(super) use super::serve::ServeProfile;
 pub(super) use super::*;
@@ -10,6 +10,7 @@ mod batch;
 mod download;
 mod parse;
 mod serve;
+mod server_options;
 mod tests;
 mod transcribe;
 

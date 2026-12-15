@@ -469,15 +469,13 @@ pub(crate) async fn run_serve(
     );
 
     if let Some(selection) = v4_selection {
-        return crate::v4_cli::serve(
-            selection,
-            args.model_dir,
-            args.v4_file_vad_model,
-            args.v4_streaming_model_dir,
-            args.v4_streaming_future_context_ms.unwrap_or(320),
-            server_config,
-        )
-        .await;
+        let models = crate::v4_cli::ServerModels {
+            model_dir: args.model_dir,
+            file_vad_model: args.v4_file_vad_model,
+            streaming_dir: args.v4_streaming_model_dir,
+            future_context_ms: args.v4_streaming_future_context_ms.unwrap_or(320),
+        };
+        return crate::v4_cli::serve(selection, models, server_config).await;
     }
 
     // Shared recipe: first-run boot and `POST /v1/admin/reload` both

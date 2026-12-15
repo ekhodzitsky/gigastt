@@ -1,5 +1,7 @@
 //! Session-owned, native cached v4 RNNT and CTC streaming. No legacy window cursor.
 
+mod slots;
+
 use anyhow::{Context, Result as AnyResult, ensure};
 use parking_lot::Mutex;
 use std::path::Path;
@@ -637,13 +639,7 @@ impl V4StreamingEngine {
                 message: "streaming model family and conditioning disagree".into(),
             });
         }
-        self.active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < V4_STREAM_MAX_SESSIONS).then_some(count + 1)
-            })
-            .map_err(|_| GigasttError::InvalidInput {
-                message: "v4 streaming session limit reached".into(),
-            })?;
+        slots::reserve(&self.active)?;
         let mut session = V4StreamingSession {
             engine: self.clone(),
             context,

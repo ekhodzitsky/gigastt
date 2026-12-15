@@ -13,10 +13,12 @@ use std::time::Duration;
 
 mod paths;
 mod storage;
+mod watch;
 pub use paths::{
     SUPPORTED_EXTENSIONS, collect_audio_files, is_audio_file, output_path_for, parse_formats,
 };
 use storage::{Destinations, Directories};
+pub use watch::run_watch;
 
 /// Injectable transcription step: maps an audio file path to its result. The
 /// production closure checks out a pool triplet and calls
@@ -78,12 +80,41 @@ pub struct WatchOptions {
 
 /// Shared per-run state handed to every processing task.
 struct ProcessCtx {
-    output_dir: PathBuf,
+    dirs: Directories,
     formats: Vec<ExportFormat>,
     render_opts: RenderOpts,
-    move_to: Option<PathBuf>,
     delete_source: bool,
     transcribe: TranscribeFn,
+}
+
+impl ProcessCtx {
+    fn prepare(opts: &BatchOptions, transcribe: TranscribeFn) -> anyhow::Result<Self> {
+        Ok(Self {
+            dirs: Directories::prepare(opts)?,
+            formats: opts.formats.clone(),
+            render_opts: opts.render_opts,
+            delete_source: opts.delete_source,
+            transcribe,
+        })
+    }
+
+    fn destinations(&self, source: &Path) -> anyhow::Result<Destinations> {
+        Destinations::plan(
+            source,
+            &self.dirs.output,
+            &self.formats,
+            self.dirs.archive.as_deref(),
+        )
+    }
+
+    fn scan_inputs(&self) -> anyhow::Result<Vec<PathBuf>> {
+        let mut files = collect_audio_files(&self.dirs.input)?;
+        // Sources moved by earlier runs must not be picked up again.
+        if let Some(excluded) = &self.dirs.archive {
+            files.retain(|p| !p.starts_with(excluded));
+        }
+        Ok(files)
+    }
 }
 
 /// One attempt: transcribe, render every format, then apply the post-success
@@ -96,8 +127,7 @@ async fn process_one_attempt(
 ) -> anyhow::Result<()> {
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         signature.ensure_unchanged(&path)?;
-        let destinations =
-            Destinations::plan(&path, &ctx.output_dir, &ctx.formats, ctx.move_to.as_deref())?;
+        let destinations = ctx.destinations(&path)?;
         destinations.ensure_unused()?;
         let result = (ctx.transcribe)(path.clone())?;
         signature.ensure_unchanged(&path)?;
@@ -162,26 +192,11 @@ async fn process_with_retries(
     }
 }
 
-/// Scan the input root, excluding anything under the move-to directory (files
-/// moved there by earlier runs must not be picked up again).
-fn scan_inputs(input_root: &Path, move_to: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
-    let mut files = collect_audio_files(input_root)?;
-    if let Some(excluded) = move_to {
-        files.retain(|p| !p.starts_with(excluded));
-    }
-    Ok(files)
-}
-
 /// Refuse a conflicting batch before any report or archive is published.
-fn check_batch_destinations(
-    files: &[PathBuf],
-    dirs: &Directories,
-    formats: &[ExportFormat],
-) -> anyhow::Result<()> {
+fn check_batch_destinations(files: &[PathBuf], ctx: &ProcessCtx) -> anyhow::Result<()> {
     let mut planned = std::collections::HashMap::new();
     for source in files {
-        let destinations =
-            Destinations::plan(source, &dirs.output, formats, dirs.archive.as_deref())?;
+        let destinations = ctx.destinations(source)?;
         for path in destinations.paths() {
             if let Some(other) = planned.insert(path.to_path_buf(), source) {
                 anyhow::bail!(
@@ -198,6 +213,26 @@ fn check_batch_destinations(
     Ok(())
 }
 
+impl BatchSummary {
+    fn record(&mut self, path: &Path, result: anyhow::Result<()>) {
+        match result {
+            Ok(()) => {
+                self.processed += 1;
+                tracing::info!(
+                    processed = self.processed,
+                    failed = self.failed,
+                    "done {}",
+                    path.display()
+                );
+            }
+            Err(e) => {
+                self.failed += 1;
+                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
+            }
+        }
+    }
+}
+
 /// Process every supported audio file under `input_dir` once, up to
 /// `concurrency` files in flight. On a shutdown request the scheduler stops
 /// starting new files and waits for the in-flight ones to finish.
@@ -206,71 +241,35 @@ pub async fn run_batch(
     transcribe: TranscribeFn,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<BatchSummary> {
-    let dirs = Directories::prepare(opts)?;
-    let files = scan_inputs(&dirs.input, dirs.archive.as_deref())?;
+    let ctx = Arc::new(ProcessCtx::prepare(opts, transcribe)?);
+    let files = ctx.scan_inputs()?;
     if files.is_empty() {
-        tracing::info!("no audio files found in {}", dirs.input.display());
+        tracing::info!("no audio files found in {}", ctx.dirs.input.display());
         return Ok(BatchSummary::default());
     }
-    check_batch_destinations(&files, &dirs, &opts.formats)?;
+    check_batch_destinations(&files, &ctx)?;
     tracing::info!(
         total = files.len(),
         concurrency = opts.concurrency,
         "starting batch transcription"
     );
 
-    let ctx = Arc::new(ProcessCtx {
-        output_dir: dirs.output,
-        formats: opts.formats.clone(),
-        render_opts: opts.render_opts,
-        move_to: dirs.archive,
-        delete_source: opts.delete_source,
-        transcribe,
-    });
-
     let mut summary = BatchSummary::default();
-    let mut set: tokio::task::JoinSet<(PathBuf, anyhow::Result<()>)> = tokio::task::JoinSet::new();
+    let mut set = tokio::task::JoinSet::new();
     let mut iter = files.into_iter();
     let concurrency = opts.concurrency.max(1);
-
     loop {
-        // Top up the scheduler unless a shutdown was requested.
+        // Cancellation stops new work. Always drain tasks already in flight.
         while !shutdown.is_cancelled() && set.len() < concurrency {
-            match iter.next() {
-                Some(path) => {
-                    set.spawn(process_with_retries(path, ctx.clone(), opts.retries, None));
-                }
-                None => break,
-            }
+            let Some(path) = iter.next() else { break };
+            set.spawn(process_with_retries(path, ctx.clone(), opts.retries, None));
         }
-        if set.is_empty() {
+        let Some(joined) = set.join_next().await else {
             break;
-        }
-        let joined = tokio::select! {
-            // Once cancelled, no new files are scheduled (the top-up loop above
-            // is gated), so just drain whatever is still running.
-            () = shutdown.cancelled() => set.join_next().await,
-            r = set.join_next() => r,
         };
-        let Some(joined) = joined else { break };
         let (path, result) = joined.context("batch task panicked")?;
-        match result {
-            Ok(()) => {
-                summary.processed += 1;
-                tracing::info!(
-                    processed = summary.processed,
-                    failed = summary.failed,
-                    "done {}",
-                    path.display()
-                );
-            }
-            Err(e) => {
-                summary.failed += 1;
-                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
-            }
-        }
+        summary.record(&path, result);
     }
-
     summary.skipped = iter.count();
     summary.interrupted = shutdown.is_cancelled();
     Ok(summary)
@@ -309,187 +308,6 @@ impl FileSignature {
         );
         Ok(())
     }
-}
-
-fn signature_of(path: &Path) -> Option<FileSignature> {
-    FileSignature::read(path).ok()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WatchStatus {
-    /// Waiting for the signature to settle, then scheduled.
-    Pending,
-    /// Currently being transcribed.
-    InFlight,
-    /// Processed successfully for the current signature.
-    Done,
-    /// Failed all retries for the current signature.
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct WatchEntry {
-    sig: FileSignature,
-    stable_polls: u32,
-    status: WatchStatus,
-    /// The signature changed while the file was InFlight — reprocess on completion.
-    dirty: bool,
-}
-
-/// Watch `input_dir` for new or changed audio files and process them as they
-/// settle. Files already present at startup are registered but not processed —
-/// `transcribe-batch` covers the existing backlog. Returns after a shutdown
-/// request once all in-flight files finish.
-pub async fn run_watch(
-    opts: &WatchOptions,
-    transcribe: TranscribeFn,
-    shutdown: tokio_util::sync::CancellationToken,
-) -> anyhow::Result<WatchSummary> {
-    let dirs = Directories::prepare(&opts.batch)?;
-    let settle_polls = opts.settle_polls.max(1);
-    let concurrency = opts.batch.concurrency.max(1);
-    let ctx = Arc::new(ProcessCtx {
-        output_dir: dirs.output,
-        formats: opts.batch.formats.clone(),
-        render_opts: opts.batch.render_opts,
-        move_to: dirs.archive,
-        delete_source: opts.batch.delete_source,
-        transcribe,
-    });
-
-    let mut known: std::collections::HashMap<PathBuf, WatchEntry> =
-        std::collections::HashMap::new();
-    // Register the pre-existing backlog as Done so only genuinely new or
-    // changed files are picked up.
-    for f in scan_inputs(&dirs.input, ctx.move_to.as_deref())? {
-        if let Some(sig) = signature_of(&f) {
-            known.insert(
-                f,
-                WatchEntry {
-                    sig,
-                    stable_polls: 0,
-                    status: WatchStatus::Done,
-                    dirty: false,
-                },
-            );
-        }
-    }
-    tracing::info!(
-        backlog = known.len(),
-        poll_ms = opts.poll_interval.as_millis() as u64,
-        "watching {}",
-        dirs.input.display()
-    );
-
-    let mut summary = WatchSummary::default();
-    let mut set: tokio::task::JoinSet<(PathBuf, anyhow::Result<()>)> = tokio::task::JoinSet::new();
-    let mut ticker = tokio::time::interval(opts.poll_interval);
-
-    // Fold a finished task back into the watch state.
-    fn handle_completion(
-        known: &mut std::collections::HashMap<PathBuf, WatchEntry>,
-        summary: &mut WatchSummary,
-        joined: (PathBuf, anyhow::Result<()>),
-    ) {
-        let (path, result) = joined;
-        let Some(entry) = known.get_mut(&path) else {
-            return; // vanished from the directory mid-flight
-        };
-        if entry.status != WatchStatus::InFlight {
-            return;
-        }
-        if entry.dirty {
-            // Changed while processing: re-settle and process the new version.
-            entry.dirty = false;
-            entry.stable_polls = 0;
-            entry.status = WatchStatus::Pending;
-            return;
-        }
-        match result {
-            Ok(()) => {
-                summary.processed += 1;
-                entry.status = WatchStatus::Done;
-                tracing::info!(processed = summary.processed, "done {}", path.display());
-            }
-            Err(e) => {
-                summary.failed += 1;
-                entry.status = WatchStatus::Failed;
-                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
-            }
-        }
-    }
-
-    while !shutdown.is_cancelled() {
-        tokio::select! {
-            () = shutdown.cancelled() => break,
-            _ = ticker.tick() => {}
-            // Guarded: an empty JoinSet resolves join_next immediately, which
-            // would busy-spin the loop and starve the ticker.
-            r = set.join_next(), if !set.is_empty() => {
-                if let Some(joined) = r {
-                    handle_completion(&mut known, &mut summary, joined.context("watch task panicked")?);
-                }
-                continue;
-            }
-        }
-
-        let files = match scan_inputs(&dirs.input, ctx.move_to.as_deref()) {
-            Ok(files) => files,
-            Err(e) => {
-                tracing::warn!(error = %format!("{e:#}"), "scan failed; retrying next poll");
-                continue;
-            }
-        };
-        // Forget files that disappeared, unless a task is still working on them.
-        let present: std::collections::HashSet<&PathBuf> = files.iter().collect();
-        known.retain(|p, e| e.status == WatchStatus::InFlight || present.contains(p));
-
-        for f in files {
-            let Some(sig) = signature_of(&f) else {
-                continue;
-            };
-            match known.entry(f.clone()) {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    v.insert(WatchEntry {
-                        sig,
-                        stable_polls: 0,
-                        status: WatchStatus::Pending,
-                        dirty: false,
-                    });
-                }
-                std::collections::hash_map::Entry::Occupied(mut o) => {
-                    let entry = o.get_mut();
-                    if entry.sig != sig {
-                        entry.sig = sig;
-                        entry.stable_polls = 0;
-                        if entry.status == WatchStatus::InFlight {
-                            entry.dirty = true;
-                        } else {
-                            entry.status = WatchStatus::Pending;
-                        }
-                    } else if entry.status == WatchStatus::Pending {
-                        entry.stable_polls += 1;
-                        if entry.stable_polls >= settle_polls && set.len() < concurrency {
-                            entry.status = WatchStatus::InFlight;
-                            set.spawn(process_with_retries(
-                                f.clone(),
-                                ctx.clone(),
-                                opts.batch.retries,
-                                Some(sig),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Graceful shutdown: no new work is scheduled from here on; wait for the
-    // files already being transcribed.
-    while let Some(r) = set.join_next().await {
-        handle_completion(&mut known, &mut summary, r.context("watch task panicked")?);
-    }
-    Ok(summary)
 }
 
 #[cfg(test)]

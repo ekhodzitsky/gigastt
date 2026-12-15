@@ -8,6 +8,10 @@ use crate::transcript::{TranscribeResult, WordInfo};
 use serde::Serialize;
 use std::str::FromStr;
 
+mod segments;
+use segments::build_cues;
+pub use segments::{to_segments, to_transcript_segments};
+
 /// Supported export formats for transcription results.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExportFormat {
@@ -174,8 +178,7 @@ pub fn to_vtt(words: &[WordInfo], max_chars_per_line: usize, max_words_per_line:
     out
 }
 
-/// Markdown export with YAML frontmatter and an optional word-level appendix.
-pub fn to_md(result: &TranscribeResult, include_word_timestamps: bool) -> String {
+fn markdown_header(result: &TranscribeResult) -> String {
     let speaker_count = result
         .words
         .iter()
@@ -184,13 +187,15 @@ pub fn to_md(result: &TranscribeResult, include_word_timestamps: bool) -> String
         .map(|m| m + 1)
         .unwrap_or(0);
 
-    let mut out = String::new();
-    out.push_str("---\n");
-    out.push_str(&format!("duration: {}\n", result.duration_s));
-    out.push_str("language: ru\n");
-    out.push_str(&format!("speakers: {speaker_count}\n"));
-    out.push_str("---\n\n");
+    format!(
+        "---\nduration: {}\nlanguage: ru\nspeakers: {speaker_count}\n---\n\n",
+        result.duration_s
+    )
+}
 
+/// Markdown export with YAML frontmatter and an optional word-level appendix.
+pub fn to_md(result: &TranscribeResult, include_word_timestamps: bool) -> String {
+    let mut out = markdown_header(result);
     out.push_str("# Transcript\n\n");
     out.push_str(&result.text);
     out.push_str("\n\n");
@@ -217,19 +222,6 @@ pub fn to_md(result: &TranscribeResult, include_word_timestamps: bool) -> String
     out
 }
 
-/// Internal cue used for SRT/VTT line grouping.
-///
-/// Carries the words that fall within the cue's span so higher-level exports
-/// (segment JSON, segment-grouped Markdown) can reuse the exact same grouping
-/// boundaries as SRT/VTT instead of re-deriving them.
-#[derive(Clone, Debug)]
-struct Cue {
-    start: f64,
-    end: f64,
-    text: String,
-    words: Vec<WordInfo>,
-}
-
 /// A grouped transcript segment: a span of words with an aggregate start/end,
 /// text, and optional speaker label. Used both for the natural-boundary
 /// segments returned by `?segments=true` and for the cue-based segments behind
@@ -251,210 +243,13 @@ pub struct Segment {
     pub speaker: Option<u32>,
 }
 
-/// Pause gap that triggers a new natural segment (seconds). Chosen to split
-/// typical conversational pauses without fragmenting normal word spacing.
-const SEGMENT_PAUSE_THRESHOLD_S: f64 = 0.9;
-
-/// Maximum duration of a natural segment (seconds). Utterances longer than
-/// this are split even when no pause, punctuation, or speaker change occurred.
-const MAX_SEGMENT_DURATION_S: f64 = 30.0;
-
-/// Sentence-ending punctuation that forces a segment boundary after the word
-/// that carries it.
-const SEGMENT_SENTENCE_END_PUNCTUATION: &[char] = &['.', '!', '?'];
-
-/// Return the common speaker label for a group of words, if all words share
-/// the same non-`None` speaker. Used to populate `Segment::speaker` only when
-/// diarization or channel split produced labels.
-fn segment_speaker(words: &[WordInfo]) -> Option<u32> {
-    let first = words.first()?.speaker?;
-    if words.iter().all(|w| w.speaker == Some(first)) {
-        Some(first)
-    } else {
-        None
-    }
-}
-
-/// Group words into caption cues with speaker-aware line breaking.
-fn build_cues(words: &[WordInfo], max_chars: usize, max_words: usize) -> Vec<Cue> {
-    if words.is_empty() {
-        return Vec::new();
-    }
-
-    let mut cues = Vec::new();
-    let mut current = Cue {
-        start: words[0].start,
-        end: words[0].end,
-        text: String::new(),
-        words: Vec::new(),
-    };
-    let mut current_speaker: Option<u32> = None;
-    let mut word_count = 0;
-
-    let flush = |cue: &mut Cue, cues: &mut Vec<Cue>| {
-        if !cue.text.is_empty() {
-            // Trim trailing space left by append_word.
-            cue.text = cue.text.trim_end().to_string();
-            cues.push(cue.clone());
-            cue.text.clear();
-            cue.words.clear();
-        }
-    };
-
-    for word in words {
-        let speaker_changed = word.speaker != current_speaker;
-        if speaker_changed {
-            flush(&mut current, &mut cues);
-            current.start = word.start;
-            current_speaker = word.speaker;
-            word_count = 0;
-            if let Some(speaker) = word.speaker {
-                current.text.push_str(&format!("[SPEAKER_{speaker}] "));
-            }
-        }
-
-        let would_chars = if current.text.is_empty() {
-            word.word.len()
-        } else {
-            current.text.len() + 1 + word.word.len()
-        };
-        let would_words = word_count + 1;
-
-        let break_line = !current.text.is_empty()
-            && ((max_chars > 0 && would_chars > max_chars)
-                || (max_words > 0 && would_words > max_words));
-
-        if break_line {
-            flush(&mut current, &mut cues);
-            current.start = word.start;
-            current.end = word.end;
-            word_count = 0;
-            if let Some(speaker) = word.speaker {
-                current.text.push_str(&format!("[SPEAKER_{speaker}] "));
-            }
-        }
-
-        if !current.text.is_empty() && !current.text.ends_with(' ') {
-            current.text.push(' ');
-        }
-        current.text.push_str(&word.word);
-        current.end = word.end;
-        current.words.push(word.clone());
-        word_count += 1;
-    }
-
-    flush(&mut current, &mut cues);
-    cues
-}
-
-/// Group a word list into cue-sized segments, reusing the SRT/VTT cue
-/// boundaries so every export format agrees on segment spans.
-///
-/// Each returned [`Segment`] carries the words that fall within its span, so a
-/// consumer can render segment-level UI (e.g. `### [mm:ss]` sections) without
-/// re-deriving offsets from the flat per-word list.
-pub fn to_segments(words: &[WordInfo], max_chars: usize, max_words: usize) -> Vec<Segment> {
-    build_cues(words, max_chars, max_words)
-        .into_iter()
-        .map(|cue| Segment {
-            start: cue.start,
-            end: cue.end,
-            text: cue.text,
-            words: cue.words.clone(),
-            speaker: segment_speaker(&cue.words),
-        })
-        .collect()
-}
-
-/// Group a word list into natural transcript segments using pause, sentence-end
-/// punctuation, speaker change, and a maximum duration boundary.
-///
-/// This is the segmenter behind `POST /v1/transcribe?segments=true`. It is kept
-/// separate from the SRT/VTT cue builder so subtitle line-breaking can remain
-/// driven by `max_chars_per_line` / `max_words_per_line` while the JSON segment
-/// array uses conversation-level boundaries.
-pub fn to_transcript_segments(words: &[WordInfo]) -> Vec<Segment> {
-    build_segments(words)
-}
-
-fn build_segments(words: &[WordInfo]) -> Vec<Segment> {
-    if words.is_empty() {
-        return Vec::new();
-    }
-
-    let mut segments = Vec::new();
-    let mut current = Segment {
-        start: words[0].start,
-        end: words[0].end,
-        text: words[0].word.clone(),
-        words: vec![words[0].clone()],
-        speaker: words[0].speaker,
-    };
-
-    for i in 1..words.len() {
-        let word = &words[i];
-        let prev = &words[i - 1];
-
-        let pause = word.start - prev.end;
-        let speaker_changed = word.speaker != prev.speaker;
-        let prev_ended_sentence = prev
-            .word
-            .trim_end()
-            .ends_with(SEGMENT_SENTENCE_END_PUNCTUATION);
-        let would_exceed_duration = word.end - current.start > MAX_SEGMENT_DURATION_S;
-
-        if pause > SEGMENT_PAUSE_THRESHOLD_S
-            || speaker_changed
-            || prev_ended_sentence
-            || would_exceed_duration
-        {
-            current.speaker = segment_speaker(&current.words);
-            segments.push(current);
-            current = Segment {
-                start: word.start,
-                end: word.end,
-                text: word.word.clone(),
-                words: vec![word.clone()],
-                speaker: word.speaker,
-            };
-        } else {
-            current.text.push(' ');
-            current.text.push_str(&word.word);
-            current.end = word.end;
-            current.words.push(word.clone());
-        }
-    }
-
-    current.speaker = segment_speaker(&current.words);
-    segments.push(current);
-    segments
-}
-
 /// Segment-grouped Markdown: `### [mm:ss]` (or `[hh:mm:ss]` past one hour)
 /// section headers per cue-sized segment, followed by that segment's text.
 ///
-/// Shares its boundaries with SRT/VTT and `?segments=true` (all via
-/// `build_cues`). Motivated by downstream consumers that otherwise fabricate
-/// `### mm:ss` offsets because only flat per-word timings were exposed.
+/// Uses the same cue boundaries as SRT and VTT.
 pub fn to_md_segments(result: &TranscribeResult, max_chars: usize, max_words: usize) -> String {
-    let segments = to_segments(&result.words, max_chars, max_words);
-
-    let speaker_count = result
-        .words
-        .iter()
-        .filter_map(|w| w.speaker)
-        .max()
-        .map(|m| m + 1)
-        .unwrap_or(0);
-
-    let mut out = String::new();
-    out.push_str("---\n");
-    out.push_str(&format!("duration: {}\n", result.duration_s));
-    out.push_str("language: ru\n");
-    out.push_str(&format!("speakers: {speaker_count}\n"));
-    out.push_str("---\n\n");
-
-    for segment in &segments {
+    let mut out = markdown_header(result);
+    for segment in build_cues(&result.words, max_chars, max_words) {
         out.push_str(&format!(
             "### [{}]\n\n",
             format_timestamp_hms(segment.start)

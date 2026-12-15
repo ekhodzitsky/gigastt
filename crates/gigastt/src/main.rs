@@ -2,24 +2,19 @@
 #![cfg_attr(test, deny(unsafe_code))]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use gigastt::boot::{ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode};
 use gigastt_core::model;
 use gigastt_core::model::{ModelVariant, ProgressMode};
-use tracing_subscriber::EnvFilter;
+mod dispatch;
 
 mod packaging;
 mod serve;
 mod transcribe_cmd;
 mod v4_cli;
 mod v4_pack;
-#[cfg(feature = "quantize")]
-use packaging::run_quantize;
-use packaging::{run_cache_gc, run_download};
-use serve::{ServeArgs, run_serve};
-use transcribe_cmd::{
-    BatchOutputArgs, OfflineEngineArgs, run_transcribe, run_transcribe_batch, run_watch,
-};
+use serve::ServeArgs;
+use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs};
 use v4_cli::FamilyArgs;
 
 #[derive(Parser)]
@@ -52,62 +47,7 @@ enum Commands {
     Serve(ServeArgs),
 
     /// Download model without starting server
-    Download {
-        /// Explicit signed v4 model pack to install.
-        #[arg(long, value_parser = v4_pack::PACK_IDS, requires = "destination")]
-        pack: Option<String>,
-
-        /// New directory for the installed signed pack.
-        #[arg(long, requires = "pack", value_name = "PATH")]
-        destination: Option<std::path::PathBuf>,
-
-        /// Use a local copy of the signed pack archive without network access.
-        #[arg(
-            long,
-            requires = "pack",
-            conflicts_with = "pack_index",
-            value_name = "FILE"
-        )]
-        archive: Option<std::path::PathBuf>,
-
-        /// Use a local supplemental pack index and neighboring volumes offline.
-        #[arg(long, requires = "pack", value_name = "FILE")]
-        pack_index: Option<std::path::PathBuf>,
-
-        /// Model directory
-        #[arg(long, default_value_t = model::default_model_dir())]
-        model_dir: String,
-
-        /// Download rnnt (bare text), e2e_rnnt (formatted), ml_ctc or ml_ctc_large (multilingual).
-        #[arg(
-            long,
-            env = "GIGASTT_MODEL_VARIANT",
-            default_value = "rnnt",
-            value_parser = parse_model_variant
-        )]
-        model_variant: ModelVariant,
-
-        /// Skip downloading the speaker diarization model
-        #[cfg(feature = "diarization")]
-        #[arg(long, default_value_t = false)]
-        skip_diarization: bool,
-
-        /// Print human progress to stderr or JSON events to stdout (one per line).
-        #[arg(
-            long,
-            env = "GIGASTT_DOWNLOAD_PROGRESS",
-            default_value = "human",
-            value_parser = parse_progress_mode
-        )]
-        progress: ProgressMode,
-
-        /// Also fetch the per-bucket palettized ANE (Core ML) encoder packages
-        /// into `~/.gigastt/models/ane/` for the macOS Neural Engine backend.
-        /// Requires a published ANE release.
-        #[cfg(feature = "ane")]
-        #[arg(long, default_value_t = false)]
-        ane: bool,
-    },
+    Download(DownloadArgs),
 
     /// Convert a local FP32 encoder to INT8 for packaging
     #[cfg(feature = "quantize")]
@@ -155,221 +95,263 @@ enum Commands {
     },
 
     /// Transcribe an audio file to text or subtitles
-    Transcribe {
-        /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
-        file: String,
-
-        /// Model directory
-        #[arg(long, default_value_t = model::default_model_dir())]
-        model_dir: String,
-
-        /// Use the installed model by default. Download rnnt if none is present.
-        /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
-        /// ml_ctc_large for multilingual recognition.
-        #[arg(
-            long,
-            env = "GIGASTT_MODEL_VARIANT",
-            value_parser = parse_model_variant
-        )]
-        model_variant: Option<ModelVariant>,
-
-        /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
-        /// `auto` (default) enables it for `rnnt`, disables it for `e2e_rnnt`.
-        /// Env: GIGASTT_PUNCTUATION.
-        #[arg(
-            long,
-            env = "GIGASTT_PUNCTUATION",
-            default_value = "auto",
-            value_parser = parse_punctuation_mode
-        )]
-        punctuation: PunctuationMode,
-
-        /// Directory holding the optional punctuation model. Defaults to
-        /// `~/.gigastt/models/punct/`. Auto-downloaded from
-        /// `ekhodzitsky/rupunct-small-onnx` when enabled and absent.
-        /// Env: GIGASTT_PUNCT_MODEL_DIR.
-        #[arg(
-            long,
-            env = "GIGASTT_PUNCT_MODEL_DIR",
-            default_value_t = model::default_punct_model_dir()
-        )]
-        punct_model_dir: String,
-
-        /// Inverse text normalization (Russian number-words → digits):
-        /// `on`, `off`, or `auto`. `auto` (default) enables it for `rnnt`,
-        /// disables it for `e2e_rnnt`. Runs before punctuation. Env: GIGASTT_ITN.
-        #[arg(
-            long,
-            env = "GIGASTT_ITN",
-            default_value = "auto",
-            value_parser = parse_itn_mode
-        )]
-        itn: ItnMode,
-
-        /// Boost phrases from a file, one per line with an optional tab-separated weight.
-        /// Blank lines and lines beginning with `#` are ignored.
-        #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-        hotwords_file: Option<String>,
-
-        /// Also bias the built-in Russian brand/acronym lexicon. Combined with
-        /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
-        #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-        hotwords_default: bool,
-
-        /// Additive logit boost applied to hotword continuation tokens during
-        /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
-        /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-        #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-        hotwords_boost: Option<f32>,
-
-        /// Voice activity detection: skip silence before decoding. Off by
-        /// default; downloads the Silero VAD model (MIT) on first use. Env:
-        /// GIGASTT_VAD.
-        #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
-        vad: bool,
-
-        /// Optional local qualified GigaAM VAD ONNX, for v4 raw RNNT FP32 files only.
-        /// Default off. Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
-        #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
-        v4_gigaam_vad_model: Option<std::path::PathBuf>,
-
-        /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
-        /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-        #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-        vad_threshold: Option<f32>,
-
-        /// Minimum trailing silence (ms) to close a speech region [default: 500].
-        /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
-        #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-        vad_min_silence_ms: Option<u32>,
-
-        /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
-        /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
-        /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
-        #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-        vad_model_dir: String,
-
-        /// CPU encoder threads. Defaults to the logical CPU count for a single session.
-        /// Setting 1 can slow down multi-core hosts. Ignored on CoreML and CUDA.
-        #[arg(long, env = "GIGASTT_ENCODER_INTRA_THREADS")]
-        encoder_intra_threads: Option<usize>,
-
-        /// Max pooled triplets this file decode may hold to run overlapping
-        /// 24 s windows in parallel. Default `1` is serial (one triplet, all
-        /// cores). `2` loads two triplets and splits encoder threads across
-        /// them. Env: GIGASTT_FILE_WINDOW_CONCURRENCY.
-        #[arg(long, env = "GIGASTT_FILE_WINDOW_CONCURRENCY", default_value_t = 1)]
-        file_window_concurrency: usize,
-
-        /// Export as txt, json, srt, vtt or md
-        #[arg(short, long, env = "GIGASTT_FORMAT", default_value = "txt")]
-        format: String,
-
-        /// Output file. When omitted, prints to stdout.
-        #[arg(short, long, env = "GIGASTT_OUTPUT")]
-        output: Option<String>,
-
-        /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
-        #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
-        max_chars_per_line: Option<usize>,
-
-        /// Maximum words per subtitle/caption line (SRT/VTT) [default: 14]
-        #[arg(long, env = "GIGASTT_MAX_WORDS_PER_LINE")]
-        max_words_per_line: Option<usize>,
-
-        /// Include per-word timestamps in Markdown output
-        #[arg(long, env = "GIGASTT_WORD_TIMESTAMPS", default_value_t = false)]
-        word_timestamps: bool,
-
-        /// Treat distinct left and right channels as separate speakers.
-        #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
-        stereo_speakers: bool,
-
-        /// Identify speakers with WeSpeaker (legacy encoded files up to 30 minutes).
-        #[arg(long, env = "GIGASTT_DIARIZATION", default_value_t = false)]
-        diarization: bool,
-
-        /// Raw headerless telephony codec of the input file: `pcmu` (alias
-        /// `ulaw`), `pcma` (alias `alaw`), or `g722`. When set, the file is
-        /// decoded as a raw byte stream (RTP dump, Asterisk Monitor raw)
-        /// instead of sniffing a container. Requires `--sample-rate`.
-        /// Env: GIGASTT_CODEC.
-        #[arg(long, env = "GIGASTT_CODEC", requires = "sample_rate")]
-        codec: Option<String>,
-
-        /// Sample rate (Hz) of a raw `--codec` input (typical telephony: 8000).
-        /// G.722 decodes to its native 16 kHz; both 8000 (the SDP clock-rate
-        /// convention) and 16000 are accepted for it. Env: GIGASTT_SAMPLE_RATE.
-        #[arg(long, env = "GIGASTT_SAMPLE_RATE")]
-        sample_rate: Option<u32>,
-    },
-
+    Transcribe(TranscribeArgs),
     /// Transcribe every audio file in a directory (offline, one-shot)
-    TranscribeBatch {
-        /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, FLAC, WebM)
-        input_dir: String,
-
-        /// Directory the `<stem>.<ext>` transcripts are written into
-        output_dir: String,
-
-        #[command(flatten)]
-        engine: OfflineEngineArgs,
-
-        #[command(flatten)]
-        output: BatchOutputArgs,
-    },
-
+    TranscribeBatch(TranscribeBatchArgs),
     /// Watch a directory and transcribe new/changed audio files as they appear
-    Watch {
-        /// Directory polled for audio files (WAV, MP3, M4A, OGG, FLAC, WebM). Files
-        /// already present at startup are registered but not transcribed.
-        input_dir: String,
-
-        /// Directory the `<stem>.<ext>` transcripts are written into
-        output_dir: String,
-
-        #[command(flatten)]
-        engine: OfflineEngineArgs,
-
-        #[command(flatten)]
-        output: BatchOutputArgs,
-
-        /// Poll interval in milliseconds [default: 1000]. Polling with a
-        /// stability check keeps the watcher dependency-free and handles
-        /// files still being copied into the directory.
-        /// Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
-        #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000)]
-        poll_interval_ms: u64,
-
-        /// Consecutive polls with an identical size+mtime required before a
-        /// file is scheduled [default: 2]. Env: GIGASTT_WATCH_SETTLE_POLLS.
-        #[arg(long, env = "GIGASTT_WATCH_SETTLE_POLLS", default_value_t = 2)]
-        settle_polls: u32,
-    },
+    Watch(WatchArgs),
 }
 
-/// Keep advanced tuning available through long help and the same parser.
-fn command() -> clap::Command {
-    fn common(arg: clap::Arg) -> clap::Arg {
-        match arg.get_long() {
-            None
-            | Some(
-                "offline" | "model-dir" | "host" | "port" | "config" | "format" | "output"
-                | "diarization" | "stereo-speakers" | "skip-diarization",
-            ) => arg,
-            _ => arg.hide_short_help(true),
-        }
-    }
+#[derive(clap::Args)]
+struct DownloadArgs {
+    /// Explicit signed v4 model pack to install.
+    #[arg(long, value_parser = v4_pack::PACK_IDS, requires = "destination")]
+    pack: Option<String>,
 
-    Cli::command()
-        .mut_args(common)
-        .mut_subcommands(|sub| match sub.get_name() {
-            "serve" => sub.mut_args(common).mut_args(serve::help::group),
-            "transcribe" | "transcribe-batch" | "watch" | "download" => sub.mut_args(common),
-            _ => sub,
-        })
+    /// New directory for the installed signed pack.
+    #[arg(long, requires = "pack", value_name = "PATH")]
+    destination: Option<std::path::PathBuf>,
+
+    /// Use a local copy of the signed pack archive without network access.
+    #[arg(
+        long,
+        requires = "pack",
+        conflicts_with = "pack_index",
+        value_name = "FILE"
+    )]
+    archive: Option<std::path::PathBuf>,
+
+    /// Use a local supplemental pack index and neighboring volumes offline.
+    #[arg(long, requires = "pack", value_name = "FILE")]
+    pack_index: Option<std::path::PathBuf>,
+
+    /// Model directory
+    #[arg(long, default_value_t = model::default_model_dir())]
+    model_dir: String,
+
+    /// Download rnnt (bare text), e2e_rnnt (formatted), ml_ctc or ml_ctc_large (multilingual).
+    #[arg(
+        long,
+        env = "GIGASTT_MODEL_VARIANT",
+        default_value = "rnnt",
+        value_parser = parse_model_variant
+    )]
+    model_variant: ModelVariant,
+
+    /// Skip downloading the speaker diarization model
+    #[cfg(feature = "diarization")]
+    #[arg(long, default_value_t = false)]
+    skip_diarization: bool,
+
+    /// Print human progress to stderr or JSON events to stdout (one per line).
+    #[arg(
+        long,
+        env = "GIGASTT_DOWNLOAD_PROGRESS",
+        default_value = "human",
+        value_parser = parse_progress_mode
+    )]
+    progress: ProgressMode,
+
+    /// Also fetch the per-bucket palettized ANE (Core ML) encoder packages
+    /// into `~/.gigastt/models/ane/` for the macOS Neural Engine backend.
+    /// Requires a published ANE release.
+    #[cfg(feature = "ane")]
+    #[arg(long, default_value_t = false)]
+    ane: bool,
 }
 
+#[derive(clap::Args)]
+struct TranscribeArgs {
+    /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
+    file: String,
+
+    /// Model directory
+    #[arg(long, default_value_t = model::default_model_dir())]
+    model_dir: String,
+
+    /// Use the installed model by default. Download rnnt if none is present.
+    /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
+    /// ml_ctc_large for multilingual recognition.
+    #[arg(
+        long,
+        env = "GIGASTT_MODEL_VARIANT",
+        value_parser = parse_model_variant
+    )]
+    model_variant: Option<ModelVariant>,
+
+    /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
+    /// `auto` (default) enables it for `rnnt`, disables it for `e2e_rnnt`.
+    /// Env: GIGASTT_PUNCTUATION.
+    #[arg(
+        long,
+        env = "GIGASTT_PUNCTUATION",
+        default_value = "auto",
+        value_parser = parse_punctuation_mode
+    )]
+    punctuation: PunctuationMode,
+
+    /// Directory holding the optional punctuation model. Defaults to
+    /// `~/.gigastt/models/punct/`. Auto-downloaded from
+    /// `ekhodzitsky/rupunct-small-onnx` when enabled and absent.
+    /// Env: GIGASTT_PUNCT_MODEL_DIR.
+    #[arg(
+        long,
+        env = "GIGASTT_PUNCT_MODEL_DIR",
+        default_value_t = model::default_punct_model_dir()
+    )]
+    punct_model_dir: String,
+
+    /// Inverse text normalization (Russian number-words → digits):
+    /// `on`, `off`, or `auto`. `auto` (default) enables it for `rnnt`,
+    /// disables it for `e2e_rnnt`. Runs before punctuation. Env: GIGASTT_ITN.
+    #[arg(
+        long,
+        env = "GIGASTT_ITN",
+        default_value = "auto",
+        value_parser = parse_itn_mode
+    )]
+    itn: ItnMode,
+
+    /// Boost phrases from a file, one per line with an optional tab-separated weight.
+    /// Blank lines and lines beginning with `#` are ignored.
+    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
+    hotwords_file: Option<String>,
+
+    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
+    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
+    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
+    hotwords_default: bool,
+
+    /// Additive logit boost applied to hotword continuation tokens during
+    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
+    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
+    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
+    hotwords_boost: Option<f32>,
+
+    /// Voice activity detection: skip silence before decoding. Off by
+    /// default; downloads the Silero VAD model (MIT) on first use. Env:
+    /// GIGASTT_VAD.
+    #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
+    vad: bool,
+
+    /// Optional local qualified GigaAM VAD ONNX, for v4 raw RNNT FP32 files only.
+    /// Default off. Env: GIGASTT_V4_GIGAAM_VAD_MODEL.
+    #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
+    v4_gigaam_vad_model: Option<std::path::PathBuf>,
+
+    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
+    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
+    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
+    vad_threshold: Option<f32>,
+
+    /// Minimum trailing silence (ms) to close a speech region [default: 500].
+    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
+    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
+    vad_min_silence_ms: Option<u32>,
+
+    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
+    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
+    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
+    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
+    vad_model_dir: String,
+
+    /// CPU encoder threads. Defaults to the logical CPU count for a single session.
+    /// Setting 1 can slow down multi-core hosts. Ignored on CoreML and CUDA.
+    #[arg(long, env = "GIGASTT_ENCODER_INTRA_THREADS")]
+    encoder_intra_threads: Option<usize>,
+
+    /// Max pooled triplets this file decode may hold to run overlapping
+    /// 24 s windows in parallel. Default `1` is serial (one triplet, all
+    /// cores). `2` loads two triplets and splits encoder threads across
+    /// them. Env: GIGASTT_FILE_WINDOW_CONCURRENCY.
+    #[arg(long, env = "GIGASTT_FILE_WINDOW_CONCURRENCY", default_value_t = 1)]
+    file_window_concurrency: usize,
+
+    /// Export as txt, json, srt, vtt or md
+    #[arg(short, long, env = "GIGASTT_FORMAT", default_value = "txt")]
+    format: String,
+
+    /// Output file. When omitted, prints to stdout.
+    #[arg(short, long, env = "GIGASTT_OUTPUT")]
+    output: Option<String>,
+
+    /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
+    #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
+    max_chars_per_line: Option<usize>,
+
+    /// Maximum words per subtitle/caption line (SRT/VTT) [default: 14]
+    #[arg(long, env = "GIGASTT_MAX_WORDS_PER_LINE")]
+    max_words_per_line: Option<usize>,
+
+    /// Include per-word timestamps in Markdown output
+    #[arg(long, env = "GIGASTT_WORD_TIMESTAMPS", default_value_t = false)]
+    word_timestamps: bool,
+
+    /// Treat distinct left and right channels as separate speakers.
+    #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
+    stereo_speakers: bool,
+
+    /// Identify speakers with WeSpeaker (legacy encoded files up to 30 minutes).
+    #[arg(long, env = "GIGASTT_DIARIZATION", default_value_t = false)]
+    diarization: bool,
+
+    /// Raw headerless telephony codec of the input file: `pcmu` (alias
+    /// `ulaw`), `pcma` (alias `alaw`), or `g722`. When set, the file is
+    /// decoded as a raw byte stream (RTP dump, Asterisk Monitor raw)
+    /// instead of sniffing a container. Requires `--sample-rate`.
+    /// Env: GIGASTT_CODEC.
+    #[arg(long, env = "GIGASTT_CODEC", requires = "sample_rate")]
+    codec: Option<String>,
+
+    /// Sample rate (Hz) of a raw `--codec` input (typical telephony: 8000).
+    /// G.722 decodes to its native 16 kHz; both 8000 (the SDP clock-rate
+    /// convention) and 16000 are accepted for it. Env: GIGASTT_SAMPLE_RATE.
+    #[arg(long, env = "GIGASTT_SAMPLE_RATE")]
+    sample_rate: Option<u32>,
+}
+
+#[derive(clap::Args)]
+struct TranscribeBatchArgs {
+    /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, FLAC, WebM)
+    input_dir: String,
+
+    /// Directory the `<stem>.<ext>` transcripts are written into
+    output_dir: String,
+
+    #[command(flatten)]
+    engine: OfflineEngineArgs,
+
+    #[command(flatten)]
+    output: BatchOutputArgs,
+}
+
+#[derive(clap::Args)]
+struct WatchArgs {
+    /// Directory polled for audio files (WAV, MP3, M4A, OGG, FLAC, WebM). Files
+    /// already present at startup are registered but not transcribed.
+    input_dir: String,
+
+    /// Directory the `<stem>.<ext>` transcripts are written into
+    output_dir: String,
+
+    #[command(flatten)]
+    engine: OfflineEngineArgs,
+
+    #[command(flatten)]
+    output: BatchOutputArgs,
+
+    /// Poll interval in milliseconds [default: 1000]. Polling with a
+    /// stability check keeps the watcher dependency-free and handles
+    /// files still being copied into the directory.
+    /// Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
+    #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000)]
+    poll_interval_ms: u64,
+
+    /// Consecutive polls with an identical size+mtime required before a
+    /// file is scheduled [default: 2]. Env: GIGASTT_WATCH_SETTLE_POLLS.
+    #[arg(long, env = "GIGASTT_WATCH_SETTLE_POLLS", default_value_t = 2)]
+    settle_polls: u32,
+}
 /// clap value parser for `--model-variant`. Accepts `rnnt` / `e2e_rnnt` /
 /// `ml_ctc` / `ml_ctc_large` (case-insensitive); see [`ModelVariant::from_str`].
 fn parse_model_variant(s: &str) -> Result<ModelVariant, String> {
@@ -383,184 +365,11 @@ fn parse_progress_mode(s: &str) -> Result<ProgressMode, String> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let matches = command().get_matches();
-    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
-
-    if v4_pack::install_if_requested(&cli, &matches).await? {
-        return Ok(());
-    }
-
-    let v4_selection = cli.family.resolve()?;
-    transcribe_cmd::validate_diarization_options(&matches, v4_selection.is_some())?;
-    v4_cli::validate_requested_profile(&matches, v4_selection.as_ref())?;
-
-    if cli.offline {
-        model::enable_offline_mode();
-    }
-    // NDJSON download progress owns stdout: in `--progress=json` mode the
-    // tracing writer moves to stderr so stdout carries nothing but event
-    // lines (the default writer is stdout).
-    let json_progress = matches!(
-        &cli.command,
-        Commands::Download { progress, .. } if *progress == ProgressMode::Json
-    );
-
-    let directive = format!("gigastt={}", cli.log_level);
-    let filter = EnvFilter::from_default_env().add_directive(directive.parse()?);
-    if json_progress {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(std::io::stderr)
-            .init();
-    } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
-    }
-
-    match cli.command {
-        Commands::Serve(args) => {
-            run_serve(&matches, args, v4_selection).await?;
-        }
-        Commands::Download {
-            model_dir,
-            model_variant,
-            #[cfg(feature = "diarization")]
-            skip_diarization,
-            progress,
-            #[cfg(feature = "ane")]
-            ane,
-            ..
-        } => {
-            run_download(
-                model_dir,
-                model_variant,
-                #[cfg(feature = "diarization")]
-                skip_diarization,
-                progress,
-                #[cfg(feature = "ane")]
-                ane,
-            )
-            .await?;
-        }
-        #[cfg(feature = "quantize")]
-        Commands::Quantize {
-            model_variant,
-            model_dir,
-            force,
-            skip_conv: _,
-            quantize_conv,
-        } => {
-            run_quantize(model_dir, force, quantize_conv, model_variant)?;
-        }
-        Commands::CacheGc {
-            model_dir,
-            dry_run,
-            dedupe,
-            optimized_cache_dir,
-        } => {
-            run_cache_gc(model_dir, dry_run, dedupe, optimized_cache_dir)?;
-        }
-        Commands::Transcribe {
-            file,
-            model_dir,
-            model_variant,
-            punctuation,
-            punct_model_dir,
-            itn,
-            hotwords_file,
-            hotwords_default,
-            hotwords_boost,
-            vad,
-            v4_gigaam_vad_model,
-            vad_threshold,
-            vad_min_silence_ms,
-            vad_model_dir,
-            encoder_intra_threads,
-            file_window_concurrency,
-            format,
-            output,
-            max_chars_per_line,
-            max_words_per_line,
-            word_timestamps,
-            stereo_speakers,
-            diarization,
-            codec,
-            sample_rate,
-        } => {
-            if let Some(selection) = v4_selection {
-                return v4_cli::transcribe(
-                    selection,
-                    file,
-                    model_dir,
-                    v4_gigaam_vad_model,
-                    format,
-                    output,
-                    max_chars_per_line,
-                    max_words_per_line,
-                    word_timestamps,
-                )
-                .await;
-            }
-            run_transcribe(
-                file,
-                model_dir,
-                model_variant,
-                punctuation,
-                punct_model_dir,
-                itn,
-                hotwords_file,
-                hotwords_default,
-                hotwords_boost,
-                vad,
-                vad_threshold,
-                vad_min_silence_ms,
-                vad_model_dir,
-                encoder_intra_threads,
-                file_window_concurrency,
-                format,
-                output,
-                max_chars_per_line,
-                max_words_per_line,
-                word_timestamps,
-                stereo_speakers,
-                diarization,
-                codec,
-                sample_rate,
-            )
-            .await?;
-        }
-        Commands::TranscribeBatch {
-            input_dir,
-            output_dir,
-            engine: eng,
-            output: out,
-        } => {
-            run_transcribe_batch(input_dir, output_dir, eng, out, v4_selection).await?;
-        }
-        Commands::Watch {
-            input_dir,
-            output_dir,
-            engine: eng,
-            output: out,
-            poll_interval_ms,
-            settle_polls,
-        } => {
-            run_watch(
-                input_dir,
-                output_dir,
-                eng,
-                out,
-                poll_interval_ms,
-                settle_polls,
-                v4_selection,
-            )
-            .await?;
-        }
-    }
-
-    Ok(())
+    dispatch::run().await
 }
 
 #[cfg(test)]
+#[path = "tests/cli/mod.rs"]
 mod cli_tests;
 #[cfg(test)]
 mod test_env;

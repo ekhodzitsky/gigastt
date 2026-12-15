@@ -13,6 +13,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Show runnable examples in the help for single files, batch transcription and directory watching.
 - Fix `gigastt serve --stream-stable-prefix=false`. The bare flag still enables stable prefixes. Group advanced server settings by topic and keep both Conv options in long help only.
 - Show common file and server options with `-h`. Use `--help` for the full list. Existing commands and defaults are unchanged.
 - Use released Candle 0.11.1 and the pinned upstream Askama TOML fix, removing locally vendored dependency sources. Docker build files now live under `packaging/docker/`; standalone engineering checks use locked Rust tools.

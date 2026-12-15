@@ -1,4 +1,5 @@
 use super::*;
+use clap::{CommandFactory, FromArgMatches};
 
 #[test]
 fn test_cli_download_accepts_explicit_rnnt_pack() {
@@ -32,18 +33,10 @@ fn validate_pack_options(pack_id: &str, extra: &[&str]) -> anyhow::Result<()> {
         Cli::command().try_get_matches_from(base.into_iter().chain(extra.iter().copied()))?;
     let cli = Cli::from_arg_matches(&matches)?;
     match cli.command {
-        Commands::Download {
-            progress,
-            archive,
-            pack_index,
-            ..
-        } => crate::v4_pack::validate_options(
+        Commands::Download(args) => crate::v4_pack::validate_options(
             matches.subcommand_matches("download").unwrap(),
-            progress,
+            &args,
             cli.offline,
-            pack_id,
-            archive.as_deref(),
-            pack_index.as_deref(),
         ),
         _ => unreachable!("expected Download"),
     }
@@ -135,11 +128,11 @@ isolated_env_test!(test_cli_download_v4_pack_missing_minisign,
 fn test_cli_download_parsing() {
     let cli = Cli::parse_from(["gigastt", "download", "--model-dir", "/tmp/models"]);
     match cli.command {
-        Commands::Download {
+        Commands::Download(DownloadArgs {
             model_dir,
             model_variant,
             ..
-        } => {
+        }) => {
             assert_eq!(model_dir, "/tmp/models");
             assert_eq!(model_variant, ModelVariant::Rnnt);
         }
@@ -151,7 +144,7 @@ fn test_cli_download_parsing() {
 fn test_cli_download_model_variant_override() {
     let cli = Cli::parse_from(["gigastt", "download", "--model-variant", "e2e_rnnt"]);
     match cli.command {
-        Commands::Download { model_variant, .. } => {
+        Commands::Download(DownloadArgs { model_variant, .. }) => {
             assert_eq!(model_variant, ModelVariant::E2eRnnt);
         }
         _ => panic!("expected Download"),
@@ -274,7 +267,7 @@ fn test_cli_quantize_explicit_head_and_legacy_recipe() {
 fn test_cli_download_parses() {
     let cli = Cli::try_parse_from(["gigastt", "download"]).expect("parse");
     match cli.command {
-        Commands::Download { model_variant, .. } => {
+        Commands::Download(DownloadArgs { model_variant, .. }) => {
             assert_eq!(model_variant, ModelVariant::Rnnt);
         }
         _ => panic!("expected Download"),
@@ -298,7 +291,7 @@ isolated_env_test!(test_cli_download_progress_defaults_to_human,
     [("GIGASTT_DOWNLOAD_PROGRESS", None)] => {
         let cli = Cli::parse_from(["gigastt", "download"]);
         match cli.command {
-            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Human),
+            Commands::Download(DownloadArgs { progress, .. }) => assert_eq!(progress, ProgressMode::Human),
             _ => panic!("expected Download"),
         }
     },
@@ -308,7 +301,7 @@ isolated_env_test!(test_cli_download_progress_json_flag,
     [("GIGASTT_DOWNLOAD_PROGRESS", None)] => {
         let cli = Cli::parse_from(["gigastt", "download", "--progress", "json"]);
         match cli.command {
-            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
+            Commands::Download(DownloadArgs { progress, .. }) => assert_eq!(progress, ProgressMode::Json),
             _ => panic!("expected Download"),
         }
     },
@@ -318,7 +311,7 @@ isolated_env_test!(test_cli_download_progress_env_var,
     [("GIGASTT_DOWNLOAD_PROGRESS", Some("json"))] => {
         let cli = Cli::parse_from(["gigastt", "download"]);
         match cli.command {
-            Commands::Download { progress, .. } => assert_eq!(progress, ProgressMode::Json),
+            Commands::Download(DownloadArgs { progress, .. }) => assert_eq!(progress, ProgressMode::Json),
             _ => panic!("expected Download"),
         }
     },
@@ -329,13 +322,13 @@ isolated_env_test!(test_cli_download_progress_env_var,
 fn test_cli_download_ane_flag() {
     let cli = Cli::parse_from(["gigastt", "download", "--ane"]);
     match cli.command {
-        Commands::Download { ane, .. } => assert!(ane),
+        Commands::Download(DownloadArgs { ane, .. }) => assert!(ane),
         _ => panic!("expected Download"),
     }
     // Absent by default.
     let cli = Cli::parse_from(["gigastt", "download"]);
     match cli.command {
-        Commands::Download { ane, .. } => assert!(!ane),
+        Commands::Download(DownloadArgs { ane, .. }) => assert!(!ane),
         _ => panic!("expected Download"),
     }
 }
