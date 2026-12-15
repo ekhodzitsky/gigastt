@@ -811,7 +811,7 @@ crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initializa
 crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initialization_keeps_reactor_responsive | 1	1
 crates/gigastt/src/server/ws/frames.rs | inline test | test_stream_abort_sources_stop_in_flight_work | 1	1
 crates/gigastt/src/server/ws/mod.rs | arguments | handle_ws_inner | 1	7
-crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	651
+crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	646
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	82
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	303
 crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	63
@@ -824,7 +824,7 @@ crates/gigastt/src/server/ws/mod.rs | inline test | test_session_deadline_does_n
 crates/gigastt/src/server/ws/native_v4.rs | arguments | await_packet | 1	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | new | 2	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | publication | 1	5
-crates/gigastt/src/server/ws/native_v4.rs | file lines | - | 1	892
+crates/gigastt/src/server/ws/native_v4.rs | file lines | - | 1	886
 crates/gigastt/src/server/ws/native_v4.rs | function lines | command | 1	88
 crates/gigastt/src/server/ws/native_v4.rs | function lines | parse_selection | 1	66
 crates/gigastt/src/server/ws/native_v4.rs | function lines | run | 1	143
@@ -943,7 +943,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	18124
+crates/gigastt | crate lines | - | 1	18123
 crates/gigastt-core | crate lines | - | 1	43752
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
