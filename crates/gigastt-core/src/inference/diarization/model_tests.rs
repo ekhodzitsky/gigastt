@@ -6,6 +6,9 @@ use polyvoice::features::{FbankConfig, FbankExtractor, apply_cmvn};
 use sha2::Digest;
 use std::time::Instant;
 
+#[path = "tests/latency.rs"]
+mod latency;
+
 struct CpuOracle(Mutex<Session>);
 
 impl CpuOracle {
@@ -60,25 +63,7 @@ impl Embedder for CpuOracle {
     }
 }
 
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(f64::total_cmp);
-    values[values.len() / 2]
-}
-
-#[test]
-#[ignore = "requires pinned WeSpeaker model; run with --release --ignored --exact"]
-#[allow(clippy::assertions_on_constants)] // Reject accidental debug invocation at runtime.
-fn test_speaker_quality_and_latency_against_cpu_oracle() {
-    assert!(!cfg!(debug_assertions), "latency guard requires --release");
-    for name in ["POLYVOICE_SESSION_POOL_SIZE", "POLYVOICE_INTRA_THREADS"] {
-        assert!(
-            std::env::var_os(name).is_none(),
-            "unset {name} for the reference CPU budget"
-        );
-    }
-    let reference_threads = std::thread::available_parallelism()
-        .map(|n| (n.get() / SPEAKER_POOL_SIZE).max(1))
-        .unwrap_or(1);
+fn pinned_model() -> PathBuf {
     let model_dir = PathBuf::from(crate::model::default_model_dir());
     let model = model_dir.join("wespeaker_resnet34.onnx");
     assert!(
@@ -93,10 +78,10 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
         hash, "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb",
         "unexpected WeSpeaker weights"
     );
-    let started = Instant::now();
-    let encoder = Arc::new(load_speaker_encoder(&model, SPEAKER_POOL_SIZE).unwrap());
-    let load_seconds = started.elapsed().as_secs_f64();
-    let oracle = CpuOracle::new(&model, reference_threads);
+    model
+}
+
+fn golos_clips() -> Vec<Vec<f32>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gigastt/tests/fixtures");
     let mut clips = Vec::new();
     for name in ["golos_00.wav", "golos_01.wav", "golos_02.wav"] {
@@ -108,6 +93,10 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
             clips.push(samples[..len].to_vec());
         }
     }
+    clips
+}
+
+fn assert_frozen_embeddings(encoder: &impl Embedder, clips: &[Vec<f32>]) {
     // Frozen CPU outputs catch frontend changes shared by candidate and oracle.
     // Three 1.5 s Golos prefixes, 256 little-endian f32 values each.
     let golden: Vec<f32> = include_bytes!("speaker-embeddings.f32le")
@@ -132,6 +121,9 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
             "frozen speaker oracle drift"
         );
     }
+}
+
+fn assert_embeddings(encoder: &impl Embedder, oracle: &CpuOracle, clips: &[Vec<f32>]) {
     let expected = encoder.embed(&clips[1]).unwrap();
     std::thread::scope(|scope| {
         let workers: Vec<_> = (0..6)
@@ -157,21 +149,21 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
             .fold(0.0_f32, f32::max);
         assert!(max_error < 0.001, "speaker embedding drift: {max_error}");
     }
-    // Compare whole offline turns and streaming labels, not just vector shape.
-    let samples: Vec<_> = clips
-        .iter()
-        .flat_map(|c| c.iter().copied().chain(vec![0.0; 8000]))
-        .collect();
+}
+
+fn reference_turns(samples: &[f32], oracle: &CpuOracle) -> polyvoice::DiarizationResult {
     let config = DiaConfig::default();
     let vad_config = VadConfig::default();
-    let reference = LegacyPipeline::new(config, vad_config)
+    LegacyPipeline::new(config, vad_config)
         .run(
-            &samples,
-            &oracle,
+            samples,
+            oracle,
             &mut EnergyVad::new(-40.0, 16000, vad_config.frame_size),
         )
-        .unwrap();
-    let actual = run_offline(&encoder, &samples).unwrap();
+        .unwrap()
+}
+
+fn assert_turns(reference: &polyvoice::DiarizationResult, actual: &[LabeledTurn]) {
     assert!(!reference.turns.is_empty());
     assert_eq!(actual.len(), reference.turns.len());
     for (a, b) in actual.iter().zip(&reference.turns) {
@@ -180,8 +172,11 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
             (b.time.start, b.time.end, b.speaker.0)
         );
     }
-    let mut actual_stream = open_streaming(&encoder).unwrap();
-    let mut reference_stream = StreamingPipeline::new(
+}
+
+fn reference_stream(oracle: CpuOracle) -> StreamingPipeline<EnergyVad, CpuOracle> {
+    let vad_config = VadConfig::default();
+    StreamingPipeline::new(
         EnergyVad::new(-40.0, 16000, vad_config.frame_size),
         oracle,
         DiaConfig {
@@ -193,7 +188,14 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
         },
         vad_config,
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn assert_streaming(
+    samples: &[f32],
+    actual_stream: &mut StreamingDiarizationState,
+    reference_stream: &mut StreamingPipeline<EnergyVad, CpuOracle>,
+) {
     for chunk in samples.chunks(1600) {
         actual_stream.feed(chunk).unwrap();
         reference_stream.feed(chunk).unwrap();
@@ -203,94 +205,55 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
         actual_stream.flush().unwrap(),
         reference_stream.flush().unwrap()
     );
+}
+
+#[test]
+#[ignore = "requires pinned WeSpeaker model; run with --release --ignored --exact"]
+#[allow(clippy::assertions_on_constants)] // Reject accidental debug invocation at runtime.
+fn test_speaker_quality_and_latency_against_cpu_oracle() {
+    assert!(!cfg!(debug_assertions), "latency guard requires --release");
+    for name in ["POLYVOICE_SESSION_POOL_SIZE", "POLYVOICE_INTRA_THREADS"] {
+        assert!(
+            std::env::var_os(name).is_none(),
+            "unset {name} for the reference CPU budget"
+        );
+    }
+    let reference_threads = std::thread::available_parallelism()
+        .map(|n| (n.get() / SPEAKER_POOL_SIZE).max(1))
+        .unwrap_or(1);
+    let model = pinned_model();
+    let started = Instant::now();
+    let encoder = Arc::new(load_speaker_encoder(&model, SPEAKER_POOL_SIZE).unwrap());
+    let load_seconds = started.elapsed().as_secs_f64();
+    let oracle = CpuOracle::new(&model, reference_threads);
+    let clips = golos_clips();
+    assert_frozen_embeddings(encoder.as_ref(), &clips);
+    assert_embeddings(encoder.as_ref(), &oracle, &clips);
+    // Compare whole offline turns and streaming labels, not just vector shape.
+    let samples: Vec<_> = clips
+        .iter()
+        .flat_map(|c| c.iter().copied().chain(vec![0.0; 8000]))
+        .collect();
+    let reference = reference_turns(&samples, &oracle);
+    let actual = run_offline(&encoder, &samples).unwrap();
+    assert_turns(&reference, &actual);
+    let mut actual_stream = open_streaming(&encoder).unwrap();
+    let mut reference_stream = reference_stream(oracle);
+    assert_streaming(&samples, &mut actual_stream, &mut reference_stream);
     // A second oracle avoids borrowing it back out of StreamingPipeline.
     let oracle = CpuOracle::new(&model, reference_threads);
-    let mut ratios = Vec::new();
-    let mut candidate = Vec::new();
-    let mut reference = Vec::new();
-    for round in 0..7 {
-        let mut times = [0.0; 2];
-        // Alternate order to avoid consistently favoring the warmed CPU.
-        for which in [round % 2, 1 - round % 2] {
-            let start = Instant::now();
-            for clip in &clips {
-                let result = if which == 0 {
-                    encoder.embed(clip)
-                } else {
-                    oracle.embed(clip)
-                };
-                std::hint::black_box(result.unwrap());
-            }
-            times[which] = start.elapsed().as_secs_f64();
-        }
-        candidate.push(times[0]);
-        reference.push(times[1]);
-        ratios.push(times[0] / times[1]);
+    let times = latency::time_pairs(encoder.as_ref(), &oracle, &clips);
+    latency::controls(&model, &oracle, &clips);
+    latency::check_latency(times, clips.len(), load_seconds, reference_threads);
+}
+
+#[cfg(target_os = "linux")]
+fn resource_backend(backend: &str, model: &Path) -> Box<dyn Embedder> {
+    match backend {
+        "production" => Box::new(load_speaker_encoder(model, SPEAKER_POOL_SIZE).unwrap()),
+        "legacy-tract" => Box::new(latency::legacy_encoder(model)),
+        _ => panic!("unknown resource backend"),
     }
-    // Retain a measured control for the backend this repair replaced. Its
-    // timing is diagnostic; only the production/oracle ratio gates CI.
-    let legacy = FbankOnnxExtractor::new(
-        &model,
-        SPEAKER_EMBEDDING_DIM,
-        SPEAKER_POOL_SIZE,
-        polyvoice::onnx::ExecutionProvider::Cpu,
-    )
-    .unwrap();
-    let mut legacy_times = Vec::new();
-    let mut control_times = Vec::new();
-    let mut legacy_ratios = Vec::new();
-    for round in 0..7 {
-        let mut times = [0.0; 2];
-        for which in [round % 2, 1 - round % 2] {
-            let started = Instant::now();
-            for clip in &clips {
-                let embedding = if which == 0 {
-                    legacy.embed(clip)
-                } else {
-                    oracle.embed(clip)
-                };
-                std::hint::black_box(embedding.unwrap());
-            }
-            times[which] = started.elapsed().as_secs_f64();
-        }
-        legacy_times.push(times[0]);
-        control_times.push(times[1]);
-        legacy_ratios.push(times[0] / times[1]);
-    }
-    eprintln!(
-        "legacy tract control {}",
-        serde_json::json!({
-            "legacy_seconds": median(&mut legacy_times.clone()),
-            "oracle_seconds": median(&mut control_times.clone()),
-            "ratio": median(&mut legacy_ratios), "legacy_round_seconds": legacy_times,
-            "oracle_round_seconds": control_times,
-        })
-    );
-    let threaded = CpuOracle::new(&model, 1);
-    let mut threaded_times = Vec::new();
-    for _ in 0..7 {
-        let started = Instant::now();
-        for clip in &clips {
-            std::hint::black_box(threaded.embed(clip).unwrap());
-        }
-        threaded_times.push(started.elapsed().as_secs_f64());
-    }
-    eprintln!(
-        "single-thread CPU control {}",
-        serde_json::json!({"intra_threads": 1, "seconds": median(&mut threaded_times)})
-    );
-    let ratio = median(&mut ratios);
-    eprintln!(
-        "speaker performance {}",
-        serde_json::json!({"load_seconds": load_seconds,
-        "candidate_seconds": median(&mut candidate.clone()), "oracle_seconds": median(&mut reference.clone()),
-        "ratio": ratio, "clips": clips.len(), "intra_threads": reference_threads, "onnx_runtime": ort::info(), "rounds": ratios.len(), "candidate_round_seconds": candidate, "oracle_round_seconds": reference})
-    );
-    // Broad enough for hosted-runner noise, tight enough to catch a backend swap.
-    assert!(
-        ratio <= 1.2,
-        "speaker inference is {ratio:.2}x slower than the CPU oracle (limit 1.2x)"
-    );
 }
 
 /// Run each backend in its own process so retained allocations do not bias RSS.
@@ -303,19 +266,7 @@ fn test_speaker_resource_probe() {
     let backend = std::env::var("GIGASTT_SPEAKER_RESOURCE_BACKEND").unwrap();
     let model = PathBuf::from(crate::model::default_model_dir()).join("wespeaker_resnet34.onnx");
     let started = Instant::now();
-    let encoder: Box<dyn Embedder> = match backend.as_str() {
-        "production" => Box::new(load_speaker_encoder(&model, SPEAKER_POOL_SIZE).unwrap()),
-        "legacy-tract" => Box::new(
-            FbankOnnxExtractor::new(
-                &model,
-                SPEAKER_EMBEDDING_DIM,
-                SPEAKER_POOL_SIZE,
-                polyvoice::onnx::ExecutionProvider::Cpu,
-            )
-            .unwrap(),
-        ),
-        _ => panic!("unknown resource backend"),
-    };
+    let encoder = resource_backend(&backend, &model);
     let load_seconds = started.elapsed().as_secs_f64();
     let fixture =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../gigastt/tests/fixtures/golos_00.wav");

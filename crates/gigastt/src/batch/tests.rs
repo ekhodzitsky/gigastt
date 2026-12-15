@@ -1,6 +1,8 @@
+mod wav;
 use super::*;
 use gigastt_core::inference::WordInfo;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use wav::write_wav;
 
 fn sample_result() -> TranscribeResult {
     TranscribeResult {
@@ -29,30 +31,6 @@ fn test_opts(input: &Path, output: &Path) -> BatchOptions {
         concurrency: 2,
         retries: 0,
     }
-}
-
-/// Write a minimal PCM16 WAV file (silence) — enough for the walker; the
-/// stubbed transcribe closure never decodes it.
-fn write_wav(path: &Path) {
-    let samples = [0_i16; 160];
-    let data_len = (samples.len() * 2) as u32;
-    let mut buf = Vec::with_capacity(44 + data_len as usize);
-    buf.extend_from_slice(b"RIFF");
-    buf.extend_from_slice(&(36 + data_len).to_le_bytes());
-    buf.extend_from_slice(b"WAVEfmt ");
-    buf.extend_from_slice(&16_u32.to_le_bytes());
-    buf.extend_from_slice(&1_u16.to_le_bytes()); // PCM
-    buf.extend_from_slice(&1_u16.to_le_bytes()); // mono
-    buf.extend_from_slice(&16000_u32.to_le_bytes());
-    buf.extend_from_slice(&32000_u32.to_le_bytes());
-    buf.extend_from_slice(&2_u16.to_le_bytes());
-    buf.extend_from_slice(&16_u16.to_le_bytes());
-    buf.extend_from_slice(b"data");
-    buf.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        buf.extend_from_slice(&s.to_le_bytes());
-    }
-    std::fs::write(path, buf).unwrap();
 }
 
 #[test]
@@ -314,6 +292,58 @@ async fn test_run_batch_empty_dir_is_ok() {
 }
 
 #[tokio::test]
+async fn test_run_batch_drains_active_file_without_starting_another_after_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("in");
+    let output = tmp.path().join("out");
+    std::fs::create_dir(&input).unwrap();
+    write_wav(&input.join("a.wav"));
+    write_wav(&input.join("b.wav"));
+    let mut opts = test_opts(&input, &output);
+    opts.concurrency = 1;
+    let token = tokio_util::sync::CancellationToken::new();
+    let stop = token.clone();
+    let transcribe: TranscribeFn = Arc::new(move |_| {
+        stop.cancel();
+        Ok(sample_result())
+    });
+
+    let summary = run_batch(&opts, transcribe, token).await.unwrap();
+    assert!(summary.interrupted);
+    assert_eq!(summary.processed, 1);
+    assert_eq!(summary.skipped, 1);
+    assert!(output.join("a.txt").exists());
+    assert!(!output.join("b.txt").exists());
+}
+
+async fn watch_until(
+    opts: &WatchOptions,
+    destination: &Path,
+    extra_polls: u32,
+    add_files: impl FnOnce(),
+) -> WatchSummary {
+    let token = tokio_util::sync::CancellationToken::new();
+    let driver = async {
+        add_files();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !destination.exists() {
+                tokio::time::sleep(opts.poll_interval).await;
+            }
+        })
+        .await
+        .expect("watch timed out");
+        if extra_polls > 0 {
+            tokio::time::sleep(opts.poll_interval * extra_polls).await;
+        }
+        token.cancel();
+    };
+    // Poll the watcher first so it registers the backlog before add_files runs.
+    let (result, ()) =
+        tokio::join!(biased; run_watch(opts, ok_transcribe(), token.clone()), driver);
+    result.unwrap()
+}
+
+#[tokio::test]
 async fn test_watch_processes_new_file_and_shuts_down() {
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("in");
@@ -322,7 +352,6 @@ async fn test_watch_processes_new_file_and_shuts_down() {
     // Pre-existing backlog file: watch must leave it alone.
     write_wav(&input.join("old.wav"));
 
-    let token = tokio_util::sync::CancellationToken::new();
     let opts = WatchOptions {
         batch: BatchOptions {
             concurrency: 1,
@@ -331,26 +360,10 @@ async fn test_watch_processes_new_file_and_shuts_down() {
         poll_interval: Duration::from_millis(10),
         settle_polls: 2,
     };
-    // Drive the scenario from a separate task: drop a new file, wait for
-    // its outputs, then shut the watch down.
-    let driver = tokio::spawn({
-        let input = input.clone();
-        let output = output.clone();
-        let token = token.clone();
-        async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            write_wav(&input.join("new.wav"));
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !output.join("new.txt").exists() {
-                assert!(std::time::Instant::now() < deadline, "watch timed out");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            token.cancel();
-        }
-    });
-    let summary = run_watch(&opts, ok_transcribe(), token).await.unwrap();
-    driver.await.unwrap();
-
+    let summary = watch_until(&opts, &output.join("new.txt"), 0, || {
+        write_wav(&input.join("new.wav"));
+    })
+    .await;
     assert_eq!(summary.processed, 1);
     assert_eq!(summary.failed, 0);
     assert!(!output.join("old.txt").exists());
@@ -365,7 +378,6 @@ async fn test_watch_skips_move_to_directory() {
     std::fs::create_dir(&input).unwrap();
     std::fs::create_dir(&done).unwrap();
 
-    let token = tokio_util::sync::CancellationToken::new();
     let opts = WatchOptions {
         batch: BatchOptions {
             move_to: Some(done.clone()),
@@ -375,27 +387,11 @@ async fn test_watch_skips_move_to_directory() {
         poll_interval: Duration::from_millis(10),
         settle_polls: 1,
     };
-    let driver = tokio::spawn({
-        let input = input.clone();
-        let done = done.clone();
-        let token = token.clone();
-        async move {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            write_wav(&input.join("a.wav"));
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while !done.join("a.wav").exists() {
-                assert!(std::time::Instant::now() < deadline, "watch timed out");
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            // Let a few extra polls run: the moved file must not be
-            // re-processed.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            token.cancel();
-        }
-    });
-    let summary = run_watch(&opts, ok_transcribe(), token).await.unwrap();
-    driver.await.unwrap();
-
+    // Keep polling after the move to catch accidental reprocessing.
+    let summary = watch_until(&opts, &done.join("a.wav"), 10, || {
+        write_wav(&input.join("a.wav"));
+    })
+    .await;
     assert_eq!(summary.processed, 1);
     assert!(output.join("a.txt").exists());
 }

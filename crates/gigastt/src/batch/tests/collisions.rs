@@ -56,6 +56,29 @@ async fn test_batch_preserves_existing_archive_and_both_sources() {
     assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
 }
 
+async fn run_competing_batches(a: &Path, b: &Path, output: &Path) -> (BatchSummary, BatchSummary) {
+    let barrier = Arc::new(Barrier::new(2));
+    let transcribe: TranscribeFn = Arc::new(move |source| {
+        let mut result = sample_result();
+        result.text = std::fs::read_to_string(source)?;
+        barrier.wait();
+        Ok(result)
+    });
+    let a_opts = BatchOptions {
+        delete_source: true,
+        ..test_opts(a, output)
+    };
+    let b_opts = BatchOptions {
+        delete_source: true,
+        ..test_opts(b, output)
+    };
+    let (a_result, b_result) = tokio::join!(
+        run_batch(&a_opts, transcribe.clone(), CancellationToken::new()),
+        run_batch(&b_opts, transcribe, CancellationToken::new())
+    );
+    (a_result.unwrap(), b_result.unwrap())
+}
+
 #[tokio::test]
 async fn test_concurrent_batches_cannot_clobber_outputs() {
     let tmp = tempfile::tempdir().unwrap();
@@ -67,27 +90,7 @@ async fn test_concurrent_batches_cannot_clobber_outputs() {
     std::fs::write(a.join("call.wav"), b"first").unwrap();
     std::fs::write(b.join("call.wav"), b"other").unwrap();
 
-    let barrier = Arc::new(Barrier::new(2));
-    let transcribe: TranscribeFn = Arc::new(move |source| {
-        let mut result = sample_result();
-        result.text = std::fs::read_to_string(source)?;
-        barrier.wait();
-        Ok(result)
-    });
-    let a_opts = BatchOptions {
-        delete_source: true,
-        ..test_opts(&a, &output)
-    };
-    let b_opts = BatchOptions {
-        delete_source: true,
-        ..test_opts(&b, &output)
-    };
-    let (a_result, b_result) = tokio::join!(
-        run_batch(&a_opts, transcribe.clone(), CancellationToken::new()),
-        run_batch(&b_opts, transcribe, CancellationToken::new())
-    );
-    let a_result = a_result.unwrap();
-    let b_result = b_result.unwrap();
+    let (a_result, b_result) = run_competing_batches(&a, &b, &output).await;
 
     assert_eq!(a_result.processed + b_result.processed, 1);
     assert_eq!(a_result.failed + b_result.failed, 1);
@@ -182,7 +185,6 @@ async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
     std::fs::write(output.join("call.txt"), b"previous transcript").unwrap();
     std::fs::write(archive.join("call.wav"), b"previous archive").unwrap();
 
-    let token = CancellationToken::new();
     let opts = WatchOptions {
         batch: BatchOptions {
             move_to: Some(archive.clone()),
@@ -191,27 +193,11 @@ async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
         poll_interval: Duration::from_millis(5),
         settle_polls: 1,
     };
-    let driver = tokio::spawn({
-        let input = input.clone();
-        let archive = archive.clone();
-        let token = token.clone();
-        async move {
-            // The watch task registers its backlog before the first poll.
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            std::fs::write(input.join("call.wav"), b"new audio").unwrap();
-            std::fs::write(input.join("safe.wav"), b"safe audio").unwrap();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !archive.join("safe.wav").exists() {
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            })
-            .await
-            .unwrap();
-            token.cancel();
-        }
-    });
-    let summary = run_watch(&opts, ok_transcribe(), token).await.unwrap();
-    driver.await.unwrap();
+    let summary = watch_until(&opts, &archive.join("safe.wav"), 0, || {
+        std::fs::write(input.join("call.wav"), b"new audio").unwrap();
+        std::fs::write(input.join("safe.wav"), b"safe audio").unwrap();
+    })
+    .await;
     assert_eq!(summary.failed, 1);
     assert_eq!(summary.processed, 1);
     assert_eq!(std::fs::read(input.join("call.wav")).unwrap(), b"new audio");

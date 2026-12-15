@@ -203,18 +203,22 @@ pub fn run_offline(
     let vad_config = VadConfig::default();
     let pipeline = LegacyPipeline::new(config, vad_config);
     let mut vad = EnergyVad::new(-40.0, 16000, vad_config.frame_size);
-    match pipeline.run(samples, encoder.as_ref(), &mut vad) {
-        Ok(dia_result) => Ok(dia_result
-            .turns
-            .into_iter()
-            .map(|t| LabeledTurn {
-                start: t.time.start,
-                end: t.time.end,
-                speaker: t.speaker.0,
-            })
-            .collect()),
-        Err(e) => Err(classify_offline_error(e)),
-    }
+    pipeline
+        .run(samples, encoder.as_ref(), &mut vad)
+        .map(labeled_turns)
+        .map_err(classify_offline_error)
+}
+
+fn labeled_turns(result: polyvoice::DiarizationResult) -> Vec<LabeledTurn> {
+    result
+        .turns
+        .into_iter()
+        .map(|turn| LabeledTurn {
+            start: turn.time.start,
+            end: turn.time.end,
+            speaker: turn.speaker.0,
+        })
+        .collect()
 }
 
 /// Internal cancellation stays separate from capability/decode outcomes.
@@ -302,17 +306,7 @@ pub(crate) fn run_offline_with_abort(
         return Err(OfflineRunError::Cancelled);
     }
     result
-        .map(|result| {
-            result
-                .turns
-                .into_iter()
-                .map(|turn| LabeledTurn {
-                    start: turn.time.start,
-                    end: turn.time.end,
-                    speaker: turn.speaker.0,
-                })
-                .collect()
-        })
+        .map(labeled_turns)
         .map_err(|error| OfflineRunError::Declined(classify_offline_error(error)))
 }
 
@@ -390,327 +384,12 @@ pub fn assign_speakers_by_midpoint(turns: &[LabeledTurn], words: &mut [super::Wo
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A duration-ceiling refusal must surface the *real* numbers polyvoice
-    // reported (not a re-derived guess) so the client sees both the input and
-    // the ceiling. This is the sole case that carries numbers.
-    #[test]
-    fn test_classify_offline_error_duration_ceiling_carries_numbers() {
-        let outcome = classify_offline_error(LegacyPipelineError::AudioTooLong {
-            actual_secs: 5400.0,
-            max_secs: 3600.0,
-        });
-        assert_eq!(
-            outcome,
-            DiarizationOutcome::DurationCeiling {
-                input_secs: 5400.0,
-                ceiling_secs: 3600.0,
-            }
-        );
-    }
-
-    // Every other pipeline error collapses to `Failed` (logged, no numbers).
-    #[test]
-    fn test_classify_offline_error_other_is_failed() {
-        assert_eq!(
-            classify_offline_error(LegacyPipelineError::UnsupportedSampleRate {
-                expected: 16_000,
-                actual: 8_000,
-            }),
-            DiarizationOutcome::Failed
-        );
-    }
-
-    // Missing models fail without panicking; the real-model oracle separately
-    // verifies rank-3 fbank input and CPU inference behavior.
-    #[test]
-    fn test_load_speaker_encoder_missing_model_errors() {
-        let missing = Path::new("/nonexistent/gigastt-test/wespeaker_resnet34.onnx");
-        let result = load_speaker_encoder(missing, 1);
-        assert!(
-            result.is_err(),
-            "a missing WeSpeaker model must surface as Err, not panic or Ok"
-        );
-    }
-
-    #[test]
-    fn test_probe_speaker_encoder_absent_returns_none() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        assert!(
-            probe_speaker_encoder(dir.path()).is_none(),
-            "missing wespeaker file must not advertise diarization"
-        );
-    }
-
-    /// Presence of the speaker file only probes — no encoder session until
-    /// `get_or_load`. A zero-byte placeholder is enough to exercise the probe
-    /// without shipping the real WeSpeaker weights in unit tests.
-    #[test]
-    fn test_probe_speaker_encoder_defers_onnx_load() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("wespeaker_resnet34.onnx");
-        std::fs::write(&path, b"").expect("write placeholder");
-
-        let lazy = probe_speaker_encoder(dir.path()).expect("file present → probe succeeds");
-        assert_eq!(lazy.path(), path.as_path());
-        assert!(
-            !lazy.is_loaded(),
-            "probe must not open a speaker-encoder session at boot"
-        );
-
-        // Corrupt/empty speaker model fails once and stays failed (no retry storm).
-        assert!(lazy.get_or_load().is_none());
-        assert!(!lazy.is_loaded());
-        assert!(
-            lazy.get_or_load().is_none(),
-            "failed load must be sticky until engine reload"
-        );
-    }
-
-    #[test]
-    #[ignore = "requires the WeSpeaker diarization model"]
-    fn test_speaker_encoder_accepts_waveform_audio() {
-        let model_path =
-            Path::new(&crate::model::default_model_dir()).join("wespeaker_resnet34.onnx");
-        let encoder = load_speaker_encoder(&model_path, 1).expect("speaker encoder should load");
-        let samples: Vec<f32> = (0..24_000)
-            .map(|i| {
-                let phase = std::f32::consts::TAU * 220.0 * i as f32 / 16_000.0;
-                0.1 * phase.sin()
-            })
-            .collect();
-
-        let embedding = encoder
-            .embed(&samples)
-            .expect("waveform must be converted to rank-3 fbank features");
-
-        assert_eq!(embedding.len(), SPEAKER_EMBEDDING_DIM);
-        assert!(embedding.iter().all(|value| value.is_finite()));
-    }
-
-    #[test]
-    #[ignore = "requires the WeSpeaker diarization model"]
-    fn test_lazy_speaker_encoder_loads_on_demand() {
-        let model_dir = crate::model::default_model_dir();
-        let lazy = probe_speaker_encoder(Path::new(&model_dir))
-            .expect("WeSpeaker model should be present");
-        assert!(!lazy.is_loaded());
-        let enc = lazy.get_or_load().expect("first get_or_load should load");
-        assert!(lazy.is_loaded());
-        // Second call returns the same Arc (shared session pool).
-        let enc2 = lazy.get_or_load().expect("second get_or_load");
-        assert!(Arc::ptr_eq(&enc, &enc2));
-    }
-}
-
+#[path = "diarization/tests/assignment.rs"]
+mod assignment_tests;
 #[cfg(test)]
-mod assignment_tests {
-    use super::*;
-    use crate::inference::WordInfo;
-
-    fn meeting(size: usize) -> (Vec<LabeledTurn>, Vec<WordInfo>) {
-        let turns = (0..size)
-            .map(|i| LabeledTurn {
-                start: i as f64,
-                end: i as f64 + 1.0,
-                speaker: (i % 4) as u32,
-            })
-            .collect();
-        let words = (0..size)
-            .map(|i| WordInfo::new("word", i as f64 + 0.1, i as f64 + 0.9, 0.8, None))
-            .collect();
-        (turns, words)
-    }
-
-    #[test]
-    fn test_ordered_speaker_assignment_avoids_quadratic_turn_search() {
-        let (turns, mut words) = meeting(1000);
-        TURN_CONTAINMENT_CHECKS.with(|count| count.set(0));
-        assign_speakers_by_midpoint(&turns, &mut words);
-        assert!(
-            words
-                .iter()
-                .enumerate()
-                .all(|(i, w)| w.speaker == Some((i % 4) as u32))
-        );
-        let comparisons = TURN_CONTAINMENT_CHECKS.with(|count| count.get());
-        assert!(
-            comparisons <= 2 * (turns.len() + words.len()),
-            "{comparisons} turn containment checks"
-        );
-    }
-    fn legacy(turns: &[LabeledTurn], words: &mut [WordInfo]) {
-        for word in words {
-            let mid = (word.start + word.end) / 2.0;
-            if let Some(turn) = turns.iter().find(|t| t.start <= mid && t.end >= mid) {
-                word.speaker = Some(turn.speaker);
-            }
-        }
-    }
-
-    #[test]
-    fn test_speaker_assignment_preserves_boundaries_gaps_overlaps_and_unsorted_inputs() {
-        let cases = [
-            vec![],
-            vec![(0.0, 1.0), (1.0, 2.0), (3.0, 4.0)],
-            vec![(0.0, 3.0), (1.0, 2.0)],
-            vec![(3.0, 4.0), (0.0, 2.0)],
-            vec![(0.0, 0.0), (0.0, 1.0), (1.0, 1.0)],
-            vec![(f64::NAN, 2.0), (0.0, f64::INFINITY)],
-            vec![(2.0, 1.0), (0.0, 3.0)],
-        ];
-        for intervals in cases {
-            let turns: Vec<_> = intervals
-                .into_iter()
-                .enumerate()
-                .map(|(i, (start, end))| LabeledTurn {
-                    start,
-                    end,
-                    speaker: i as u32,
-                })
-                .collect();
-            for reverse in [false, true] {
-                for nonfinite in [false, true] {
-                    let mut mids = vec![-1.0, 0.0, 0.5, 1.0, 2.0, 2.5, 3.0, 4.0, 5.0];
-                    if nonfinite {
-                        mids.extend([f64::NAN, f64::INFINITY, f64::NEG_INFINITY]);
-                    }
-                    if reverse {
-                        mids.reverse();
-                    }
-                    let mut actual: Vec<_> = mids
-                        .into_iter()
-                        .map(|m| WordInfo::new("word", m, m, 0.8, Some(99)))
-                        .collect();
-                    let mut expected = actual.clone();
-                    legacy(&turns, &mut expected);
-                    assign_speakers_by_midpoint(&turns, &mut actual);
-                    assert_eq!(
-                        actual.iter().map(|w| w.speaker).collect::<Vec<_>>(),
-                        expected.iter().map(|w| w.speaker).collect::<Vec<_>>()
-                    );
-                }
-            }
-            assign_speakers_by_midpoint(&turns, &mut []);
-        }
-    }
-
-    #[test]
-    #[ignore = "synthetic assignment-only timing; run explicitly with --nocapture"]
-    fn benchmark_speaker_assignment_scaling() {
-        // The candidate includes the test-only containment counter; these
-        // debug timings are conservative and exclude embedding/clustering.
-        for size in [100, 1000, 5000] {
-            let (turns, template) = meeting(size);
-            let mut old = Vec::new();
-            let mut new = Vec::new();
-            for round in 0..6 {
-                for optimized in if round % 2 == 0 {
-                    [false, true]
-                } else {
-                    [true, false]
-                } {
-                    let mut words = template.clone();
-                    let start = std::time::Instant::now();
-                    if optimized {
-                        assign_speakers_by_midpoint(&turns, &mut words);
-                    } else {
-                        legacy(&turns, &mut words);
-                    }
-                    let nanos = start.elapsed().as_nanos();
-                    std::hint::black_box(words);
-                    if optimized {
-                        new.push(nanos);
-                    } else {
-                        old.push(nanos);
-                    }
-                }
-            }
-            old.sort_unstable();
-            new.sort_unstable();
-            eprintln!(
-                "words={size} turns={size} legacy_median_ns={} ordered_median_ns={}",
-                old[old.len() / 2],
-                new[new.len() / 2]
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod cancellation_tests {
-    use super::*;
-    use polyvoice::VoiceActivityDetector;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-    struct CountingEmbedder<'a> {
-        calls: &'a AtomicUsize,
-        cancelled: &'a AtomicBool,
-    }
-    impl Embedder for CountingEmbedder<'_> {
-        fn dim(&self) -> usize {
-            2
-        }
-        fn embed(&self, _: &[f32]) -> Result<Vec<f32>, EmbedderError> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            self.cancelled.store(true, Ordering::Relaxed);
-            Ok(vec![1.0, 0.0])
-        }
-    }
-    #[test]
-    fn test_diarization_embed_cancellation_stops_before_next_window() {
-        let calls = AtomicUsize::new(0);
-        let cancelled = AtomicBool::new(false);
-        let inner = CountingEmbedder {
-            calls: &calls,
-            cancelled: &cancelled,
-        };
-        let abort = || cancelled.load(Ordering::Relaxed);
-        let guarded = CancellableEmbedder {
-            inner: &inner,
-            abort: &abort,
-        };
-        let config = VadConfig::default();
-        let pipeline = LegacyPipeline::new(DiaConfig::default(), config);
-        let samples = vec![0.5; 16000 * 8];
-        let mut vad = EnergyVad::new(-40.0, 16000, config.frame_size);
-        assert!(pipeline.run(&samples, &guarded, &mut vad).is_err());
-        assert!(guarded.embed(&samples).is_err());
-        assert_eq!(calls.load(Ordering::Relaxed), 1);
-
-        // Without cancellation the unchanged pipeline reaches later windows.
-        calls.store(0, Ordering::Relaxed);
-        let expected = pipeline.run(&samples, &inner, &mut vad).unwrap();
-        assert!(calls.load(Ordering::Relaxed) > 1);
-        let guarded = CancellableEmbedder {
-            inner: &inner,
-            abort: &|| false,
-        };
-        let mut vad = CancellableVad {
-            inner: EnergyVad::new(-40.0, 16000, config.frame_size),
-            abort: &|| false,
-        };
-        let actual = pipeline.run(&samples, &guarded, &mut vad).unwrap();
-        assert_eq!(actual.turns.len(), expected.turns.len());
-        for (actual, expected) in actual.turns.iter().zip(&expected.turns) {
-            assert_eq!(actual.time.start, expected.time.start);
-            assert_eq!(actual.time.end, expected.time.end);
-            assert_eq!(actual.speaker, expected.speaker);
-        }
-    }
-
-    #[test]
-    fn test_diarization_vad_cancellation_prevents_processing() {
-        let mut guarded = CancellableVad {
-            inner: EnergyVad::new(-40.0, 16000, 512),
-            abort: &|| true,
-        };
-        // Empty input normally succeeds, so the error proves the boundary check.
-        assert!(guarded.process(&[]).is_err());
-    }
-}
-
+#[path = "diarization/tests/cancellation.rs"]
+mod cancellation_tests;
 #[cfg(all(test, feature = "file-decode"))]
 mod model_tests;
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,5 @@
 //! Model-free coverage of the help presented by the binary.
-use super::command;
+use crate::dispatch::command;
 use clap::error::ErrorKind;
 
 fn help(args: &[&str]) -> String {
@@ -106,5 +106,20 @@ fn test_serve_full_help_groups_advanced_settings() {
                 .take_while(|line| line.is_empty() || line.starts_with(' '))
                 .any(|line| line.contains(flag))
         );
+    }
+}
+
+#[test]
+fn test_transcription_help_examples_parse() {
+    for name in ["transcribe", "transcribe-batch", "watch"] {
+        let short = help(&[name, "-h"]);
+        let example = short
+            .lines()
+            .find(|line| line.trim_start().starts_with("gigastt "))
+            .unwrap();
+        let parsed = command()
+            .try_get_matches_from(example.split_whitespace())
+            .unwrap();
+        assert_eq!(parsed.subcommand_name(), Some(name));
     }
 }

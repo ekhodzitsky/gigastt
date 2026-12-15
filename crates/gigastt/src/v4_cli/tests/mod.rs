@@ -1,0 +1,293 @@
+//! Keep CLI process-isolated test paths stable for exact child invocations.
+use super::PackHead;
+use clap::Parser;
+
+include!("vad.rs");
+include!("directory.rs");
+
+#[test]
+fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
+    for (name, expected) in [("ctc", PackHead::Ctc), ("rnnt", PackHead::Rnnt)] {
+        let cli = crate::Cli::try_parse_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--model-family",
+            "gigaam_v4",
+            "--model-head",
+            name,
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+        ])
+        .unwrap();
+        assert_eq!(cli.family.resolve().unwrap().unwrap().head, expected);
+    }
+}
+
+#[test]
+fn test_multilingual_ctc_is_not_an_available_profile() {
+    let cli = crate::Cli::try_parse_from([
+        "gigastt",
+        "transcribe",
+        "audio.wav",
+        "--model-family",
+        "gigaam_multilingual_v2",
+        "--model-head",
+        "ctc",
+        "--model-precision",
+        "fp32",
+        "--transcript-style",
+        "raw",
+        "--v4-mkl-runtime-dir",
+        "/tmp/mkl",
+        "--language-hint",
+        "ru-en",
+    ])
+    .unwrap();
+    assert!(cli.family.resolve().is_err());
+}
+
+crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack,
+    [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+        use clap::CommandFactory;
+        let args = crate::Cli::command()
+            .try_get_matches_from([
+                "gigastt",
+                "serve",
+                "--model-family",
+                "gigaam_multilingual_v2",
+                "--model-dir",
+                "multilingual",
+                "--model-head",
+                "rnnt",
+                "--model-precision",
+                "fp32",
+                "--transcript-style",
+                "raw",
+                "--v4-mkl-runtime-dir",
+                "mkl",
+                "--v4-streaming-model-dir",
+                "v4",
+            ])
+            .unwrap();
+        let selection = super::validate_command(&args);
+        if cfg!(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            assert!(selection.is_ok());
+        } else {
+            assert!(
+                selection
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires a GNU Linux x86-64 build with --features v4-mkl")
+            );
+        }
+        let full = include_str!("../../../../../models/templates/gigaam-multilingual-v2.toml");
+        assert!(gigastt_core::model::MultilingualStreamingPackDescriptor::parse(full).is_err());
+        let streaming =
+            include_str!("../../../../../models/templates/gigaam-multilingual-v2-streaming.toml");
+        let wrong_family = streaming.replace("gigaam_multilingual_v2", "gigaam_v4");
+        assert!(
+            gigastt_core::model::MultilingualStreamingPackDescriptor::parse(&wrong_family).is_err()
+        );
+    },
+);
+
+#[test]
+fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {
+    let parse = |family| {
+        crate::Cli::try_parse_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--model-family",
+            family,
+            "--model-head",
+            "rnnt",
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+            "--language-hint",
+            "ru-en",
+        ])
+        .expect("valid options")
+    };
+    let configured = parse("gigaam_multilingual_v2");
+    let selected = configured.family.resolve().unwrap().unwrap();
+    assert_eq!(
+        selected.multilingual_hint.unwrap().as_vector()[1..3],
+        [0.5, 0.5]
+    );
+    for family in ["gigaam_v3", "gigaam_v4"] {
+        assert!(parse(family).family.resolve().is_err());
+    }
+}
+
+#[test]
+fn test_v4_requires_explicit_full_profile_and_rejects_conflicts() {
+    let cli = crate::Cli::try_parse_from([
+        "gigastt",
+        "transcribe",
+        "audio.wav",
+        "--model-family",
+        "gigaam_v4",
+    ])
+    .unwrap();
+    assert!(cli.family.resolve().is_err());
+    let cli = crate::Cli::try_parse_from([
+        "gigastt",
+        "transcribe",
+        "audio.wav",
+        "--model-precision",
+        "fp32",
+    ])
+    .unwrap();
+    assert!(cli.family.resolve().is_err());
+    let cli = crate::Cli::try_parse_from(["gigastt", "transcribe", "audio.wav"]).unwrap();
+    assert!(cli.family.resolve().unwrap().is_none());
+}
+
+crate::test_env::isolated_env_test!(test_v4_metrics_cli_configuration,
+    [
+        ("GIGASTT_METRICS", None),
+        ("GIGASTT_METRICS_LISTEN", None),
+    ] => {
+        use clap::CommandFactory;
+        let supported = cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
+        for (family, head) in [
+            ("gigaam_v4", "rnnt"),
+            ("gigaam_v4", "ctc"),
+            ("gigaam_multilingual_v2", "rnnt"),
+        ] {
+            let base = [
+                "gigastt", "serve", "--model-dir", "pack", "--model-family", family,
+                "--model-head", head, "--transcript-style", "raw", "--model-precision", "fp32",
+                "--v4-mkl-runtime-dir", "mkl",
+            ];
+            for extras in [
+                vec![],
+                vec!["--metrics"],
+                vec!["--metrics", "--metrics-listen", "127.0.0.1:9100"],
+                vec!["--metrics", "--metrics-listen", "[::1]:9100"],
+                vec!["--metrics-listen", "0.0.0.0:9100"],
+            ] {
+                let argv = [&base[..], &extras[..]].concat();
+                let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
+                let result = super::validate_command(&matches);
+                if supported {
+                    assert!(result.is_ok(), "{extras:?}: {result:?}");
+                } else {
+                    assert!(result.unwrap_err().to_string().contains("GNU Linux"));
+                }
+            }
+            let argv = [&base[..], &["--metrics", "--metrics-listen", "0.0.0.0:9100", "--bind-all"]].concat();
+            let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
+            assert!(super::validate_command(&matches).unwrap_err().to_string().contains("loopback"));
+        }
+    },
+);
+
+#[test]
+fn test_v4_command_rejects_conflicting_legacy_options() {
+    use clap::CommandFactory;
+    for extra in [
+        vec!["--vad"],
+        vec!["--punctuation", "auto"],
+        vec!["--hotwords-file", "words.txt"],
+        vec!["--model-variant", "rnnt"],
+        vec!["--encoder-intra-threads", "2"],
+        vec!["--stereo-speakers"],
+    ] {
+        let mut argv = vec![
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--model-family",
+            "gigaam_v4",
+            "--model-head",
+            "rnnt",
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+        ];
+        argv.extend(extra);
+        let m = crate::Cli::command().try_get_matches_from(argv).unwrap();
+        let err = super::validate_command(&m).unwrap_err().to_string();
+        assert!(!err.contains("GNU Linux"), "{err}");
+    }
+}
+
+#[test]
+fn test_v4_rejects_multiple_request_slots() {
+    use clap::CommandFactory;
+    let m = crate::Cli::command()
+        .try_get_matches_from([
+            "gigastt",
+            "serve",
+            "--model-family",
+            "gigaam_v4",
+            "--model-head",
+            "rnnt",
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+            "--pool-size",
+            "2",
+        ])
+        .unwrap();
+    assert!(
+        super::validate_command(&m)
+            .unwrap_err()
+            .to_string()
+            .contains("one request slot")
+    );
+}
+
+#[test]
+fn test_v4_explicit_raw_profile_requires_supported_build() {
+    use clap::CommandFactory;
+    let m = crate::Cli::command()
+        .try_get_matches_from([
+            "gigastt",
+            "transcribe",
+            "audio.wav",
+            "--model-family",
+            "gigaam_v4",
+            "--model-head",
+            "rnnt",
+            "--model-precision",
+            "fp32",
+            "--transcript-style",
+            "raw",
+            "--v4-mkl-runtime-dir",
+            "/tmp/mkl",
+        ])
+        .unwrap();
+    let result = super::validate_command(&m);
+    assert_eq!(
+        result.is_ok(),
+        cfg!(all(
+            feature = "v4-mkl",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        ))
+    );
+}

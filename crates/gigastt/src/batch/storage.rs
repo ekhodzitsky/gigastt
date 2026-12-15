@@ -138,6 +138,13 @@ pub(super) fn move_file(
             Err(_) => {}
         }
     }
+    let staged = stage_copy(source, destination)?;
+    signature.ensure_unchanged(source)?;
+    publish(staged, destination)?;
+    remove_source(source, signature)
+}
+
+fn stage_copy(source: &Path, destination: &Path) -> anyhow::Result<NamedTempFile> {
     let mut source_file = fs::File::open(source)
         .with_context(|| format!("failed to open source {}", source.display()))?;
     let mut staged = stage(destination)?;
@@ -156,9 +163,7 @@ pub(super) fn move_file(
         .as_file()
         .sync_all()
         .with_context(|| format!("failed to sync {}", destination.display()))?;
-    signature.ensure_unchanged(source)?;
-    publish(staged, destination)?;
-    remove_source(source, signature)
+    Ok(staged)
 }
 
 pub(super) fn remove_source(source: &Path, signature: FileSignature) -> anyhow::Result<()> {

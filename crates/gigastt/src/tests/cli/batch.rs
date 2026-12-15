@@ -4,12 +4,12 @@ isolated_env_test!(test_cli_transcribe_batch_defaults,
     [("GIGASTT_FORMAT", None), ("GIGASTT_BATCH_RETRIES", None)] => {
         let cli = Cli::parse_from(["gigastt", "transcribe-batch", "samples/", "out/"]);
         match cli.command {
-            Commands::TranscribeBatch {
+            Commands::TranscribeBatch(TranscribeBatchArgs {
                 input_dir,
                 output_dir,
                 engine,
                 output,
-            } => {
+            }) => {
                 assert_eq!(input_dir, "samples/");
                 assert_eq!(output_dir, "out/");
                 assert_eq!(engine.pool_size, 2);
@@ -41,7 +41,7 @@ fn test_cli_transcribe_batch_flags() {
         "1",
     ]);
     match cli.command {
-        Commands::TranscribeBatch { engine, output, .. } => {
+        Commands::TranscribeBatch(TranscribeBatchArgs { engine, output, .. }) => {
             assert_eq!(engine.pool_size, 4);
             assert_eq!(output.format, "md,srt");
             assert_eq!(output.move_to, Some("in/done".to_string()));
@@ -69,14 +69,14 @@ isolated_env_test!(test_cli_watch_defaults,
     [("GIGASTT_WATCH_POLL_INTERVAL_MS", None), ("GIGASTT_WATCH_SETTLE_POLLS", None), ("GIGASTT_FORMAT", None)] => {
         let cli = Cli::parse_from(["gigastt", "watch", "in/", "out/"]);
         match cli.command {
-            Commands::Watch {
+            Commands::Watch(WatchArgs {
                 input_dir,
                 output_dir,
                 poll_interval_ms,
                 settle_polls,
                 engine,
                 output,
-            } => {
+            }) => {
                 assert_eq!(input_dir, "in/");
                 assert_eq!(output_dir, "out/");
                 assert_eq!(poll_interval_ms, 1000);
@@ -103,12 +103,12 @@ fn test_cli_watch_flags() {
         "--delete-source",
     ]);
     match cli.command {
-        Commands::Watch {
+        Commands::Watch(WatchArgs {
             poll_interval_ms,
             settle_polls,
             output,
             ..
-        } => {
+        }) => {
             assert_eq!(poll_interval_ms, 250);
             assert_eq!(settle_polls, 4);
             assert!(output.delete_source);

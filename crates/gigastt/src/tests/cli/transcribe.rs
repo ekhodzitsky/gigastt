@@ -1,4 +1,5 @@
 use super::*;
+use clap::{CommandFactory, FromArgMatches};
 
 isolated_env_test!(test_cli_transcribe_encoder_intra_threads_flag,
     [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
@@ -10,10 +11,10 @@ isolated_env_test!(test_cli_transcribe_encoder_intra_threads_flag,
             "3",
         ]);
         match cli.command {
-            Commands::Transcribe {
+            Commands::Transcribe(TranscribeArgs {
                 encoder_intra_threads,
                 ..
-            } => assert_eq!(encoder_intra_threads, Some(3)),
+            }) => assert_eq!(encoder_intra_threads, Some(3)),
             _ => panic!("expected Transcribe"),
         }
     },
@@ -23,10 +24,10 @@ isolated_env_test!(test_cli_transcribe_file_window_concurrency_default,
     [("GIGASTT_FILE_WINDOW_CONCURRENCY", None)] => {
         let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
         match cli.command {
-            Commands::Transcribe {
+            Commands::Transcribe(TranscribeArgs {
                 file_window_concurrency,
                 ..
-            } => assert_eq!(file_window_concurrency, 1),
+            }) => assert_eq!(file_window_concurrency, 1),
             _ => panic!("expected Transcribe"),
         }
     },
@@ -42,10 +43,10 @@ isolated_env_test!(test_cli_transcribe_file_window_concurrency_flag,
             "2",
         ]);
         match cli.command {
-            Commands::Transcribe {
+            Commands::Transcribe(TranscribeArgs {
                 file_window_concurrency,
                 ..
-            } => assert_eq!(file_window_concurrency, 2),
+            }) => assert_eq!(file_window_concurrency, 2),
             _ => panic!("expected Transcribe"),
         }
     },
@@ -55,13 +56,13 @@ isolated_env_test!(test_cli_transcribe_file_window_concurrency_flag,
 fn test_cli_transcribe_parsing() {
     let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             file,
             model_variant,
             format,
             output,
             ..
-        } => {
+        }) => {
             assert_eq!(file, "audio.wav");
             // No --model-variant → None (auto-detect from disk).
             assert_eq!(model_variant, None);
@@ -84,12 +85,12 @@ fn test_cli_transcribe_format_and_output() {
         "out.srt",
     ]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             file,
             format,
             output,
             ..
-        } => {
+        }) => {
             assert_eq!(file, "audio.wav");
             assert_eq!(format, "srt");
             assert_eq!(output, Some("out.srt".to_string()));
@@ -113,13 +114,13 @@ fn test_cli_transcribe_subtitle_options() {
         "--word-timestamps",
     ]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             format,
             max_chars_per_line,
             max_words_per_line,
             word_timestamps,
             ..
-        } => {
+        }) => {
             assert_eq!(format, "vtt");
             assert_eq!(max_chars_per_line, Some(60));
             assert_eq!(max_words_per_line, Some(10));
@@ -133,9 +134,9 @@ fn test_cli_transcribe_subtitle_options() {
 fn test_cli_transcribe_stereo_speakers_flag() {
     let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav", "--stereo-speakers"]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             stereo_speakers, ..
-        } => {
+        }) => {
             assert!(stereo_speakers);
         }
         _ => panic!("expected Transcribe"),
@@ -146,9 +147,9 @@ fn test_cli_transcribe_stereo_speakers_flag() {
 fn test_cli_transcribe_stereo_speakers_defaults_off() {
     let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             stereo_speakers, ..
-        } => {
+        }) => {
             assert!(!stereo_speakers);
         }
         _ => panic!("expected Transcribe"),
@@ -167,9 +168,9 @@ fn test_cli_transcribe_codec_flags() {
         "8000",
     ]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             codec, sample_rate, ..
-        } => {
+        }) => {
             assert_eq!(codec.as_deref(), Some("pcmu"));
             assert_eq!(sample_rate, Some(8000));
         }
@@ -197,7 +198,7 @@ fn test_cli_transcribe_sample_rate_alone_is_allowed() {
         "8000",
     ]);
     match cli.command {
-        Commands::Transcribe { codec, .. } => assert!(codec.is_none()),
+        Commands::Transcribe(TranscribeArgs { codec, .. }) => assert!(codec.is_none()),
         _ => panic!("expected Transcribe"),
     }
 }
@@ -206,7 +207,7 @@ fn test_cli_transcribe_sample_rate_alone_is_allowed() {
 fn test_cli_transcribe_punctuation_off() {
     let cli = Cli::parse_from(["gigastt", "transcribe", "a.wav", "--punctuation", "off"]);
     match cli.command {
-        Commands::Transcribe { punctuation, .. } => {
+        Commands::Transcribe(TranscribeArgs { punctuation, .. }) => {
             assert_eq!(punctuation, PunctuationMode::Off);
         }
         _ => panic!("expected Transcribe"),
@@ -217,7 +218,7 @@ fn test_cli_transcribe_punctuation_off() {
 fn test_cli_transcribe_itn_override() {
     let cli = Cli::parse_from(["gigastt", "transcribe", "a.wav", "--itn", "on"]);
     match cli.command {
-        Commands::Transcribe { itn, .. } => assert_eq!(itn, ItnMode::On),
+        Commands::Transcribe(TranscribeArgs { itn, .. }) => assert_eq!(itn, ItnMode::On),
         _ => panic!("expected Transcribe"),
     }
 }
@@ -232,11 +233,11 @@ fn test_cli_transcribe_hotwords_flags() {
         "hw.txt",
     ]);
     match cli.command {
-        Commands::Transcribe {
+        Commands::Transcribe(TranscribeArgs {
             hotwords_file,
             hotwords_default,
             ..
-        } => {
+        }) => {
             assert_eq!(hotwords_file, Some("hw.txt".to_string()));
             assert!(!hotwords_default);
         }
@@ -257,12 +258,12 @@ isolated_env_test!(test_cli_transcribe_vad_and_itn_flags,
             "off",
         ]);
         match cli.command {
-            Commands::Transcribe {
+            Commands::Transcribe(TranscribeArgs {
                 vad,
                 vad_threshold,
                 itn,
                 ..
-            } => {
+            }) => {
                 assert!(vad);
                 assert_eq!(vad_threshold, Some(0.6));
                 assert_eq!(itn, ItnMode::Off);
@@ -284,7 +285,7 @@ isolated_env_test!(test_cli_transcribe_diarization_default_and_explicit_flag,
             let matches = Cli::command().try_get_matches_from(argv).unwrap();
             let cli = Cli::from_arg_matches(&matches).unwrap();
             match cli.command {
-                Commands::Transcribe { diarization, .. } => assert_eq!(diarization, expected),
+                Commands::Transcribe(TranscribeArgs { diarization, .. }) => assert_eq!(diarization, expected),
                 _ => panic!("expected Transcribe"),
             }
             let result = crate::transcribe_cmd::validate_diarization_options(&matches, false);
@@ -304,7 +305,7 @@ isolated_env_test!(test_cli_transcribe_diarization_env,
     [("GIGASTT_DIARIZATION", Some("true"))] => {
         let cli = Cli::parse_from(["gigastt", "transcribe", "audio.wav"]);
         match cli.command {
-            Commands::Transcribe { diarization, .. } => assert!(diarization),
+            Commands::Transcribe(TranscribeArgs { diarization, .. }) => assert!(diarization),
             _ => panic!("expected Transcribe"),
         }
     },
