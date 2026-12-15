@@ -2,8 +2,8 @@
 use super::PackHead;
 use clap::Parser;
 
-include!("vad.rs");
-include!("directory.rs");
+mod directory;
+mod vad;
 
 #[test]
 fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
