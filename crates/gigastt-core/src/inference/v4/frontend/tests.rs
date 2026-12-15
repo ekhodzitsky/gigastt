@@ -27,6 +27,11 @@ fn test_v4_portable_frontend_padded_features() {
     let result = frontend.compute_padded(&pcm, 641).unwrap();
     assert_eq!(result.grid.mel_frames(), 5);
     assert_eq!(result.grid.valid_mel_frames(), 3);
+    let trace = &result.trace;
+    assert_eq!(trace.windowed.len(), 5 * WINDOW);
+    assert_eq!(trace.spectrum.len(), 5 * BINS * 2);
+    assert_eq!(trace.power.len(), 5 * BINS);
+    assert_eq!(trace.mel.len(), 5 * MELS);
     let floor = 1e-9_f32.ln();
     assert!(result.values.iter().any(|&value| value > floor));
     let mut bands = result.values.as_chunks::<5>().0.iter();
@@ -51,10 +56,12 @@ fn test_v4_mkl_aligned_buffer_and_exact_lengths() {
     assert_eq!(buffer.as_mut_slice().len(), 322 * 3);
     assert_eq!(buffer.as_mut_slice().as_ptr().align_offset(64), 0);
     assert!(buffer.as_mut_slice().iter().all(|x| x.is_nan()));
+    assert!(buffer.guards_intact());
     assert!(AlignedFloats::new(usize::MAX, 0.0).is_err());
 }
 
 #[test]
+#[cfg(v4_mkl_runtime)]
 fn test_v4_mkl_runtime_invalid_paths_are_rejected_without_load() {
     let dir = tempfile::tempdir().unwrap();
     assert!(mkl::validate_runtime_dir(&dir.path().join("absent")).is_err());
@@ -73,10 +80,17 @@ fn test_v4_mkl_log_clamp_has_author_bounds() {
     assert_eq!(log_energy(1e10), 1e9_f32.ln());
 }
 
+#[cfg(v4_mkl_runtime)]
+fn same_mkl_runtime(first: &V4Frontend, second: &V4Frontend) -> bool {
+    matches!((&first.runtime, &second.runtime),
+        (Fourier::Mkl(first), Fourier::Mkl(second)) if std::ptr::eq(*first, *second))
+}
+
 /// Exact original author PCM, features and three archived spectra. This
 /// ignored test runs the actual public API without loading any ASR sessions.
 #[test]
 #[ignore = "requires exact local v4 model pack, author fixtures and MKL side-load directory; no ASR"]
+#[cfg(v4_mkl_runtime)]
 fn test_v4_mkl_pinned_author_frontend_parity() {
     use crate::sha256::{Sha256, hex_lower};
     use serde_json::{Value, json};
@@ -251,9 +265,8 @@ fn test_v4_mkl_pinned_author_frontend_parity() {
         serde_json::to_string(&results).unwrap()
     );
     assert!(results.iter().all(|r| r["pass"] == true));
-    let original_runtime = frontend.runtime.unwrap();
     let second = V4Frontend::from_pack(&pack, Path::new(&runtime_dir)).unwrap();
-    assert!(std::ptr::eq(original_runtime, second.runtime.unwrap()));
+    assert!(same_mkl_runtime(&frontend, &second));
     let alternate = std::env::var_os("GIGASTT_V4_MKL_ALTERNATE_RUNTIME_DIR")
         .expect("distinct verified runtime directory");
     let error = V4Frontend::from_pack(&pack, Path::new(&alternate))
