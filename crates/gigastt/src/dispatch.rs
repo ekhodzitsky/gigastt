@@ -53,7 +53,7 @@ pub(super) async fn run() -> anyhow::Result<()> {
     init_logging(&cli)?;
     match cli.command {
         Commands::Serve(args) => serve::run_serve(&matches, args, v4_selection).await,
-        Commands::Download(args) => packaging::run_download(args).await,
+        Commands::Download(args) => packaging::run_download(args, &matches).await,
         #[cfg(feature = "quantize")]
         Commands::Quantize {
             model_variant,

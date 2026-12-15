@@ -2,8 +2,39 @@
 use super::PackHead;
 use clap::Parser;
 
-include!("vad.rs");
-include!("directory.rs");
+mod directory;
+mod vad;
+
+crate::test_env::isolated_env_test!(test_only_bilingual_v4_can_omit_fp32,
+    [("GIGASTT_MODEL_PRECISION", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
+        let profile = |family, head, precision| {
+            let mut args = vec![
+                "gigastt", "serve", "--model-family", family, "--model-head", head,
+                "--transcript-style", "raw", "--v4-mkl-runtime-dir", "/tmp/mkl",
+            ];
+            if let Some(value) = precision {
+                args.extend(["--model-precision", value]);
+            }
+            crate::Cli::try_parse_from(args)
+        };
+        for head in ["rnnt", "ctc"] {
+            let implicit = profile("gigaam_v4", head, None).unwrap();
+            let explicit = profile("gigaam_v4", head, Some("fp32")).unwrap();
+            let implicit = implicit.family.resolve().unwrap().unwrap();
+            let explicit = explicit.family.resolve().unwrap().unwrap();
+            assert_eq!(implicit.head, explicit.head);
+            assert_eq!(implicit.style, explicit.style);
+            assert_eq!(implicit.mkl_dir, explicit.mkl_dir);
+            assert!(implicit.multilingual_hint.is_none());
+            assert!(profile("gigaam_v4", head, Some("int8")).is_err());
+        }
+        let multilingual = profile("gigaam_multilingual_v2", "rnnt", None).unwrap();
+        assert!(multilingual.family.resolve().is_err());
+    },
+    [("GIGASTT_MODEL_PRECISION", Some("int8"))] => {
+        assert!(crate::Cli::try_parse_from(["gigastt", "serve", "--model-family", "gigaam_v4"]).is_err());
+    },
+);
 
 #[test]
 fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {

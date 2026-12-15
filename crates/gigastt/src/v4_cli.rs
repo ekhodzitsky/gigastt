@@ -64,7 +64,7 @@ pub(crate) struct FamilyArgs {
     /// Explicit v4 transcript style (raw or e2e).
     #[arg(long, global=true, env="GIGASTT_TRANSCRIPT_STYLE", value_parser=["raw","e2e"])]
     transcript_style: Option<String>,
-    /// Explicit v4 model precision (fp32 only).
+    /// FP32 only. Optional for gigaam_v4, required for gigaam_multilingual_v2.
     #[arg(long, global=true, env="GIGASTT_MODEL_PRECISION", value_parser=["fp32"])]
     model_precision: Option<String>,
     /// Multilingual-v2 conditioning hint: auto or hyphen-separated language tags.
@@ -118,8 +118,8 @@ impl FamilyArgs {
             return Ok(None);
         }
         ensure!(
-            self.model_precision.as_deref() == Some("fp32"),
-            "v4 requires explicit --model-precision fp32"
+            !multilingual || self.model_precision.as_deref() == Some("fp32"),
+            "Multilingual-v2 requires explicit --model-precision fp32"
         );
         self.selection(multilingual).map(Some)
     }

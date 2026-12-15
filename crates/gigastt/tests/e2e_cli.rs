@@ -4,8 +4,7 @@
 //! (`run_with_config_listener`), which bypasses `main()` and the CLI command
 //! dispatch entirely. These tests close that gap by spawning the built binary
 //! via `CARGO_BIN_EXE_gigastt` and asserting on exit status / output, so the
-//! `Serve` / `Transcribe` / `Quantize` match arms and their helper wiring are
-//! actually executed.
+//! command handlers run through their real entry points.
 //!
 //! Help / version / arg-validation / quantize overwrite tests need no model.
 //! Transcribe / serve tests are `#[ignore]` (require the GigaAM INT8 model
@@ -13,7 +12,8 @@
 //! `cargo test --test e2e_cli -- --include-ignored --test-threads=1`.
 
 mod common;
-
+#[path = "e2e_cli/download_manifest.rs"]
+mod download_manifest;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
