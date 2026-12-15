@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn test_v4_portable_fft_matches_mkl_impulses_bitwise() {
+    use crate::sha256::{Sha256, hex_lower};
+
+    let mut hash = Sha256::new();
+    for position in 0..WINDOW {
+        let mut pcm = [0.0; WINDOW];
+        pcm[position] = 1.0;
+        for value in fft320::fft(&pcm).as_flattened() {
+            hash.update(&value.to_le_bytes());
+        }
+    }
+    // PyTorch 2.9.1+cpu, oneMKL 2024.2 (20240605), AVX2, one thread.
+    assert_eq!(
+        hex_lower(&hash.finalize()),
+        "007aee5b9ca9fe56724b9b1bdc6bc1aefc14480c90717b3d5fb1ba45e148dc09"
+    );
+}
+
+#[test]
 fn test_v4_mkl_frame_geometry_rejects_invalid_inputs_before_native_call() {
     for n in [0, 1, 319, 480001] {
         assert!(validate_pcm(&vec![0.0; n], n).is_err());
@@ -241,12 +260,10 @@ fn test_v4_mkl_pinned_author_frontend_parity() {
     println!("V4_MKL_BASE_FAKE_UNCHANGED PASS");
 }
 
-#[path = "fft320/fft32.rs"]
-mod radix32;
-#[path = "fft320/fft5.rs"]
-mod radix5;
 #[test]
 fn test_v4_fft_radices_keep_impulse_flat() {
+    use super::fft320::{fft5 as radix5, fft32 as radix32};
+
     let impulse = |i| if i == 0 { [1., 0.] } else { [0., 0.] };
     let (mut large, mut small) = (std::array::from_fn(impulse), std::array::from_fn(impulse));
     radix32::fft32(&mut large);

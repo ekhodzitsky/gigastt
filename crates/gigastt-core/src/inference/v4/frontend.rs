@@ -9,6 +9,8 @@ use crate::model::{
     QualifiedV4StreamingPack,
 };
 
+#[cfg(test)]
+mod fft320;
 mod mkl;
 
 const WINDOW: usize = 320;
