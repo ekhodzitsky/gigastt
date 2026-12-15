@@ -9,6 +9,7 @@ use crate::{
     model::{CtcArtifactRole, QualifiedV4CtcPack, TranscriptStyle},
     runtime::{RuntimeSession, Tensor, ort::v4::load_verified_ctc_cpu},
     transcript::{WordInfo, aggregate_confidence},
+    wordpiece::unicode::is_unicode_punctuation,
 };
 use anyhow::{Context, Result as AnyResult, ensure};
 use parking_lot::Mutex;
@@ -23,7 +24,7 @@ pub struct V4CtcTranscription {
     pub text: String,
     /// Nonblank emitted character IDs, first frames, and actual selected scores.
     pub tokens: Vec<V4Token>,
-    /// Words grouped at literal spaces, not SentencePiece boundaries.
+    /// Space-delimited words with bounds based on spoken characters.
     pub words: Vec<WordInfo>,
     /// Physical and valid sample, Mel and encoder geometry.
     pub grid: V4FrameGrid,
@@ -187,14 +188,17 @@ fn interpret(
 }
 
 fn make_word(text: String, tokens: &[V4Token], grid: &V4FrameGrid) -> AnyResult<WordInfo> {
-    let first = tokens.first().context("empty v4 CTC word")?;
-    let last = tokens.last().context("empty v4 CTC word")?;
-    let (start, _) = grid
-        .frame_bounds(first.frame)
-        .context("invalid v4 CTC word start")?;
-    let (_, end) = grid
-        .frame_bounds(last.frame)
-        .context("invalid v4 CTC word end")?;
+    let frames = tokens
+        .iter()
+        .zip(text.chars())
+        .filter_map(|(token, ch)| (!is_unicode_punctuation(ch)).then_some(token.frame));
+    let (start, end) = super::words::speech_bounds(frames, grid)
+        .or_else(|| {
+            let start = grid.frame_bounds(tokens.first()?.frame)?.0;
+            let end = grid.frame_bounds(tokens.last()?.frame)?.1;
+            Some((start, end))
+        })
+        .context("invalid v4 CTC word bounds")?;
     let mean = tokens.iter().map(|t| t.confidence).sum::<f64>() / tokens.len() as f64;
     Ok(WordInfo::new(text, start, end, mean as f32, None))
 }

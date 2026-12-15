@@ -146,6 +146,15 @@ gigastt --offline serve --host 127.0.0.1 --model-dir "$PACK/file" \
 ```
 
 The file route has a 30-second limit; it does not silently split longer audio.
+
+File word timestamps follow the first and last spoken token. Punctuation-only
+tokens at a word's edges still appear in the text and contribute to word
+confidence. A token containing both speech and punctuation keeps its original
+frame. Punctuation-only word groups retain their original intervals. The
+first spoken token sets the onset even when a bare SentencePiece delimiter
+has an earlier frame. Segment confidence uses word durations as weights, so
+changing those durations can change the segment score.
+
 Use the explicit [native WebSocket protocol](api.md#websocket--streaming) for 16 kHz mono PCM16,
 contexts 160/320/640 ms, and explicit Stop. The option does not change legacy
 WebSocket negotiation or add automatic endpointing.

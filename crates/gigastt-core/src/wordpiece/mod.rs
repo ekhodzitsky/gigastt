@@ -27,7 +27,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 
-mod unicode;
+pub(super) mod unicode;
 pub(super) use unicode::{is_bert_punc, is_chinese_char, is_control};
 
 /// WordPiece tokenizer loaded from a HuggingFace `tokenizer.json`.

@@ -1,6 +1,9 @@
 //! Opt-in local model-backed differential test with externally frozen author data.
 //! Inputs and outputs are private operator-supplied files, not test fixtures in git.
-use super::*;
+use super::{
+    tests::{reference_weighted_confidence, word_report, word_timing::exact_full_context_archive},
+    *,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -103,7 +106,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
     let ids: Vec<_> = result.tokens.iter().map(|t| t.id).collect();
     let frames: Vec<_> = result.tokens.iter().map(|t| t.frame).collect();
     let confidences: Vec<_> = result.tokens.iter().map(|t| t.confidence).collect();
-    let groups:Vec<_>=result.words.iter().zip(&result.word_spans).map(|(w,s)|json!({"text":w.word,"start":w.start,"end":w.end,"confidence":w.confidence,"speaker":w.speaker,"token_indices":s.clone().collect::<Vec<_>>() })).collect();
+    let (groups, author_confidence) = word_report(result, &frames);
     let mut arrays = serde_json::Map::new();
     let mut checks = serde_json::Map::new();
     let mut pass = true;
@@ -131,26 +134,8 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
                 && w.end >= w.start
                 && w.end <= result.duration_s + 1e-9
         });
-    let reference_weighted = {
-        let refs = reference["author_word_confidence_groups"]
-            .as_array()
-            .context("missing confidence groups")?;
-        if refs.is_empty() {
-            None
-        } else {
-            let mut weighted = 0.0;
-            let mut weights = 0.0;
-            for word in refs {
-                let weight = word["end"].as_f64().context("word end")?
-                    - word["start"].as_f64().context("word start")?;
-                weighted += weight * word["confidence"].as_f64().context("word confidence")?;
-                weights += weight;
-            }
-            ensure!(weights > 0.0, "zero reference word durations");
-            Some(weighted / weights)
-        }
-    };
-    let confidence_aggregate_ok = match (result.confidence, reference_weighted) {
+    let reference_weighted = reference_weighted_confidence(reference)?;
+    let confidence_aggregate_ok = match (author_confidence, reference_weighted) {
         (None, None) => true,
         (Some(a), Some(b)) => (f64::from(a) - b).abs() <= 0.001,
         _ => false,
@@ -219,7 +204,7 @@ fn head_output(result: &V4Transcription, reference: &Value, dir: &Path) -> Resul
         );
     }
     Ok(
-        json!({"pass":pass,"exact_official":exact,"metadata_ok":metadata_ok,"aggregate_confidence_ok":confidence_aggregate_ok,"duration_s":result.duration_s,"style":match result.style { TranscriptStyle::Raw => "raw", TranscriptStyle::E2e => "e2e" },"aggregate_confidence":result.confidence,"official_words":official_words,"official_counts":official_counts,"text":result.text,"tokens":ids,"token_frames":frames,"confidence":confidences,"words":groups,"predictor_inputs":result.trace.predictor_inputs,"joint_inputs":result.trace.joint_inputs,"predictor_calls":result.trace.predictor_inputs.len(),"joiner_calls":result.trace.joint_inputs.len(),"joint_scored_rows":result.trace.joint_inputs.len()*8,"valid_joint_rows":result.trace.joint_inputs.iter().map(|x|x[3]).sum::<usize>(),"arrays":arrays,"checks":checks}),
+        json!({"pass":pass,"exact_official":exact,"metadata_ok":metadata_ok,"aggregate_confidence_ok":confidence_aggregate_ok,"duration_s":result.duration_s,"style":match result.style { TranscriptStyle::Raw => "raw", TranscriptStyle::E2e => "e2e" },"aggregate_confidence":author_confidence,"official_words":official_words,"official_counts":official_counts,"text":result.text,"tokens":ids,"token_frames":frames,"confidence":confidences,"words":groups,"predictor_inputs":result.trace.predictor_inputs,"joint_inputs":result.trace.joint_inputs,"predictor_calls":result.trace.predictor_inputs.len(),"joiner_calls":result.trace.joint_inputs.len(),"joint_scored_rows":result.trace.joint_inputs.len()*8,"valid_joint_rows":result.trace.joint_inputs.iter().map(|x|x[3]).sum::<usize>(),"arrays":arrays,"checks":checks}),
     )
 }
 fn evaluate(
@@ -357,37 +342,6 @@ fn test_v4_native_engine_against_frozen_author_oracle() -> Result<()> {
     )?;
     ensure!(pass, "one or more frozen v4 parity gates failed");
     Ok(())
-}
-
-fn exact_full_context_archive(summary: &Value, archived: &Value) -> bool {
-    let mut exact = ["features", "encoded"]
-        .iter()
-        .all(|key| summary[key]["sha256"] == archived[key]["sha256"]);
-    for name in ["raw", "e2e"] {
-        for key in [
-            "text",
-            "tokens",
-            "token_frames",
-            "confidence",
-            "words",
-            "style",
-            "duration_s",
-            "aggregate_confidence",
-            "predictor_inputs",
-            "joint_inputs",
-            "predictor_calls",
-            "joiner_calls",
-            "joint_scored_rows",
-            "valid_joint_rows",
-        ] {
-            exact &= summary[name][key] == archived[name][key];
-        }
-        for key in ["prediction", "h", "c", "log_probs"] {
-            exact &=
-                summary[name]["arrays"][key]["sha256"] == archived[name]["arrays"][key]["sha256"];
-        }
-    }
-    exact
 }
 
 #[test]

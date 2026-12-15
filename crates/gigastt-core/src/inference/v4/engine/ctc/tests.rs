@@ -145,3 +145,38 @@ fn test_ctc_preserves_literal_repeated_spaces_without_fabricating_words() {
     assert!(out.words.is_empty());
     assert_eq!(out.confidence, None);
 }
+
+#[test]
+fn test_ctc_word_timing_uses_lexical_characters() {
+    let grid = V4FrameGrid::new(6400, 6400).unwrap();
+    let vocab = [' ', '«', 'Я', '！', '…'];
+    let labels = [1, 5, 2, 5, 3, 0, 4, 5, 3, 5];
+    let output = interpret(&flat_rows(&labels, 6), &vocab, TranscriptStyle::E2e, grid).unwrap();
+    assert_eq!(output.text, "«Я！ …！");
+    assert_eq!(output.word_spans, [0..3, 4..6]);
+    assert_eq!(
+        output.tokens.iter().map(|t| t.frame).collect::<Vec<_>>(),
+        [0, 2, 4, 5, 6, 8],
+    );
+    let words = output
+        .words
+        .iter()
+        .map(|w| (w.word.as_str(), w.start, w.end))
+        .collect::<Vec<_>>();
+    let (start, end) = grid.frame_bounds(2).unwrap();
+    let punctuation_start = grid.frame_bounds(6).unwrap().0;
+    let punctuation_end = grid.frame_bounds(8).unwrap().1;
+    assert_eq!(
+        words,
+        [
+            ("«Я！", start, end),
+            ("…！", punctuation_start, punctuation_end)
+        ]
+    );
+}
+
+pub(super) fn bounded_close(actual: f64, expected: &serde_json::Value, tolerance: f64) -> bool {
+    expected
+        .as_f64()
+        .is_some_and(|e| (actual - e).abs() <= tolerance)
+}

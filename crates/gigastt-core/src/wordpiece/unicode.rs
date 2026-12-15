@@ -1,15 +1,15 @@
 //! Unicode category helpers for the WordPiece BertNormalizer / pre-tokenizer.
 //!
-//! The `CONTROL_FORMAT_RANGES` / `PUNCTUATION_RANGES` tables are a compact
-//! range encoding of the category tables in the `unicode_categories` 0.1.1
-//! crate — the exact data source the upstream `tokenizers` 0.23 normalizer
-//! and pre-tokenizer consult — so `is_other` / `is_punctuation` decisions
-//! match the upstream crate char for char.
+//! The ranges encode `unicode_categories` 0.1.1, used by `tokenizers` 0.23.
 
-/// `char::is_ascii_punctuation` or Unicode punctuation category (P*), as in
-/// the upstream `is_bert_punc`.
+/// Unicode punctuation category (P*). ASCII symbols such as `+` are excluded.
+pub(crate) fn is_unicode_punctuation(c: char) -> bool {
+    in_ranges(c as u32, PUNCTUATION_RANGES)
+}
+
+/// ASCII or Unicode punctuation, following the BERT pre-tokenizer.
 pub(crate) fn is_bert_punc(c: char) -> bool {
-    c.is_ascii_punctuation() || in_ranges(c as u32, PUNCTUATION_RANGES)
+    c.is_ascii_punctuation() || is_unicode_punctuation(c)
 }
 
 /// Control per the upstream BertNormalizer: any Unicode "Other" (Cc, Cf, Co)

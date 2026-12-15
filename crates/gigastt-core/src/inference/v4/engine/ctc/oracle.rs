@@ -1,18 +1,12 @@
 //! Fixed private native-vs-author regression; never part of the ordinary suite.
 
-use super::*;
+use super::{tests::bounded_close, *};
 use crate::inference::v4::engine::oracle::{
     asset, feature_numeric, numeric, read_floats, string, write_floats,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
-
-fn bounded_close(actual: f64, expected: &Value, tolerance: f64) -> bool {
-    expected
-        .as_f64()
-        .is_some_and(|e| (actual - e).abs() <= tolerance)
-}
 
 fn head_output(
     out: &V4CtcTranscription,
@@ -23,21 +17,18 @@ fn head_output(
     let tokens: Vec<_> = out.tokens.iter().map(|t| t.id).collect();
     let frames: Vec<_> = out.tokens.iter().map(|t| t.frame).collect();
     let probabilities: Vec<_> = out.tokens.iter().map(|t| t.confidence).collect();
-    let groups: Vec<_> = out
-        .words
-        .iter()
-        .zip(&out.word_spans)
-        .map(|(w, span)| {
-            json!({
-                "text": w.word, "start": w.start, "end": w.end, "confidence": w.confidence,
-                "token_indices": span.clone().collect::<Vec<_>>(), "speaker": w.speaker,
-            })
-        })
-        .collect();
+    let punctuation: Vec<_> = out.text.chars().map(is_unicode_punctuation).collect();
+    assert_eq!(frames.len(), punctuation.len());
+    let (groups, author_confidence) = super::super::tests::word_timing::author_word_report(
+        &out.words,
+        &out.word_spans,
+        (&frames, |i| !punctuation[i]),
+        &out.grid,
+    );
     let style = out.style.as_str();
     let classes = crate::model::ctc_classes(out.style);
     let mut metrics = serde_json::Map::new();
-    let mut pass = out.word_spans.len() == out.words.len()
+    let mut pass = out.confidence == aggregate_confidence(&out.words)
         && out.words.iter().all(|w| {
             w.speaker.is_none()
                 && w.start >= 0.0
@@ -69,7 +60,7 @@ fn head_output(
         let words = reference["word_groups"]
             .as_array()
             .context("missing expected word groups")?;
-        let aggregate = match out.confidence {
+        let aggregate = match author_confidence {
             Some(actual) => bounded_close(f64::from(actual), &reference["confidence"], 0.001),
             None => reference["confidence"].is_null(),
         };
@@ -113,7 +104,7 @@ fn head_output(
     )?;
     Ok(json!({"pass":pass,"metrics":metrics,"text":out.text,
         "tokens":tokens,"token_frames":frames,"token_confidence":probabilities,"words":groups,
-        "confidence":out.confidence,"duration_s":out.duration_s,"labels":out.labels,"classes":classes,"log_probs":logits}))
+        "confidence":author_confidence,"duration_s":out.duration_s,"labels":out.labels,"classes":classes,"log_probs":logits}))
 }
 
 #[test]

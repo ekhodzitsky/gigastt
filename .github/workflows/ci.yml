@@ -191,6 +191,8 @@ jobs:
             | tee "$RUNNER_TEMP/v4-http-tests.log"
           grep -Fq 'test server::http::v4::tests::test_v4_file_vad_uses_one_file_runner_for_all_consumers ... ok' "$RUNNER_TEMP/v4-http-tests.log"
           grep -Fq 'test server::http::v4::native_metrics_tests::test_v4_native_ws_metrics_lifecycle ... ok' "$RUNNER_TEMP/v4-http-tests.log"
+      - name: Model-free v4 inference tests
+        run: 'cargo test --locked -p gigastt-core --lib --features v4-mkl inference::v4::'
       - name: Legacy WebM Opus compatibility audio tests
         run: 'cargo test --locked -p gigastt-core --lib --features legacy-webm-opus,unlace inference::audio::'
       - name: Model-free CLI integration tests
