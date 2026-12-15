@@ -696,46 +696,17 @@ pub struct MultilingualV2StreamingEngine {
 impl MultilingualV2StreamingEngine {
     /// Explicitly load a verified conditioned streaming pack and pinned local MKL runtime.
     pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
         let pack = QualifiedMultilingualStreamingPack::load(pack_dir)
             .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
-        Self::from_pack(&pack, mkl_runtime_dir)
-    }
-    /// Construct only from the distinct qualified streaming descriptor, not a full-context pack.
-    pub fn from_pack(
-        pack: &QualifiedMultilingualStreamingPack,
-        mkl_runtime_dir: &Path,
-    ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<V4StreamingEngine> {
-            let frontend = V4Frontend::open(mkl_runtime_dir)?;
-            Ok(V4StreamingEngine {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
-                front: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
-                step: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
-                raw: StreamHead::Rnnt(Box::new(Head::load_multilingual(
-                    pack,
-                    TranscriptStyle::Raw,
-                )?)),
-                e2e: StreamHead::Rnnt(Box::new(Head::load_multilingual(
-                    pack,
-                    TranscriptStyle::E2e,
-                )?)),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::Multilingual,
-            })
-        };
-        Ok(Self {
-            shared: Arc::new(load().map_err(|e| {
-                model_error(
-                    format!(
-                        "qualified Multilingual-v2 streaming pack {}",
-                        pack.identity()
-                    ),
-                    e,
-                )
-            })?),
-        })
+        Self::from_pack_with_runtime(&pack, mkl_runtime_dir)
     }
     /// Family/mode-specific byte identity of the loaded pack.
     pub fn pack_identity(&self) -> &str {

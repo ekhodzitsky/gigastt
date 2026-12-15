@@ -100,3 +100,51 @@ impl V4StreamingEngine {
         })
     }
 }
+
+impl MultilingualV2StreamingEngine {
+    /// Construct only from the distinct qualified streaming descriptor, not a full-context pack.
+    pub fn from_pack(
+        pack: &QualifiedMultilingualStreamingPack,
+        mkl_runtime_dir: &Path,
+    ) -> Result<Self, GigasttError> {
+        Self::from_pack_with_runtime(pack, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn from_pack_with_runtime(
+        pack: &QualifiedMultilingualStreamingPack,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
+        let load = || -> AnyResult<V4StreamingEngine> {
+            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
+            Ok(V4StreamingEngine {
+                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+                front: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
+                step: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
+                raw: StreamHead::Rnnt(Box::new(Head::load_multilingual(
+                    pack,
+                    TranscriptStyle::Raw,
+                )?)),
+                e2e: StreamHead::Rnnt(Box::new(Head::load_multilingual(
+                    pack,
+                    TranscriptStyle::E2e,
+                )?)),
+                request: Mutex::new(()),
+                active: AtomicUsize::new(0),
+                pack_identity: pack.identity().to_owned(),
+                profile: StreamProfile::Multilingual,
+            })
+        };
+        Ok(Self {
+            shared: Arc::new(load().map_err(|e| {
+                model_error(
+                    format!(
+                        "qualified Multilingual-v2 streaming pack {}",
+                        pack.identity()
+                    ),
+                    e,
+                )
+            })?),
+        })
+    }
+}
