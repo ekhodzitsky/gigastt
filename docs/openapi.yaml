@@ -1188,7 +1188,7 @@ components:
           description: Present for the explicit v4 file profile
         head:
           type: string
-          enum: [rnnt]
+          enum: [rnnt, ctc]
         style:
           type: string
           enum: [raw, e2e]
@@ -1292,7 +1292,7 @@ components:
           description: Present for the explicit v4 file profile
         head:
           type: string
-          enum: [rnnt]
+          enum: [rnnt, ctc]
         style:
           type: string
           enum: [raw, e2e]

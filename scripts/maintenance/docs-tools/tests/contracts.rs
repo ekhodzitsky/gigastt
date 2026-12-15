@@ -237,3 +237,48 @@ fn test_v4_router_is_included_in_openapi_inventory() {
     fs::write(v4, "").unwrap();
     assert!(!routes::check_openapi(root).unwrap().is_empty());
 }
+
+// Extract a block at its declared indentation without matching a sibling schema.
+fn openapi_block<'a>(source: &'a str, header: &str) -> &'a str {
+    let indent = header.len() - header.trim_start().len();
+    let (_, body) = source.split_once(&format!("\n{header}:\n")).unwrap();
+    let mut end = 0;
+    for line in body.split_inclusive('\n') {
+        if !line.trim().is_empty() && line.len() - line.trim_start().len() <= indent {
+            break;
+        }
+        end += line.len();
+    }
+    &body[..end]
+}
+
+#[test]
+fn test_openapi_model_heads_are_optional_and_allow_only_rnnt_and_ctc() {
+    let spec = include_str!("../../../../docs/openapi.yaml");
+    for (route, schema) in [("/health", "HealthResponse"), ("/v1/models", "ModelInfo")] {
+        let path = openapi_block(spec, &format!("  {route}"));
+        let success = openapi_block(path, "        \"200\"");
+        let reference = format!("$ref: \"#/components/schemas/{schema}\"");
+        assert!(success.contains(&reference), "{route}");
+
+        let body = openapi_block(spec, &format!("    {schema}"));
+        let required = openapi_block(body, "      required");
+        assert!(
+            !required.lines().any(|line| line.trim() == "- head"),
+            "{route}"
+        );
+
+        let head = openapi_block(body, "        head");
+        let values = head
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("enum: ["))
+            .unwrap();
+        let allowed: std::collections::BTreeSet<_> = values
+            .strip_suffix(']')
+            .unwrap()
+            .split(',')
+            .map(str::trim)
+            .collect();
+        assert_eq!(allowed, ["rnnt", "ctc"].into(), "{route}");
+    }
+}
