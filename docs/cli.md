@@ -26,7 +26,7 @@ Options:
                          Env: GIGASTT_MODEL_PRECISION.
   --language-hint <TAGS> Multilingual-v2 conditioning (auto or hyphen-separated tags).
                          Env: GIGASTT_LANGUAGE_HINT. Default: auto in that family only.
-  --v4-mkl-runtime-dir <PATH>  Verified operator-supplied MKL runtime.
+  --v4-mkl-runtime-dir <PATH>  Optional MKL override on portable builds.
                          Env: GIGASTT_V4_MKL_RUNTIME_DIR.
 
 Commands:
@@ -453,10 +453,10 @@ gigastt cache-gc [OPTIONS]
 
 ## Explicit v4 full-context file profile
 
-Build the server with the optional Cargo feature `v4-mkl` in release mode
-on GNU Linux x86-64 and supply the [qualified v4 pack and MKL runtime](v4-pack-validation.md).
+Build with [`v4-portable`](v4-portable.md) or use the GNU Linux x86-64
+`v4-mkl` build and [qualified MKL runtime](v4-pack-validation.md).
 The default family remains v3. Select `gigaam_v4` explicitly with a head,
-style, MKL runtime and local model directory. RNNT and CTC use FP32 even
+style and local model directory. RNNT and CTC use FP32 even
 when `--model-precision fp32` is omitted. Both support `serve` and `transcribe`.
 The bilingual RNNT and CTC heads also support serial batch transcription ([RNNT](#explicit-v4-rnnt-offline-batch), [CTC](#explicit-v4-ctc-offline-batch)).
 
@@ -524,7 +524,7 @@ its own streaming pack.
 
 Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](multilingual-v2.md),
 `--model-dir`, `--model-head rnnt`, `--model-precision fp32`, explicit
-`--transcript-style raw|e2e`, and the same explicit `--v4-mkl-runtime-dir`.
+`--transcript-style raw|e2e`, and `--v4-mkl-runtime-dir` on MKL builds.
 `--language-hint` / `GIGASTT_LANGUAGE_HINT` is only available for this family;
 it sets the file hint, fixed batch hint or the server default. Existing v3 and bilingual v4
 selection are unchanged. To enable native conditioned WebSocket, additionally
@@ -535,7 +535,7 @@ See [the native conditioned streaming profile](multilingual-v2.md#native-conditi
 
 ## Optional GigaAM VAD for v4 raw file transcription
 
-On a GNU Linux x86-64 `v4-mkl` build, `transcribe`, `transcribe-batch` and
+On a `v4-portable` or GNU Linux x86-64 `v4-mkl` build, `transcribe`, `transcribe-batch` and
 `watch` can use the separate [GigaAM VAD](v4-gigaam-vad.md) sidecar with an
 explicit raw v4 RNNT FP32 pack:
 
