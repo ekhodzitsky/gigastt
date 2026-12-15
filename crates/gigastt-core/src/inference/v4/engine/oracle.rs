@@ -1,7 +1,7 @@
 //! Opt-in local model-backed differential test with externally frozen author data.
 //! Inputs and outputs are private operator-supplied files, not test fixtures in git.
 use super::{
-    tests::{reference_weighted_confidence, word_report},
+    tests::{reference_weighted_confidence, word_report, word_timing::exact_full_context_archive},
     *,
 };
 use anyhow::{Context, Result, ensure};
@@ -342,37 +342,6 @@ fn test_v4_native_engine_against_frozen_author_oracle() -> Result<()> {
     )?;
     ensure!(pass, "one or more frozen v4 parity gates failed");
     Ok(())
-}
-
-fn exact_full_context_archive(summary: &Value, archived: &Value) -> bool {
-    let mut exact = ["features", "encoded"]
-        .iter()
-        .all(|key| summary[key]["sha256"] == archived[key]["sha256"]);
-    for name in ["raw", "e2e"] {
-        for key in [
-            "text",
-            "tokens",
-            "token_frames",
-            "confidence",
-            "words",
-            "style",
-            "duration_s",
-            "aggregate_confidence",
-            "predictor_inputs",
-            "joint_inputs",
-            "predictor_calls",
-            "joiner_calls",
-            "joint_scored_rows",
-            "valid_joint_rows",
-        ] {
-            exact &= summary[name][key] == archived[name][key];
-        }
-        for key in ["prediction", "h", "c", "log_probs"] {
-            exact &=
-                summary[name]["arrays"][key]["sha256"] == archived[name]["arrays"][key]["sha256"];
-        }
-    }
-    exact
 }
 
 #[test]

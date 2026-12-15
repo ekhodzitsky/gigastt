@@ -11,7 +11,7 @@ pub(in super::super) fn word_report(
     author_word_report(
         &result.words,
         &result.word_spans,
-        (frames, |_| true),
+        (frames, |i| result.expected_spoken[i]),
         &result.grid,
     )
 }
@@ -66,4 +66,35 @@ pub(in super::super) fn reference_weighted_confidence(reference: &Value) -> Resu
         ensure!(weights > 0.0, "zero reference word durations");
         Ok(Some(weighted / weights))
     }
+}
+
+pub(in super::super) fn exact_full_context_archive(summary: &Value, archived: &Value) -> bool {
+    let mut exact = ["features", "encoded"]
+        .iter()
+        .all(|key| summary[key]["sha256"] == archived[key]["sha256"]);
+    for name in ["raw", "e2e"] {
+        for key in [
+            "text",
+            "tokens",
+            "token_frames",
+            "confidence",
+            "words",
+            "style",
+            "duration_s",
+            "aggregate_confidence",
+            "predictor_inputs",
+            "joint_inputs",
+            "predictor_calls",
+            "joiner_calls",
+            "joint_scored_rows",
+            "valid_joint_rows",
+        ] {
+            exact &= summary[name][key] == archived[name][key];
+        }
+        for key in ["prediction", "h", "c", "log_probs"] {
+            exact &=
+                summary[name]["arrays"][key]["sha256"] == archived[name]["arrays"][key]["sha256"];
+        }
+    }
+    exact
 }

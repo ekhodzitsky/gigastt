@@ -98,6 +98,8 @@ pub struct V4Transcription {
     trace: decode::Trace,
     #[cfg(test)]
     word_spans: Vec<Range<usize>>,
+    #[cfg(all(test, not(miri)))]
+    expected_spoken: Vec<bool>,
 }
 
 /// Both independent output styles from a single shared acoustic encoder call.
@@ -191,6 +193,11 @@ impl Head {
             trace: trajectory.trace,
             #[cfg(test)]
             word_spans: _word_spans,
+            #[cfg(all(test, not(miri)))]
+            expected_spoken: pieces
+                .iter()
+                .map(|piece| words::is_spoken_piece(piece))
+                .collect(),
         })
     }
 }

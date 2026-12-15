@@ -365,7 +365,7 @@ crates/gigastt-core/src/inference/v4/engine/multilingual_oracle.rs | function li
 crates/gigastt-core/src/inference/v4/engine/multilingual_oracle.rs | function lines | run | 1	125
 crates/gigastt-core/src/inference/v4/engine/multilingual_oracle.rs | inline test | test_multilingual_native_exact_author_and_split_oracles | 1	1
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | arguments | evaluate | 1	5
-crates/gigastt-core/src/inference/v4/engine/oracle.rs | file lines | - | 1	470
+crates/gigastt-core/src/inference/v4/engine/oracle.rs | file lines | - | 1	439
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | function lines | evaluate | 1	49
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | function lines | head_output | 1	105
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | function lines | test_v4_full_context_ru_short_streaming_refactor_regression | 1	61
@@ -955,7 +955,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18151
-crates/gigastt-core | crate lines | - | 1	43825
+crates/gigastt-core | crate lines | - | 1	43820
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
