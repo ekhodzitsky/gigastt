@@ -9,10 +9,5 @@ pub use factory::{OrtExecutionProvider, OrtFactory, default_factory, production_
 #[allow(unused_imports)]
 pub use session::{OrtRuntime, OrtSession};
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) mod v4;

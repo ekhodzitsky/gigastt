@@ -17,71 +17,31 @@ pub use multilingual::{InvalidLanguageHint, LanguageHint};
 /// Maximum source duration for the explicit GigaAM VAD profile.
 pub const GIGAAM_VAD_MAX_INPUT_SECONDS: u64 = 120;
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod frontend;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use frontend::{V4Features, V4Frontend};
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod engine;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use engine::{
     MultilingualV2Engine, V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription,
     V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription, V4VadTranscription,
 };
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod stream;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use stream::{
     MultilingualV2StreamingEngine, MultilingualV2StreamingSession, V4_STREAM_MAX_PACKET_SAMPLES,
     V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingDelta, V4StreamingEngine,
     V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
 };
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod vad;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
 const WINDOW_SAMPLES: usize = 320;

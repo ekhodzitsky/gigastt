@@ -273,12 +273,7 @@ pub struct OrtSession {
     session: Mutex<Session>,
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl OrtSession {
     pub(super) fn from_session(session: Session) -> Self {
         Self {
