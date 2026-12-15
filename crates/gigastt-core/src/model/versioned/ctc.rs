@@ -265,12 +265,7 @@ impl QualifiedV4CtcPack {
         read_artifact_bytes(&self.dir.join(&a.file), a)
     }
 
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph(&self, role: CtcArtifactRole) -> Result<VerifiedV4CtcGraph> {
         ensure!(
             role != CtcArtifactRole::Config,
@@ -283,23 +278,13 @@ impl QualifiedV4CtcPack {
     }
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedV4CtcGraph {
     role: CtcArtifactRole,
     bytes: Vec<u8>,
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedV4CtcGraph {
     pub(crate) fn role(&self) -> CtcArtifactRole {
         self.role
