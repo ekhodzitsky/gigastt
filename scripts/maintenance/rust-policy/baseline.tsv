@@ -381,7 +381,6 @@ crates/gigastt-core/src/inference/v4/engine/vad_file/oracle.rs | arguments | rec
 crates/gigastt-core/src/inference/v4/engine/vad_file/oracle.rs | function lines | record_partition | 1	57
 crates/gigastt-core/src/inference/v4/engine/vad_file/oracle.rs | function lines | test_gigaam_vad_same_pcm_rnnt_partition_qualification | 1	125
 crates/gigastt-core/src/inference/v4/engine/vad_file/oracle.rs | inline test | test_gigaam_vad_same_pcm_rnnt_partition_qualification | 1	1
-crates/gigastt-core/src/inference/v4/frontend.rs | function lines | compute_padded | 1	59
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | file lines | - | 1	671
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | forward | 1	78
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | load | 1	44
@@ -952,7 +951,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18151
-crates/gigastt-core | crate lines | - | 1	43749
+crates/gigastt-core | crate lines | - | 1	43761
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

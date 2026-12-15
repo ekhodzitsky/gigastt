@@ -20,6 +20,21 @@ fn test_v4_portable_fft_matches_mkl_impulses_bitwise() {
 }
 
 #[test]
+fn test_v4_portable_frontend_padded_features() {
+    let frontend = V4Frontend::portable().unwrap();
+    let mut pcm = [0.0; 960];
+    pcm[37] = 0.5;
+    let result = frontend.compute_padded(&pcm, 641).unwrap();
+    assert_eq!(result.grid.mel_frames(), 5);
+    assert_eq!(result.grid.valid_mel_frames(), 3);
+    let floor = 1e-9_f32.ln();
+    assert!(result.values.iter().any(|&value| value > floor));
+    let mut bands = result.values.as_chunks::<5>().0.iter();
+    assert!(bands.all(|row| row[1..] == [floor; 4]));
+    assert!(frontend.compute(&[f32::NAN; WINDOW]).is_err());
+}
+
+#[test]
 fn test_v4_mkl_frame_geometry_rejects_invalid_inputs_before_native_call() {
     for n in [0, 1, 319, 480001] {
         assert!(validate_pcm(&vec![0.0; n], n).is_err());
@@ -236,9 +251,9 @@ fn test_v4_mkl_pinned_author_frontend_parity() {
         serde_json::to_string(&results).unwrap()
     );
     assert!(results.iter().all(|r| r["pass"] == true));
-    // Reopening the same trusted directory reuses the already-loaded group.
+    let original_runtime = frontend.runtime.unwrap();
     let second = V4Frontend::from_pack(&pack, Path::new(&runtime_dir)).unwrap();
-    assert!(std::ptr::eq(frontend.runtime, second.runtime));
+    assert!(std::ptr::eq(original_runtime, second.runtime.unwrap()));
     let alternate = std::env::var_os("GIGASTT_V4_MKL_ALTERNATE_RUNTIME_DIR")
         .expect("distinct verified runtime directory");
     let error = V4Frontend::from_pack(&pack, Path::new(&alternate))
