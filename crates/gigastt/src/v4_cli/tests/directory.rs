@@ -15,7 +15,7 @@ crate::test_env::isolated_env_test!(test_v4_directory_profiles,
             let matches = crate::Cli::command().try_get_matches_from(argv)?;
             let cli = crate::Cli::from_arg_matches(&matches)?;
             let selection = cli.family.resolve()?;
-            super::validate_requested_profile(&matches, selection.as_ref())
+            crate::v4_cli::validate_requested_profile(&matches, selection.as_ref())
         }
         let supported = cfg!(all(
             feature = "v4-mkl", target_os = "linux",
@@ -90,7 +90,7 @@ crate::test_env::isolated_env_test!(test_multilingual_directory_typed_hint,
                 let cli = crate::Cli::from_arg_matches(&matches).unwrap();
                 let selection = cli.family.resolve().unwrap().unwrap();
                 assert_eq!(selection.multilingual_hint, Some(canonical.parse().unwrap()));
-                let result = super::validate_requested_profile(&matches, Some(&selection));
+                let result = crate::v4_cli::validate_requested_profile(&matches, Some(&selection));
                 if supported {
                     assert!(result.is_ok(), "{command} {hint:?}: {result:?}");
                 } else {

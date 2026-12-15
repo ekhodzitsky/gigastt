@@ -16,7 +16,7 @@ crate::test_env::isolated_env_test!(test_v4_server_file_vad_profile,
             let matches = crate::Cli::command().try_get_matches_from(argv)?;
             let cli = crate::Cli::from_arg_matches(&matches)?;
             let selection = cli.family.resolve()?;
-            super::validate_requested_profile(&matches, selection.as_ref())
+            crate::v4_cli::validate_requested_profile(&matches, selection.as_ref())
         }
 
         let flags = ["--v4-file-vad-model", "vad.onnx"];
@@ -73,14 +73,14 @@ async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
 
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing-vad.onnx");
-    let error = super::serve(
-        super::V4Selection {
-            head: PackHead::Rnnt,
+    let error = crate::v4_cli::serve(
+        crate::v4_cli::V4Selection {
+            head: crate::v4_cli::PackHead::Rnnt,
             style: TranscriptStyle::Raw,
             mkl_dir: dir.path().to_owned(),
             multilingual_hint: None,
         },
-        super::ServerModels {
+        crate::v4_cli::ServerModels {
             model_dir: dir.path().join("file-pack").display().to_string(),
             file_vad_model: Some(missing.clone()),
             streaming_dir: None,
@@ -148,7 +148,7 @@ crate::test_env::isolated_env_test!(test_gigaam_vad_only_accepts_explicit_raw_fp
             let m = crate::Cli::command().try_get_matches_from(args)?;
             let cli = crate::Cli::from_arg_matches(&m)?;
             let found = cli.family.resolve()?;
-            super::validate_requested_profile(&m, found.as_ref())
+            crate::v4_cli::validate_requested_profile(&m, found.as_ref())
         }
 
         let supported_build = cfg!(all(
@@ -242,7 +242,7 @@ crate::test_env::isolated_env_test!(test_gigaam_vad_directory_environment,
                 Some(&PathBuf::from("vad.onnx")),
             );
             assert!(
-                super::validate_requested_profile(&matches, None)
+                crate::v4_cli::validate_requested_profile(&matches, None)
                     .unwrap_err()
                     .to_string()
                     .contains("GigaAM VAD requires explicit")
