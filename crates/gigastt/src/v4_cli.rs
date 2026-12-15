@@ -68,7 +68,7 @@ pub(crate) struct FamilyArgs {
 pub(crate) struct V4Selection {
     pub head: PackHead,
     pub style: TranscriptStyle,
-    pub mkl_dir: PathBuf,
+    pub mkl_dir: Option<PathBuf>,
     pub multilingual_hint: Option<LanguageHint>,
 }
 
@@ -124,7 +124,7 @@ impl FamilyArgs {
         Ok(V4Selection {
             head,
             style,
-            mkl_dir,
+            mkl_dir: Some(mkl_dir),
             multilingual_hint: multilingual.then(|| self.language_hint.unwrap_or_default()),
         })
     }

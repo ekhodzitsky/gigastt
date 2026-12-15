@@ -72,7 +72,7 @@ async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
         crate::v4_cli::V4Selection {
             head: crate::v4_cli::PackHead::Rnnt,
             style: TranscriptStyle::Raw,
-            mkl_dir: dir.path().to_owned(),
+            mkl_dir: Some(dir.path().to_owned()),
             multilingual_hint: None,
         },
         crate::v4_cli::ServerModels {
