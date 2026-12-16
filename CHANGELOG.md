@@ -13,6 +13,9 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Add an MKL-free acoustic frontend to the optional `v4-portable` source build.
+- Derive v4 file word times from the lexical tokens, including when punctuation has its own token.
+
 - Allow `--model-precision fp32` to be omitted for explicitly selected GigaAM v4 RNNT and CTC profiles. Multilingual-v2 still requires it.
 - Respect a custom `manifest.toml` in `gigastt download`. Reject conflicting model selections before fetching files.
 - Document Multilingual-v2 model identifiers and native WebSocket capabilities in the health and model discovery schemas.

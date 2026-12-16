@@ -106,12 +106,7 @@ crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explic
             ])
             .unwrap();
         let selection = super::validate_command(&args);
-        if cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )) {
+        if cfg!(v4_inference) {
             assert!(selection.is_ok());
         } else {
             assert!(
@@ -195,7 +190,7 @@ crate::test_env::isolated_env_test!(test_v4_metrics_cli_configuration,
         ("GIGASTT_METRICS_LISTEN", None),
     ] => {
         use clap::CommandFactory;
-        let supported = cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu"));
+        let supported = cfg!(v4_inference);
         for (family, head) in [
             ("gigaam_v4", "rnnt"),
             ("gigaam_v4", "ctc"),
@@ -312,13 +307,26 @@ fn test_v4_explicit_raw_profile_requires_supported_build() {
         ])
         .unwrap();
     let result = super::validate_command(&m);
-    assert_eq!(
-        result.is_ok(),
-        cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        ))
-    );
+    assert_eq!(result.is_ok(), cfg!(v4_inference));
 }
+
+crate::test_env::isolated_env_test!(test_v4_only_portable_accepts_missing_runtime,
+    [("GIGASTT_V4_MKL_RUNTIME_DIR", None), ("GIGASTT_LANGUAGE_HINT", None),
+     ("GIGASTT_MODEL_PRECISION", None)] => {
+        let args = ["gigastt", "transcribe", "clip.wav", "--model-family", "gigaam_v4",
+            "--model-head", "rnnt", "--transcript-style", "raw"];
+        let resolved = crate::Cli::try_parse_from(args).unwrap().family.resolve();
+        if cfg!(feature = "v4-portable") {
+            assert!(resolved.unwrap().unwrap().mkl_dir.is_none());
+        } else {
+            assert!(resolved.err().unwrap().to_string().contains("--v4-mkl-runtime-dir"));
+        }
+        let explicit = crate::Cli::try_parse_from(args.into_iter().chain([
+            "--v4-mkl-runtime-dir", "/missing/mkl"
+        ])).unwrap().family.resolve().unwrap().unwrap();
+        assert_eq!(explicit.mkl_dir.as_deref(), Some(std::path::Path::new("/missing/mkl")));
+        assert_eq!(cfg!(v4_inference), cfg!(any(feature = "v4-portable", all(
+            feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu"
+        ))));
+    },
+);

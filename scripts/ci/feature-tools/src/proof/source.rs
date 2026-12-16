@@ -3,7 +3,11 @@
 use anyhow::{Result, ensure};
 use regex::bytes::{Regex, RegexBuilder};
 
-pub const BUILD_SCRIPTS: [(&str, &str); 4] = [
+pub const BUILD_SCRIPTS: [(&str, &str); 5] = [
+    (
+        "crates/gigastt/build.rs",
+        "1820aa8ac66b84c31bcd13c092e2ebe8dd317e72acbdc1e8aadf22f8108a108c",
+    ),
     (
         "crates/gigastt-core/build.rs",
         "89b8cea17cec27fdfd003a5a78300eadb3f5994e9a1fc460fa6fae2a26d39aec",

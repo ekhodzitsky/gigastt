@@ -12,34 +12,14 @@ mod validation;
 use validation::validate_command;
 pub(crate) use validation::validate_requested_profile;
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 mod native;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) use native::{batch_transcribe_fn, serve, transcribe};
 
-#[cfg(not(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-)))]
+#[cfg(not(v4_inference))]
 mod unsupported;
-#[cfg(not(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-)))]
+#[cfg(not(v4_inference))]
 pub(crate) use unsupported::{batch_transcribe_fn, serve, transcribe};
 
 #[cfg(test)]
@@ -75,7 +55,7 @@ pub(crate) struct FamilyArgs {
         value_name = "TAGS"
     )]
     language_hint: Option<LanguageHint>,
-    /// Operator-supplied verified v4 MKL runtime directory.
+    /// Verified MKL directory. Omit only with v4-portable to select the Rust FFT.
     #[arg(
         long,
         global = true,
@@ -88,7 +68,7 @@ pub(crate) struct FamilyArgs {
 pub(crate) struct V4Selection {
     pub head: PackHead,
     pub style: TranscriptStyle,
-    pub mkl_dir: PathBuf,
+    pub mkl_dir: Option<PathBuf>,
     pub multilingual_hint: Option<LanguageHint>,
 }
 
@@ -137,14 +117,14 @@ impl FamilyArgs {
             Some("e2e") => TranscriptStyle::E2e,
             _ => anyhow::bail!("v4 requires explicit --transcript-style raw or e2e"),
         };
-        let mkl_dir = self
-            .v4_mkl_runtime_dir
-            .clone()
-            .ok_or_else(|| anyhow::anyhow!("v4 requires --v4-mkl-runtime-dir PATH"))?;
+        ensure!(
+            cfg!(feature = "v4-portable") || self.v4_mkl_runtime_dir.is_some(),
+            "v4 requires --v4-mkl-runtime-dir PATH"
+        );
         Ok(V4Selection {
             head,
             style,
-            mkl_dir,
+            mkl_dir: self.v4_mkl_runtime_dir.clone(),
             multilingual_hint: multilingual.then(|| self.language_hint.unwrap_or_default()),
         })
     }

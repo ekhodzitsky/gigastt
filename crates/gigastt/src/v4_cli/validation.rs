@@ -91,13 +91,8 @@ fn validate_runtime(command: &str, args: &ArgMatches, directory: bool) -> Result
         );
     }
     ensure!(
-        cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        )),
-        "v4 requires a GNU Linux x86-64 build with --features v4-mkl"
+        cfg!(v4_inference),
+        "v4 requires a GNU Linux x86-64 build with --features v4-mkl or --features v4-portable"
     );
     Ok(())
 }

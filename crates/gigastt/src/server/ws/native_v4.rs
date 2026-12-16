@@ -433,6 +433,8 @@ impl NativeEngine {
         }
     }
 }
+mod model_loading;
+
 impl NativeV4Streaming {
     #[cfg(test)]
     pub(crate) fn mock_for_metrics(mode: NativeTestMode) -> Self {
@@ -449,11 +451,7 @@ impl NativeV4Streaming {
         runtime: &Path,
         default_context: V4StreamContext,
     ) -> Result<Self, GigasttError> {
-        Ok(Self {
-            engine: NativeEngine::V4(Arc::new(V4StreamingEngine::load(pack, runtime)?)),
-            default_context,
-            default_hint: None,
-        })
+        Self::load_with_runtime(pack, Some(runtime), default_context)
     }
     /// Load the distinct qualified v4 CTC streaming graph group.
     pub fn load_ctc(
@@ -461,11 +459,7 @@ impl NativeV4Streaming {
         runtime: &Path,
         default_context: V4StreamContext,
     ) -> Result<Self, GigasttError> {
-        Ok(Self {
-            engine: NativeEngine::V4(Arc::new(V4StreamingEngine::load_ctc(pack, runtime)?)),
-            default_context,
-            default_hint: None,
-        })
+        Self::load_ctc_with_runtime(pack, Some(runtime), default_context)
     }
     /// Recognition architecture of this loaded native streaming profile.
     pub fn head(&self) -> PackHead {
@@ -491,13 +485,7 @@ impl NativeV4Streaming {
         default_context: V4StreamContext,
         hint: LanguageHint,
     ) -> Result<Self, GigasttError> {
-        Ok(Self {
-            engine: NativeEngine::Multilingual(MultilingualV2StreamingEngine::from_pack(
-                pack, runtime,
-            )?),
-            default_context,
-            default_hint: Some(hint),
-        })
+        Self::from_multilingual_pack_with_runtime(pack, Some(runtime), default_context, hint)
     }
     pub(crate) fn family(&self) -> &'static str {
         if self.default_hint.is_some() {
