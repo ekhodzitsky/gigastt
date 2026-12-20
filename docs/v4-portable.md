@@ -23,3 +23,6 @@ The CLI default model family remains v3. v4 model packs require FP32 graphs.
 Full-context word timestamps follow the first and last spoken token. Standalone
 punctuation stays in the transcript and confidence calculation. A token that
 combines letters and punctuation keeps its original frame.
+
+See the [weight-only INT8 experiment](v4-int8-experiment.md) for the measured
+recognition, timing and runtime trade-offs.
