@@ -14,7 +14,11 @@ latest package in every registry.
   They are ignored workstation instructions, not files required in a public clone.
 - This project uses Backlog.md for local tracking. If configured, run
   `backlog instructions overview`, read the matching creation/execution/finalization
-  guide, and mutate records through the CLI. Keep one logical task per PR.
+  guide, and mutate records through the CLI. Planning does not start development.
+  Group independently reviewed tasks in one bounded PR. Keep one reversible
+  commit per change. Read the local pipeline before selecting or delegating work.
+  Prefer the smallest verifiable user benefit. A supported decision to leave
+  the code unchanged is a valid result. Scale review depth to risk.
 - Keep internal planning identifiers and local tool state out of tracked files,
   branches, commits, tags and PR metadata. Describe what changed and why in English.
 - Use the installed `rust-skills` instructions when writing, reviewing or

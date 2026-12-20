@@ -114,7 +114,7 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 ## Pull requests
 
-- One logical change per PR; rebase on `main` before opening.
+- Group reviewed changes in one PR. Keep each change reversible in its own commit. Rebase on `main` before opening.
 - CI and Publication hygiene must be dispatched manually on the exact PR head
   when validation is requested. Pushes do not start checks. Follow
   [manual CI operation](../docs/performance-regressions.md#manual-ci-operation);
