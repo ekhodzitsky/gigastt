@@ -193,6 +193,8 @@ jobs:
           grep -Fq 'test server::http::v4::native_metrics_tests::test_v4_native_ws_metrics_lifecycle ... ok' "$RUNNER_TEMP/v4-http-tests.log"
       - name: Model-free v4 inference tests
         run: 'cargo test --locked -p gigastt-core --lib --features v4-mkl inference::v4::'
+      - name: Portable v4 acoustic and word timing regressions
+        run: 'cargo test --locked -p gigastt-core --lib --features v4-portable inference::v4::'
       - name: Legacy WebM Opus compatibility audio tests
         run: 'cargo test --locked -p gigastt-core --lib --features legacy-webm-opus,unlace inference::audio::'
       - name: Model-free CLI integration tests
