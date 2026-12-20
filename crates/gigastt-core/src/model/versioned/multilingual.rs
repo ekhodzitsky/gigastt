@@ -326,15 +326,7 @@ pub(super) fn checked_bytes(path: &Path, length: u64, digest: &str) -> Result<Ve
     Ok(bytes)
 }
 
-#[cfg(any(
-    test,
-    all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    )
-))]
+#[cfg(any(test, v4_inference))]
 pub(super) fn read_checked(path: &Path, pin: &FilePin) -> Result<Vec<u8>> {
     checked_bytes(path, pin.bytes, &pin.sha256)
 }
@@ -442,12 +434,7 @@ impl QualifiedMultilingualV2Pack {
         })
     }
 
-    #[cfg(all(
-        feature = "v4-mkl",
-        target_os = "linux",
-        target_arch = "x86_64",
-        target_env = "gnu"
-    ))]
+    #[cfg(v4_inference)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: ArtifactRole,
@@ -479,32 +466,17 @@ impl QualifiedMultilingualV2Pack {
     }
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 type ExternalInitializers = Vec<(String, std::sync::Arc<[u8]>)>;
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) struct VerifiedMultilingualV2Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,
     external: ExternalInitializers,
 }
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 impl VerifiedMultilingualV2Graph {
     pub(crate) fn into_parts(self) -> (ArtifactRole, Vec<u8>, ExternalInitializers) {
         (self.role, self.bytes, self.external)
