@@ -1,5 +1,18 @@
 use super::*;
 
+fn spawn_workers(
+    store: &Arc<dyn JobStore>,
+    concurrency: usize,
+    retries: u32,
+    executor: impl JobExecution + Clone + 'static,
+) -> (Arc<JobQueue>, tokio_util::task::TaskTracker) {
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let queue = JobQueue::new(store.clone(), concurrency, retries, shutdown);
+    let tracker = tokio_util::task::TaskTracker::new();
+    queue.spawn(executor, &tracker);
+    (queue, tracker)
+}
+
 #[tokio::test]
 async fn test_queue_runs_jobs_in_fifo_order() {
     let limits = test_limits();
@@ -8,14 +21,7 @@ async fn test_queue_runs_jobs_in_fifo_order() {
         results: Arc::new(Mutex::new(vec![ok_result(), ok_result()])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        2,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 2, 0, executor);
 
     let id1 = store
         .create(Job::queued(
@@ -69,14 +75,7 @@ async fn test_queue_retry_then_fail() {
         ])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        2,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 2, executor);
 
     let id = store
         .create(Job::queued(
@@ -106,14 +105,7 @@ async fn test_queue_cancellation_discards_result() {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 300,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 0, executor);
 
     let id = store
         .create(Job::queued(
@@ -169,14 +161,7 @@ async fn test_queue_concurrency_clamped_to_one() {
         delay_ms: 0,
     };
     // Pass 0; the queue must still spawn at least one worker.
-    let queue = JobQueue::new(
-        store.clone(),
-        0,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 0, 0, executor);
 
     let id = store
         .create(Job::queued(
@@ -209,14 +194,7 @@ async fn test_queue_non_retryable_error_fails_immediately() {
         ))])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        3,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 3, executor);
 
     let id = store
         .create(Job::queued(
@@ -254,14 +232,7 @@ async fn test_queue_timeout_fails_once() {
         delay_ms: 0,
     };
     // Generous retry budget (3) — the point is that timeout ignores it.
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        3,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 3, executor);
 
     let id = store
         .create(Job::queued(
@@ -304,14 +275,7 @@ async fn test_queue_retry_boundary_exhausted_after_max_retries() {
         ])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        1,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 1, executor);
 
     let id = store
         .create(Job::queued(
@@ -341,14 +305,7 @@ async fn test_queue_done_job_releases_body() {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 0, executor);
 
     let id = store
         .create(Job::queued(
