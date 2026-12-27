@@ -92,6 +92,8 @@ fn driver_receipt(root: &Path, report: &mut Value) -> Result<()> {
         "scripts/benchmarks/objc-tools/src/native/model.rs",
         "scripts/benchmarks/objc-tools/src/bin/compare-objc-cached-load.rs",
         "scripts/benchmarks/revision-tools/src/lib.rs",
+        "scripts/maintenance/tool-support/Cargo.toml",
+        "scripts/maintenance/tool-support/src/lib.rs",
         "scripts/benchmarks/revision-tools/src/worktrees.rs",
         "scripts/benchmarks/revision-tools/src/build.rs",
     ];
