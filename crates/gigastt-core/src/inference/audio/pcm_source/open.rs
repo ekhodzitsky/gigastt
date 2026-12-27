@@ -2,16 +2,16 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-use super::super::decode::BytesMediaSource;
+use super::super::decode::{BytesMediaSource, audio_track};
 use super::super::opus::{OPUS_DECODE_RATE, OpusStream};
 use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
+use super::super::resolve_budget;
 use super::super::wave::{try_open_bytes, try_open_path};
-use super::super::{MAX_SAMPLE_RATE, resolve_budget};
 use super::{ChannelSelect, PcmSource, Source};
 
 impl PcmSource {
@@ -134,24 +134,8 @@ impl PcmSource {
         #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
         super::super::unlace::require_non_opus_after_identification_error(&*format, unidentified)?;
         let (track_id, sample_rate, channels, decoder_opt) = {
-            let track = format
-                .default_track(TrackType::Audio)
-                .context("No audio track found")?;
+            let (track, audio_params, sample_rate, channels) = audio_track(&*format)?;
             let track_id = track.id;
-            let audio_params = track
-                .codec_params
-                .as_ref()
-                .and_then(|p| p.audio())
-                .context("No audio codec parameters")?;
-            let sample_rate = audio_params.sample_rate.context("Unknown sample rate")?;
-            if sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE {
-                anyhow::bail!("Unsupported sample rate: {sample_rate}Hz");
-            }
-            let channels = audio_params
-                .channels
-                .as_ref()
-                .map(|c| c.count())
-                .unwrap_or(1);
             // Opus is demuxed by symphonia but has no symphonia decoder; the
             // `opura` fallback needs the `FormatReader`, so build no decoder
             // here and take the packet-wise Opus branch below.
