@@ -22,3 +22,19 @@ fn test_file_and_memory_match_reference_digests() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_report_ascii_and_nonexistent_output() -> anyhow::Result<()> {
+    use crate::report::{pretty_json, read_json, resolve_path};
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let report = resolve_path(&root.join("pending/../result.json"))?;
+    assert_eq!(report, root.join("result.json"));
+    std::fs::write(&report, r#"["я","🦀","\n"]"#)?;
+    let text = pretty_json(&read_json(&report)?)?;
+    assert_eq!(
+        text,
+        "[\n  \"\\u044f\",\n  \"\\ud83e\\udd80\",\n  \"\\n\"\n]"
+    );
+    Ok(())
+}
