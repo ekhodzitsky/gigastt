@@ -13,6 +13,8 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Keep the active jobs mode on SIGHUP when omitted. Reject changes that require a restart and reject a zero burst with a positive rate before applying new limits.
+
 - Respect `jobs_enabled` in the server configuration when CLI and environment settings are absent.
 
 - Require Rust 1.101 or newer to build the workspace.
