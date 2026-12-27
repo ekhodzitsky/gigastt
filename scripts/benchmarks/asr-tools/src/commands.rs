@@ -11,24 +11,14 @@ use std::{
 use wait_timeout::ChildExt;
 
 fn process(root: &Path, program: &str, args: &[&str]) -> Command {
-    let mut command = Command::new(program);
-    command.current_dir(root).args(args);
-    if program == "git" {
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_NAMESPACE",
-            "GIT_PREFIX",
-            "GIT_SHALLOW_FILE",
-            "GIT_IMPLICIT_WORK_TREE",
-        ] {
-            command.env_remove(name);
-        }
-    }
+    let mut command = if program == "git" {
+        gigastt_revision_tools::git_command(root)
+    } else {
+        let mut command = Command::new(program);
+        command.current_dir(root);
+        command
+    };
+    command.args(args);
     command
 }
 
