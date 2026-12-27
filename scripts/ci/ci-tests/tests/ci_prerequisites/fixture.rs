@@ -6,61 +6,7 @@ pub const ARCHIVE: &str = "https://archive.ubuntu.com/ubuntu";
 pub const AZURE: &str = "https://azure.archive.ubuntu.com/ubuntu";
 pub const RUNNER_MIRROR: &str = "http://azure.archive.ubuntu.com/ubuntu/ priority:1\n";
 
-// Use subshells so a mock can exit independently without launching temporary executables.
-const INSTALLER: &str = r#"
-timeout() (
-echo "$*" >> "$CALLS"
-case "$*" in
-  *" update") [ "$FAIL_UPDATE" = 0 ] ;;
-  *) if [ "$FAIL_INSTALL" = 1 ] && [ ! -f "$CALLS.failed" ]; then
-       : > "$CALLS.failed"; exit 1
-     fi ;;
-esac
-)
-
-curl() (
-set -eu
-for arg in "$@"; do
-  printf '%s\t' "$arg" >> "$PROBES"
-  url="$arg"
-done
-printf '\n' >> "$PROBES"
-while IFS="$(printf '\t')" read -r key code status; do
-  if [ "$key" = "$url" ]; then
-    printf '%s' "$status"
-    exit "$code"
-  fi
-done < "$PROBE_RESPONSES"
-printf '000'
-exit 28
-)
-
-# Apply the real expression to the fixture only. Avoid platform-specific sed -i.
-sudo() (
-set -eu
-if [ "$1" = cp ]; then
-  test "$#" = 4
-  test "$2" = --
-  test "$3" = "$SOURCES_TEMPLATE"
-  test "$4" = "$SOURCES_FILE"
-  cp -- "$3" "$4"
-  exit
-fi
-test "$#" = 5
-test "$1" = sed
-test "$2" = -E
-test "$3" = -i
-test "$5" = "$MIRROR_FILE"
-sed "$2" "$4" "$5" > "$MIRROR_FILE.tmp"
-mv "$MIRROR_FILE.tmp" "$MIRROR_FILE"
-)
-
-protoc() { [ "$FAIL_TOOL" != protoc ]; }
-pkg-config() { [ "$FAIL_TOOL" != pkg-config ]; }
-
-source "$1"
-ci_main "$2" "$3" "$4" "$5"
-"#;
+const INSTALLER: &str = include_str!("installer.sh");
 
 pub fn inrelease(mirror: &str, suite: &str) -> String {
     format!("{mirror}/dists/{suite}/InRelease")
