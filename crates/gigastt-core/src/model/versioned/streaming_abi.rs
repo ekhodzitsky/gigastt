@@ -150,46 +150,14 @@ pub(super) const STEP_INPUTS: &[StreamingTensorSpec] = &[
     tensor("cache_43", F32, &[1, 32, 768]),
     tensor("cache_44", F32, &[1, 32, 768]),
     tensor("cache_45", F32, &[1, 768, 2]),
-    StreamingTensorSpec {
-        name: "cache_46",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_47",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_48",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_49",
-        element: F32,
-        shape: &[1, 768, 2],
-    },
-    StreamingTensorSpec {
-        name: "cache_50",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_51",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_52",
-        element: F32,
-        shape: &[1, 32, 768],
-    },
-    StreamingTensorSpec {
-        name: "cache_53",
-        element: F32,
-        shape: &[1, 768, 2],
-    },
+    tensor("cache_46", F32, &[1, 32, 768]),
+    tensor("cache_47", F32, &[1, 32, 768]),
+    tensor("cache_48", F32, &[1, 32, 768]),
+    tensor("cache_49", F32, &[1, 768, 2]),
+    tensor("cache_50", F32, &[1, 32, 768]),
+    tensor("cache_51", F32, &[1, 32, 768]),
+    tensor("cache_52", F32, &[1, 32, 768]),
+    tensor("cache_53", F32, &[1, 768, 2]),
 ];
 
 pub(super) const STEP_OUTPUTS: &[StreamingTensorSpec] = &[
@@ -243,46 +211,14 @@ pub(super) const STEP_OUTPUTS: &[StreamingTensorSpec] = &[
     tensor("next_cache_43", F32, &[1, -1, 768]),
     tensor("next_cache_44", F32, &[1, -1, 768]),
     tensor("next_cache_45", F32, &[1, 768, -1]),
-    StreamingTensorSpec {
-        name: "next_cache_46",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_47",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_48",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_49",
-        element: F32,
-        shape: &[1, 768, -1],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_50",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_51",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_52",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_53",
-        element: F32,
-        shape: &[1, 768, -1],
-    },
+    tensor("next_cache_46", F32, &[1, -1, 768]),
+    tensor("next_cache_47", F32, &[1, -1, 768]),
+    tensor("next_cache_48", F32, &[1, -1, 768]),
+    tensor("next_cache_49", F32, &[1, 768, -1]),
+    tensor("next_cache_50", F32, &[1, -1, 768]),
+    tensor("next_cache_51", F32, &[1, -1, 768]),
+    tensor("next_cache_52", F32, &[1, -1, 768]),
+    tensor("next_cache_53", F32, &[1, 768, -1]),
 ];
 
 pub(super) const DECODER_INPUTS: &[StreamingTensorSpec] = &[
