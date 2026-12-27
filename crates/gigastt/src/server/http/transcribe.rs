@@ -203,6 +203,25 @@ pub(super) async fn reserve_batch_slot(
     Ok(guard.into_owned())
 }
 
+/// Enforce the current upload limit even when a handler bypasses DefaultBodyLimit.
+pub(super) fn validate_audio_body(body: &[u8], limits: &RuntimeLimits) -> Result<(), ApiError> {
+    if body.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Empty request body",
+            "empty_body",
+        ));
+    }
+    if body.len() > limits.body_limit_bytes {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body exceeds the configured size limit",
+            "payload_too_large",
+        ));
+    }
+    Ok(())
+}
+
 /// Shared file-transcription pipeline used by `/v1/transcribe` and the
 /// OpenAI-compatible `/v1/audio/transcriptions` alias. Returns the engine
 /// result so each surface can shape its own response envelope.
@@ -212,28 +231,8 @@ pub(super) async fn run_file_transcription(
     params: &ExportParams,
     diar_sink: Option<Arc<OnceLock<DiarizationOutcome>>>,
 ) -> Result<gigastt_core::inference::TranscribeResult, ApiError> {
-    if body.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        ));
-    }
-
-    // Defence-in-depth: `DefaultBodyLimit` already rejects oversized bodies
-    // before they reach this handler, but a mis-ordered middleware stack or
-    // a `Content-Length`-spoofing client could still deliver too many bytes.
-    // The explicit 413 keeps the REST contract honest and gives clients a
-    // machine-readable `payload_too_large` code alongside the spec-conformant
-    // status. Cheap: `Bytes::len()` is a load, not a walk.
     let limits = state.limits.load();
-    if body.len() > limits.body_limit_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request body exceeds the configured size limit",
-            "payload_too_large",
-        ));
-    }
+    validate_audio_body(&body, &limits)?;
 
     let split_channels = params.channels.as_deref() == Some("split");
     let request_diarization = params.diarization == Some(true);

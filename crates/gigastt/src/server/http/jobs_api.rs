@@ -116,20 +116,7 @@ where
     F: FnOnce(super::super::jobs::Job) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<String>>,
 {
-    if body.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        ));
-    }
-    if body.len() > limits.body_limit_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request body exceeds the configured size limit",
-            "payload_too_large",
-        ));
-    }
+    super::transcribe::validate_audio_body(&body, limits)?;
     // Preserve advisory backpressure for stores using the original error
     // contract; typed create errors below cover concurrent admission races.
     if jobs.store.is_full().await {
