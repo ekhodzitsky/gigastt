@@ -1,6 +1,18 @@
 //! Exact ONNX outlet metadata and runtime cache shapes of the qualified dynamic streaming graphs.
-use super::StreamingTensorSpec;
+use super::{StreamingTensorSpec, TensorElement};
 use crate::model::TensorElement::{F32, I64};
+
+const fn tensor(
+    name: &'static str,
+    element: TensorElement,
+    shape: &'static [i64],
+) -> StreamingTensorSpec {
+    StreamingTensorSpec {
+        name,
+        element,
+        shape,
+    }
+}
 
 /// Fixed physical front cache shapes, in manifest order.
 pub const V4_STREAMING_FRONT_CACHE_SHAPES: &[&[usize]] = &[
@@ -69,69 +81,21 @@ pub const V4_STREAMING_LAYER_CACHE_SHAPES: &[&[usize]] = &[
 ];
 
 pub(super) const FRONTEND_INPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "features",
-        element: F32,
-        shape: &[1, 64, -1],
-    },
-    StreamingTensorSpec {
-        name: "feature_lengths",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "front_0",
-        element: F32,
-        shape: &[1, 1, 2, 64],
-    },
-    StreamingTensorSpec {
-        name: "front_1",
-        element: F32,
-        shape: &[1, 16, 1, 64],
-    },
-    StreamingTensorSpec {
-        name: "front_2",
-        element: F32,
-        shape: &[1, 32, 1, 31],
-    },
-    StreamingTensorSpec {
-        name: "front_3",
-        element: F32,
-        shape: &[1, 64, 2, 15],
-    },
+    tensor("features", F32, &[1, 64, -1]),
+    tensor("feature_lengths", I64, &[1]),
+    tensor("front_0", F32, &[1, 1, 2, 64]),
+    tensor("front_1", F32, &[1, 16, 1, 64]),
+    tensor("front_2", F32, &[1, 32, 1, 31]),
+    tensor("front_3", F32, &[1, 64, 2, 15]),
 ];
 
 pub(super) const FRONTEND_OUTPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "pre_encoded",
-        element: F32,
-        shape: &[-1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "encoded_lengths",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "next_front_0",
-        element: F32,
-        shape: &[-1, -1, -1, -1],
-    },
-    StreamingTensorSpec {
-        name: "next_front_1",
-        element: F32,
-        shape: &[-1, -1, -1, -1],
-    },
-    StreamingTensorSpec {
-        name: "next_front_2",
-        element: F32,
-        shape: &[-1, -1, -1, -1],
-    },
-    StreamingTensorSpec {
-        name: "next_front_3",
-        element: F32,
-        shape: &[-1, -1, -1, -1],
-    },
+    tensor("pre_encoded", F32, &[-1, -1, 768]),
+    tensor("encoded_lengths", I64, &[1]),
+    tensor("next_front_0", F32, &[-1, -1, -1, -1]),
+    tensor("next_front_1", F32, &[-1, -1, -1, -1]),
+    tensor("next_front_2", F32, &[-1, -1, -1, -1]),
+    tensor("next_front_3", F32, &[-1, -1, -1, -1]),
 ];
 
 pub(super) const STEP_INPUTS: &[StreamingTensorSpec] = &[
