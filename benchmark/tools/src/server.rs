@@ -29,6 +29,11 @@ impl Server {
         self.child.id()
     }
 
+    /// Check for an early server exit without blocking startup.
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.try_wait()
+    }
+
     pub fn start(config: &Config<'_>) -> Result<Self> {
         let stderr = tempfile::NamedTempFile::new()?;
         let mut command = Command::new(config.binary);
