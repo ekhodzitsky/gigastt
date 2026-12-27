@@ -79,7 +79,7 @@ crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a
 crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_keeps_non_aac_mp4_fallthrough | 1	1
 crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_preserves_public_raw_id3_file_bytes_batches | 1	1
 crates/gigastt-core/src/inference/audio/decode/channels.rs | arguments | decode_audio_inner_channels | 1	6
-crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | decode_audio_inner_channels | 1	180
+crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | decode_audio_inner_channels | 1	164
 crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | load_audio_channels_bounded | 1	47
 crates/gigastt-core/src/inference/audio/decode/scan.rs | function lines | scan_channels_inner | 1	159
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels | 1	5
@@ -93,7 +93,7 @@ crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fi
 crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_unlace | 1	53
 crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_wave | 1	45
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | arguments | from_mss | 1	5
-crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	102
+crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	86
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | open | 1	42
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
 crates/gigastt-core/src/inference/audio/resample.rs | function lines | resample | 1	52
@@ -944,7 +944,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	18149
-crates/gigastt-core | crate lines | - | 1	43752
+crates/gigastt-core | crate lines | - | 1	43745
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
