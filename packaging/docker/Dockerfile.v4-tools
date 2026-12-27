@@ -1,5 +1,6 @@
 # Native qualification tools built from a minimal, selected source context.
 FROM rust@sha256:b644cc33aee7a2b32ff3e1198711f8ad3a69ae29a58e1a674e97f75776b88186 AS tools
+RUN rustup toolchain install 1.101.0 --profile minimal && rustup default 1.101.0
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --manifest-path scripts/models/model-pack-tools/Cargo.toml --bin package-v4-rnnt --bin package-v4-profiles && \
