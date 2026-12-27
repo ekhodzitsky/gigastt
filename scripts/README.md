@@ -29,7 +29,7 @@ entries; the source policy enforces this limit.
 | [revision-tools](benchmarks/revision-tools/) | Isolated benchmark and speaker revision builds |
 | [objc-tools](benchmarks/objc-tools/) | Native Objective-C revision and cached-load qualification |
 | [criterion-pilot-tools](benchmarks/criterion-pilot-tools/) | Paired Criterion pilot diagnostics |
-| [cache-tools](maintenance/cache-tools/) | Read-only Cargo cache inventory |
+| [Archived cache inventory](../docs/local-build-cache-inventory.md) | Optional Linux utility, available from a pinned revision |
 | [container-tools](runtime/container-tools/) | Offline v4 MKL and REST/WebSocket qualification |
 | [small-pack-tools](models/small-pack-tools/) | Standalone small multilingual archive and smoke checks |
 | [benchmark/gates](../benchmark/gates/) | Dual-constraint, sidecar and resampling evidence gates |

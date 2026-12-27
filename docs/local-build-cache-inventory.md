@@ -6,8 +6,9 @@ age, name, or size alone does not establish ownership or disposability.
 The model cache and Cargo's registry, Git and compiler/toolchain directories
 have different ownership; this inventory does not manage them.
 
-The Linux-only **read-only** helper `build-cache-inventory` in `scripts/maintenance/cache-tools` examines
-a bounded, explicitly selected set of local build target directories. It has
+The Linux-only **read-only** helper `build-cache-inventory` is archived at
+[revision 5d06395b](https://github.com/ekhodzitsky/gigastt/tree/5d06395bd8fc4c36301c8351dbe8412bb24d5453/scripts/maintenance/cache-tools).
+It examines a bounded, explicitly selected set of local build targets. It has
 no deletion, apply, auto-discovery, move, cleanup, build or network mode.
 A candidate is only an item for manual review, never a deletion authorization.
 
@@ -75,23 +76,45 @@ The Cargo `CACHEDIR.TAG` signature is necessary but not sufficient.
 The helper does not search arbitrary cache trees, model/evidence directories
 or other repositories.
 
-## Before building or after a completed task
+## Run the archived inventory
 
-From a checkout, point the helper at the real repository and the local manifest:
+Use Linux with Git, Bash, tar, Rust 1.101 and the locked Cargo dependencies
+already cached. Run as the owner of the build directories, without elevated
+privileges. You need read access to the live checkout, manifest, receipts
+and selected targets. Use a private writable temporary directory outside
+the checkout and all inventory roots. If your clone lacks the pinned commit,
+obtain its history from the trusted repository before running offline.
 
-```sh
-cargo build --quiet --locked --manifest-path scripts/maintenance/cache-tools/Cargo.toml --bin build-cache-inventory && scripts/target/debug/build-cache-inventory --repo . --manifest /path/to/private/inventory.json
+Start a fresh Bash session in the live gigastt checkout. Export the historical `scripts`
+workspace so Cargo sees its original manifests and lockfile. The archive is
+only the source of the helper. Pass the live repository to `--repo` so Git
+can inspect its current worktree registrations.
+
+```bash
+set -euo pipefail
+umask 077
+repo=$(git rev-parse --show-toplevel)
+revision=5d06395bd8fc4c36301c8351dbe8412bb24d5453
+manifest=/path/to/private/inventory.json
+archive=$(mktemp -d "${TMPDIR:-/tmp}/gigastt-inventory.XXXXXXXX")
+git -C "$repo" archive "$revision" scripts | tar -x -C "$archive"
+cd "$archive"
+export CARGO_TARGET_DIR="$PWD/target"
+tool=scripts/maintenance/cache-tools/Cargo.toml
+cargo test --locked --offline --manifest-path "$tool"
+cargo run --quiet --locked --offline --manifest-path "$tool" \
+  --bin build-cache-inventory -- --repo "$repo" --manifest "$manifest"
 ```
 
 The default JSON is a sanitized summary: target ordinals, counts, reason codes
 and numerical filesystem measurements, not private paths, receipt hashes or
 process arguments. It is still host information and should not be published
-without review. Use explicit local detail only when preparing a private
-maintenance decision:
+without review. In the same session, use explicit local detail only when
+preparing a private maintenance decision.
 
-```sh
-scripts/target/debug/build-cache-inventory --repo . \
-  --manifest /path/to/private/inventory.json --local-details \
+```bash
+cargo run --quiet --locked --offline --manifest-path "$tool" \
+  --bin build-cache-inventory -- --repo "$repo" --manifest "$manifest" --local-details \
   > /path/to/private/target-inventory.json
 ```
 

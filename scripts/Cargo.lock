@@ -619,21 +619,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gigastt-cache-tools"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "toml",
- "wait-timeout",
-]
-
-[[package]]
 name = "gigastt-check-tools"
 version = "0.1.0"
 dependencies = [

@@ -5,7 +5,9 @@ members = [
     "models/*",
     "benchmarks/*-tools",
     "runtime/*-tools",
-    "maintenance/*",
+    "maintenance/docs-tools",
+    "maintenance/rust-policy",
+    "maintenance/tool-support",
 ]
 exclude = ["packaging/notice-tools"]
 resolver = "3"
