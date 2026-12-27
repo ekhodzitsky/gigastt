@@ -427,6 +427,10 @@ fn test_flush_state_punctuation_request_without_punctuator_is_noop() {
     assert_eq!(seg.text, "hello");
 }
 
+// Fixed expectations for 12,800 and 40,000 samples at 16 kHz.
+const STRIDE_MELS: usize = 79;
+const WINDOW_MELS: usize = 249;
+
 fn blank_run_decoder() -> MockSession {
     let hidden = Shape::new(vec![1, 1, PRED_HIDDEN]);
     let zeros = || Tensor::new(hidden.clone(), TensorData::F32(vec![0.0; PRED_HIDDEN])).unwrap();
@@ -454,9 +458,8 @@ fn blank_run_joint() -> MockSession {
 /// and blanks afterwards, over a 16-frame encoder output: a single
 /// decode then crosses the decoder's blank-run endpoint threshold
 /// (15 consecutive blanks), reproducing a decoder endpoint without a
-/// model. The encoder expects exactly one decode stride of audio
-/// (12800 samples → 79 mel frames).
-fn blank_run_engine() -> (Engine, tempfile::TempDir) {
+/// model. Both the stride and full-window tests check the input shape.
+fn blank_run_engine(mel_frames: usize) -> (Engine, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
 
@@ -466,8 +469,6 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
     // vocab: index 0 = "▁hi", index 1 = "<blk>".
     std::fs::write(dir.join("v3_vocab.txt"), "\u{2581}hi\n<blk>\n").unwrap();
 
-    // (12800 - N_FFT) / HOP_LENGTH + 1 mel frames for one stride.
-    const MEL_FRAMES: usize = 79;
     // 16 frames: frame 0 emits the token, then a blank on the same
     // frame's second joiner call; frames 1..=15 add 15 more blanks —
     // 16 consecutive blanks, one above the endpoint threshold.
@@ -477,7 +478,7 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
     sessions.insert(
         "v3_rnnt_encoder_int8".into(),
         Arc::new(MockSession::new(
-            vec![Shape::new(vec![1, 64, MEL_FRAMES]), Shape::new(vec![1])],
+            vec![Shape::new(vec![1, 64, mel_frames]), Shape::new(vec![1])],
             vec![
                 Tensor::new(
                     Shape::new(vec![1, ENC_DIM, ENC_LEN]),
@@ -500,7 +501,7 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
 fn test_process_chunk_blank_endpoint_finalizes_without_vad() {
     // No VAD attached: the decoder's blank-run heuristic is the only
     // endpoint signal and finalizes the segment as before.
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
     let chunk = vec![0.0f32; 12800]; // one decode stride
@@ -524,7 +525,7 @@ fn test_process_chunk_blank_endpoint_ignored_with_vad() {
     // decoder's blank-run heuristic must NOT finalize the segment —
     // otherwise a `--vad-min-silence-ms` above ~600ms would be
     // unreachable (the decoder would cut the segment first).
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
     state.vad_endpointer = Some(crate::vad::VadEndpointer::new(
@@ -544,59 +545,6 @@ fn test_process_chunk_blank_endpoint_ignored_with_vad() {
     assert_eq!(segs[0].text, "hi");
 }
 
-/// Mock engine whose encoder input shape matches a full 2.5 s window
-/// (STREAM_MAX_WINDOW_SAMPLES → 249 mel frames), so we can hit `over_cap`
-/// in a single `process_chunk` without multi-stride buffering.
-/// `checked_encoder = false` skips the encoder's input-shape check, for tests
-/// whose window legitimately grows past the cap (stable-prefix no-commit
-/// waits).
-fn blank_run_engine_window_cap_mode(checked_encoder: bool) -> (Engine, tempfile::TempDir) {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let dir = tmp.path();
-    std::fs::write(dir.join("v3_rnnt_encoder_int8.onnx"), b"").unwrap();
-    std::fs::write(dir.join("v3_rnnt_decoder.onnx"), b"").unwrap();
-    std::fs::write(dir.join("v3_rnnt_joint.onnx"), b"").unwrap();
-    std::fs::write(dir.join("v3_vocab.txt"), "\u{2581}hi\n<blk>\n").unwrap();
-
-    // (40000 - N_FFT) / HOP_LENGTH + 1 = 249 mel frames @ 16 kHz.
-    const MEL_FRAMES: usize = 249;
-    const ENC_LEN: usize = 16;
-
-    let encoder_outputs = || {
-        vec![
-            Tensor::new(
-                Shape::new(vec![1, ENC_DIM, ENC_LEN]),
-                TensorData::F32(vec![0.0; ENC_DIM * ENC_LEN]),
-            )
-            .unwrap(),
-            Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![ENC_LEN as i64])).unwrap(),
-        ]
-    };
-    let encoder = if checked_encoder {
-        MockSession::new(
-            vec![Shape::new(vec![1, 64, MEL_FRAMES]), Shape::new(vec![1])],
-            encoder_outputs(),
-        )
-    } else {
-        MockSession::unconstrained(encoder_outputs())
-    };
-
-    let mut sessions: HashMap<String, Arc<MockSession>> = HashMap::new();
-    sessions.insert("v3_rnnt_encoder_int8".into(), Arc::new(encoder));
-    sessions.insert("v3_rnnt_decoder".into(), Arc::new(blank_run_decoder()));
-    sessions.insert("v3_rnnt_joint".into(), Arc::new(blank_run_joint()));
-    let factory = Box::new(MockFactory::new(sessions));
-    let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
-        .expect("engine should load with mock runtime");
-    (engine, tmp)
-}
-
-/// Shape-checked variant (legacy behavior): the encoder accepts exactly the
-/// 249-frame 2.5 s window.
-fn blank_run_engine_window_cap() -> (Engine, tempfile::TempDir) {
-    blank_run_engine_window_cap_mode(true)
-}
-
 // 2.5 s of mel FFT plus the decode loop does not finish inside the
 // nightly Miri budget. The cap behaviour still runs on every native test.
 #[test]
@@ -605,7 +553,7 @@ fn test_process_chunk_window_cap_emits_partial_not_final() {
     // Hitting STREAM_MAX_WINDOW must commit a stable prefix and emit a
     // non-final partial — never speech_final. Voice assistants treat
     // every final as a command; cap-as-final was the Irene bug.
-    let (engine, _tmp) = blank_run_engine_window_cap();
+    let (engine, _tmp) = blank_run_engine(WINDOW_MELS);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
     // Attach a VAD endpointer so the blank-run heuristic does not fire
@@ -639,7 +587,7 @@ fn test_process_chunk_window_cap_emits_partial_not_final() {
 fn test_process_chunk_configured_window_defers_cap() {
     // With the window cap raised to 7.5 s, a 2.5 s chunk must NOT trigger the
     // cap path: no stable-prefix commit, no slide (context stays zero).
-    let (engine, _tmp) = blank_run_engine_window_cap();
+    let (engine, _tmp) = blank_run_engine(WINDOW_MELS);
     let engine = engine.with_stream_max_window_secs(7.5);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
@@ -662,7 +610,7 @@ fn test_process_chunk_configured_window_defers_cap() {
 
 #[test]
 fn test_process_chunk_assistant_mode_ignores_blank_without_vad() {
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
     state.endpoint_mode = EndpointMode::Assistant;
@@ -680,7 +628,7 @@ fn test_process_chunk_assistant_mode_ignores_blank_without_vad() {
 
 #[test]
 fn test_process_chunk_manual_mode_never_auto_finalizes() {
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let mut state = engine.create_state(false);
     state.endpoint_mode = EndpointMode::Manual;
@@ -696,7 +644,7 @@ fn test_process_chunk_manual_mode_never_auto_finalizes() {
 
 #[test]
 fn test_flush_state_marks_stop_endpoint_reason() {
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let mut state = engine.create_state(false);
     state
         .assembler
@@ -1068,7 +1016,7 @@ fn test_retention_silence_slides_to_left_context() {
 #[test]
 fn test_stream_endpoint_duration_boot_default_and_session_isolation() {
     use crate::inference::EndpointSilence;
-    let (engine, _tmp) = blank_run_engine();
+    let (engine, _tmp) = blank_run_engine(STRIDE_MELS);
     let engine = engine.with_endpoint_silence(EndpointSilence::new(1000).unwrap());
     let mut short = engine.create_state(false);
     let mut long = engine.create_state(false);
