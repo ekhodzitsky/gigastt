@@ -9,7 +9,7 @@ pub mod quality;
 pub mod wav;
 
 use anyhow::{Context, Result};
-pub use gigastt_revision_tools::{digest as hash_bytes, hex, sha as digest};
+pub use gigastt_revision_tools::{ROLES as SIDES, digest as hash_bytes, hex, sha as digest};
 use serde_json::Value;
 use std::{
     fmt::Write as _,
@@ -20,7 +20,6 @@ use std::{
 
 pub const HEADS: [&str; 2] = ["rnnt", "e2e_rnnt"];
 pub const CASES: [&str; 4] = ["golos_00.wav", "golos_01.wav", "golos_02.wav", "long.wav"];
-pub const SIDES: [&str; 2] = ["base", "candidate"];
 pub const TEST: &str = "test_asr_revision_probe";
 pub const PROBE: &str = "crates/gigastt-core/tests/asr_revision_probe.rs";
 pub const ROUNDS: usize = 7;
@@ -60,10 +59,7 @@ impl Config {
 }
 
 pub fn repository_root() -> Result<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .context("locate ASR source repository")
+    gigastt_revision_tools::repository_root().context("locate ASR source repository")
 }
 
 pub fn read_json(path: &Path) -> Result<Value> {

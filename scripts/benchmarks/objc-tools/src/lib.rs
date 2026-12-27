@@ -1,5 +1,6 @@
 //! Required Core ML comparison and separate diagnostic cached-load pilot.
 use anyhow::{Context, Result, ensure};
+pub use gigastt_revision_tools::{ROLES, repository_root};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -15,15 +16,7 @@ pub mod pilot;
 pub const MODEL: &str = "gigaam_v3_encoder_768.mlpackage";
 pub const MODEL_SHA: &str = "111bd2722c46d41c0984e246752782f05892017990f50837ee6342b0dc41b5be";
 pub const MODEL_URL: &str = "https://github.com/ekhodzitsky/gigastt/releases/download/ane-v3-2026-06-24/gigaam_v3_encoder_768.mlpackage.tar";
-pub const ROLES: [&str; 2] = ["base", "candidate"];
 pub const MODES: [&str; 2] = ["cpu", "cpu_and_ne"];
-
-pub fn repository_root() -> Result<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .context("missing repository root")
-}
 
 pub fn run_text(root: &Path, args: &[&str]) -> Result<String> {
     let (program, args) = args.split_first().context("missing command")?;
