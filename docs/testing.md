@@ -52,17 +52,13 @@ The custom WER benchmark defaults to model-free self-tests; explicit `--run`
 is needed for corpus execution. Unit tests use synthetic inputs; model-dependent
 tests are explicitly ignored until selected below.
 
-Accumulate small, reversible commits locally. The commit hooks check staged
-whitespace, public content and commit messages. Run focused regressions as
-needed. Push the finished batch from a clean checkout. The pre-push hook
-checks outgoing history and runs `bash scripts/check-local-batch.sh` once for
-the batch, including the Rust tools, workspace suites, installed typo checker
-and documentation drift check. Each outgoing tip must match the checked-out
-tree. Deletion-only pushes require just the publication check.
-
-Use one short-lived review branch per batch. Remove it after merge. Reserve
-tags for published versions and downloadable assets. Dispatch the two manual
-GitHub workflows once on the final review commit when requested.
+Accumulate small, reversible commits on one short-lived branch. Commit hooks
+check whitespace, content and messages. Run focused regressions as needed.
+Pre-push validates history and runs `bash scripts/check-local-batch.sh` once
+for the clean batch. Each pushed tip must match the checked-out tree.
+Deletion-only pushes require just the publication check. Dispatch both manual
+workflows once on the final commit when requested. Remove merged branches.
+Reserve tags for published versions and downloadable assets.
 
 Keep the Cargo target directory owned by one worktree and revision. Record
 its path and allocated size alongside the toolchain, build flags, native
