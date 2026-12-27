@@ -17,6 +17,12 @@ Compare the same workload and verify output equivalence before retaining a hint.
   straightforward loops, conditionals and match expressions. Use iterator
   chains only when clearer. Use generics, explicit lifetimes, trait objects,
   async and macros when they solve a concrete problem.
+- Before adding an abstraction, identify the concrete duplication, invariant
+  or boundary it addresses. Remove forwarding helpers that add no behavior
+  or compatibility value. Name a real caller for each new public API.
+- Reserve Cargo features for differences in compiled code or dependencies.
+  Prefer runtime settings for context, decoding and other choices that the
+  same binary can support. Explain the build and test cost of a new feature.
 - Validate external data at the boundary. Keep domain rules, orchestration,
   I/O and backend adapters separate. Preserve existing API and wire contracts.
 - Return Result or Option for expected failures; add context at operation
@@ -64,6 +70,23 @@ public APIs with rustdoc (units, contracts, invariants, failure conditions).
 Comments explain why, not what. Update architecture and API references when
 behavior changes. The append-only changelog is exempt from the Markdown limit.
 
+## Streaming state and packet cost
+
+Design new streaming paths so that, for equal input and context, the engine's
+work per packet and retained session state are independent of the length of
+the published transcript. Keep only the history needed for future inference.
+Avoid decoding committed tokens again. Bound pending audio and unfinished
+words, including speech without boundaries. Define the error and recovery
+behavior at the limit. Never silently discard speech.
+
+Measure engine deltas separately from transport snapshots. Preserve existing
+wire contracts and document known exceptions such as
+[legacy audio retention](stream-retention.md). For sustained real-time claims,
+replay one hour at input pace and compare minutes 1, 30 and 60. Record retained
+bytes, RSS, p95 packet processing time and backlog. Check that compute RTF
+stays below one and that history causes no sustained growth. Report startup
+peak separately from steady memory.
+
 ## Testing and enforcement
 
 Keep tests in separate files (tests.rs, tests/ or integration test files);
@@ -71,6 +94,45 @@ production modules only declare test modules. Test behavior, invariants,
 failure paths and regressions. Do not weaken checks or acceptance baselines.
 Follow the existing [performance policy](performance-regressions.md) for
 inference changes.
+
+### Choosing evidence
+
+1. **Fast checks** use small model-free fixtures. In failure regressions,
+   assert the specific error variant or wire code and the resulting state.
+   Compare a valid retry after a rejected packet with a fresh control. For a
+   failure that invalidates the stream, verify that no successful final escapes
+   and that reset restores fresh-session behavior.
+2. **Model checks** exercise the affected inference path explicitly. Match
+   model identity, PCM, packet schedule, style and precision. Use independent
+   expected values for changed stages. Matching text cannot waive a failed
+   numerical check. Record the first divergence before changing expectations.
+3. **Acceptance** evaluates human-labelled speech, reliability, latency and
+   resources separately under the linked performance policy. Count transport
+   failures separately from lexical errors. For live output distinguish first
+   token, visible draft, committed word and Stop-to-Final latency.
+
+For an explicitly requested model or benchmark run, declare the expected
+case IDs, require a nonempty selection and compare actual IDs with that set.
+Report expected, executed, skipped and failed counts. Fail the requested check
+on missing required assets, missing, duplicate or unexpected cases, skips,
+unexpected fallback or failures. A successful Cargo filter with zero matches
+provides no evidence. Optional fixtures may remain ignored in ordinary
+model-free runs. These are review criteria even when a runner only prints
+a warning. See [test commands and fixture requirements](testing.md).
+
+### From baseline to acceptance
+
+- **Baseline.** Record reproducible results for a correct implementation,
+  including failures and limitations. A slow baseline is useful evidence.
+- **Optimization.** Profile first. Change one factor at a time and alternate
+  base and candidate on the same host. Use smoke cases for quick feedback,
+  known regressions for protection and development data for tuning.
+- **Acceptance.** Freeze the candidate, scoring rules and thresholds before
+  using the holdout. Data used for tuning becomes development data. Use a fresh
+  holdout for the next independent claim. Report noisy or incomplete comparisons
+  as inconclusive and keep existing release gates intact.
+
+### Required checks
 
 Run from the repository root:
 

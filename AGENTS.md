@@ -35,6 +35,12 @@ latest package in every registry.
   branch; do not merge or publish before required checks pass.
 - Never bypass Git hooks or weaken required checks to publish a change.
 
+For streaming changes, follow the
+[session memory and packet cost rules](docs/rust-development.md#streaming-state-and-packet-cost).
+Use [the three levels of evidence](docs/rust-development.md#choosing-evidence)
+to distinguish a working baseline from a release decision. Verify which
+cases ran before reporting a model or benchmark check as passed.
+
 ## Build and validation
 
 Rust 2024, Rust 1.101 or newer. Use the pinned [toolchain](rust-toolchain.toml).
