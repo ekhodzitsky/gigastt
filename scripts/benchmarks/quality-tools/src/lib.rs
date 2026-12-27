@@ -1,10 +1,10 @@
 //! Frozen model quality, corpus preparation and measurement contracts.
 use anyhow::{Context, Result, ensure};
+pub use gigastt_tool_support::{digest as digest_bytes, file_digest as digest};
 use serde::de::DeserializeOwned;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -41,24 +41,6 @@ pub fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
-pub fn digest_bytes(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub fn digest(path: &Path) -> Result<String> {
-    let mut reader = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0; 65536];
-    loop {
-        let n = reader.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
 pub fn checked_audio(path: &Path, expected: &str) -> Result<()> {
     ensure!(
         digest(path)? == expected,
@@ -82,16 +64,6 @@ pub fn home_models() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_default()
         .join(".gigastt/models")
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdef";
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push(DIGITS[usize::from(byte >> 4)] as char);
-        text.push(DIGITS[usize::from(byte & 15)] as char);
-    }
-    text
 }
 
 pub mod longform;

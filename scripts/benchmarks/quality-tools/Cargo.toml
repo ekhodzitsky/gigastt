@@ -6,11 +6,11 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
+gigastt-tool-support = { path = "../../maintenance/tool-support" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.11"
 nix = { version = "0.31", features = ["process", "signal", "sched", "feature"] }
 wait-timeout = "0.2"
 ureq = "3"
