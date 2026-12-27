@@ -69,7 +69,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .workflow-tools
           sparse-checkout: |
-            scripts/runtime/check-tools/
+            /scripts/
             packaging/android/onnxruntime.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
