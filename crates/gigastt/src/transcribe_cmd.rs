@@ -87,20 +87,8 @@ pub(crate) struct OfflineEngineArgs {
     #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
     pub(crate) v4_gigaam_vad_model: Option<std::path::PathBuf>,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5].
-    /// Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    pub(crate) vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// Env: GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    pub(crate) vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`).
-    /// Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    pub(crate) vad_model_dir: String,
+    #[command(flatten)]
+    pub(crate) silero: crate::SileroArgs,
 
     /// Intra-op thread count for the encoder session on the CPU build. When
     /// unset, defaults to the logical CPU count divided across the pool.
@@ -168,9 +156,9 @@ impl OfflineEngineArgs {
             self.hotwords_default,
             self.hotwords_boost,
             self.vad,
-            self.vad_threshold,
-            self.vad_min_silence_ms,
-            self.vad_model_dir,
+            self.silero.vad_threshold,
+            self.silero.vad_min_silence_ms,
+            self.silero.vad_model_dir,
             self.encoder_intra_threads,
             self.pool_size,
         )

@@ -30,9 +30,7 @@ pub(crate) async fn run_transcribe(
         hotwords_boost: args.hotwords_boost,
         vad: args.vad,
         v4_gigaam_vad_model: args.v4_gigaam_vad_model,
-        vad_threshold: args.vad_threshold,
-        vad_min_silence_ms: args.vad_min_silence_ms,
-        vad_model_dir: args.vad_model_dir,
+        silero: args.silero,
         encoder_intra_threads: args.encoder_intra_threads,
         pool_size: args.file_window_concurrency.max(1),
     };

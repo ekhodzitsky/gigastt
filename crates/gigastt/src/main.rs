@@ -160,6 +160,25 @@ struct DownloadArgs {
 }
 
 #[derive(clap::Args)]
+struct SileroArgs {
+    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
+    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
+    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
+    vad_threshold: Option<f32>,
+
+    /// Minimum trailing silence (ms) to close a speech region [default: 500].
+    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
+    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
+    vad_min_silence_ms: Option<u32>,
+
+    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
+    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
+    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
+    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
+    vad_model_dir: String,
+}
+
+#[derive(clap::Args)]
 struct TranscribeArgs {
     /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
     file: String,
@@ -238,21 +257,8 @@ struct TranscribeArgs {
     #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
     v4_gigaam_vad_model: Option<std::path::PathBuf>,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
-    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
-    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
-    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    vad_model_dir: String,
+    #[command(flatten)]
+    silero: SileroArgs,
 
     /// CPU encoder threads. Defaults to the logical CPU count for a single session.
     /// Setting 1 can slow down multi-core hosts. Ignored on CoreML and CUDA.
