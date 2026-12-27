@@ -223,8 +223,8 @@ gigastt serve [OPTIONS]
                                 Env: GIGASTT_MAX_SESSION_SECS.
   --shutdown-drain-secs <S>     Max wait for in-flight sessions on SIGTERM [default: 10].
                                 Env: GIGASTT_SHUTDOWN_DRAIN_SECS.
-  --config <FILE>               Path to a TOML config file for runtime limits
-                                (reloaded on SIGHUP).
+  --config <FILE>               Reload TOML limits with SIGHUP. Omit jobs_enabled to keep its
+                                active value. Changing it requires a restart. Invalid limits reject the reload.
 
 gigastt download [OPTIONS]
   --pack <PACK>            Explicit signed GigaAM FP32 release pack ID.
