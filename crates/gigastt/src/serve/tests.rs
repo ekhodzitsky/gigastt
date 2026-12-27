@@ -152,50 +152,22 @@ fn test_build_limits_with_invalid_config_file() {
     assert!(limits_from_file("not valid toml {{{", None).is_err());
 }
 
+fn limits_with_rate(rpm: u32, burst: u32) -> anyhow::Result<RuntimeLimits> {
+    let (rpm, burst) = (Some(rpm), Some(burst));
+    build_limits(
+        None, None, None, None, rpm, burst, None, None, None, None, None, None, None, None, None,
+    )
+}
+
 #[test]
 fn test_build_limits_rejects_zero_burst_with_nonzero_rpm() {
-    let result = build_limits(
-        None,
-        None,
-        None,
-        None,
-        Some(30),
-        Some(0),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
-    assert!(result.is_err());
-    let msg = format!("{}", result.unwrap_err());
-    assert!(msg.contains("rate-limit-burst"));
+    let error = limits_with_rate(30, 0).unwrap_err();
+    assert!(error.to_string().contains("rate-limit-burst"));
 }
 
 #[test]
 fn test_build_limits_allows_zero_rpm() {
-    let limits = build_limits(
-        None,
-        None,
-        None,
-        None,
-        Some(0),
-        Some(0),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let limits = limits_with_rate(0, 0).unwrap();
     assert_eq!(limits.rate_limit_per_minute, 0);
     assert_eq!(limits.rate_limit_burst, 0);
 }
