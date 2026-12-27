@@ -142,7 +142,8 @@ fn transcript_fixture(last_command: &str) -> (Fixture, MeasurementPaths) {
 #[cfg(unix)]
 #[test]
 fn test_transcript_receipt_requires_both_probe_pairs_and_final_binary_hashes() {
-    for command in ["exit 1", "echo changed >> \"$0\"", "exit 0"] {
+    const TAMPER: &str = r#"echo '# changed' >> "$0"; exit 0"#;
+    for command in ["exit 1", TAMPER, "exit 0"] {
         let (fixture, paths) = transcript_fixture(command);
         let sources = fixture.sources.each_ref().map(PathBuf::as_path);
         let receipt = paths.reports.join("transcript-runs.json");
@@ -166,7 +167,13 @@ fn test_transcript_receipt_requires_both_probe_pairs_and_final_binary_hashes() {
                 })
             );
         } else {
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            if command == TAMPER {
+                assert_eq!(
+                    error.to_string(),
+                    "benchmark executable changed after provenance capture"
+                );
+            }
             assert!(!receipt.exists());
         }
     }
