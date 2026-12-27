@@ -10,6 +10,7 @@ entries; the source policy enforces this limit.
 
 | Package | Responsibility |
 | --- | --- |
+| [tool-support](maintenance/tool-support/) | Shared file and byte digests for engineering tools |
 | [rust-policy](maintenance/rust-policy/) | Architecture limits and existing debt |
 | [release-tools](ci/release-tools/) | Release refs, status reporting, checksums and Homebrew/Swift pins |
 | [publication-tools](ci/publication-tools/) | Git publication and PR metadata validation |
