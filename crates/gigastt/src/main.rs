@@ -64,8 +64,7 @@ enum Commands {
         #[arg(long)]
         force: bool,
 
-        /// Leave Conv in FP32 (the default); retained for existing scripts.
-        #[arg(long, hide_short_help = true, conflicts_with = "quantize_conv")]
+        #[arg(long, hide = true, conflicts_with = "quantize_conv")]
         skip_conv: bool,
 
         /// Experimental legacy recipe: also quantize Conv; may lose phrases and run slower.

@@ -6,8 +6,8 @@ use super::read_artifact_bytes;
 use super::{
     CHECKPOINT_SHA256, MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, MODEL_REVISION, PackArtifact,
     PackFamily, PackHead, PackMode, PackProvenance, SCHEMA_VERSION, SOURCE_REPOSITORY,
-    SOURCE_REVISION, TensorElement, TranscriptStyle, hash_field, read_manifest_text,
-    valid_basename, valid_digest, verify_artifact,
+    SOURCE_REVISION, TensorElement, TranscriptStyle, hash_field, hash_provenance,
+    read_manifest_text, valid_basename, valid_digest, verify_artifact,
 };
 use crate::{
     model::ModelPrecision,
@@ -404,17 +404,7 @@ impl StreamingPackDescriptor {
     fn content_identity(&self) -> String {
         let mut hash = Sha256::new();
         hash_field(&mut hash,b"gigastt/versioned-pack/schema-1/gigaam-v4/rnnt/raw+e2e/streaming/fp32/cpu/v4-rnnt-streaming-split-v1/160+320+640/left32/v4-zapformer-cache-v1");
-        let p = &self.provenance;
-        for field in [
-            &p.source_repository,
-            &p.source_revision,
-            &p.model_repository,
-            &p.model_revision,
-            &p.checkpoint_sha256,
-            &p.license,
-        ] {
-            hash_field(&mut hash, field.as_bytes());
-        }
+        hash_provenance(&mut hash, &self.provenance);
         for (role, artifact) in &self.artifacts {
             hash_field(&mut hash, role.as_str().as_bytes());
             hash_field(&mut hash, &artifact.bytes.to_le_bytes());

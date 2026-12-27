@@ -2,9 +2,14 @@
 //! and dual-mono detection.
 
 #[cfg(feature = "file-decode")]
-use anyhow::Result;
+use anyhow::{Context, Result};
 #[cfg(feature = "file-decode")]
 use bytes::Bytes;
+#[cfg(feature = "file-decode")]
+use symphonia::core::{
+    codecs::audio::AudioCodecParameters,
+    formats::{FormatReader, Track, TrackType},
+};
 
 #[cfg(feature = "file-decode")]
 use super::pcm_source::{ChannelSelect, PcmSource};
@@ -25,6 +30,27 @@ pub use channels::{
     decode_audio_bytes_shared_channels, decode_audio_bytes_shared_channels_bounded,
     decode_audio_bytes_shared_channels_bounded_with_abort, load_audio_channels,
 };
+
+/// Validate the container rate. Opus decoding uses its own PCM rate.
+#[cfg(feature = "file-decode")]
+pub(super) fn audio_track(
+    format: &dyn FormatReader,
+) -> Result<(&Track, &AudioCodecParameters, u32, usize)> {
+    let track = format
+        .default_track(TrackType::Audio)
+        .context("No audio track found")?;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .context("No audio codec parameters")?;
+    let rate = params.sample_rate.context("Unknown sample rate")?;
+    if rate == 0 || rate > super::MAX_SAMPLE_RATE {
+        anyhow::bail!("Unsupported sample rate: {rate}Hz");
+    }
+    let channels = params.channels.as_ref().map_or(1, |c| c.count());
+    Ok((track, params, rate, channels))
+}
 
 // docs-drift: codecs
 // Canonical decode surface, one token per supported input. Kept in sync with

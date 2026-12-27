@@ -229,6 +229,25 @@ fn test_load_config_file_valid() {
 }
 
 #[test]
+fn test_reload_preserves_jobs_mode_and_rejects_conflicting_limits() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let reload = |text: &str, active| {
+        std::fs::write(file.path(), text).unwrap();
+        load_reload_config(file.path(), active)
+    };
+    for active in [true, false] {
+        let limits = reload("idle_timeout_secs = 123", active).unwrap();
+        assert_eq!(limits.jobs_enabled, active);
+        assert_eq!(limits.idle_timeout_secs, 123);
+        let config = format!("jobs_enabled = {active}");
+        assert_eq!(reload(&config, active).unwrap().jobs_enabled, active);
+        let error = reload(&config, !active).unwrap_err();
+        assert!(error.to_string().contains("restart"));
+    }
+    assert!(reload("rate_limit_per_minute = 1\nrate_limit_burst = 0", true).is_err());
+}
+
+#[test]
 fn test_server_config_local_defaults() {
     let cfg = ServerConfig::local(9876);
     assert_eq!(cfg.port, 9876);

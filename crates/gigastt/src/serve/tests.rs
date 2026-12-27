@@ -109,99 +109,65 @@ fn test_build_limits_applies_overrides() {
     assert_eq!(limits.inference_timeout_secs, 45);
 }
 
+fn limits_from_file(toml: &str, jobs: Option<bool>) -> anyhow::Result<RuntimeLimits> {
+    let file = tempfile::NamedTempFile::new()?;
+    std::fs::write(file.path(), toml)?;
+    let path = Some(file.path().to_str().unwrap());
+    build_limits(
+        path, None, None, None, None, None, None, None, None, None, jobs, None, None, None, None,
+    )
+}
+
+fn jobs_enabled(toml: &str, flag: Option<&str>) -> bool {
+    use clap::CommandFactory;
+    let argv = ["gigastt", "serve"].into_iter().chain(flag);
+    let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
+    let serve = matches.subcommand_matches("serve").unwrap();
+    let jobs = super::jobs_override(serve, serve.get_flag("enable_jobs"));
+    limits_from_file(toml, jobs).unwrap().jobs_enabled
+}
+
+isolated_env_test!(test_jobs_precedence,
+    [("GIGASTT_ENABLE_JOBS", None)] => {
+        assert!(!jobs_enabled("", None));
+        assert!(jobs_enabled("jobs_enabled = true", None));
+    },
+    [("GIGASTT_ENABLE_JOBS", Some("false"))] => {
+        assert!(!jobs_enabled("jobs_enabled = true", None));
+        assert!(jobs_enabled("jobs_enabled = false", Some("--enable-jobs")));
+    },
+    [("GIGASTT_ENABLE_JOBS", Some("true"))] => {
+        assert!(jobs_enabled("jobs_enabled = false", None));
+    },
+);
+
 #[test]
 fn test_build_limits_with_valid_config_file() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(tmp.path(), b"idle_timeout_secs = 123\n").unwrap();
-    let limits = build_limits(
-        Some(tmp.path().to_str().unwrap()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let limits = limits_from_file("idle_timeout_secs = 123", None).unwrap();
     assert_eq!(limits.idle_timeout_secs, 123);
 }
 
 #[test]
 fn test_build_limits_with_invalid_config_file() {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(tmp.path(), b"not valid toml {{{").unwrap();
-    let result = build_limits(
-        Some(tmp.path().to_str().unwrap()),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
-    assert!(result.is_err());
+    assert!(limits_from_file("not valid toml {{{", None).is_err());
+}
+
+fn limits_with_rate(rpm: u32, burst: u32) -> anyhow::Result<RuntimeLimits> {
+    let (rpm, burst) = (Some(rpm), Some(burst));
+    build_limits(
+        None, None, None, None, rpm, burst, None, None, None, None, None, None, None, None, None,
+    )
 }
 
 #[test]
 fn test_build_limits_rejects_zero_burst_with_nonzero_rpm() {
-    let result = build_limits(
-        None,
-        None,
-        None,
-        None,
-        Some(30),
-        Some(0),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    );
-    assert!(result.is_err());
-    let msg = format!("{}", result.unwrap_err());
-    assert!(msg.contains("rate-limit-burst"));
+    let error = limits_with_rate(30, 0).unwrap_err();
+    assert!(error.to_string().contains("rate-limit-burst"));
 }
 
 #[test]
 fn test_build_limits_allows_zero_rpm() {
-    let limits = build_limits(
-        None,
-        None,
-        None,
-        None,
-        Some(0),
-        Some(0),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let limits = limits_with_rate(0, 0).unwrap();
     assert_eq!(limits.rate_limit_per_minute, 0);
     assert_eq!(limits.rate_limit_burst, 0);
 }
