@@ -166,14 +166,15 @@ fn build_verified_cpu(
     error: impl Fn(String) -> RuntimeError,
 ) -> Result<Session, RuntimeError> {
     let environment = shared_environment()?;
+    let cpu = ort::ep::CPU::default().with_arena_allocator(true).build();
     let mut builder = Session::builder(&environment)
         .map_err(|e| error(e.to_string()))?
         .with_no_environment_execution_providers()
         .map_err(|e| error(e.to_string()))?
-        .with_execution_providers([ort::ep::CPU::default()
-            .with_arena_allocator(true)
-            .build()
-            .error_on_failure()])
+        .with_execution_providers([cpu.error_on_failure()])
+        .map_err(|e| error(e.to_string()))?
+        // Explicit CPU registration alone leaves ORT free to select CoreML.
+        .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)
         .map_err(|e| error(e.to_string()))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| error(e.to_string()))?
@@ -188,10 +189,9 @@ fn build_verified_cpu(
             .with_external_initializer_file_in_memory(name, bytes)
             .map_err(|e| error(e.to_string()))?;
     }
-    let session = builder
+    builder
         .commit_from_memory(bytes)
-        .map_err(|e| error(e.to_string()))?;
-    Ok(session)
+        .map_err(|e| error(e.to_string()))
 }
 
 /// Load the exact separately authenticated author GigaAM VAD graph.
