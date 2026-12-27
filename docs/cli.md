@@ -421,11 +421,11 @@ gigastt quantize [OPTIONS]          # packaging only (local FP32 source; quantiz
   --model-variant <HEAD> Rebuild this head; otherwise detect from local files.
                          Env: GIGASTT_MODEL_VARIANT. Use this in mixed-head dirs.
   --force                Required to replace an existing INT8 encoder
-  --skip-conv            Kept for older scripts. Conv stays FP32 by default, with
-                         per-channel INT8 for MatMul and Gemm. Both Conv flags appear in long help only.
-  --quantize-conv        Experimental legacy ConvInteger recipe. May increase
-                         phrase loss and latency; conflicts with --skip-conv.
-                         Env: GIGASTT_QUANTIZE_CONV (packaging only).
+  --quantize-conv        Experimental ConvInteger recipe shown in long help only.
+                         May increase phrase loss and latency. Env: GIGASTT_QUANTIZE_CONV.
+  Migration: Remove --skip-conv from older scripts and leave GIGASTT_QUANTIZE_CONV unset.
+  Conv stays FP32 by default, with per-channel INT8 for MatMul and Gemm.
+  The hidden --skip-conv flag remains accepted and conflicts with --quantize-conv.
 
 gigastt cache-gc [OPTIONS]
   --model-dir <DIR>      Model directory [default: ~/.gigastt/models]
