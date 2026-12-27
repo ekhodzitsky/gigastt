@@ -1,6 +1,6 @@
 //! Native v4 model loading and command execution for supported v4 targets.
-use super::{ServerModels, V4Selection};
-use anyhow::{Result, ensure};
+use super::{ServerModels, TranscriptStyle, V4Selection};
+use anyhow::{Context, Result, ensure};
 use gigastt::{
     batch::TranscribeFn,
     server::{self, NativeV4Streaming, ServerConfig},
@@ -122,41 +122,62 @@ pub(crate) async fn serve(
         "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
     );
     let style = selection.style;
+    let mkl = selection.mkl_dir;
+    if models.model_dir.is_none() {
+        ensure!(
+            selection.multilingual_hint.is_none() && selection.head == PackHead::Rnnt,
+            "--streaming-only requires GigaAM v4 RNNT"
+        );
+        let stream = tokio::task::spawn_blocking(move || models.load_stream(mkl.as_deref()))
+            .await??
+            .context("missing native streaming pack")?;
+        return stream.serve_only(style, config, None).await;
+    }
     if let Some(hint) = selection.multilingual_hint {
-        let (engine, streaming) = tokio::task::spawn_blocking(move || {
-            models.load_multilingual(selection.mkl_dir.as_deref(), hint)
-        })
-        .await??;
+        let (engine, streaming) =
+            tokio::task::spawn_blocking(move || models.load_multilingual(mkl.as_deref(), hint))
+                .await??;
         server::run_multilingual_v2_files_with_streaming(
             engine, style, hint, config, streaming, None,
         )
         .await
     } else if selection.head == PackHead::Ctc {
         let (engine, streaming) =
-            tokio::task::spawn_blocking(move || models.load_ctc(selection.mkl_dir.as_deref()))
-                .await??;
+            tokio::task::spawn_blocking(move || models.load_ctc(mkl.as_deref())).await??;
         server::run_v4_ctc_files_with_streaming(engine, style, config, streaming, None).await
     } else {
         ensure!(selection.head == PackHead::Rnnt, "unsupported v4 head");
+        models.serve_rnnt(style, mkl, config).await
+    }
+}
+
+impl ServerModels {
+    fn file_dir(&self) -> Result<&Path> {
+        self.model_dir.as_deref().context("missing file pack")
+    }
+
+    async fn serve_rnnt(
+        self,
+        style: TranscriptStyle,
+        mkl: Option<PathBuf>,
+        config: ServerConfig,
+    ) -> Result<()> {
         let (engine, streaming, vad) =
-            tokio::task::spawn_blocking(move || models.load_rnnt(selection.mkl_dir.as_deref()))
-                .await??;
+            tokio::task::spawn_blocking(move || self.load_rnnt(mkl.as_deref())).await??;
         if let Some(vad) = vad {
             server::run_v4_files_with_gigaam_vad(engine, vad, config, streaming, None).await
         } else {
             server::run_v4_files_with_streaming(engine, style, config, streaming, None).await
         }
     }
-}
 
-impl ServerModels {
     fn load_multilingual(
         &self,
         mkl: Option<&Path>,
         hint: LanguageHint,
     ) -> Result<(MultilingualV2Engine, Option<NativeV4Streaming>)> {
         let context = V4StreamContext::from_millis(self.future_context_ms)?;
-        let model = Path::new(&self.model_dir);
+        let model = self.file_dir()?;
         let Some(dir) = self.streaming_dir.as_deref() else {
             return Ok((MultilingualV2Engine::load_with_runtime(model, mkl)?, None));
         };
@@ -171,7 +192,7 @@ impl ServerModels {
 
     fn load_ctc(&self, mkl: Option<&Path>) -> Result<(V4CtcEngine, Option<NativeV4Streaming>)> {
         let context = V4StreamContext::from_millis(self.future_context_ms)?;
-        let engine = V4CtcEngine::load_with_runtime(Path::new(&self.model_dir), mkl)?;
+        let engine = V4CtcEngine::load_with_runtime(self.file_dir()?, mkl)?;
         let streaming = self
             .streaming_dir
             .as_deref()
@@ -184,18 +205,21 @@ impl ServerModels {
         &self,
         mkl: Option<&Path>,
     ) -> Result<(V4Engine, Option<NativeV4Streaming>, Option<GigaamVad>)> {
-        let context = V4StreamContext::from_millis(self.future_context_ms)?;
         let vad = self
             .file_vad_model
             .as_deref()
             .map(|path| GigaamVad::load_with_runtime(path, mkl))
             .transpose()?;
-        let engine = V4Engine::load_with_runtime(Path::new(&self.model_dir), mkl)?;
-        let streaming = self
+        let engine = V4Engine::load_with_runtime(self.file_dir()?, mkl)?;
+        Ok((engine, self.load_stream(mkl)?, vad))
+    }
+
+    fn load_stream(&self, mkl: Option<&Path>) -> Result<Option<NativeV4Streaming>> {
+        let context = V4StreamContext::from_millis(self.future_context_ms)?;
+        Ok(self
             .streaming_dir
             .as_deref()
             .map(|dir| NativeV4Streaming::load_with_runtime(dir, mkl, context))
-            .transpose()?;
-        Ok((engine, streaming, vad))
+            .transpose()?)
     }
 }

@@ -27,7 +27,7 @@ mod tests;
 
 /// Model inputs shared by the v4 server's file and optional streaming engines.
 pub(crate) struct ServerModels {
-    pub model_dir: String,
+    pub model_dir: Option<PathBuf>,
     pub file_vad_model: Option<PathBuf>,
     pub streaming_dir: Option<PathBuf>,
     pub future_context_ms: u16,

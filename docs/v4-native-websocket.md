@@ -1,6 +1,6 @@
 # Native GigaAM v4 WebSocket profile
 
-On GNU/Linux x86-64, build with `--features v4-mkl` and explicitly provision
+For a combined file and streaming server on GNU/Linux x86-64, build with `--features v4-mkl` and explicitly provision
 both the [full-context file pack](v4-pack-validation.md) and the separate
 [qualified cached-streaming pack](v4-streaming-pack.md). Use a matching pair of packs: RNNT or [CTC](v4-ctc-pack.md#native-cached-streaming). The operator-supplied
 oneMKL directory is shared. This enables native v4 on the existing `/v1/ws`
@@ -9,7 +9,7 @@ are unchanged. The full-context file profile without a streaming pack still
 rejects `/v1/ws`. The separate [Multilingual-v2 native profile](multilingual-v2.md#native-conditioned-streaming)
 uses the same transport with explicit family selection and a typed language
 hint; only that family advertises version 1.5. This document describes the
-unchanged bilingual native v4 dialect.
+bilingual native v4 dialect.
 
 ```sh
 gigastt serve --model-family gigaam_v4 --model-head rnnt --model-precision fp32 \
@@ -24,9 +24,27 @@ download instruction. The optional `--v4-streaming-future-context-ms`
 (`GIGASTT_V4_STREAMING_FUTURE_CONTEXT_MS`) defaults to 320. Native contexts are
 160, 320, and 640 ms. The file server's style is the default for a native
 connection, not a constraint on that connection's explicitly selected style.
-`/health` and `/v1/models` expose the native capability only when the second
+In combined mode, `/health` and `/v1/models` expose the native capability only when the second
 pack was successfully loaded. HTTP readiness remains the file admission view.
 No model, runtime, provider, or protocol fallback occurs.
+
+## Streaming without a file model
+
+For RNNT, use the verified `native/` directory alone. A
+[portable build](v4-portable.md) can run the following command offline.
+
+```sh
+gigastt --offline serve --streaming-only --model-family gigaam_v4 \
+  --model-head rnnt --transcript-style raw --encoder-intra-threads 1 \
+  --v4-streaming-model-dir /path/to/native
+```
+
+An MKL-only build also needs `--v4-mkl-runtime-dir`. Omit `--model-dir`,
+`--v4-file-vad-model` and `--enable-jobs`. No file engine or queue is loaded.
+`/health` and `/v1/models` report `mode: "streaming"` and
+`file_transcription: false`. The pool counters on `/ready` and `/v1/models`
+refer to the two WebSocket reservations. Exhaustion returns HTTP 503 on
+`/ready`. File submission routes return HTTP 404 with code `file_disabled`.
 
 ## Upgrade and control
 
@@ -82,6 +100,20 @@ call. The two session reservations are retained by blocking work until it
 actually exits; cancellation is cooperative, not native preemption. Busy
 sessions report a retry hint; unread writes are bounded. Reconnect starts a
 fresh stream, and clients do not replay buffered audio.
+
+## Preview the current word
+
+On native bilingual RNNT only, connect to `/v1/ws?preview=true` and check
+`ready.native_v4.preview === true`. An older server may reject this query.
+An opted-in partial may include a top-level `preview` string such as
+`"зака"` before the next word boundary. Display it separately after the
+committed text. Replace the whole fragment on each partial and clear it
+when absent or on final, disconnect or reset. It may change. Do not append
+it to the saved transcript or assign timestamps to it.
+
+The default omits this field. The existing `text`, `committed`, `tentative`,
+token deltas and finality semantics are unchanged. Pauses do not stop
+the stream. Send Stop explicitly when input ends.
 
 ## Context and accuracy
 

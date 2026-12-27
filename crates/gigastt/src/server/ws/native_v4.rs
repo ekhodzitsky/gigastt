@@ -45,6 +45,7 @@ use crate::server::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Selection {
+    preview: bool,
     context: V4StreamContext,
     style: TranscriptStyle,
     hint: Option<LanguageHint>,
@@ -69,6 +70,8 @@ impl Selection {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Selectors {
+    #[serde(default)]
+    preview: bool,
     future_context_ms: Option<u16>,
     transcript_style: Option<String>,
     model_family: Option<String>,
@@ -79,6 +82,9 @@ struct Selectors {
 fn parse_selection(uri: &Uri, default: Selection) -> Result<Selection, Problem> {
     let Query(q) = Query::<Selectors>::try_from_uri(uri)
         .map_err(|_| Problem::new("invalid_query", "Invalid native v4 WebSocket query"))?;
+    if q.preview && (default.head != PackHead::Rnnt || default.hint.is_some()) {
+        return Err(Problem::new("invalid_query", "Preview requires v4 RNNT"));
+    }
     if q.model_family
         .as_deref()
         .is_some_and(|x| x != default.family())
@@ -115,27 +121,22 @@ fn parse_selection(uri: &Uri, default: Selection) -> Result<Selection, Problem> 
         })?
         .unwrap_or(default.style);
     let hint = match (default.hint, q.language_hint) {
-        (Some(default), value) => Some(
-            value
-                .map(|v| v.parse())
-                .transpose()
-                .map_err(|_| {
-                    Problem::new(
-                        "invalid_language_hint",
-                        "Invalid Multilingual-v2 language hint",
-                    )
-                })?
-                .unwrap_or(default),
-        ),
-        (None, None) => None,
+        (hint, None) => hint,
         (None, Some(_)) => {
             return Err(Problem::new(
                 "invalid_query",
                 "Language hint requires Multilingual-v2 streaming",
             ));
         }
+        (Some(_), Some(v)) => Some(v.parse().map_err(|_| {
+            Problem::new(
+                "invalid_language_hint",
+                "Invalid Multilingual-v2 language hint",
+            )
+        })?),
     };
     Ok(Selection {
+        preview: q.preview,
         context,
         style,
         hint,
@@ -321,64 +322,25 @@ enum NativeSession {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy)]
-pub(crate) enum NativeTestMode {
-    Success,
-    StartFailure,
-    PacketFailure,
-}
-
+mod mock_tests;
 #[cfg(test)]
-struct TestNativeSession {
-    style: TranscriptStyle,
-    samples: usize,
-    fail_packet: bool,
-}
-
+pub(crate) use mock_tests::NativeTestMode;
 #[cfg(test)]
-impl TestNativeSession {
-    fn push_pcm(
-        &mut self,
-        pcm: &[f32],
-        final_packet: bool,
-    ) -> Result<V4StreamingPacket, GigasttError> {
-        if self.fail_packet {
-            return Err(GigasttError::Inference {
-                source: "scripted packet failure".into(),
-            });
-        }
-        self.samples += pcm.len();
-        let delta = gigastt_core::inference::v4::V4StreamingDelta {
-            text: String::new(),
-            words: vec![],
-            tokens: vec![],
-        };
-        let (raw, e2e) = match self.style {
-            TranscriptStyle::Raw => (Some(delta), None),
-            TranscriptStyle::E2e => (None, Some(delta)),
-            _ => panic!("unsupported fixture style"),
-        };
-        Ok(V4StreamingPacket {
-            raw,
-            e2e,
-            samples: self.samples,
-            encoded_frames: 0,
-            finished: final_packet,
-        })
-    }
+use mock_tests::TestNativeSession;
+
+enum Metadata<'a> {
+    Confidence(Option<f32>),
+    Preview(&'a V4StreamingSession),
 }
 impl NativeSession {
-    fn evidence_confidence(&self, style: TranscriptStyle) -> Option<f32> {
+    fn metadata(&self, selection: Selection) -> Metadata<'_> {
         match self {
-            Self::Multilingual(session) if style == TranscriptStyle::Raw => {
-                session.raw_evidence_confidence()
+            Self::Multilingual(s) if selection.style == TranscriptStyle::Raw => {
+                Metadata::Confidence(s.raw_evidence_confidence())
             }
-            _ => None,
+            Self::V4(s) if selection.preview => Metadata::Preview(s),
+            _ => Metadata::Confidence(None),
         }
-    }
-
-    fn flush(&mut self, cancel: Option<&AtomicBool>) -> Result<V4StreamingPacket, GigasttError> {
-        self.push_pcm(&[], true, cancel)
     }
     fn push_pcm(
         &mut self,
@@ -417,16 +379,7 @@ impl NativeEngine {
                 .start_session(s.context, s.style.into(), h)
                 .map(NativeSession::Multilingual),
             #[cfg(test)]
-            (Self::Mock(mode), None) => match mode {
-                NativeTestMode::StartFailure => Err(GigasttError::Inference {
-                    source: "scripted session start failure".into(),
-                }),
-                _ => Ok(NativeSession::Mock(TestNativeSession {
-                    style: s.style,
-                    samples: 0,
-                    fail_packet: matches!(mode, NativeTestMode::PacketFailure),
-                })),
-            },
+            (Self::Mock(mode), None) => mode.start(s.style),
             _ => Err(GigasttError::InvalidInput {
                 message: "native streaming family mismatch".into(),
             }),
@@ -436,15 +389,6 @@ impl NativeEngine {
 mod model_loading;
 
 impl NativeV4Streaming {
-    #[cfg(test)]
-    pub(crate) fn mock_for_metrics(mode: NativeTestMode) -> Self {
-        Self {
-            engine: NativeEngine::Mock(mode),
-            default_context: V4StreamContext::Ms320,
-            default_hint: None,
-        }
-    }
-
     /// Verify and load the exact cached streaming pack. No download or fallback.
     pub fn load(
         pack: &Path,
@@ -499,7 +443,7 @@ impl NativeV4Streaming {
 pub(crate) struct NativeState {
     engine: NativeEngine,
     default: Selection,
-    slots: Arc<Semaphore>,
+    pub(crate) slots: Arc<Semaphore>,
     limits: Arc<RuntimeLimits>,
     shutdown: CancellationToken,
     tracker: TaskTracker,
@@ -518,6 +462,7 @@ impl NativeState {
         Self {
             engine: stream.engine,
             default: Selection {
+                preview: false,
                 context: stream.default_context,
                 style,
                 hint: stream.default_hint,
@@ -549,6 +494,9 @@ impl NativeState {
             max_packet_bytes: self.max_bytes(),
             endpoint_mode: "manual",
         });
+        if selection.preview {
+            value["preview"] = json!(true);
+        }
         if let Some(hint) = selection.hint {
             value["language_conditioning"] = json!({"vector":hint.as_vector(),"supported_tags":LanguageHint::TAGS,"alias_kz":"kk","detected_language":false});
         }
@@ -671,11 +619,9 @@ impl NativeState {
             };
             let worker_abort = abort.clone();
             let worker = self.tracker.spawn_blocking(move || {
-                let result = if final_packet {
-                    leased.session.flush(Some(&worker_abort))
-                } else {
-                    leased.session.push_pcm(&pcm, false, Some(&worker_abort))
-                };
+                let result = leased
+                    .session
+                    .push_pcm(&pcm, final_packet, Some(&worker_abort));
                 (leased, result)
             });
             match await_packet(
@@ -697,9 +643,9 @@ impl NativeState {
                     if abort.load(Ordering::Relaxed) {
                         return Ok(());
                     }
-                    let confidence = leased.session.evidence_confidence(selection.style);
+                    let meta = leased.session.metadata(selection);
                     if let Some(message) =
-                        snapshot.publication(packet, selection.style, final_packet, confidence)?
+                        snapshot.publication(packet, selection.style, final_packet, meta)?
                     {
                         send(&mut sink, Message::Text(message.into())).await?;
                     }
@@ -806,12 +752,12 @@ impl Snapshot {
         packet: V4StreamingPacket,
         style: TranscriptStyle,
         is_final: bool,
-        evidence_confidence: Option<f32>,
+        metadata: Metadata<'_>,
     ) -> anyhow::Result<Option<String>> {
         let Some(delta) = self.apply(packet, style, is_final)? else {
             return Ok(None);
         };
-        let message = if let Some(confidence) = evidence_confidence {
+        let mut message = if let Metadata::Confidence(Some(confidence)) = metadata {
             wire::Transcript::with_evidence_confidence(
                 &self.text,
                 &self.words,
@@ -822,6 +768,9 @@ impl Snapshot {
         } else {
             wire::Transcript::new(&self.text, &self.words, &delta, is_final)
         };
+        if !is_final && let Metadata::Preview(stream) = metadata {
+            message.preview = stream.preview();
+        }
         Ok(Some(json_text(&message)))
     }
     fn apply(

@@ -119,6 +119,9 @@ gigastt serve [OPTIONS]
                             The bare flag and =true enable it even when the
                             environment disables it. Use = to specify a value.
                             Env: GIGASTT_STREAM_STABLE_PREFIX.
+  --streaming-only          Serve native GigaAM v4 RNNT WebSocket without a file model.
+                            Requires --v4-streaming-model-dir. Incompatible with
+                            --model-dir, --enable-jobs and --v4-file-vad-model.
   --v4-streaming-model-dir <PATH> Qualified same-family native streaming pack (optional).
                             Env: GIGASTT_V4_STREAMING_MODEL_DIR.
   --v4-streaming-future-context-ms <MS> Default native v4 context: 160, 320, or 640 [default: 320].
@@ -471,10 +474,7 @@ gigastt serve --model-dir /path/to/v4-pack --model-family gigaam_v4 \
 
 ```
 
-Select `--model-head ctc` and the separate [qualified CTC pack](v4-ctc-pack.md)
-for CTC instead. The CTC and RNN-T packs are not interchangeable. The CTC
-file route uses greedy decoding only; it does not use the legacy CTC beam
-or hotword path.
+Use `--model-head ctc` with the separate [CTC pack](v4-ctc-pack.md). CTC files use greedy decoding without beam search or hotwords.
 
 Both styles use the verified CPU FP32 split graphs with one CPU inference
 thread and one full-context request slot, without downloads, warmup, optimized

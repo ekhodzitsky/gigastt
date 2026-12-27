@@ -25,6 +25,10 @@ struct TestServer {
 
 impl TestServer {
     async fn start(enabled: bool, mode: NativeTestMode) -> Self {
+        Self::launch(enabled, mode, false).await
+    }
+
+    async fn launch(enabled: bool, mode: NativeTestMode, live: bool) -> Self {
         let primary = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let metrics_probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = primary.local_addr().unwrap();
@@ -40,15 +44,15 @@ impl TestServer {
         config.metrics_enabled = enabled;
         config.metrics_listen = metrics_address;
         config.limits.pool_checkout_timeout_secs = 30;
-        let decode: NativeRun =
-            Arc::new(|_, _, _, _| panic!("file inference is not part of this test"));
         let (stop, shutdown) = oneshot::channel();
-        let profile = FileProfile::new(decode, TranscriptStyle::Raw, FileFamily::V4);
-        let task = tokio::spawn(profile.serve(
-            config,
-            Some(NativeV4Streaming::mock_for_metrics(mode)),
-            Some(shutdown),
-        ));
+        let streaming = NativeV4Streaming::mock_for_metrics(mode);
+        let task = if live {
+            tokio::spawn(streaming.serve_only(TranscriptStyle::Raw, config, Some(shutdown)))
+        } else {
+            let decode: NativeRun = Arc::new(|_, _, _, _| panic!("unexpected file inference"));
+            let profile = FileProfile::new(decode, TranscriptStyle::Raw, FileFamily::V4);
+            tokio::spawn(profile.serve(config, Some(streaming), Some(shutdown)))
+        };
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()
@@ -257,4 +261,39 @@ async fn test_v4_native_ws_metrics_default_disabled() {
     expect_message(&mut socket, "final").await;
     expect_close(&mut socket, CloseCode::Normal).await;
     server.finish().await;
+}
+
+#[tokio::test]
+async fn test_streaming_only_routes_and_readiness_follow_native_leases() {
+    let s = TestServer::launch(false, NativeTestMode::Success, true).await;
+    let url = |path: &str| format!("http://{}{path}", s.address);
+    for path in ["/health", "/v1/models"] {
+        let r = s.client.get(url(path)).send().await.unwrap();
+        let body: serde_json::Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+        assert_eq!(body["file_transcription"], false);
+        assert_eq!(body["mode"], "streaming");
+        assert_eq!(body["native_v4"]["model_head"], "rnnt");
+    }
+    for path in [
+        "/v1/transcribe",
+        "/v1/transcribe/stream",
+        "/v1/audio/transcriptions",
+        "/v1/jobs",
+    ] {
+        let r = s.client.post(url(path)).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        assert!(r.text().await.unwrap().contains("file_disabled"));
+    }
+    let mut first = s.connect("?preview=true", true).await.unwrap();
+    let ready = expect_message(&mut first, "ready").await;
+    assert_eq!(ready["native_v4"]["preview"], true);
+    let mut second = s.connect("", true).await.unwrap();
+    let ready = expect_message(&mut second, "ready").await;
+    assert!(ready["native_v4"].get("preview").is_none());
+    let r = s.client.get(url("/ready")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(first);
+    s.wait_until_ready().await;
+    drop(second);
+    s.finish().await;
 }

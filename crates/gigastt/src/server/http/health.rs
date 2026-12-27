@@ -149,16 +149,7 @@ pub(crate) fn sample_batch_pool_gauges(reg: &MetricsRegistry, engine: &Engine) {
 pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let engine = state.engine.load_full();
     if state.shutdown.is_cancelled() {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ReadinessResponse {
-                status: "not_ready".into(),
-                pool_available: 0,
-                pool_total: engine.pool.total(),
-                reason: Some("shutting_down".into()),
-            }),
-        )
-            .into_response();
+        return ReadinessResponse::for_pool(0, engine.pool.total(), true);
     }
     let available = engine.pool.available();
     if let Some(ref reg) = state.metrics_registry {
@@ -166,25 +157,32 @@ pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
         reg.gauge_set("gigastt_pool_waiters", &[], engine.pool.waiters() as i64);
         sample_batch_pool_gauges(reg, &engine);
     }
-    if available == 0 {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(ReadinessResponse {
-                status: "not_ready".into(),
-                pool_available: 0,
-                pool_total: engine.pool.total(),
-                reason: Some("pool_exhausted".into()),
-            }),
-        )
-            .into_response();
+    ReadinessResponse::for_pool(available, engine.pool.total(), false)
+}
+
+impl ReadinessResponse {
+    pub(super) fn for_pool(available: usize, total: usize, shutdown: bool) -> Response {
+        let (code, status, reason) = match (shutdown, available) {
+            (true, _) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                Some("shutting_down"),
+            ),
+            (_, 0) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "not_ready",
+                Some("pool_exhausted"),
+            ),
+            _ => (StatusCode::OK, "ready", None),
+        };
+        let body = Self {
+            status: status.into(),
+            pool_available: if shutdown { 0 } else { available },
+            pool_total: total,
+            reason: reason.map(str::to_owned),
+        };
+        (code, Json(body)).into_response()
     }
-    Json(ReadinessResponse {
-        status: "ready".into(),
-        pool_available: available,
-        pool_total: engine.pool.total(),
-        reason: None,
-    })
-    .into_response()
 }
 
 /// GET /v1/models — list loaded models and capabilities.

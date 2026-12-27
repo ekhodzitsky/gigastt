@@ -20,30 +20,34 @@ async fn preflight() -> StatusCode {
 }
 
 fn protected_routes(state: &FileState) -> Routes {
+    let mut routes = Router::new()
+        .route("/v1/models", get(handlers::models).options(preflight))
+        .route(
+            "/v1/admin/reload",
+            post(handlers::reload_unsupported).options(preflight),
+        );
     let ws = if state.native_ws.is_some() {
         get(handlers::native_websocket)
     } else {
         get(handlers::ws_unsupported)
     };
-    let routes = Router::new()
-        .route("/v1/models", get(handlers::models).options(preflight))
-        .route(
-            "/v1/transcribe",
-            post(handlers::transcribe).options(preflight),
-        )
-        .route(
-            "/v1/transcribe/stream",
-            post(handlers::stream).options(preflight),
-        )
-        .route(
-            "/v1/audio/transcriptions",
-            post(handlers::openai).options(preflight),
-        )
-        .route(
-            "/v1/admin/reload",
-            post(handlers::reload_unsupported).options(preflight),
-        )
-        .route("/v1/ws", ws.options(preflight));
+    routes = routes.route("/v1/ws", ws.options(preflight));
+    let live = state.runner.decode.is_none();
+    for (path, handler) in [
+        ("/v1/transcribe", post(handlers::transcribe)),
+        ("/v1/transcribe/stream", post(handlers::stream)),
+        ("/v1/audio/transcriptions", post(handlers::openai)),
+    ] {
+        let endpoint = if live {
+            post(handlers::file_disabled)
+        } else {
+            handler
+        };
+        routes = routes.route(path, endpoint.options(preflight));
+    }
+    if live {
+        return routes.route("/v1/jobs", post(handlers::file_disabled).options(preflight));
+    }
     match state.jobs {
         Some(_) => with_jobs(routes),
         None => routes,

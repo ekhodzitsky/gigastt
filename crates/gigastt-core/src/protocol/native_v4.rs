@@ -51,6 +51,9 @@ pub struct Transcript<'a> {
     text: &'a str,
     committed: &'a str,
     tentative: &'static str,
+    /// Replaceable current word, only for clients requesting preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     words: &'a [WordInfo],
     is_final: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -87,6 +90,7 @@ impl<'a> Transcript<'a> {
             text,
             committed: text,
             tentative: "",
+            preview: None,
             words,
             is_final: final_packet,
             speech_final: final_packet,

@@ -68,7 +68,7 @@ type NativeRun = Arc<
 >;
 #[derive(Clone)]
 struct FileRunner {
-    decode: NativeRun,
+    decode: Option<NativeRun>,
     style: TranscriptStyle,
     family: FileFamily,
     job_store: Option<Arc<InMemoryJobStore>>,
@@ -149,7 +149,7 @@ fn style_name(style: TranscriptStyle) -> &'static str {
 
 /// The loaded decoder and the model capabilities advertised to clients.
 struct FileProfile {
-    decode: NativeRun,
+    decode: Option<NativeRun>,
     style: TranscriptStyle,
     family: FileFamily,
 }
@@ -157,10 +157,29 @@ struct FileProfile {
 impl FileProfile {
     fn new(decode: NativeRun, style: TranscriptStyle, family: FileFamily) -> Self {
         Self {
-            decode,
+            decode: Some(decode),
             style,
             family,
         }
+    }
+}
+
+impl NativeV4Streaming {
+    /// Serve native RNNT without installing a file decoder or a job queue.
+    pub async fn serve_only(
+        self,
+        style: TranscriptStyle,
+        config: ServerConfig,
+        shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(!config.limits.jobs_enabled, "jobs require a file model");
+        FileProfile {
+            decode: None,
+            style,
+            family: FileFamily::V4,
+        }
+        .serve(config, Some(self), shutdown)
+        .await
     }
 }
 

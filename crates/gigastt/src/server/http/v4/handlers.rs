@@ -178,97 +178,85 @@ pub(super) async fn openai(
     Ok(render_openai_response(&result, &req.options))
 }
 
-fn with_capabilities(state: &FileState, mut body: Value) -> Json<Value> {
+pub(super) async fn file_disabled() -> ApiError {
+    api_error(
+        StatusCode::NOT_FOUND,
+        "File transcription disabled",
+        "file_disabled",
+    )
+}
+
+fn discovery(state: &FileState) -> Value {
+    let runner = &state.runner;
+    let mut body = json!({
+        "variant": runner.family.model_id(runner.style),
+        "family": runner.family.name(),
+        "head": runner.family.head().as_str(),
+        "style": style_name(runner.style),
+        "precision": "fp32",
+        "version": env!("CARGO_PKG_VERSION"),
+        "punctuation": false,
+        "itn": false,
+        "streaming": state.native_ws.is_some()
+    });
     if let Some(ws) = &state.native_ws {
-        body["native_v4"] = json!(ws.capability());
+        body["native_v4"] = ws.capability();
     }
-    if let Some(capability) = state.runner.file_vad_capability() {
+    if runner.decode.is_none() {
+        body["mode"] = json!("streaming");
+        body["file_transcription"] = json!(false);
+    }
+    if let Some(capability) = runner.file_vad_capability() {
         body["file_vad"] = capability;
+    }
+    body
+}
+
+pub(super) async fn health(State(state): State<Arc<FileState>>) -> Json<Value> {
+    let mut body = discovery(&state);
+    body["model"] = body["variant"].clone();
+    body["status"] = json!("ok");
+    Json(body)
+}
+
+pub(super) async fn models(State(state): State<Arc<FileState>>) -> Json<Value> {
+    let mut body = discovery(&state);
+    let runner = &state.runner;
+    let (available, total) = capacity(&state);
+    body["id"] = body["variant"].clone();
+    body["name"] = json!(runner.family.display_name());
+    body["encoder"] = json!("fp32");
+    body["execution_provider"] = json!("cpu");
+    body["diarization"] = json!(false);
+    body["sample_rate"] = json!(16000);
+    body["vocab_size"] = json!(runner.family.vocab_size(runner.style));
+    body["pool_size"] = json!(total);
+    body["pool_available"] = json!(available);
+    if runner.decode.is_some() {
+        body["mode"] = json!("full_context");
+        body["max_audio_seconds"] = json!(runner.max_audio_seconds());
+        body["supported_formats"] = json!(["wav", "mp3", "m4a", "ogg", "flac", "opus", "webm"]);
+        body["supported_rates"] = json!([]);
+    } else {
+        body["supported_formats"] = json!(["pcm16"]);
+        body["supported_rates"] = json!([16000]);
     }
     Json(body)
 }
 
-pub(super) async fn health(State(state): State<Arc<FileState>>) -> Json<Value> {
-    let runner = &state.runner;
-    let id = runner.family.model_id(runner.style);
-    let body = json!({
-        "status": "ok",
-        "model": id,
-        "variant": id,
-        "family": runner.family.name(),
-        "head": runner.family.head().as_str(),
-        "style": style_name(runner.style),
-        "precision": "fp32",
-        "version": env!("CARGO_PKG_VERSION"),
-        "punctuation": false,
-        "itn": false,
-        "streaming": state.native_ws.is_some()
-    });
-    with_capabilities(&state, body)
-}
-
-pub(super) async fn models(State(state): State<Arc<FileState>>) -> Json<Value> {
-    let runner = &state.runner;
-    let id = runner.family.model_id(runner.style);
-    let body = json!({
-        "id": id,
-        "name": runner.family.display_name(),
-        "variant": id,
-        "family": runner.family.name(),
-        "head": runner.family.head().as_str(),
-        "style": style_name(runner.style),
-        "precision": "fp32",
-        "encoder": "fp32",
-        "mode": "full_context",
-        "version": env!("CARGO_PKG_VERSION"),
-        "sample_rate": 16000,
-        "vocab_size": runner.family.vocab_size(runner.style),
-        "pool_size": 1,
-        "pool_available": runner.slot.available_permits(),
-        "max_audio_seconds": runner.max_audio_seconds(),
-        "supported_formats": ["wav","mp3","m4a","ogg","flac","opus","webm"],
-        "supported_rates": [],
-        "punctuation": false,
-        "itn": false,
-        "diarization": false,
-        "execution_provider": "cpu",
-        "streaming": state.native_ws.is_some()
-    });
-    with_capabilities(&state, body)
+fn capacity(state: &FileState) -> (usize, usize) {
+    match (&state.runner.decode, &state.native_ws) {
+        (None, Some(ws)) => (
+            ws.slots.available_permits(),
+            gigastt_core::inference::v4::V4_STREAM_MAX_SESSIONS,
+        ),
+        _ => (state.runner.slot.available_permits(), 1),
+    }
 }
 
 pub(super) async fn ready(State(state): State<Arc<FileState>>) -> Response {
-    let available = if state.runner.shutdown.is_cancelled() {
-        0
-    } else {
-        state.runner.slot.available_permits()
-    };
-    let reason = if state.runner.shutdown.is_cancelled() {
-        Some("shutting_down")
-    } else if available == 0 {
-        Some("pool_exhausted")
-    } else {
-        None
-    };
-    (
-        if reason.is_none() {
-            StatusCode::OK
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE
-        },
-        Json(ReadinessResponse {
-            status: if reason.is_none() {
-                "ready"
-            } else {
-                "not_ready"
-            }
-            .into(),
-            pool_available: available,
-            pool_total: 1,
-            reason: reason.map(str::to_owned),
-        }),
-    )
-        .into_response()
+    let (available, total) = capacity(&state);
+    ReadinessResponse::for_pool(available, total, state.runner.shutdown.is_cancelled())
 }
 
 pub(super) async fn native_websocket(

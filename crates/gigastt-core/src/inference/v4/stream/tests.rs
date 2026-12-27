@@ -220,15 +220,14 @@ fn test_v4_streaming_publication_and_independent_context_reset() {
             .start_session(V4StreamContext::Ms320, V4StreamingStyles::Both)
             .is_err()
     );
-    assert_eq!(
-        a.push_pcm(&[0.; 319], false, None).unwrap().encoded_frames,
-        0
-    );
+    let empty = a.push_pcm(&[0.; 319], false, None).unwrap();
+    assert_eq!(empty.encoded_frames, 0);
     let out = a.push_pcm(&[0.; 2561], false, None).unwrap();
     assert_eq!(out.encoded_frames, 4);
     assert!(out.e2e.is_none());
     let delta = out.raw.unwrap();
     assert_eq!(delta.text, "alpha");
+    assert_eq!(a.preview().as_deref(), Some("beta"));
     assert_eq!(delta.tokens.len(), 2);
     assert_eq!(delta.tokens[0].frame, 0);
     assert_eq!(delta.words[0].word, "alpha");
@@ -244,6 +243,7 @@ fn test_v4_streaming_publication_and_independent_context_reset() {
     assert_eq!(delta.words[1].end, 0.02);
     let out = a.flush(None).unwrap();
     assert_eq!(out.raw.unwrap().text, " beta");
+    assert_eq!(a.preview(), None);
     assert!(out.finished);
     let out = a.push_pcm(&[f32::NAN], false, None).unwrap();
     assert_eq!(out.samples, 2880);
@@ -444,7 +444,7 @@ fn test_v4_streaming_wait_cancel_leaves_session_untouched_and_other_owner_runs()
 fn test_v4_ctc_collapse_across_packets_and_blank() {
     // class 2 is blank; the tie in row zero must select the first ID.
     let mut state = CtcState::default();
-    let mut first = V4StreamingDelta::empty();
+    let mut first = V4StreamingDelta::default();
     state
         .collapse(&[-0.1, -0.1, -5., -0.2, -0.5, -5.], 3, &mut first)
         .unwrap();
@@ -458,7 +458,7 @@ fn test_v4_ctc_collapse_across_packets_and_blank() {
         [(0, 0)]
     );
     assert_eq!(state.previous, Some(0));
-    let mut second = V4StreamingDelta::empty();
+    let mut second = V4StreamingDelta::default();
     state.collapse(&[], 3, &mut second).unwrap();
     assert_eq!(state.previous, Some(0));
     state

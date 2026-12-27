@@ -42,8 +42,11 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_V4_FILE_VAD_MODEL", value_name = "PATH")]
     pub(crate) v4_file_vad_model: Option<std::path::PathBuf>,
 
-    /// Verified native same-family streaming pack, separate from the file pack.
-    /// Enables only the explicit native WebSocket dialect; no download.
+    /// Serve only native v4 RNNT WebSocket without loading a file model.
+    #[arg(long, requires = "v4_streaming_model_dir", conflicts_with_all = ["model_dir", "v4_file_vad_model", "enable_jobs"])]
+    pub(crate) streaming_only: bool,
+
+    /// Verified native streaming pack, separate from the file pack.
     #[arg(long, env = "GIGASTT_V4_STREAMING_MODEL_DIR", value_name = "PATH")]
     pub(crate) v4_streaming_model_dir: Option<std::path::PathBuf>,
 
@@ -470,7 +473,7 @@ pub(crate) async fn run_serve(
 
     if let Some(selection) = v4_selection {
         let models = crate::v4_cli::ServerModels {
-            model_dir: args.model_dir,
+            model_dir: (!args.streaming_only).then(|| args.model_dir.into()),
             file_vad_model: args.v4_file_vad_model,
             streaming_dir: args.v4_streaming_model_dir,
             future_context_ms: args.v4_streaming_future_context_ms.unwrap_or(320),
@@ -478,12 +481,7 @@ pub(crate) async fn run_serve(
         return crate::v4_cli::serve(selection, models, server_config).await;
     }
 
-    // Shared recipe: first-run boot and `POST /v1/admin/reload` both
-    // build through `EngineRecipe::build_engine` so post-processors
-    // (punct / ITN / VAD / hotwords / endpoint mode) stay identical.
-    // Synchronous (ONNX session load, quantization) so it can run on a
-    // blocking thread; it re-detects the on-disk variant so a reload
-    // picks up a model swapped between boot and reload.
+    // Boot and reload share a recipe and re-detect the installed model.
     let recipe = EngineRecipe {
         model_dir: args.model_dir,
         model_variant: args.model_variant,

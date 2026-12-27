@@ -13,6 +13,11 @@ info:
     docs/v4-native-websocket.md and docs/asyncapi.yaml. V4 has no hot reload or implicit
     model fallback. See the v4 profile section in docs/api.md for selector details.
 
+    For v4 RNNT --streaming-only, GET /health and /v1/models expose mode
+    streaming and file_transcription false. GET /ready reports native slots.
+    POST /v1/transcribe, /v1/transcribe/stream, /v1/audio/transcriptions and
+    /v1/jobs return HTTP 404 with code file_disabled before body extraction.
+
     ## Endpoints
 
     - **Health & discovery**: `GET /health`, `GET /ready`, `GET /v1/models`
@@ -409,6 +414,8 @@ paths:
               format: binary
             description: Raw audio bytes (format auto-detected)
       responses:
+        "404":
+          $ref: "#/components/responses/FileDisabled"
         "200":
           description: Transcription successful
           content:
@@ -549,6 +556,8 @@ paths:
               type: string
               format: binary
       responses:
+        "404":
+          $ref: "#/components/responses/FileDisabled"
         "200":
           description: SSE stream of transcription segments
           content:
@@ -658,6 +667,8 @@ paths:
                     `transcript.text.done`, and `data: [DONE]`. Only valid with
                     `response_format` json or text (default).
       responses:
+        "404":
+          $ref: "#/components/responses/FileDisabled"
         "200":
           description: |
             Transcription result. Content type depends on `response_format` /
@@ -828,6 +839,8 @@ paths:
               type: string
               format: binary
       responses:
+        "404":
+          $ref: "#/components/responses/FileDisabled"
         "202":
           description: Job accepted
           content:
@@ -1195,11 +1208,13 @@ components:
         precision:
           type: string
           enum: [fp32]
+        file_transcription: {type: boolean, description: False for streaming-only RNNT}
         streaming:
           type: boolean
           description: True when the server also loaded a native WebSocket profile.
         native_v4:
           $ref: '#/components/schemas/NativeV4'
+        mode: {type: string, enum: [streaming]}
         file_vad:
           $ref: '#/components/schemas/V4FileVad'
         version:
@@ -1316,6 +1331,7 @@ components:
         precision:
           type: string
           enum: [fp32]
+        file_transcription: {type: boolean, description: False for streaming-only RNNT}
         streaming:
           type: boolean
           description: True when the server also loaded a native WebSocket profile.
@@ -1323,7 +1339,7 @@ components:
           $ref: '#/components/schemas/NativeV4'
         mode:
           type: string
-          enum: [full_context]
+          enum: [full_context, streaming]
           description: Recognition uses full context within each segment when file VAD is enabled.
         max_audio_seconds:
           type: number
@@ -1359,7 +1375,7 @@ components:
           items:
             type: string
           example: [wav, mp3, m4a, ogg, flac]
-          description: Supported audio upload formats
+          description: Audio upload formats or pcm16 for streaming-only WebSocket input
         supported_rates:
           type: array
           items:
@@ -1710,6 +1726,13 @@ components:
             backpressure errors (pool saturation).
 
   responses:
+    FileDisabled:
+      description: File submission is unavailable. Streaming-only mode reports file_disabled.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example: {error: "File transcription disabled", code: file_disabled}
     BadRequest:
       description: Bad request
       content:

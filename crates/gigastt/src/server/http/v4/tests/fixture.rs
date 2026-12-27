@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn fake_runner(decode: NativeRun) -> FileRunner {
     FileRunner {
-        decode,
+        decode: Some(decode),
         style: TranscriptStyle::Raw,
         family: FileFamily::V4,
         job_store: None,

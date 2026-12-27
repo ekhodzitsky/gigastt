@@ -392,9 +392,9 @@ crates/gigastt-core/src/inference/v4/stream.rs | arguments | advance | 2	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | encode | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | process | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | start_internal | 1	5
-crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1183
+crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1165
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | acoustic_outputs | 1	43
-crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	138
+crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	129
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | encode | 1	87
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | process | 1	112
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | push_pcm | 1	45
@@ -680,9 +680,9 @@ crates/gigastt/src/boot.rs | function lines | offline | 1	44
 crates/gigastt/src/boot/sidecars.rs | function lines | ensure_int8_encoder | 1	44
 crates/gigastt/src/serve.rs | arguments | build_limits | 1	15
 crates/gigastt/src/serve.rs | arguments | build_server_config | 1	10
-crates/gigastt/src/serve.rs | file lines | - | 1	702
+crates/gigastt/src/serve.rs | file lines | - | 1	700
 crates/gigastt/src/serve.rs | function lines | build_limits | 1	69
-crates/gigastt/src/serve.rs | function lines | run_serve | 1	148
+crates/gigastt/src/serve.rs | function lines | run_serve | 1	143
 crates/gigastt/src/serve/tests.rs | function lines | test_stream_ctc_envelope_and_default_off | 1	46
 crates/gigastt/src/server/bootstrap.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/bootstrap.rs | inline test | test_bootstrap_response_codes | 1	1
@@ -824,14 +824,14 @@ crates/gigastt/src/server/ws/mod.rs | inline test | test_session_deadline_does_n
 crates/gigastt/src/server/ws/native_v4.rs | arguments | await_packet | 1	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | new | 2	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | publication | 1	5
-crates/gigastt/src/server/ws/native_v4.rs | file lines | - | 1	886
+crates/gigastt/src/server/ws/native_v4.rs | file lines | - | 1	835
 crates/gigastt/src/server/ws/native_v4.rs | function lines | command | 1	88
-crates/gigastt/src/server/ws/native_v4.rs | function lines | parse_selection | 1	66
-crates/gigastt/src/server/ws/native_v4.rs | function lines | run | 1	143
+crates/gigastt/src/server/ws/native_v4.rs | function lines | parse_selection | 1	64
+crates/gigastt/src/server/ws/native_v4.rs | function lines | run | 1	141
 crates/gigastt/src/server/ws/native_v4.rs | function lines | upgrade | 1	44
 crates/gigastt/src/server/ws/native_v4/tests.rs | function lines | test_multilingual_wire_hint_is_explicit_typed_and_cannot_change_live_state | 1	54
 crates/gigastt/src/server/ws/native_v4/tests.rs | function lines | test_native_snapshot_serializes_evidence_confidence_for_word_token_only_and_stop | 1	52
-crates/gigastt/src/server/ws/native_v4/tests.rs | function lines | test_v4_native_publication_keeps_cumulative_envelope_and_exact_new_delta | 1	63
+crates/gigastt/src/server/ws/native_v4/tests.rs | function lines | test_v4_native_publication_keeps_cumulative_envelope_and_exact_new_delta | 1	61
 crates/gigastt/src/test_env.rs | function lines | run_env_cases | 1	71
 crates/gigastt/src/test_env.rs | inline test module | tests | 1	1
 crates/gigastt/src/test_env.rs | inline test | test_invalid_child_case_cannot_pass | 1	1
@@ -918,7 +918,7 @@ crates/gigastt/tests/longform_quality.rs | function lines | test_longform_stitch
 crates/gigastt/tests/oracle_gigaam.rs | function lines | test_rnnt_int8_matches_author_on_golos_00 | 1	49
 crates/gigastt/tests/soak_test.rs | function lines | test_soak_ws_continuous | 1	118
 docs/android.md | markdown lines | - | 1	278
-docs/api.md | markdown lines | - | 1	1185
+docs/api.md | markdown lines | - | 1	1183
 docs/architecture.md | markdown lines | - | 1	219
 docs/benchmarks.md | markdown lines | - | 1	638
 docs/benchmarks/v4-2026-11-28/benchmark.md | markdown lines | - | 1	1170
@@ -943,8 +943,8 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	18118
-crates/gigastt-core | crate lines | - | 1	43752
+crates/gigastt | crate lines | - | 1	18103
+crates/gigastt-core | crate lines | - | 1	43738
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

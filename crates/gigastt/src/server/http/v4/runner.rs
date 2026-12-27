@@ -126,7 +126,12 @@ impl FileRunner {
             _=deadline(self.limits.pool_checkout_timeout_secs.max(1))=>return Err(RunError::PoolTimeout),
             p=self.slot.clone().acquire_owned()=>p.map_err(|_|GigasttError::Cancelled)?,
         };
-        let decode = self.decode.clone();
+        let decode = self
+            .decode
+            .clone()
+            .ok_or_else(|| GigasttError::InvalidInput {
+                message: "file transcription disabled".into(),
+            })?;
         let limit = self.limits.max_audio_secs_opt();
         let run_abort = abort.clone();
         let task = self.tracker.spawn_blocking(move || {

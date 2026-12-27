@@ -125,7 +125,7 @@ impl From<TranscriptStyle> for V4StreamingStyles {
 
 /// New output of a selected head. Newly emitted raw tokens may precede text
 /// and word publication (which waits for a completed lexical boundary).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct V4StreamingDelta {
     /// Newly committed literal decoded text, without any extra normalization.
     pub text: String,
@@ -141,22 +141,6 @@ pub struct V4StreamingDelta {
     #[cfg(test)]
     ctc_labels: Vec<usize>,
 }
-impl V4StreamingDelta {
-    fn empty() -> Self {
-        Self {
-            text: String::new(),
-            words: Vec::new(),
-            tokens: Vec::new(),
-            #[cfg(test)]
-            trace: decode::Trace::default(),
-            #[cfg(test)]
-            ctc_log_probs: Vec::new(),
-            #[cfg(test)]
-            ctc_labels: Vec::new(),
-        }
-    }
-}
-
 /// One atomic native streaming packet result. An error returns no head delta.
 #[derive(Debug)]
 pub struct V4StreamingPacket {
@@ -232,6 +216,15 @@ enum StreamHead {
     Ctc(CtcHead),
 }
 impl StreamHead {
+    fn pending_start(&self, tokens: &[V4Token]) -> AnyResult<usize> {
+        for (index, token) in tokens.iter().enumerate().rev() {
+            let piece = self.piece(token.id)?;
+            if piece == " " || piece.starts_with('▁') {
+                return Ok(index + usize::from(piece == " "));
+            }
+        }
+        Ok(0)
+    }
     fn piece(&self, id: usize) -> AnyResult<&str> {
         match self {
             Self::Rnnt(head) => head.tokenizer.id_to_piece(id),
@@ -352,13 +345,6 @@ impl HeadState {
             StreamDecoder::Ctc(state) => state.frame_offset,
         }
     }
-    #[cfg(test)]
-    fn greedy(&self) -> &GreedyState {
-        match &self.decoder {
-            StreamDecoder::Rnnt(state) => state,
-            StreamDecoder::Ctc(_) => panic!("expected RNNT oracle state"),
-        }
-    }
     fn advance(
         &mut self,
         head: &StreamHead,
@@ -368,7 +354,7 @@ impl HeadState {
         final_packet: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4StreamingDelta, GigasttError> {
-        let mut delta = V4StreamingDelta::empty();
+        let mut delta = V4StreamingDelta::default();
         if let Some(encoded) = encoded {
             match (&mut self.decoder, head) {
                 (StreamDecoder::Rnnt(state), StreamHead::Rnnt(head)) => {
@@ -412,28 +398,19 @@ impl HeadState {
             }
             self.tokens.extend_from_slice(&delta.tokens);
         }
-        // The publishable prefix depends only on tokens, not packet count.
         // Avoid re-decoding an unchanged history on blank-only packets.
         if delta.tokens.is_empty() && !final_packet {
             return Ok(delta);
         }
-        let mut count = self.tokens.len();
-        if !final_packet {
-            count = 0;
-            for (index, token) in self.tokens.iter().enumerate().rev() {
-                let piece = head.piece(token.id).map_err(inference_error)?;
-                if piece == " " || piece.starts_with('▁') {
-                    count = if piece == " " { index + 1 } else { index };
-                    break;
-                }
-            }
-        }
-        let tokens = &self.tokens[..count];
+        let tokens = if final_packet {
+            &self.tokens[..]
+        } else {
+            &self.tokens[..head.pending_start(&self.tokens).map_err(inference_error)?]
+        };
         let ids: Vec<_> = tokens.iter().map(|token| token.id).collect();
         let frames: Vec<_> = tokens.iter().map(|token| token.frame).collect();
         let text = head.text(&ids).map_err(inference_error)?;
-        // The upstream helper computes a character-count suffix; a rewrite
-        // of already published text is not a representable append-only delta.
+        // An append-only delta cannot rewrite already published text.
         delta.text = text
             .strip_prefix(&self.published)
             .context("v4 streaming publication rewrites an earlier prefix")
@@ -612,7 +589,24 @@ impl Drop for V4StreamingSession {
     }
 }
 impl V4StreamingSession {
-    /// The explicit currently configured context.
+    /// Replaceable word fragment for a single RNNT head, absent after flush.
+    pub fn preview(&self) -> Option<String> {
+        let state = self.state.as_ref()?;
+        let (lane, head) = match (&state.raw, &state.e2e) {
+            (Some(raw), None) => (raw, &self.engine.raw),
+            (None, Some(e2e)) => (e2e, &self.engine.e2e),
+            _ => return None,
+        };
+        let pending = &lane.tokens[head.pending_start(&lane.tokens).ok()?..];
+        if state.finished || pending.is_empty() || !matches!(head, StreamHead::Rnnt(_)) {
+            return None;
+        }
+        let ids: Vec<_> = pending.iter().map(|t| t.id).collect();
+        let word = head.text(&ids).ok()?;
+        (!word.trim().is_empty() && !word.contains(char::REPLACEMENT_CHARACTER)).then_some(word)
+    }
+
+    /// The active context.
     pub fn context(&self) -> V4StreamContext {
         self.context
     }
@@ -800,22 +794,10 @@ fn zeros(shapes: &[&[usize]]) -> Result<Vec<Tensor>, GigasttError> {
         .collect()
 }
 
-#[derive(Default, Debug)]
 #[cfg(test)]
-struct PacketTrace {
-    feature_input: Vec<f32>,
-    new_mel: Vec<f32>,
-    ready_mel: Vec<f32>,
-    padded_mel: Vec<f32>,
-    pre_encoded: Vec<f32>,
-    encoded_physical: Vec<f32>,
-    encoded_valid: Vec<f32>,
-    valid_mel: usize,
-    physical_mel: usize,
-    valid_encoded: usize,
-    physical_encoded: usize,
-    language_vector: Vec<f32>,
-}
+mod trace_tests;
+#[cfg(test)]
+use trace_tests::PacketTrace;
 
 struct State {
     samples: usize,
@@ -858,8 +840,8 @@ impl State {
     }
     fn empty_packet(&self) -> V4StreamingPacket {
         V4StreamingPacket {
-            raw: self.raw.as_ref().map(|_| V4StreamingDelta::empty()),
-            e2e: self.e2e.as_ref().map(|_| V4StreamingDelta::empty()),
+            raw: self.raw.as_ref().map(|_| V4StreamingDelta::default()),
+            e2e: self.e2e.as_ref().map(|_| V4StreamingDelta::default()),
             samples: self.samples,
             encoded_frames: self.position,
             finished: self.finished,

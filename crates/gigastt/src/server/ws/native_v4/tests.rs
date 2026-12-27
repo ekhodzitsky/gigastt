@@ -2,6 +2,7 @@ use super::*;
 
 fn base() -> Selection {
     Selection {
+        preview: false,
         context: V4StreamContext::Ms320,
         style: TranscriptStyle::Raw,
         hint: None,
@@ -29,13 +30,18 @@ fn test_v4_query_rejects_unknown_duplicate_and_cross_family_selectors() {
     assert_eq!(
         select("future_context_ms=640&transcript_style=e2e").unwrap(),
         Selection {
+            preview: false,
             context: V4StreamContext::Ms640,
             style: TranscriptStyle::E2e,
             hint: None,
             head: PackHead::Rnnt,
         }
     );
+    assert!(select("preview=true").unwrap().preview);
+    assert!(!select("").unwrap().preview);
     for q in [
+        "preview=true&preview=false",
+        "preview=1",
         "future_context_ms=240",
         "future_context_ms=160&future_context_ms=640",
         "language=ru",
@@ -113,14 +119,11 @@ fn test_v4_native_publication_keeps_cumulative_envelope_and_exact_new_delta() {
             finished: final_packet,
         }
     };
+    let empty = packet(1, false, "", vec![], vec![]);
     assert!(
-        a.apply(
-            packet(1, false, "", vec![], vec![]),
-            TranscriptStyle::Raw,
-            false
-        )
-        .unwrap()
-        .is_none()
+        a.apply(empty, TranscriptStyle::Raw, false)
+            .unwrap()
+            .is_none()
     );
     let word = WordInfo::new("да", 0.0, 0.04, 0.9, None);
     let token = V4Token {
@@ -141,6 +144,7 @@ fn test_v4_native_publication_keeps_cumulative_envelope_and_exact_new_delta() {
     assert_eq!(message["text"], "да");
     assert_eq!(message["committed"], "да");
     assert_eq!(message["tentative"], "");
+    assert!(message.get("preview").is_none());
     assert_eq!(message["native_delta"]["packet_one_based"], 2);
     assert_eq!(message["native_delta"]["tokens"][0]["id"], 23);
     assert!(message.get("speech_final").is_none());
@@ -178,13 +182,13 @@ fn test_native_snapshot_serializes_evidence_confidence_for_word_token_only_and_s
             encoded_frames: 100,
             finished,
         };
+        let meta = Metadata::Confidence(confidence);
         let message = snapshot
-            .publication(packet, TranscriptStyle::Raw, finished, confidence)
+            .publication(packet, TranscriptStyle::Raw, finished, meta)
             .unwrap()
             .unwrap();
         serde_json::from_str::<serde_json::Value>(&message).unwrap()
     };
-    // Two differently weighted word scores make fallback to displayed spans observable.
     let scored = publish(
         vec![
             WordInfo::new("alphat", 1.32, 1.76, 1.0, None),
@@ -358,4 +362,19 @@ fn test_v4_native_ctc_selector_is_explicit_and_cannot_choose_rnnt() {
     );
     assert!(select(PackHead::Ctc, "model_head=rnnt").is_err());
     assert!(select(PackHead::Rnnt, "model_head=ctc").is_err());
+}
+
+#[test]
+fn test_preview_rejects_other_native_profiles() {
+    let uri = "/v1/ws?preview=true".parse().unwrap();
+    let ctc = Selection {
+        head: PackHead::Ctc,
+        ..base()
+    };
+    let multilingual = Selection {
+        hint: Some(LanguageHint::default()),
+        ..base()
+    };
+    assert!(parse_selection(&uri, ctc).is_err());
+    assert!(parse_selection(&uri, multilingual).is_err());
 }

@@ -76,7 +76,7 @@ async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
             multilingual_hint: None,
         },
         crate::v4_cli::ServerModels {
-            model_dir: dir.path().join("file-pack").display().to_string(),
+            model_dir: Some(dir.path().join("file-pack")),
             file_vad_model: Some(missing.clone()),
             streaming_dir: None,
             future_context_ms: 320,
@@ -240,3 +240,19 @@ crate::test_env::isolated_env_test!(test_gigaam_vad_directory_environment,
         }
     },
 );
+
+#[test]
+fn test_live_only_requires_native_pack_and_rejects_file_flags() {
+    use clap::Parser;
+    let base = ["gigastt", "serve", "--streaming-only"];
+    assert!(crate::Cli::try_parse_from(base).is_err());
+    let args = [base.as_slice(), &["--v4-streaming-model-dir", "native"]].concat();
+    assert!(crate::Cli::try_parse_from(&args).is_ok());
+    for flag in [
+        &["--enable-jobs"][..],
+        &["--model-dir", "files"],
+        &["--v4-file-vad-model", "vad"],
+    ] {
+        assert!(crate::Cli::try_parse_from([args.as_slice(), flag].concat()).is_err());
+    }
+}

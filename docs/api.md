@@ -8,10 +8,10 @@ Machine-readable specs: [`docs/asyncapi.yaml`](asyncapi.yaml) (WebSocket) and
 
 ## WebSocket — streaming
 
-The following describes the default legacy wire protocol. A separately
-provisioned [native v4 WebSocket profile](v4-native-websocket.md) requires
-an explicit subprotocol offer and reports version 1.4; it never falls back
-to this legacy path.
+The default protocol below is v3. [Native v4](v4-native-websocket.md) requires explicit subprotocol negotiation and never falls back to v3.
+Bilingual RNNT (1.4) supports optional `?preview=true` for replaceable word fragments.
+In `--streaming-only` mode, `/health` and `/v1/models` report `mode: "streaming"` and `file_transcription: false`.
+Readiness reflects both native slots. File uploads and job submissions return 404 (`file_disabled`) before body extraction.
 
 Connect to `ws://127.0.0.1:9876/v1/ws`, send PCM16 audio frames, receive incremental
 partials. This is **buffered/chunked over an offline RNN-T**, not a native streaming
@@ -1067,10 +1067,8 @@ immediately. An automatic final ends an utterance without closing the WebSocket;
 
 ## Explicit v4 full-context file profile
 
-An explicitly configured GNU Linux x86-64 `v4-mkl` server may instead load
-a pinned v4 RNNT or [CTC](v4-ctc-pack.md) FP32 local pack. This does not change ordinary v3 behavior.
-See [CLI selection](cli.md#explicit-v4-full-context-file-profile) and
-[verified pack/runtime requirements](v4-pack-validation.md).
+Select a pinned local FP32 RNNT or [CTC](v4-ctc-pack.md) pack on a [portable](v4-portable.md) or GNU Linux x86-64 `v4-mkl` server.
+See [CLI selection](cli.md#explicit-v4-full-context-file-profile) and [runtime requirements](v4-pack-validation.md).
 
 - `GET /v1/models` lists exactly the active style with ID
   `gigaam-v4-{rnnt|ctc}-{raw|e2e}-fp32`, and reports
