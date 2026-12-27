@@ -589,17 +589,7 @@ impl VersionedPackDescriptor {
     fn content_identity(&self) -> String {
         let mut hash = Sha256::new();
         hash_field(&mut hash, b"gigastt/versioned-pack/schema-1/gigaam-v4/rnnt/raw+e2e/full-context/fp32/cpu/v4-rnnt-split-v1");
-        let p = &self.provenance;
-        for field in [
-            &p.source_repository,
-            &p.source_revision,
-            &p.model_repository,
-            &p.model_revision,
-            &p.checkpoint_sha256,
-            &p.license,
-        ] {
-            hash_field(&mut hash, field.as_bytes());
-        }
+        hash_provenance(&mut hash, &self.provenance);
         // A basename is only a local locator. Role + exact bytes identify
         // content, independently of paths, TOML ordering, or selected style.
         for (role, artifact) in &self.artifacts {
@@ -712,6 +702,15 @@ fn verify_artifact(path: &Path, artifact: &PackArtifact) -> Result<()> {
         "artifact SHA-256 mismatch"
     );
     Ok(())
+}
+
+fn hash_provenance(hash: &mut Sha256, source: &PackProvenance) {
+    hash_field(hash, source.source_repository.as_bytes());
+    hash_field(hash, source.source_revision.as_bytes());
+    hash_field(hash, source.model_repository.as_bytes());
+    hash_field(hash, source.model_revision.as_bytes());
+    hash_field(hash, source.checkpoint_sha256.as_bytes());
+    hash_field(hash, source.license.as_bytes());
 }
 
 fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
