@@ -147,10 +147,59 @@ fn maintained_paths(root: &Path) -> Vec<String> {
         .collect()
 }
 
-fn check_project_size(lines: usize) {
+fn project_limit() -> usize {
+    let base = std::env::var("GIGASTT_RUST_BASE").unwrap_or_else(|_| "origin/main".into());
+    let revision = Command::new("git")
+        .args(["merge-base", "HEAD", &base])
+        .output()
+        .expect("resolve Rust size baseline");
+    if !revision.status.success() && std::env::var_os("GIGASTT_RUST_BASE").is_none() {
+        return MAX_RUST_LINES;
+    }
     assert!(
-        lines <= MAX_RUST_LINES,
-        "Rust project has {lines} physical lines, maximum {MAX_RUST_LINES} including tests"
+        revision.status.success(),
+        "cannot resolve Rust size baseline"
+    );
+    let commit = String::from_utf8(revision.stdout).expect("commit id");
+    let commit = commit.trim();
+    // The first batch establishes the limit for subsequent batches.
+    let policy = Command::new("git")
+        .args([
+            "show",
+            &format!("{commit}:scripts/maintenance/rust-policy/src/main.rs"),
+        ])
+        .output()
+        .expect("read previous policy");
+    assert!(
+        policy.status.success(),
+        "missing Rust size policy at baseline"
+    );
+    if !String::from_utf8_lossy(&policy.stdout).contains("MAX_RUST_LINES") {
+        return MAX_RUST_LINES;
+    }
+    baseline_rust_lines(commit).min(MAX_RUST_LINES)
+}
+
+fn baseline_rust_lines(commit: &str) -> usize {
+    let counts = Command::new("git")
+        .args(["grep", "-c", "^", commit, "--", "*.rs"])
+        .output()
+        .expect("count baseline Rust lines");
+    assert!(counts.status.success(), "cannot count baseline Rust lines");
+    let counts = String::from_utf8(counts.stdout).expect("Rust paths");
+    counts
+        .lines()
+        .map(|line| {
+            let (_, count) = line.rsplit_once(':').expect("line count");
+            count.parse::<usize>().expect("numeric line count")
+        })
+        .sum()
+}
+
+fn check_project_size(lines: usize, limit: usize) {
+    assert!(
+        lines <= limit,
+        "Rust project has {lines} physical lines, maximum {limit} including tests"
     );
 }
 
@@ -176,7 +225,7 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
             }
         }
     }
-    check_project_size(total);
+    check_project_size(total, project_limit());
     findings.extend(oversized(sizes));
     findings
 }

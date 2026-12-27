@@ -78,11 +78,17 @@ fn test_crate_limit_counts_implementation_across_files() {
 
 #[test]
 fn test_project_accepts_172000_lines() {
-    check_project_size(172_000);
+    check_project_size(172_000, MAX_RUST_LINES);
 }
 
 #[test]
 #[should_panic(expected = "172001 physical lines")]
 fn test_project_rejects_172001_lines() {
-    check_project_size(172_001);
+    check_project_size(172_001, MAX_RUST_LINES);
+}
+
+#[test]
+#[should_panic(expected = "maximum 160000")]
+fn test_project_rejects_regrowth_below_absolute_cap() {
+    check_project_size(160_001, 160_000);
 }

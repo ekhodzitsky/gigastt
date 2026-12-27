@@ -48,7 +48,10 @@ Split by responsibility. Existing excess is recorded in the debt baseline.
 
 The repository ceiling counts every physical line of maintained `.rs` files,
 including blank lines, comments, tests, examples and benchmarks. It has no
-baseline exceptions. Work toward 100,000–120,000 lines by deleting redundant
+baseline exceptions. After adoption each batch inherits the lower of 172,000
+and the physical Rust line count at its common ancestor with `origin/main`
+(or the accepted comparison base in CI). Each merged reduction lowers the next
+budget automatically. Work toward 100,000–120,000 lines by deleting redundant
 logic and consolidating equivalent implementations. Preserve test coverage,
 recognition quality, latency, throughput and memory budgets. Verify affected
 workloads against the accepted revision before retaining a reduction.
