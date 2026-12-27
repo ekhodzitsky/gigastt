@@ -14,13 +14,33 @@ require_clean_tree() {
 require_clean_tree
 revision=${1:-$(git rev-parse HEAD)}
 [[ "$(git rev-parse HEAD)" == "$revision" ]]
-cargo fmt --all --check
-bash scripts/check-rust-tools.sh
-cargo clippy --locked --workspace --all-targets -- -D warnings
-if command -v typos >/dev/null 2>&1; then
-    typos
+source scripts/check-rust-tools.sh
+
+check_product() {
+    cargo fmt --all --check
+    cargo clippy --locked --workspace --all-targets -- -D warnings
+    if command -v typos >/dev/null 2>&1; then
+        typos
+    fi
+    cargo test --locked --workspace --lib --bins
+}
+
+# The four workspaces have separate build directories. Join every check even on failure.
+check_product &
+checks=("$!")
+for manifest in "${tool_manifests[@]}"; do
+    check_tool_workspace "$manifest" &
+    checks+=("$!")
+done
+
+failure=0
+for pid in "${checks[@]}"; do
+    wait "$pid" || failure=$?
+done
+if ((failure)); then
+    exit "$failure"
 fi
-cargo test --locked --workspace --lib --bins
+check_tool_layout
 cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
 require_clean_tree
 [[ "$(git rev-parse HEAD)" == "$revision" ]]
