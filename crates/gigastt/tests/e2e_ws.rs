@@ -15,6 +15,23 @@ async fn send_stop(sink: &mut WsSink) {
         .unwrap();
 }
 
+async fn expect_final(stream: &mut WsStream, timeout_secs: u64) -> serde_json::Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(timeout_secs), stream.next())
+            .await
+            .expect("timeout waiting for Final")
+            .expect("stream ended")
+            .expect("ws error");
+        let text = msg.into_text().expect("expected text message");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
+        match value["type"].as_str().unwrap_or("") {
+            "partial" => continue,
+            "final" => return value,
+            other => panic!("Unexpected message type {other} while waiting for Final: {text}"),
+        }
+    }
+}
+
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_ws_commit_policies_preserve_legacy_text_through_window_slides() {
@@ -340,21 +357,7 @@ async fn test_ws_configure_valid_sample_rate() {
     send_stop(&mut sink).await;
 
     // Drain Partials, expect Final (not Error)
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type: {other} (expected final, not error)"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -451,21 +454,7 @@ async fn test_ws_malformed_json() {
     send_stop(&mut sink).await;
 
     // Drain until Final (server silently ignores malformed messages)
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
-            .await
-            .expect("timeout — connection may have been closed by malformed JSON")
-            .expect("stream ended unexpectedly after malformed JSON")
-            .expect("ws error");
-
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type after malformed JSON: {other}"),
-        }
-    }
+    expect_final(&mut stream, 10).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -849,20 +838,7 @@ async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
 
     send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .unwrap_or_else(|_| panic!("timeout waiting for Final at {rate}Hz"))
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} at {rate}Hz (expected final): {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 #[ignore]
@@ -916,20 +892,7 @@ async fn test_ws_audio_before_configure_uses_default_rate() {
 
     send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} (expected final): {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
