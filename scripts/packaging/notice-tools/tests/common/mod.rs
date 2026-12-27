@@ -31,7 +31,6 @@ pub const PAYLOAD: [(&str, &str); 5] = [
 pub struct Fixture {
     _temp: TempDir,
     pub root: PathBuf,
-    pub _serial: Option<std::sync::MutexGuard<'static, ()>>,
 }
 
 impl Fixture {
@@ -46,11 +45,7 @@ impl Fixture {
             fs::create_dir_all(target.parent().unwrap()).unwrap();
             fs::copy(source.join("packaging").join(relative), target).unwrap();
         }
-        Self {
-            _temp: temp,
-            root,
-            _serial: None,
-        }
+        Self { _temp: temp, root }
     }
 
     pub fn source(&self, path: &str) -> PathBuf {

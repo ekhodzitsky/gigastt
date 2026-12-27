@@ -40,10 +40,8 @@ fn copy_tree(source: &Path, destination: &Path) {
 }
 
 fn workflow_fixture() -> Fixture {
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let mut fixture = Fixture::new();
-    // Nested cargo commands share the workflow test target directory.
-    fixture._serial = Some(SERIAL.lock().unwrap_or_else(|error| error.into_inner()));
+    // Cargo locks the shared build directory. Each workflow mutates only its own checkout.
+    let fixture = Fixture::new();
     let root = repository_root();
     copy_tree(&root.join("packaging"), &fixture.root.join("packaging"));
     for name in ["LICENSE", "NOTICE", "README.md", "CHANGELOG.md"] {
@@ -72,8 +70,13 @@ fn workflow_fixture() -> Fixture {
 
 fn shell(root: &Path) -> Command {
     let mut command = Command::new("bash");
+    // Use the invoking Cargo directly for the many nested, locked runs.
+    let bin = Path::new(env!("CARGO")).parent().unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(bin.to_owned()).chain(std::env::split_paths(&path));
     command
         .current_dir(root)
+        .env("PATH", std::env::join_paths(paths).unwrap())
         .env(
             "CARGO_TARGET_DIR",
             repository_root().join("scripts/packaging/notice-tools/target/workflow-tests"),
