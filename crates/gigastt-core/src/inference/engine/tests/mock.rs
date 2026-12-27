@@ -427,6 +427,15 @@ fn test_flush_state_punctuation_request_without_punctuator_is_noop() {
     assert_eq!(seg.text, "hello");
 }
 
+fn blank_run_decoder() -> MockSession {
+    let hidden = Shape::new(vec![1, 1, PRED_HIDDEN]);
+    let zeros = || Tensor::new(hidden.clone(), TensorData::F32(vec![0.0; PRED_HIDDEN])).unwrap();
+    MockSession::new(
+        vec![Shape::new(vec![1, 1]), hidden.clone(), hidden.clone()],
+        vec![zeros(), zeros(), zeros()],
+    )
+}
+
 /// Engine whose scripted joiner emits one "▁hi" token on its first call
 /// and blanks afterwards, over a 16-frame encoder output: a single
 /// decode then crosses the decoder's blank-run endpoint threshold
@@ -465,33 +474,7 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
             ],
         )),
     );
-    sessions.insert(
-        "v3_rnnt_decoder".into(),
-        Arc::new(MockSession::new(
-            vec![
-                Shape::new(vec![1, 1]),
-                Shape::new(vec![1, 1, PRED_HIDDEN]),
-                Shape::new(vec![1, 1, PRED_HIDDEN]),
-            ],
-            vec![
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-            ],
-        )),
-    );
+    sessions.insert("v3_rnnt_decoder".into(), Arc::new(blank_run_decoder()));
     sessions.insert(
         "v3_rnnt_joint".into(),
         Arc::new(
@@ -612,33 +595,7 @@ fn blank_run_engine_window_cap_mode(checked_encoder: bool) -> (Engine, tempfile:
 
     let mut sessions: HashMap<String, Arc<MockSession>> = HashMap::new();
     sessions.insert("v3_rnnt_encoder_int8".into(), Arc::new(encoder));
-    sessions.insert(
-        "v3_rnnt_decoder".into(),
-        Arc::new(MockSession::new(
-            vec![
-                Shape::new(vec![1, 1]),
-                Shape::new(vec![1, 1, PRED_HIDDEN]),
-                Shape::new(vec![1, 1, PRED_HIDDEN]),
-            ],
-            vec![
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-                Tensor::new(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                )
-                .unwrap(),
-            ],
-        )),
-    );
+    sessions.insert("v3_rnnt_decoder".into(), Arc::new(blank_run_decoder()));
     sessions.insert(
         "v3_rnnt_joint".into(),
         Arc::new(
