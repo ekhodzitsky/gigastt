@@ -126,17 +126,13 @@ fn test_speech_admission_uses_exact_mel_and_rechecks_pending_stop_only() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(CaptureAdmission {
-        seen: seen.clone(),
-        abort: None,
-    });
+    set_sidecar_encoder(
+        &engine,
+        CaptureAdmission {
+            seen: seen.clone(),
+            abort: None,
+        },
+    );
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     triplet.encoder = Box::new(MockSession::new(vec![], vec![]));
     let mut state = engine.create_state(false);
@@ -183,23 +179,24 @@ fn test_speech_admission_nonblank_space_allows_native_decode_and_errors_propagat
     assert_eq!(state.context_samples, 0);
 }
 
+fn cancel_on_admission(engine: &Engine) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    set_sidecar_encoder(
+        engine,
+        CaptureAdmission {
+            seen: Default::default(),
+            abort: Some(flag.clone()),
+        },
+    );
+    flag
+}
+
 #[test]
 fn test_speech_admission_abort_during_sidecar_is_not_successful_silence() {
     for finish in [false, true] {
         let (mut engine, _tmp) = crate::test_support::rnnt_engine();
         attach(&mut engine, true);
-        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        engine
-            .speech_admission
-            .as_ref()
-            .unwrap()
-            .pool
-            .checkout_blocking()
-            .unwrap()
-            .encoder = Box::new(CaptureAdmission {
-            seen: Default::default(),
-            abort: Some(flag.clone()),
-        });
+        let flag = cancel_on_admission(&engine);
         let mut state = engine.create_state(false);
         state.abort = Some(flag);
         let mut triplet = engine.pool.checkout_blocking().unwrap();
@@ -396,17 +393,13 @@ fn attach_tail(
 ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
     attach(engine, false);
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(TailAdmission {
-        trailing,
-        calls: calls.clone(),
-    });
+    set_sidecar_encoder(
+        engine,
+        TailAdmission {
+            trailing,
+            calls: calls.clone(),
+        },
+    );
     calls
 }
 
@@ -525,18 +518,7 @@ fn test_speech_admission_guard_off_keeps_native_endpoint() {
 fn test_speech_admission_endpoint_cancellation_keeps_prior_text() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
-    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(CaptureAdmission {
-        seen: Default::default(),
-        abort: Some(flag.clone()),
-    });
+    let flag = cancel_on_admission(&engine);
     let mut state = engine.create_state(false);
     state.abort = Some(flag);
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
