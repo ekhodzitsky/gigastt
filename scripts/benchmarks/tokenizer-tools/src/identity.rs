@@ -4,6 +4,7 @@ use crate::{
     digest, git_bytes, positive_digits, sha, string,
 };
 use anyhow::{Context, Result, ensure};
+use gigastt_revision_tools::{git, is_commit};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -42,22 +43,15 @@ impl<'a> Repository<'a> {
 
     pub fn exact_revision(&self, revision: &str) -> Result<()> {
         ensure!(
-            revision.len() == 40
-                && revision
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            is_commit(revision),
             "tokenizer comparison requires full exact revision SHAs"
         );
-        let resolved =
-            self.git_text(&["rev-parse", "--verify", &format!("{revision}^{{commit}}")])?;
+        let resolved = git(
+            self.root,
+            &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+        )?;
         ensure!(resolved == revision, "tokenizer revision identity mismatch");
         Ok(())
-    }
-
-    fn git_text(&self, args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8(git_bytes(self.root, args)?)?
-            .trim()
-            .to_owned())
     }
 
     pub fn expected_target(&self, role: &str, revision: &str) -> Result<PathBuf> {
@@ -78,7 +72,7 @@ impl<'a> Repository<'a> {
     }
 
     pub fn source_identity(&self, revision: &str) -> Result<Value> {
-        let tree = self.git_text(&["rev-parse", &format!("{revision}^{{tree}}")])?;
+        let tree = git(self.root, &["rev-parse", &format!("{revision}^{{tree}}")])?;
         let workspace = self.from_revision(revision, "Cargo.toml")?;
         validate_profile(&workspace)?;
         let mut pins = json!({"source_revision":revision,"source_tree":tree});
@@ -119,18 +113,18 @@ impl<'a> Repository<'a> {
                 && runner["GITHUB_SHA"] == candidate
                 && positive_digits(string(&runner["GITHUB_RUN_ID"], "run ID")?)
                 && positive_digits(string(&runner["GITHUB_RUN_ATTEMPT"], "run attempt")?)
-                && self.git_text(&["rev-parse", "HEAD"])? == candidate,
+                && git(self.root, &["rev-parse", "HEAD"])? == candidate,
             "unsupported or wrong tokenizer runner/revision identity"
         );
         Ok(runner)
     }
 
     pub fn validate_owned_source(&self, source: &Path, revision: &str) -> Result<Value> {
-        let top = git_text_at(source, &["rev-parse", "--show-toplevel"])?;
+        let top = git(source, &["rev-parse", "--show-toplevel"])?;
         ensure!(
             !source.starts_with(self.root)
                 && Path::new(&top).canonicalize()? == source
-                && git_text_at(source, &["rev-parse", "HEAD"])? == revision
+                && git(source, &["rev-parse", "HEAD"])? == revision
                 && status(source)?.is_empty(),
             "tokenizer build requires an owned clean detached revision worktree"
         );
@@ -145,12 +139,6 @@ impl<'a> Repository<'a> {
         check_source_bytes(source, &expected, false)?;
         Ok(expected)
     }
-}
-
-fn git_text_at(source: &Path, args: &[&str]) -> Result<String> {
-    Ok(String::from_utf8(git_bytes(source, args)?)?
-        .trim()
-        .to_owned())
 }
 
 fn validate_profile(workspace: &[u8]) -> Result<()> {
