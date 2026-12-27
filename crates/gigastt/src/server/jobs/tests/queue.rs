@@ -1,5 +1,20 @@
 use super::*;
 
+async fn submit_and_wait(store: &dyn JobStore, body: &'static [u8], expected: JobStatus) -> Job {
+    let job = Job::queued(Bytes::from_static(body), ExportParams::default());
+    let id = store.create(job).await.unwrap();
+    for _ in 0..50 {
+        if store.get(&id).await.unwrap().unwrap().status == expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let job = store.get(&id).await.unwrap().unwrap();
+    assert_eq!(job.status, expected);
+    job
+}
+
 fn spawn_workers(
     store: &Arc<dyn JobStore>,
     concurrency: usize,
@@ -77,24 +92,7 @@ async fn test_queue_retry_then_fail() {
     };
     let _workers = spawn_workers(&store, 1, 2, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 3);
 }
 
@@ -163,26 +161,7 @@ async fn test_queue_concurrency_clamped_to_one() {
     // Pass 0; the queue must still spawn at least one worker.
     let _workers = spawn_workers(&store, 0, 0, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Done) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    assert!(matches!(
-        store.get(&id).await.unwrap().unwrap().status,
-        JobStatus::Done
-    ));
+    submit_and_wait(store.as_ref(), b"x", JobStatus::Done).await;
 }
 
 #[tokio::test]
@@ -196,24 +175,7 @@ async fn test_queue_non_retryable_error_fails_immediately() {
     };
     let _workers = spawn_workers(&store, 1, 3, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 1);
 }
 
