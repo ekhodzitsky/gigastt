@@ -279,6 +279,7 @@ fn test_apple_dev_runs_candle_after_ane_measurements() {
     assert_eq!(job.matches("Swatinem/rust-cache@").count(), 1);
     let mut remaining = job;
     for command in [
+        "dtolnay/rust-toolchain@1.101.0\n        with:\n          components: clippy",
         "cargo build -p gigastt --features ane",
         "cargo clippy -p gigastt --features ane --all-targets -- -D warnings",
         "cargo test -p gigastt-core --lib --features ane",
