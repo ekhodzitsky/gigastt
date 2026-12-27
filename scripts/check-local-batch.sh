@@ -29,7 +29,8 @@ check_product() {
 check_product &
 checks=("$!")
 for manifest in "${tool_manifests[@]}"; do
-    check_tool_workspace "$manifest" &
+    # These suites spawn Cargo and other child processes inside individual tests.
+    RUST_TEST_THREADS=${RUST_TEST_THREADS:-3} check_tool_workspace "$manifest" &
     checks+=("$!")
 done
 
