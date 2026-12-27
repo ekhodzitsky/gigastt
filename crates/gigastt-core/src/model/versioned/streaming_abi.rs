@@ -23,62 +23,25 @@ pub const V4_STREAMING_FRONT_CACHE_SHAPES: &[&[usize]] = &[
 ];
 
 /// Fixed physical layer cache shapes, in manifest order.
-pub const V4_STREAMING_LAYER_CACHE_SHAPES: &[&[usize]] = &[
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 16, 1024],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 32, 768],
-    &[1, 768, 2],
-];
+pub const V4_STREAMING_LAYER_CACHE_SHAPES: &[&[usize]] = &layer_cache_shapes();
+
+const fn layer_cache_shapes() -> [&'static [usize]; 54] {
+    // The first five inputs carry features and control state.
+    const FIRST_CACHE: usize = 5;
+    let mut shapes: [&[usize]; 54] = [&[]; 54];
+    assert!(STEP_INPUTS.len() == FIRST_CACHE + shapes.len());
+    let mut i = 0;
+    while i < shapes.len() {
+        shapes[i] = match STEP_INPUTS[FIRST_CACHE + i].shape {
+            [1, 32, 768] => &[1, 32, 768],
+            [1, 768, 2] => &[1, 768, 2],
+            [1, 16, 1024] => &[1, 16, 1024],
+            _ => panic!("unexpected streaming layer cache shape"),
+        };
+        i += 1;
+    }
+    shapes
+}
 
 pub(super) const FRONTEND_INPUTS: &[StreamingTensorSpec] = &[
     tensor("features", F32, &[1, 64, -1]),
