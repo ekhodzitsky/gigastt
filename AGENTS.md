@@ -52,7 +52,9 @@ cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.
 cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
 
-Always run the workspace unit/bin tests and Clippy before finishing a change.
+Accumulate reversible commits locally on one short-lived branch. Run the full
+workspace tests and Clippy once per completed batch through the pre-push hook.
+Remove merged branches and reserve tags for versions and published assets.
 The custom WER target runs only model-free checks by default. Corpus execution requires
 explicit `--run`; use `--run --required` for the bundled quality gate.
 Use explicit integration targets. Model-backed, load/soak, long-form and feature
@@ -84,10 +86,9 @@ still apply to merging and publishing; see
 - Write efficient Rust that a Python or JavaScript developer can follow.
   Add complexity only for correctness or a measured benefit. No new `unsafe`,
   including tests, macros and FFI. Reduce existing debt when possible.
-- Aim for 20–40 lines per function, 200–400 per file, 8–10k implementation
-  lines per crate and 2–4 arguments including `self`. Shorter is fine. Respect
-  the upper limits. More than four arguments requires demonstrated necessity
-  and explicit review. Put tests in separate files.
+- Apply 4-40-400 to Rust code. At most four arguments including `self`,
+  40 physical lines per function and 400 per file. Target 4,000–8,000
+  implementation lines per crate. Smaller is fine. Keep tests in separate files.
 
 - Use `anyhow` for internal errors and typed `GigasttError` at the public API.
   Convert ORT errors to `RuntimeError` at the runtime seam.

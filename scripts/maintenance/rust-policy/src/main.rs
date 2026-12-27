@@ -30,7 +30,7 @@ fn count_lines(sizes: &mut Findings, path: &str, lines: usize) {
 fn oversized(sizes: Findings) -> Findings {
     sizes
         .into_iter()
-        .filter(|(_, lines)| *lines > 10_000)
+        .filter(|(_, lines)| *lines > 8_000)
         .map(|(package, lines)| (format!("{package} | crate lines | - | 1"), lines))
         .collect()
 }

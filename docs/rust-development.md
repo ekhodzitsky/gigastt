@@ -25,22 +25,21 @@ performance benefit or a concrete correctness requirement.
 - Use Rust for independent project tooling. Python is restricted to concrete
   ML, data, and binding interoperability needs; see [Python scope](python-maintenance.md).
 
-## Size, readability and documentation
+## 4-40-400 and crate size
 
 | Metric | Maximum for new code |
 | --- | ---: |
 | Function physical lines | 40 |
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
-| Crate implementation lines | 10,000 |
+| Crate implementation lines | 8,000 |
 | Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
-Aim for 20–40 lines per substantial function, 200–400 per source file and
-8,000–10,000 implementation lines per crate. Smaller is fine. Split by responsibility.
-Prefer 2–4 arguments including `self`, or fewer. Exceed four only when unavoidable,
-for example for a fixed ABI. Document the constraint and obtain explicit review
-before recording a narrow exception. Prefer a simple expression for simple work.
+Keep functions within four arguments including `self` and 40 physical lines.
+Keep each Rust file within 400 physical lines, including separate test files.
+Aim for 4,000–8,000 implementation lines per crate. Smaller crates are fine.
+Split by responsibility. Existing excess is recorded in the debt baseline.
 Use meaningful Rust names and avoid opaque boolean flags. Do not create an
 argument bundle solely to pass the limit. Preserve performance-sensitive
 interfaces and required ABI signatures when reviewing existing exceptions.

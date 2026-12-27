@@ -62,16 +62,16 @@ fn test_unsafe_allowance_rejects_replacement_and_duplication() {
 fn test_crate_limit_counts_implementation_across_files() {
     let mut sizes = BTreeMap::new();
     for (path, lines) in [
-        ("a/src/lib.rs", 6000),
+        ("a/src/lib.rs", 4000),
         ("a/src/nested/mod.rs", 4000),
         ("a/src/tests.rs", 500),
         ("a/src/tests/helper.rs", 100),
         ("a/tests/check.rs", 800),
-        ("b/src/lib.rs", 10_000),
+        ("b/src/lib.rs", 8_000),
     ] {
         count_lines(&mut sizes, path, lines);
     }
     assert!(oversized(sizes.clone()).is_empty());
     count_lines(&mut sizes, "a/src/bin/tool.rs", 1);
-    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 10_001);
+    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 8_001);
 }
