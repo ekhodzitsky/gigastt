@@ -30,6 +30,11 @@ fn attach(engine: &mut Engine, blank: bool) {
     engine.attach_ctc_speech_admission(sidecar).unwrap();
 }
 
+fn set_sidecar_encoder(engine: &Engine, encoder: impl crate::runtime::session::RuntimeSession) {
+    let sidecar = engine.speech_admission.as_ref().unwrap();
+    sidecar.pool.checkout_blocking().unwrap().encoder = Box::new(encoder);
+}
+
 #[test]
 fn test_speech_admission_veto_consumes_stride_without_recognition_or_coverage() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
@@ -88,14 +93,7 @@ fn test_speech_admission_nonempty_assembler_bypasses_sidecar() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
     // A malformed sidecar must never run for either tentative or committed text.
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(vec![]));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     for committed in [false, true] {
         let mut state = engine.create_state(false);
@@ -175,14 +173,7 @@ fn test_speech_admission_nonblank_space_allows_native_decode_and_errors_propagat
             .is_err()
     );
     assert_eq!(state.pending_samples, 12800);
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(vec![]));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut state = engine.create_state(false);
     state.audio_buffer = vec![0.0; 1000];
     state.pending_samples = 1000;
@@ -233,14 +224,7 @@ fn test_speech_admission_abort_during_sidecar_is_not_successful_silence() {
 fn test_speech_admission_short_stop_preserves_pending_and_existing_coverage() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(vec![]));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut state = engine.create_state(false);
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     engine
@@ -265,14 +249,7 @@ fn test_speech_admission_later_word_after_idle_cap_is_not_marked_committed() {
     engine
         .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
         .unwrap();
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(outputs(false)));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
     triplet.encoder = Box::new(MockSession::unconstrained(vec![
         Tensor::new_checked(
             Shape::new(vec![1, 768, 2]),
@@ -310,14 +287,7 @@ fn test_speech_admission_frame_zero_word_after_idle_cap_is_not_marked_committed(
     engine
         .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
         .unwrap();
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(outputs(false)));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
     triplet.encoder = Box::new(MockSession::unconstrained(vec![
         Tensor::new_checked(
             Shape::new(vec![1, 768, 2]),
@@ -347,14 +317,7 @@ fn test_speech_admission_frame_zero_word_after_idle_cap_is_not_marked_committed(
 fn test_speech_admission_nonempty_frame_zero_preserves_native_filter() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(vec![]));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut state = engine.create_state(false);
     state.window_start_samples = 27200;
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
@@ -528,14 +491,7 @@ fn test_speech_admission_nonendpoint_and_explicit_stop_do_not_query_confirmation
 fn test_speech_admission_confirmation_failure_preserves_prior_text_and_fails_state() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     attach(&mut engine, true);
-    engine
-        .speech_admission
-        .as_ref()
-        .unwrap()
-        .pool
-        .checkout_blocking()
-        .unwrap()
-        .encoder = Box::new(MockSession::unconstrained(vec![]));
+    set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     endpoint_rnnt(&mut triplet, true, 22);
     let mut state = engine.create_state(false);
