@@ -99,31 +99,11 @@ pub(super) const FRONTEND_OUTPUTS: &[StreamingTensorSpec] = &[
 ];
 
 pub(super) const STEP_INPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "features",
-        element: F32,
-        shape: &[1, -1, 768],
-    },
-    StreamingTensorSpec {
-        name: "feature_lengths",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "context_frames",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "position",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "cache_valid",
-        element: I64,
-        shape: &[1],
-    },
+    tensor("features", F32, &[1, -1, 768]),
+    tensor("feature_lengths", I64, &[1]),
+    tensor("context_frames", I64, &[1]),
+    tensor("position", I64, &[1]),
+    tensor("cache_valid", I64, &[1]),
     StreamingTensorSpec {
         name: "cache_0",
         element: F32,
@@ -397,26 +377,10 @@ pub(super) const STEP_INPUTS: &[StreamingTensorSpec] = &[
 ];
 
 pub(super) const STEP_OUTPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "encoded",
-        element: F32,
-        shape: &[-1, -1, -1],
-    },
-    StreamingTensorSpec {
-        name: "encoded_lengths",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "next_position",
-        element: I64,
-        shape: &[1],
-    },
-    StreamingTensorSpec {
-        name: "next_cache_valid",
-        element: I64,
-        shape: &[1],
-    },
+    tensor("encoded", F32, &[-1, -1, -1]),
+    tensor("encoded_lengths", I64, &[1]),
+    tensor("next_position", I64, &[1]),
+    tensor("next_cache_valid", I64, &[1]),
     StreamingTensorSpec {
         name: "next_cache_0",
         element: F32,
