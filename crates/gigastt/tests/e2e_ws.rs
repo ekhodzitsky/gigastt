@@ -554,22 +554,7 @@ async fn test_ws_empty_frame_spam_closes_connection() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Receive Ready
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = msg.into_text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "ready");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send many empty binary frames to trigger the spam limit.
     for _ in 0..1002 {
@@ -602,22 +587,7 @@ async fn test_ws_configure_protocol_version_mismatch() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Receive Ready
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = msg.into_text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "ready");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Configure with an unsupported protocol version
     sink.send(Message::Text(
@@ -652,19 +622,7 @@ async fn test_ws_unrecognized_text_message_ignored() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send a text message that is valid JSON but not a recognized ClientMessage variant
     sink.send(Message::Text(
@@ -706,19 +664,7 @@ async fn test_ws_client_close_frame_ends_session() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send Close frame from client side
     sink.send(Message::Close(None)).await.expect("send close");
@@ -746,19 +692,7 @@ async fn test_ws_max_session_precheck() {
     };
     let (port, _shutdown) = common::start_server_with_limits(&model_dir, limits).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Stream frames rapidly (every 50 ms) so the pre-check at the top of the
     // loop fires before the select! sleep_until branch can time out.
