@@ -79,6 +79,17 @@ fn test_arithmetic_ratio_and_reverse() {
 }
 
 #[test]
+fn test_constant_interval_requires_complete_identical_positive_blocks() {
+    assert!(ratio_interval(&[(0, 1); 144], 1).is_err());
+    let mut pairs = [(1, 1); 144];
+    assert_eq!(ratio_interval(&pairs, 1).unwrap(), [0.0; 3]);
+    pairs[143] = (1, 145);
+    let [lower, mean, upper] = ratio_interval(&pairs, 1).unwrap();
+    assert_eq!([lower, mean], [0.0, 1.0]);
+    assert!(upper > mean);
+}
+
+#[test]
 fn test_descriptive_serial_diagnostics() {
     let flat = describe_cycles(&[(1000, 1031); 144], "forward").unwrap();
     assert!(flat["lag_one_autocorrelation"].is_null());

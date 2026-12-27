@@ -38,6 +38,10 @@ pub fn ratio_interval(pairs: &[Pair], seed: u64) -> Result<[f64; 3]> {
     );
     let (a, b) = totals(pairs);
     let mean = ratio(a, b) - 1.0;
+    // Resampling identical blocks always yields the same integer totals.
+    if pairs.windows(2).all(|pair| pair[0] == pair[1]) {
+        return Ok([mean; 3]);
+    }
     let mut rng = PythonRandom::new(seed);
     let mut distribution = Vec::with_capacity(DRAWS);
     for _ in 0..DRAWS {
