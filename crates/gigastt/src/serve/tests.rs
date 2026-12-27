@@ -1,3 +1,4 @@
+use super::ServeArgs;
 use super::bind::is_loopback_host;
 use super::{build_limits, build_server_config, ensure_bind_allowed, ensure_metrics_bind_allowed};
 use crate::test_env::isolated_env_test;
@@ -41,10 +42,20 @@ fn test_is_loopback_host_ipv6_bracketed() {
     assert!(!is_loopback_host("[2001:db8::1]"));
 }
 
+// Isolate CLI limits from the environment of the parent test runner.
+fn limit_args(flags: &[&str]) -> ServeArgs {
+    use clap::{Args, FromArgMatches};
+    let matches = ServeArgs::augment_args(clap::Command::new("serve"))
+        .mut_args(|arg| arg.env(None))
+        .get_matches_from(std::iter::once("serve").chain(flags.iter().copied()));
+    ServeArgs::from_arg_matches(&matches).unwrap()
+}
+
 #[test]
 fn test_build_limits_defaults_when_no_config() {
+    let args = limit_args(&[]);
     let limits = build_limits(
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
+        &args, None, None, None, None, None, None, None, None, None, None,
     )
     .unwrap();
     assert_eq!(limits.idle_timeout_secs, 300);
@@ -53,22 +64,16 @@ fn test_build_limits_defaults_when_no_config() {
 
 #[test]
 fn test_build_limits_job_overrides() {
+    let args = limit_args(&[
+        "--enable-jobs",
+        "--jobs-ttl-secs=7200",
+        "--jobs-max=50",
+        "--jobs-max-bytes=2097152",
+        "--jobs-retry=5",
+    ]);
+    let jobs = Some(args.enable_jobs);
     let limits = build_limits(
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(true),
-        Some(7200),
-        Some(50),
-        Some(2 * 1024 * 1024),
-        Some(5),
+        &args, None, None, None, None, None, None, None, None, None, jobs,
     )
     .unwrap();
     assert!(limits.jobs_enabled);
@@ -81,7 +86,7 @@ fn test_build_limits_job_overrides() {
 #[test]
 fn test_build_limits_applies_overrides() {
     let limits = build_limits(
-        None,
+        &limit_args(&[]),
         Some(600),
         Some(1024),
         Some(10 * 1024 * 1024),
@@ -91,10 +96,6 @@ fn test_build_limits_applies_overrides() {
         Some(5),
         Some(15),
         Some(45),
-        None,
-        None,
-        None,
-        None,
         None,
     )
     .unwrap();
@@ -112,9 +113,9 @@ fn test_build_limits_applies_overrides() {
 fn limits_from_file(toml: &str, jobs: Option<bool>) -> anyhow::Result<RuntimeLimits> {
     let file = tempfile::NamedTempFile::new()?;
     std::fs::write(file.path(), toml)?;
-    let path = Some(file.path().to_str().unwrap());
+    let args = limit_args(&["--config", file.path().to_str().unwrap()]);
     build_limits(
-        path, None, None, None, None, None, None, None, None, None, jobs, None, None, None, None,
+        &args, None, None, None, None, None, None, None, None, None, jobs,
     )
 }
 
@@ -155,7 +156,17 @@ fn test_build_limits_with_invalid_config_file() {
 fn limits_with_rate(rpm: u32, burst: u32) -> anyhow::Result<RuntimeLimits> {
     let (rpm, burst) = (Some(rpm), Some(burst));
     build_limits(
-        None, None, None, None, rpm, burst, None, None, None, None, None, None, None, None, None,
+        &limit_args(&[]),
+        None,
+        None,
+        None,
+        rpm,
+        burst,
+        None,
+        None,
+        None,
+        None,
+        None,
     )
 }
 

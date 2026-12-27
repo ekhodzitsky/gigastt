@@ -419,7 +419,7 @@ pub(crate) async fn run_serve(
     }
     ensure_bind_allowed(&args.host, args.bind_all)?;
     let mut limits = build_limits(
-        args.config.as_deref(),
+        &args,
         args.idle_timeout_secs,
         args.ws_frame_max_bytes,
         args.body_limit_bytes,
@@ -430,10 +430,6 @@ pub(crate) async fn run_serve(
         args.pool_checkout_timeout_secs,
         args.inference_timeout_secs,
         jobs_override(serve_m, args.enable_jobs),
-        args.jobs_ttl_secs,
-        args.jobs_max,
-        args.jobs_max_bytes,
-        args.jobs_retry,
     )?;
     if let Some(v) = args.max_audio_secs {
         limits.max_audio_secs = v;
@@ -599,7 +595,7 @@ fn validate_stream_ctc_recipe(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_limits(
-    config_path: Option<&str>,
+    args: &ServeArgs,
     idle_timeout_secs: Option<u64>,
     ws_frame_max_bytes: Option<usize>,
     body_limit_bytes: Option<usize>,
@@ -610,12 +606,8 @@ pub(crate) fn build_limits(
     pool_checkout_timeout_secs: Option<u64>,
     inference_timeout_secs: Option<u64>,
     jobs_enabled: Option<bool>,
-    jobs_ttl_secs: Option<u64>,
-    jobs_max: Option<usize>,
-    jobs_max_bytes: Option<usize>,
-    jobs_retry: Option<u32>,
 ) -> anyhow::Result<RuntimeLimits> {
-    let mut limits = if let Some(path) = config_path {
+    let mut limits = if let Some(path) = &args.config {
         server::config::load_config_file(std::path::Path::new(path))?
     } else {
         RuntimeLimits::default()
@@ -651,18 +643,10 @@ pub(crate) fn build_limits(
     if let Some(v) = jobs_enabled {
         limits.jobs_enabled = v;
     }
-    if let Some(v) = jobs_ttl_secs {
-        limits.jobs_ttl_secs = v;
-    }
-    if let Some(v) = jobs_max {
-        limits.jobs_max = v;
-    }
-    if let Some(v) = jobs_max_bytes {
-        limits.jobs_max_bytes = v;
-    }
-    if let Some(v) = jobs_retry {
-        limits.jobs_retry = v;
-    }
+    limits.jobs_ttl_secs = args.jobs_ttl_secs.unwrap_or(limits.jobs_ttl_secs);
+    limits.jobs_max = args.jobs_max.unwrap_or(limits.jobs_max);
+    limits.jobs_max_bytes = args.jobs_max_bytes.unwrap_or(limits.jobs_max_bytes);
+    limits.jobs_retry = args.jobs_retry.unwrap_or(limits.jobs_retry);
     Ok(limits)
 }
 
