@@ -5,31 +5,40 @@ use clap::Parser;
 mod directory;
 mod vad;
 
-crate::test_env::isolated_env_test!(test_only_bilingual_v4_can_omit_fp32,
-    [("GIGASTT_MODEL_PRECISION", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
-        let profile = |family, head, precision| {
-            let mut args = vec![
-                "gigastt", "serve", "--model-family", family, "--model-head", head,
+crate::test_env::isolated_env_test!(test_versioned_profiles_allow_unambiguous_defaults,
+    [("GIGASTT_MODEL_PRECISION", None), ("GIGASTT_LANGUAGE_HINT", None), ("GIGASTT_MODEL_HEAD", None)] => {
+        let profile = |family, options: &[&str]| {
+            let args = [
+                "gigastt", "serve", "--offline", "--model-family", family,
                 "--transcript-style", "raw", "--v4-mkl-runtime-dir", "/tmp/mkl",
             ];
-            if let Some(value) = precision {
-                args.extend(["--model-precision", value]);
-            }
-            crate::Cli::try_parse_from(args)
+            crate::Cli::try_parse_from(args.iter().chain(options))
         };
-        for head in ["rnnt", "ctc"] {
-            let implicit = profile("gigaam_v4", head, None).unwrap();
-            let explicit = profile("gigaam_v4", head, Some("fp32")).unwrap();
+        let multilingual = "gigaam_multilingual_v2";
+        for (family, head) in [("gigaam_v4", "rnnt"), ("gigaam_v4", "ctc"), (multilingual, "rnnt")] {
+            let required = ["--model-head", head];
+            let implicit = profile(family, if family == multilingual { &[] } else { &required }).unwrap();
+            let explicit = profile(family, &["--model-head", head, "--model-precision", "fp32"]).unwrap();
+            assert!(implicit.offline);
             let implicit = implicit.family.resolve().unwrap().unwrap();
             let explicit = explicit.family.resolve().unwrap().unwrap();
             assert_eq!(implicit.head, explicit.head);
             assert_eq!(implicit.style, explicit.style);
             assert_eq!(implicit.mkl_dir, explicit.mkl_dir);
-            assert!(implicit.multilingual_hint.is_none());
-            assert!(profile("gigaam_v4", head, Some("int8")).is_err());
+            assert_eq!(implicit.multilingual_hint.is_some(), family == multilingual);
+            assert!(profile(family, &["--model-head", head, "--model-precision", "int8"]).is_err());
         }
-        let multilingual = profile("gigaam_multilingual_v2", "rnnt", None).unwrap();
-        assert!(multilingual.family.resolve().is_err());
+        assert!(profile("gigaam_v4", &[]).unwrap().family.resolve().is_err());
+        assert!(profile(multilingual, &["--model-head", "ctc"]).unwrap().family.resolve().is_err());
+        use clap::CommandFactory;
+        for name in ["transcribe-batch", "watch"] {
+            let args = crate::Cli::command().try_get_matches_from([
+                "gigastt", name, "in", "out", "--offline", "--model-family", multilingual,
+                "--transcript-style", "raw", "--v4-mkl-runtime-dir", "mkl",
+            ]).unwrap();
+            let error = super::validate_command(&args).unwrap_err();
+            assert!(error.to_string().contains("explicit --model-dir"), "{name}: {error}");
+        }
     },
     [("GIGASTT_MODEL_PRECISION", Some("int8"))] => {
         assert!(crate::Cli::try_parse_from(["gigastt", "serve", "--model-family", "gigaam_v4"]).is_err());
@@ -61,29 +70,18 @@ fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
 
 #[test]
 fn test_multilingual_ctc_is_not_an_available_profile() {
-    let cli = crate::Cli::try_parse_from([
-        "gigastt",
-        "transcribe",
-        "audio.wav",
-        "--model-family",
-        "gigaam_multilingual_v2",
-        "--model-head",
-        "ctc",
-        "--model-precision",
-        "fp32",
-        "--transcript-style",
-        "raw",
-        "--v4-mkl-runtime-dir",
-        "/tmp/mkl",
-        "--language-hint",
-        "ru-en",
-    ])
+    let cli = crate::Cli::try_parse_from(
+        "gigastt transcribe audio.wav --model-family gigaam_multilingual_v2 \
+         --model-head ctc --model-precision fp32 --transcript-style raw \
+         --v4-mkl-runtime-dir /tmp/mkl --language-hint ru-en"
+            .split_whitespace(),
+    )
     .unwrap();
     assert!(cli.family.resolve().is_err());
 }
 
 crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explicit_streaming_selection_but_not_v4_pack,
-    [("GIGASTT_ENCODER_INTRA_THREADS", None)] => {
+    [("GIGASTT_ENCODER_INTRA_THREADS", None), ("GIGASTT_MODEL_HEAD", None), ("GIGASTT_MODEL_PRECISION", None)] => {
         use clap::CommandFactory;
         let args = crate::Cli::command()
             .try_get_matches_from([
@@ -93,10 +91,6 @@ crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explic
                 "gigaam_multilingual_v2",
                 "--model-dir",
                 "multilingual",
-                "--model-head",
-                "rnnt",
-                "--model-precision",
-                "fp32",
                 "--transcript-style",
                 "raw",
                 "--v4-mkl-runtime-dir",
