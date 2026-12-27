@@ -1,4 +1,6 @@
-//! Streaming file and in-memory SHA-256 for engineering tools.
+//! Common file digests and benchmark reports for engineering tools.
+pub mod report;
+
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
