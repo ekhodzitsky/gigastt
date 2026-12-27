@@ -420,11 +420,6 @@ pub(crate) async fn run_serve(
     ensure_bind_allowed(&args.host, args.bind_all)?;
     let mut limits = build_limits(
         &args,
-        args.idle_timeout_secs,
-        args.ws_frame_max_bytes,
-        args.body_limit_bytes,
-        args.rate_limit_per_minute,
-        args.rate_limit_burst,
         args.max_session_secs,
         args.shutdown_drain_secs,
         args.pool_checkout_timeout_secs,
@@ -596,11 +591,6 @@ fn validate_stream_ctc_recipe(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_limits(
     args: &ServeArgs,
-    idle_timeout_secs: Option<u64>,
-    ws_frame_max_bytes: Option<usize>,
-    body_limit_bytes: Option<usize>,
-    rate_limit_per_minute: Option<u32>,
-    rate_limit_burst: Option<u32>,
     max_session_secs: Option<u64>,
     shutdown_drain_secs: Option<u64>,
     pool_checkout_timeout_secs: Option<u64>,
@@ -612,21 +602,13 @@ pub(crate) fn build_limits(
     } else {
         RuntimeLimits::default()
     };
-    if let Some(v) = idle_timeout_secs {
-        limits.idle_timeout_secs = v;
-    }
-    if let Some(v) = ws_frame_max_bytes {
-        limits.ws_frame_max_bytes = v;
-    }
-    if let Some(v) = body_limit_bytes {
-        limits.body_limit_bytes = v;
-    }
-    if let Some(v) = rate_limit_per_minute {
-        limits.rate_limit_per_minute = v;
-    }
-    if let Some(v) = rate_limit_burst {
-        limits.rate_limit_burst = v;
-    }
+    limits.idle_timeout_secs = args.idle_timeout_secs.unwrap_or(limits.idle_timeout_secs);
+    limits.ws_frame_max_bytes = args.ws_frame_max_bytes.unwrap_or(limits.ws_frame_max_bytes);
+    limits.body_limit_bytes = args.body_limit_bytes.unwrap_or(limits.body_limit_bytes);
+    limits.rate_limit_per_minute = args
+        .rate_limit_per_minute
+        .unwrap_or(limits.rate_limit_per_minute);
+    limits.rate_limit_burst = args.rate_limit_burst.unwrap_or(limits.rate_limit_burst);
     limits.validate_rate_limit()?;
     if let Some(v) = max_session_secs {
         limits.max_session_secs = v;
