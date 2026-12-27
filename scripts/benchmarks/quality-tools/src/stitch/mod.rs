@@ -265,6 +265,9 @@ pub(crate) fn sources_hash(root: &Path) -> Result<String> {
         base.join("Cargo.toml"),
     ];
     collect_sources(&base.join("src"), &mut files)?;
+    let support = workspace.join("maintenance/tool-support");
+    files.push(support.join("Cargo.toml"));
+    collect_sources(&support.join("src"), &mut files)?;
     files.sort();
     let mut pins = String::new();
     for file in files {
