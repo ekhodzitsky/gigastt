@@ -418,17 +418,7 @@ pub(crate) async fn run_serve(
         );
     }
     ensure_bind_allowed(&args.host, args.bind_all)?;
-    let mut limits = build_limits(
-        &args,
-        args.max_session_secs,
-        args.shutdown_drain_secs,
-        args.pool_checkout_timeout_secs,
-        args.inference_timeout_secs,
-        jobs_override(serve_m, args.enable_jobs),
-    )?;
-    if let Some(v) = args.max_audio_secs {
-        limits.max_audio_secs = v;
-    }
+    let limits = build_limits(&args, jobs_override(serve_m, args.enable_jobs))?;
     anyhow::ensure!(
         !args.jobs_file_zero_context || limits.jobs_enabled,
         "--jobs-file-zero-context requires --enable-jobs"
@@ -588,15 +578,7 @@ fn validate_stream_ctc_recipe(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_limits(
-    args: &ServeArgs,
-    max_session_secs: Option<u64>,
-    shutdown_drain_secs: Option<u64>,
-    pool_checkout_timeout_secs: Option<u64>,
-    inference_timeout_secs: Option<u64>,
-    jobs_enabled: Option<bool>,
-) -> anyhow::Result<RuntimeLimits> {
+fn build_limits(args: &ServeArgs, jobs_enabled: Option<bool>) -> anyhow::Result<RuntimeLimits> {
     let mut limits = if let Some(path) = &args.config {
         server::config::load_config_file(std::path::Path::new(path))?
     } else {
@@ -610,21 +592,18 @@ pub(crate) fn build_limits(
         .unwrap_or(limits.rate_limit_per_minute);
     limits.rate_limit_burst = args.rate_limit_burst.unwrap_or(limits.rate_limit_burst);
     limits.validate_rate_limit()?;
-    if let Some(v) = max_session_secs {
-        limits.max_session_secs = v;
-    }
-    if let Some(v) = shutdown_drain_secs {
-        limits.shutdown_drain_secs = v;
-    }
-    if let Some(v) = pool_checkout_timeout_secs {
-        limits.pool_checkout_timeout_secs = v;
-    }
-    if let Some(v) = inference_timeout_secs {
-        limits.inference_timeout_secs = v;
-    }
-    if let Some(v) = jobs_enabled {
-        limits.jobs_enabled = v;
-    }
+    limits.max_session_secs = args.max_session_secs.unwrap_or(limits.max_session_secs);
+    limits.shutdown_drain_secs = args
+        .shutdown_drain_secs
+        .unwrap_or(limits.shutdown_drain_secs);
+    limits.pool_checkout_timeout_secs = args
+        .pool_checkout_timeout_secs
+        .unwrap_or(limits.pool_checkout_timeout_secs);
+    limits.inference_timeout_secs = args
+        .inference_timeout_secs
+        .unwrap_or(limits.inference_timeout_secs);
+    limits.max_audio_secs = args.max_audio_secs.unwrap_or(limits.max_audio_secs);
+    limits.jobs_enabled = jobs_enabled.unwrap_or(limits.jobs_enabled);
     limits.jobs_ttl_secs = args.jobs_ttl_secs.unwrap_or(limits.jobs_ttl_secs);
     limits.jobs_max = args.jobs_max.unwrap_or(limits.jobs_max);
     limits.jobs_max_bytes = args.jobs_max_bytes.unwrap_or(limits.jobs_max_bytes);
