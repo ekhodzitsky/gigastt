@@ -185,56 +185,21 @@ pub(super) const STEP_OUTPUTS: &[StreamingTensorSpec] = &[
 ];
 
 pub(super) const DECODER_INPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "x",
-        element: I64,
-        shape: &[-1, 1],
-    },
-    StreamingTensorSpec {
-        name: "hi",
-        element: F32,
-        shape: &[1, -1, 320],
-    },
-    StreamingTensorSpec {
-        name: "ci",
-        element: F32,
-        shape: &[1, -1, 320],
-    },
+    tensor("x", I64, &[-1, 1]),
+    tensor("hi", F32, &[1, -1, 320]),
+    tensor("ci", F32, &[1, -1, 320]),
 ];
 
 pub(super) const DECODER_OUTPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "dec",
-        element: F32,
-        shape: &[-1, 1, 320],
-    },
-    StreamingTensorSpec {
-        name: "ho",
-        element: F32,
-        shape: &[1, -1, 320],
-    },
-    StreamingTensorSpec {
-        name: "co",
-        element: F32,
-        shape: &[1, -1, 320],
-    },
+    tensor("dec", F32, &[-1, 1, 320]),
+    tensor("ho", F32, &[1, -1, 320]),
+    tensor("co", F32, &[1, -1, 320]),
 ];
 
 pub(super) const JOINT_INPUTS: &[StreamingTensorSpec] = &[
-    StreamingTensorSpec {
-        name: "enc",
-        element: F32,
-        shape: &[-1, 768, -1],
-    },
-    StreamingTensorSpec {
-        name: "dec",
-        element: F32,
-        shape: &[-1, 320, 1],
-    },
+    tensor("enc", F32, &[-1, 768, -1]),
+    tensor("dec", F32, &[-1, 320, 1]),
 ];
 
-pub(super) const JOINT_OUTPUTS: &[StreamingTensorSpec] = &[StreamingTensorSpec {
-    name: "joint",
-    element: F32,
-    shape: &[-1, -1, 1, 1025],
-}];
+pub(super) const JOINT_OUTPUTS: &[StreamingTensorSpec] =
+    &[tensor("joint", F32, &[-1, -1, 1, 1025])];
