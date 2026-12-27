@@ -22,7 +22,12 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
     let parsed = StreamingPackDescriptor::parse(&doc).unwrap();
     assert_eq!(parsed.future_context_ms, [160, 320, 640]);
     assert_eq!(parsed.artifacts.len(), 11);
+    assert_eq!(
+        parsed.content_identity(),
+        "2de9bb278f846885bd839415488d73e8aa61c2b177ce2804424491f5fa594694"
+    );
     assert!(super::super::VersionedPackDescriptor::parse(&doc).is_err());
+    let contexts = "future_context_ms = [160, 320, 640]";
     for (old, new) in [
         ("schema_version = 1", "schema_version = 2"),
         ("family = \"gigaam_v4\"", "family = \"gigaam_v3\""),
@@ -34,14 +39,8 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
         ("precision = \"fp32\"", "precision = \"int8\""),
         ("provider = \"cpu\"", "provider = \"auto\""),
         ("styles = [\"raw\", \"e2e\"]", "styles = [\"raw\", \"raw\"]"),
-        (
-            "future_context_ms = [160, 320, 640]",
-            "future_context_ms = [160, 160, 640]",
-        ),
-        (
-            "future_context_ms = [160, 320, 640]",
-            "future_context_ms = [160, 320, 1280]",
-        ),
+        (contexts, "future_context_ms = [160, 160, 640]"),
+        (contexts, "future_context_ms = [160, 320, 1280]"),
         ("left_context_frames = 32", "left_context_frames = 64"),
         (
             "state_schema = \"v4_zapformer_cache_v1\"",
