@@ -1,10 +1,10 @@
 //! Separate immutable comparison builds and measured executable identities.
 use anyhow::{Context, Result, ensure};
+pub use gigastt_tool_support::{digest, file_digest as sha, hex};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -42,28 +42,6 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     let parent = path.parent().context("missing path parent")?;
     let name = path.file_name().context("missing path name")?;
     Ok(absolute(parent)?.join(name))
-}
-
-pub fn digest(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
-pub fn hex(hash: &[u8]) -> String {
-    hash.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn sha(path: &Path) -> Result<String> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let size = file.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        hash.update(&buffer[..size]);
-    }
-    Ok(hex(&hash.finalize()))
 }
 
 pub fn write_json(path: &Path, data: &impl Serialize) -> Result<()> {
