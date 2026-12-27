@@ -86,6 +86,7 @@ fn test_streaming_profile_cache_and_outlet_contract() {
     assert_eq!(outputs[0].name, "pre_encoded");
     let (inputs, outputs) = StreamingArtifactRole::Step.graph_specs().unwrap();
     assert_eq!((inputs.len(), outputs.len()), (59, 58));
+    assert_layer_cache_slots(inputs, outputs);
     assert_eq!(inputs[2].name, "context_frames");
     assert_eq!(inputs[2].shape, &[1]);
     assert_eq!(inputs[58].shape, &[1, 768, 2]);
@@ -190,9 +191,7 @@ fn test_v4_streaming_pack_exact_local_bytes() {
     assert!(super::super::super::reject_versioned_pack(Path::new(&dir)).is_err());
 }
 
-#[test]
-fn test_streaming_layer_cache_slots_match_export_order() {
-    let (inputs, outputs) = StreamingArtifactRole::Step.graph_specs().unwrap();
+fn assert_layer_cache_slots(inputs: &[StreamingTensorSpec], outputs: &[StreamingTensorSpec]) {
     for (i, physical) in V4_STREAMING_LAYER_CACHE_SHAPES.iter().enumerate() {
         let (fixed, dynamic) = match i {
             16..=37 => ([1, 16, 1024], [1, -1, 1024]),
