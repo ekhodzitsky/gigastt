@@ -752,7 +752,6 @@ crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurren
 crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurrent_subscribe_broadcast_and_completion_deliver_terminal | 1	49
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 1	5
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 2	5
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_failed_job_releases_body_after_retries | 1	41
 crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_runs_jobs_in_fifo_order | 1	43
 crates/gigastt/src/server/jobs/tests/store.rs | function lines | test_legacy_store_defaults_preserve_lifecycle_and_retry | 1	52
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_and_job_context | 1	6
