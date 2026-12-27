@@ -65,6 +65,15 @@ PR, schedule or chained triggers. Dispatch only when requested. Required checks
 still apply to merging and publishing; see
 [manual CI operation](docs/performance-regressions.md#manual-ci-operation).
 
+## Local code graph
+
+Use `graphify update .` at a batch boundary to refresh the local AST graph
+without an API key. Inspect `graphify-out/GRAPH_REPORT.md`, then use
+`graphify explain`, `graphify affected` or `graphify path` to locate callers.
+Verify inferred edges and apparent cycles in source. After intentional
+deletions, use `graphify update . --force` to accept a smaller graph.
+Generated files stay local. Graphify is optional and runs outside CI.
+
 ## Source map
 
 | Area | Location |
