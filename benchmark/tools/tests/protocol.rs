@@ -4,7 +4,6 @@ use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
-    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -66,24 +65,6 @@ fn test_http_wait_ready_and_full_body_measurement() {
     worker.join().unwrap();
 }
 
-fn wav_fixture(path: &Path) {
-    let size = 8000u32;
-    let mut bytes = b"RIFF".to_vec();
-    bytes.extend((36 + size).to_le_bytes());
-    bytes.extend(b"WAVEfmt ");
-    bytes.extend(16u32.to_le_bytes());
-    bytes.extend(1u16.to_le_bytes());
-    bytes.extend(1u16.to_le_bytes());
-    bytes.extend(16000u32.to_le_bytes());
-    bytes.extend(32000u32.to_le_bytes());
-    bytes.extend(2u16.to_le_bytes());
-    bytes.extend(16u16.to_le_bytes());
-    bytes.extend(b"data");
-    bytes.extend(size.to_le_bytes());
-    bytes.resize(44 + size as usize, 0);
-    fs::write(path, bytes).unwrap();
-}
-
 fn ws_mock(listener: TcpListener) -> Vec<usize> {
     let (stream, _) = listener.accept().unwrap();
     stream
@@ -123,7 +104,7 @@ fn ws_mock(listener: TcpListener) -> Vec<usize> {
 fn test_streaming_ttfp_reads_partial_during_paced_chunks() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("audio.wav");
-    wav_fixture(&path);
+    wav::write_mono_pcm16(&path, 16000, &[0; 8000]).unwrap();
     assert_eq!(wav::duration(&path).unwrap(), 0.25);
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -145,9 +126,15 @@ fn test_server_preserves_flags_and_terminates_child() {
     let temp = tempfile::tempdir().unwrap();
     let binary = temp.path().join("mock-gigastt");
     let log = temp.path().join("args.txt");
-    fs::write(&binary, "#!/bin/sh\nfor last in \"$@\"; do :; done\nprintf '%s\\n' \"$@\" > \"$last\"\nexec sleep 30\n").unwrap();
+    let mock = r#"#!/bin/sh -e
+for last in "$@"; do :; done
+printf '%s\n' "$@" > "$last.tmp"
+mv "$last.tmp" "$last"
+exec sleep 30
+"#;
+    fs::write(&binary, mock).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let process = Server::start(&Config {
+    let mut process = Server::start(&Config {
         binary: binary.to_str().unwrap(),
         port: 12345,
         variant: "rnnt",
@@ -158,7 +145,12 @@ fn test_server_preserves_flags_and_terminates_child() {
     .unwrap();
     let pid = process.pid();
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !log.exists() && Instant::now() < deadline {
+    while !log.try_exists().unwrap() {
+        if let Some(status) = process.try_wait().unwrap() {
+            let stderr = process.stop().unwrap();
+            panic!("mock exited with {status} before publishing arguments: {stderr}");
+        }
+        assert!(Instant::now() < deadline, "mock argument log timed out");
         thread::sleep(Duration::from_millis(10));
     }
     let args = fs::read_to_string(&log).unwrap();
