@@ -1,38 +1,37 @@
 //! Offline `transcribe` / `transcribe-batch` / `watch` command bodies.
 
-use crate::{TranscribeBatchArgs, WatchArgs, v4_cli::V4Selection};
+use crate::v4_cli::{V4Selection, batch_transcribe_fn};
+use crate::{TranscribeBatchArgs, WatchArgs};
 use clap::Args;
 use gigastt::batch;
 use gigastt::boot::{
     EngineRecipe, ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode,
 };
-use gigastt_core::error::GigasttError;
-use gigastt_core::export::RenderOpts;
-use gigastt_core::inference;
-use gigastt_core::model;
-use gigastt_core::model::ModelVariant;
+use gigastt_core::{error::GigasttError, export::RenderOpts, inference, model};
 
 mod single;
 pub(crate) use single::run_transcribe;
 #[cfg(test)]
 mod tests;
 
-/// Engine / post-processing flags shared by the offline directory commands
-/// (`transcribe-batch`, `watch`). Mirrors the corresponding `transcribe` flags.
 #[derive(Args)]
-pub(crate) struct OfflineEngineArgs {
+pub(crate) struct OfflineModelArgs {
     /// Model directory
     #[arg(long, default_value_t = model::default_model_dir())]
     pub(crate) model_dir: String,
 
-    /// Recognition head to use. Omit to auto-detect from the model directory.
-    /// Env: GIGASTT_MODEL_VARIANT.
-    #[arg(
-        long,
-        env = "GIGASTT_MODEL_VARIANT",
-        value_parser = crate::parse_model_variant
-    )]
-    pub(crate) model_variant: Option<ModelVariant>,
+    /// Use the installed model by default. Download rnnt if none is present.
+    /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
+    /// ml_ctc_large for multilingual recognition.
+    #[arg(long, env = "GIGASTT_MODEL_VARIANT", value_parser = crate::parse_model_variant)]
+    pub(crate) model_variant: Option<model::ModelVariant>,
+}
+
+/// Shared engine settings for directory transcription and watch.
+#[derive(Args)]
+pub(crate) struct OfflineEngineArgs {
+    #[command(flatten)]
+    pub(crate) model: OfflineModelArgs,
 
     /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
     /// Env: GIGASTT_PUNCTUATION.
@@ -147,8 +146,8 @@ pub(crate) struct BatchOutputArgs {
 impl OfflineEngineArgs {
     fn into_recipe(self) -> EngineRecipe {
         EngineRecipe::offline(
-            self.model_dir,
-            self.model_variant,
+            self.model.model_dir,
+            self.model.model_variant,
             self.punctuation,
             self.punct_model_dir,
             self.itn,
@@ -267,8 +266,7 @@ async fn directory_transcribe_fn(
 ) -> anyhow::Result<(batch::TranscribeFn, usize)> {
     if let Some(selection) = selection {
         let transcribe =
-            crate::v4_cli::batch_transcribe_fn(selection, eng.model_dir, eng.v4_gigaam_vad_model)
-                .await?;
+            batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await?;
         return Ok((transcribe, 1));
     }
     let pool_size = eng.pool_size;

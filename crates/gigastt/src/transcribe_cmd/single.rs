@@ -20,8 +20,10 @@ pub(crate) async fn run_transcribe(
         return crate::v4_cli::transcribe(selection, args).await;
     }
     let engine = OfflineEngineArgs {
-        model_dir: args.model_dir,
-        model_variant: args.model_variant,
+        model: super::OfflineModelArgs {
+            model_dir: args.model_dir,
+            model_variant: args.model_variant,
+        },
         punctuation: args.punctuation,
         punct_model_dir: args.punct_model_dir,
         itn: args.itn,
