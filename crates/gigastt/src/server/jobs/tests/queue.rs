@@ -196,24 +196,7 @@ async fn test_queue_timeout_fails_once() {
     // Generous retry budget (3) — the point is that timeout ignores it.
     let _workers = spawn_workers(&store, 1, 3, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(
         job.attempts, 1,
         "inference_timeout must fail once, not retry"
@@ -239,24 +222,7 @@ async fn test_queue_retry_boundary_exhausted_after_max_retries() {
     };
     let _workers = spawn_workers(&store, 1, 1, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 2);
 }
 
@@ -269,24 +235,7 @@ async fn test_queue_done_job_releases_body() {
     };
     let _workers = spawn_workers(&store, 1, 0, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Done) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Done));
+    let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Done).await;
     assert!(job.body.is_empty());
 }
 
@@ -300,33 +249,9 @@ async fn test_queue_failed_job_releases_body_after_retries() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
     let lens = Arc::new(Mutex::new(Vec::new()));
     let executor = BodyLenRecorder { lens: lens.clone() };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        1,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 1, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Failed).await;
     // Both attempts received the full upload; the body is released only
     // once the job reaches a terminal state.
     assert_eq!(*lens.lock(), vec![11, 11]);
