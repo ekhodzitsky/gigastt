@@ -232,24 +232,8 @@ pub async fn transcribe_stream(
                 "invalid_commit_policy",
             )
         })?;
-    if body.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        ));
-    }
-
-    // Defence-in-depth early reject; matches `/v1/transcribe` — see that
-    // handler for the rationale.
     let limits = state.limits.load();
-    if body.len() > limits.body_limit_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request body exceeds the configured size limit",
-            "payload_too_large",
-        ));
-    }
+    super::transcribe::validate_audio_body(&body, &limits)?;
 
     // Checkout a session triplet from the batch pool BEFORE decoding. SSE file
     // transcription decodes and transcribes the *entire* upload (holding the

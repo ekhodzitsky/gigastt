@@ -81,7 +81,7 @@ pub struct DiarizationNotice {
 /// successful or unrequested diarization leaves the response shape untouched.
 /// Every declined case carries a distinct `reason`, and the duration ceiling
 /// also carries the input and ceiling seconds.
-pub(super) fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> {
+fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> {
     match outcome {
         DiarizationOutcome::Applied => None,
         DiarizationOutcome::NoSpeakerModel => Some(DiarizationNotice {
@@ -203,6 +203,25 @@ pub(super) async fn reserve_batch_slot(
     Ok(guard.into_owned())
 }
 
+/// Enforce the current upload limit even when a handler bypasses DefaultBodyLimit.
+pub(super) fn validate_audio_body(body: &[u8], limits: &RuntimeLimits) -> Result<(), ApiError> {
+    if body.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Empty request body",
+            "empty_body",
+        ));
+    }
+    if body.len() > limits.body_limit_bytes {
+        return Err(api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Request body exceeds the configured size limit",
+            "payload_too_large",
+        ));
+    }
+    Ok(())
+}
+
 /// Shared file-transcription pipeline used by `/v1/transcribe` and the
 /// OpenAI-compatible `/v1/audio/transcriptions` alias. Returns the engine
 /// result so each surface can shape its own response envelope.
@@ -212,28 +231,8 @@ pub(super) async fn run_file_transcription(
     params: &ExportParams,
     diar_sink: Option<Arc<OnceLock<DiarizationOutcome>>>,
 ) -> Result<gigastt_core::inference::TranscribeResult, ApiError> {
-    if body.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        ));
-    }
-
-    // Defence-in-depth: `DefaultBodyLimit` already rejects oversized bodies
-    // before they reach this handler, but a mis-ordered middleware stack or
-    // a `Content-Length`-spoofing client could still deliver too many bytes.
-    // The explicit 413 keeps the REST contract honest and gives clients a
-    // machine-readable `payload_too_large` code alongside the spec-conformant
-    // status. Cheap: `Bytes::len()` is a load, not a walk.
     let limits = state.limits.load();
-    if body.len() > limits.body_limit_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request body exceeds the configured size limit",
-            "payload_too_large",
-        ));
-    }
+    validate_audio_body(&body, &limits)?;
 
     let split_channels = params.channels.as_deref() == Some("split");
     let request_diarization = params.diarization == Some(true);
@@ -453,34 +452,29 @@ pub async fn transcribe(
     let diar_sink: Option<Arc<OnceLock<DiarizationOutcome>>> =
         (params.diarization == Some(true)).then(|| Arc::new(OnceLock::new()));
     let result = run_file_transcription(&state, body, &params, diar_sink.clone()).await?;
-    if let Some(rendered) = render_export_response(&result, &params)? {
-        // Export formats (SRT/VTT/TSV/plain text) have no field for a capability
-        // notice; it surfaces on the JSON path below.
+    let outcome = diar_sink.as_ref().and_then(|sink| sink.get().copied());
+    render_transcript(result, &params, outcome)
+}
+
+pub(super) fn render_transcript(
+    result: gigastt_core::inference::TranscribeResult,
+    params: &ExportParams,
+    outcome: Option<DiarizationOutcome>,
+) -> Result<Response, ApiError> {
+    if let Some(rendered) = render_export_response(&result, params)? {
         Ok(rendered)
     } else {
-        // Default JSON response. `?segments=true` adds a cue-grouped
-        // `segments` array (same boundaries as SRT/VTT) alongside the
-        // unchanged top-level `text` / `words` / `duration`; absent
-        // otherwise so existing clients see the exact same shape.
-        let segments = if params.segments.unwrap_or(false) {
-            Some(gigastt_core::export::to_transcript_segments(&result.words))
-        } else {
-            None
-        };
-        // Attach a diarization notice only when diarization was requested and
-        // declined (ceiling / no model / pipeline error); `Applied` and the
-        // not-requested case leave the field absent.
-        let diarization = diar_sink
-            .as_ref()
-            .and_then(|sink| sink.get().copied())
-            .and_then(diarization_notice);
+        let segments = params
+            .segments
+            .unwrap_or(false)
+            .then(|| gigastt_core::export::to_transcript_segments(&result.words));
         Ok(Json(TranscribeResponse {
             text: result.text,
             words: result.words,
             duration: result.duration_s,
             confidence: result.confidence,
             segments,
-            diarization,
+            diarization: outcome.and_then(diarization_notice),
         })
         .into_response())
     }

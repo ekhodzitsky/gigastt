@@ -1,3 +1,4 @@
+use super::ServeArgs;
 use super::bind::is_loopback_host;
 use super::{build_limits, build_server_config, ensure_bind_allowed, ensure_metrics_bind_allowed};
 use crate::test_env::isolated_env_test;
@@ -41,36 +42,32 @@ fn test_is_loopback_host_ipv6_bracketed() {
     assert!(!is_loopback_host("[2001:db8::1]"));
 }
 
+// Isolate CLI limits from the environment of the parent test runner.
+fn limit_args(flags: &[&str]) -> ServeArgs {
+    use clap::{Args, FromArgMatches};
+    let matches = ServeArgs::augment_args(clap::Command::new("serve"))
+        .mut_args(|arg| arg.env(None))
+        .get_matches_from(std::iter::once("serve").chain(flags.iter().copied()));
+    ServeArgs::from_arg_matches(&matches).unwrap()
+}
+
 #[test]
 fn test_build_limits_defaults_when_no_config() {
-    let limits = build_limits(
-        None, None, None, None, None, None, None, None, None, None, None, None, None, None, None,
-    )
-    .unwrap();
+    let limits = build_limits(&limit_args(&[]), None).unwrap();
     assert_eq!(limits.idle_timeout_secs, 300);
     assert_eq!(limits.ws_frame_max_bytes, 512 * 1024);
 }
 
 #[test]
 fn test_build_limits_job_overrides() {
-    let limits = build_limits(
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(true),
-        Some(7200),
-        Some(50),
-        Some(2 * 1024 * 1024),
-        Some(5),
-    )
-    .unwrap();
+    let args = limit_args(&[
+        "--enable-jobs",
+        "--jobs-ttl-secs=7200",
+        "--jobs-max=50",
+        "--jobs-max-bytes=2097152",
+        "--jobs-retry=5",
+    ]);
+    let limits = build_limits(&args, Some(args.enable_jobs)).unwrap();
     assert!(limits.jobs_enabled);
     assert_eq!(limits.jobs_ttl_secs, 7200);
     assert_eq!(limits.jobs_max, 50);
@@ -80,24 +77,18 @@ fn test_build_limits_job_overrides() {
 
 #[test]
 fn test_build_limits_applies_overrides() {
-    let limits = build_limits(
-        None,
-        Some(600),
-        Some(1024),
-        Some(10 * 1024 * 1024),
-        Some(60),
-        Some(20),
-        Some(1800),
-        Some(5),
-        Some(15),
-        Some(45),
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    let args = limit_args(&[
+        "--idle-timeout-secs=600",
+        "--ws-frame-max-bytes=1024",
+        "--body-limit-bytes=10485760",
+        "--rate-limit-per-minute=60",
+        "--rate-limit-burst=20",
+        "--max-session-secs=1800",
+        "--shutdown-drain-secs=5",
+        "--pool-checkout-timeout-secs=15",
+        "--inference-timeout-secs=45",
+    ]);
+    let limits = build_limits(&args, None).unwrap();
     assert_eq!(limits.idle_timeout_secs, 600);
     assert_eq!(limits.ws_frame_max_bytes, 1024);
     assert_eq!(limits.body_limit_bytes, 10 * 1024 * 1024);
@@ -112,10 +103,8 @@ fn test_build_limits_applies_overrides() {
 fn limits_from_file(toml: &str, jobs: Option<bool>) -> anyhow::Result<RuntimeLimits> {
     let file = tempfile::NamedTempFile::new()?;
     std::fs::write(file.path(), toml)?;
-    let path = Some(file.path().to_str().unwrap());
-    build_limits(
-        path, None, None, None, None, None, None, None, None, None, jobs, None, None, None, None,
-    )
+    let args = limit_args(&["--config", file.path().to_str().unwrap()]);
+    build_limits(&args, jobs)
 }
 
 fn jobs_enabled(toml: &str, flag: Option<&str>) -> bool {
@@ -148,15 +137,27 @@ fn test_build_limits_with_valid_config_file() {
 }
 
 #[test]
+fn test_explicit_zero_overrides_configured_audio_limit() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "max_audio_secs = 30").unwrap();
+    let path = file.path().to_str().unwrap();
+    let inherited = limit_args(&["--config", path]);
+    let unlimited = limit_args(&["--config", path, "--max-audio-secs=0"]);
+    assert_eq!(build_limits(&inherited, None).unwrap().max_audio_secs, 30);
+    assert_eq!(build_limits(&unlimited, None).unwrap().max_audio_secs, 0);
+}
+
+#[test]
 fn test_build_limits_with_invalid_config_file() {
     assert!(limits_from_file("not valid toml {{{", None).is_err());
 }
 
 fn limits_with_rate(rpm: u32, burst: u32) -> anyhow::Result<RuntimeLimits> {
-    let (rpm, burst) = (Some(rpm), Some(burst));
-    build_limits(
-        None, None, None, None, rpm, burst, None, None, None, None, None, None, None, None, None,
-    )
+    let args = limit_args(&[
+        &format!("--rate-limit-per-minute={rpm}"),
+        &format!("--rate-limit-burst={burst}"),
+    ]);
+    build_limits(&args, None)
 }
 
 #[test]

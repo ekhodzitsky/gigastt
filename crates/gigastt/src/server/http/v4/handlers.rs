@@ -2,9 +2,8 @@
 use super::super::{
     ReadinessResponse,
     error::{ApiError, api_error},
-    export::{ExportParams, render_export_response},
     stream::sse_data_payload,
-    transcribe::TranscribeResponse,
+    transcribe::render_transcript,
 };
 use super::{
     FileFamily, FileParams, FileRunner, FileState, api_run_error, style_name, unsupported,
@@ -35,25 +34,6 @@ use std::{
     time::Duration,
 };
 
-fn normal_response(result: TranscribeResult, params: &ExportParams) -> Result<Response, ApiError> {
-    if let Some(response) = render_export_response(&result, params)? {
-        return Ok(response);
-    }
-    let segments = params
-        .segments
-        .unwrap_or(false)
-        .then(|| gigastt_core::export::to_transcript_segments(&result.words));
-    Ok(Json(TranscribeResponse {
-        text: result.text,
-        words: result.words,
-        duration: result.duration_s,
-        confidence: result.confidence,
-        segments,
-        diarization: None,
-    })
-    .into_response())
-}
-
 pub(super) async fn transcribe(
     State(state): State<Arc<FileState>>,
     uri: Uri,
@@ -68,7 +48,7 @@ pub(super) async fn transcribe(
         .run(permit.retain(body), hint, Arc::new(AtomicBool::new(false)))
         .await
         .map_err(|e| api_run_error(e, &state.runner))?;
-    normal_response(result, &params.export)
+    render_transcript(result, &params.export, None)
 }
 
 fn final_payload(result: TranscribeResult) -> String {
