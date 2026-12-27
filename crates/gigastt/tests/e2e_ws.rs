@@ -32,6 +32,13 @@ async fn expect_final(stream: &mut WsStream, timeout_secs: u64) -> serde_json::V
     }
 }
 
+async fn configure_rate(sink: &mut WsSink, rate: u32) {
+    let config = serde_json::json!({"type": "configure", "sample_rate": rate});
+    sink.send(Message::Text(config.to_string().into()))
+        .await
+        .unwrap();
+}
+
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_ws_commit_policies_preserve_legacy_text_through_window_slides() {
@@ -341,13 +348,7 @@ async fn test_ws_configure_valid_sample_rate() {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
     // Configure to 16kHz
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     // 1 second of PCM16 silence at 16kHz = 32000 bytes
     let silence = common::generate_pcm16_silence(1.0, 16000);
@@ -372,13 +373,7 @@ async fn test_ws_configure_invalid_sample_rate() {
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 7000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 7000).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
@@ -411,13 +406,7 @@ async fn test_ws_configure_after_audio() {
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
     // Now try to configure — should be rejected
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
@@ -758,13 +747,7 @@ async fn test_ws_max_session_precheck() {
 async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": rate}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, rate).await;
 
     // ~0.3 s of silence at the configured rate.
     let silence = common::generate_pcm16_silence(0.3, rate);
@@ -950,13 +933,7 @@ async fn test_ws_multiple_configure_last_wins() {
 
     // First configure 8kHz, then re-configure to 16kHz before any audio.
     for rate in [8000u32, 16000u32] {
-        sink.send(Message::Text(
-            serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": rate}))
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
+        configure_rate(&mut sink, rate).await;
     }
 
     // Audio at 16kHz (the last-configured rate); 16kHz is the passthrough path.
@@ -1013,13 +990,7 @@ async fn test_ws_tone_audio_produces_final_text() {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
     // A real (non-silent) tone at 16kHz so the encoder genuinely runs.
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let tone = common::generate_pcm16_tone(0.5, 16000, 220.0);
     for chunk in tone.chunks(3200) {
