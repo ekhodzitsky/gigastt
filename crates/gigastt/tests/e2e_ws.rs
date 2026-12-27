@@ -9,6 +9,12 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+async fn send_stop(sink: &mut WsSink) {
+    sink.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
+}
+
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_ws_commit_policies_preserve_legacy_text_through_window_slides() {
@@ -245,13 +251,7 @@ async fn test_ws_audio_produces_final() {
     }
 
     // Send Stop
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain any Partial messages; we only care about Final
     loop {
@@ -290,13 +290,7 @@ async fn test_ws_stop_without_audio() {
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
@@ -343,13 +337,7 @@ async fn test_ws_configure_valid_sample_rate() {
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
     // Send Stop
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain Partials, expect Final (not Error)
     loop {
@@ -460,13 +448,7 @@ async fn test_ws_malformed_json() {
         .unwrap();
 
     // Connection must NOT be closed; send Stop and expect Final
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain until Final (server silently ignores malformed messages)
     loop {
@@ -549,13 +531,7 @@ async fn test_ws_concurrent_4_clients() {
             assert_eq!(v["type"], "ready", "Client {i} did not receive Ready");
 
             // Send Stop
-            sink.send(Message::Text(
-                serde_json::to_string(&serde_json::json!({"type": "stop"}))
-                    .unwrap()
-                    .into(),
-            ))
-            .await
-            .unwrap();
+            send_stop(&mut sink).await;
 
             // Should receive Final
             let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
