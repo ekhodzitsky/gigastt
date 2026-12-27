@@ -5,19 +5,7 @@ use std::io::{Read, Seek, Write};
 
 pub const CHUNK: usize = 1024 * 1024;
 
-pub fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        output.push(char::from(DIGITS[usize::from(byte & 15)]));
-    }
-    output
-}
-
-pub fn hash_bytes(bytes: &[u8]) -> String {
-    hex(Sha256::digest(bytes).as_slice())
-}
+pub use gigastt_tool_support::{digest as hash_bytes, hex};
 
 pub fn expected_digest(value: &str) -> Result<String> {
     ensure!(
