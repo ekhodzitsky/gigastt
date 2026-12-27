@@ -230,6 +230,30 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
     }
 }
 
+async fn close_expired(
+    sink: &mut frames::WsSink,
+    engine: &Arc<Engine>,
+    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
+) {
+    // Final first: the cap is a truncation, not a failed empty session.
+    let _ = flush_and_final(sink, engine, state_opt).await;
+    let _ = send_server_message(
+        sink,
+        &ServerMessage::Error {
+            message: "Maximum session duration exceeded".into(),
+            code: "max_session_duration_exceeded".into(),
+            retry_after_ms: None,
+        },
+    )
+    .await;
+    let _ = sink
+        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+            code: 1008,
+            reason: "max session duration".into(),
+        })))
+        .await;
+}
+
 /// Runs the WebSocket session loop. The reservation is consumed and returned
 /// to the pool automatically when the function returns (or on panic unwind).
 async fn handle_ws_inner(
@@ -329,23 +353,7 @@ async fn handle_ws_inner(
                 max_session_secs = limits.max_session_secs,
                 "Session cap reached — closing WS"
             );
-            // Final first: the cap is a truncation, not a failed empty session.
-            let _ = flush_and_final(&mut sink, engine, &mut state_opt).await;
-            let _ = send_server_message(
-                &mut sink,
-                &ServerMessage::Error {
-                    message: "Maximum session duration exceeded".into(),
-                    code: "max_session_duration_exceeded".into(),
-                    retry_after_ms: None,
-                },
-            )
-            .await;
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1008,
-                    reason: "max session duration".into(),
-                })))
-                .await;
+            close_expired(&mut sink, engine, &mut state_opt).await;
             break Ok(());
         }
 
@@ -355,19 +363,8 @@ async fn handle_ws_inner(
             // drain path is deterministic.
             biased;
 
-            _ = cancel.cancelled() => {
-                tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
-                // Best-effort: the socket may already be dead if the peer
-                // closed first, so every send is swallowed.
-                let _ = flush_and_final(&mut sink, engine, &mut state_opt).await;
-                let _ = sink
-                    .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                        code: 1001,
-                        reason: "server shutdown".into(),
-                    })))
-                    .await;
-                break Ok(());
-            }
+            // Cancellation is sticky. The pre-check above owns shutdown and runs first.
+            _ = cancel.cancelled() => continue,
 
             _ = tokio::time::sleep_until(session_deadline) => {
                 tracing::warn!(
@@ -375,23 +372,7 @@ async fn handle_ws_inner(
                     max_session_secs = limits.max_session_secs,
                     "Session cap reached — closing WS"
                 );
-                // Final first: the cap is a truncation, not a failed empty session.
-                let _ = flush_and_final(&mut sink, engine, &mut state_opt).await;
-                let _ = send_server_message(
-                    &mut sink,
-                    &ServerMessage::Error {
-                        message: "Maximum session duration exceeded".into(),
-                        code: "max_session_duration_exceeded".into(),
-                        retry_after_ms: None,
-                    },
-                )
-                .await;
-                let _ = sink
-                    .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                        code: 1008,
-                        reason: "max session duration".into(),
-                    })))
-                    .await;
+                close_expired(&mut sink, engine, &mut state_opt).await;
                 break Ok(());
             }
 
