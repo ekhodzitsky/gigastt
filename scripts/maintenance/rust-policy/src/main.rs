@@ -11,6 +11,8 @@ mod directory_policy;
 mod python_scope;
 mod safety;
 
+const MAX_RUST_LINES: usize = 172_000;
+
 type Findings = BTreeMap<String, usize>;
 
 fn separate_test(path: &str) -> bool {
@@ -145,7 +147,15 @@ fn maintained_paths(root: &Path) -> Vec<String> {
         .collect()
 }
 
+fn check_project_size(lines: usize) {
+    assert!(
+        lines <= MAX_RUST_LINES,
+        "Rust project has {lines} physical lines, maximum {MAX_RUST_LINES} including tests"
+    );
+}
+
 fn scan(root: &Path, paths: &[String]) -> Findings {
+    let mut total = 0;
     let mut sizes = Findings::new();
     let mut findings = Findings::new();
     for path in paths {
@@ -154,7 +164,9 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
         }
         if path.ends_with(".rs") {
             let source = fs::read_to_string(root.join(path)).expect("read Rust source");
-            count_lines(&mut sizes, path, source.lines().count());
+            let lines = source.lines().count();
+            total += lines;
+            count_lines(&mut sizes, path, lines);
             findings.extend(scan_rust(path, &source));
         } else if path.ends_with(".md") {
             let source = fs::read_to_string(root.join(path)).expect("read Markdown");
@@ -164,6 +176,7 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
             }
         }
     }
+    check_project_size(total);
     findings.extend(oversized(sizes));
     findings
 }

@@ -89,6 +89,8 @@ still apply to merging and publishing; see
 - Apply 4-40-400 to Rust code. At most four arguments including `self`,
   40 physical lines per function and 400 per file. Target 4,000–8,000
   implementation lines per crate. Smaller is fine. Keep tests in separate files.
+- Cap the repository at 172,000 physical Rust lines including tests and tools.
+  Aim for 100,000–120,000 while preserving quality, coverage and performance.
 
 - Use `anyhow` for internal errors and typed `GigasttError` at the public API.
   Convert ORT errors to `RuntimeError` at the runtime seam.

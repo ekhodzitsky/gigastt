@@ -75,3 +75,14 @@ fn test_crate_limit_counts_implementation_across_files() {
     count_lines(&mut sizes, "a/src/bin/tool.rs", 1);
     assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 8_001);
 }
+
+#[test]
+fn test_project_accepts_172000_lines() {
+    check_project_size(172_000);
+}
+
+#[test]
+#[should_panic(expected = "172001 physical lines")]
+fn test_project_rejects_172001_lines() {
+    check_project_size(172_001);
+}

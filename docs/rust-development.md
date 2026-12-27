@@ -37,6 +37,7 @@ Compare the same workload and verify output equivalence before retaining a hint.
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
 | Crate implementation lines | 8,000 |
+| All maintained Rust files combined, including tests and tools | 172,000 |
 | Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
@@ -44,6 +45,13 @@ Keep functions within four arguments including `self` and 40 physical lines.
 Keep each Rust file within 400 physical lines, including separate test files.
 Aim for 4,000–8,000 implementation lines per crate. Smaller crates are fine.
 Split by responsibility. Existing excess is recorded in the debt baseline.
+
+The repository ceiling counts every physical line of maintained `.rs` files,
+including blank lines, comments, tests, examples and benchmarks. It has no
+baseline exceptions. Work toward 100,000–120,000 lines by deleting redundant
+logic and consolidating equivalent implementations. Preserve test coverage,
+recognition quality, latency, throughput and memory budgets. Verify affected
+workloads against the accepted revision before retaining a reduction.
 Use meaningful Rust names and avoid opaque boolean flags. Do not create an
 argument bundle solely to pass the limit. Preserve performance-sensitive
 interfaces and required ABI signatures when reviewing existing exceptions.
