@@ -52,14 +52,17 @@ The custom WER benchmark defaults to model-free self-tests; explicit `--run`
 is needed for corpus execution. Unit tests use synthetic inputs; model-dependent
 tests are explicitly ignored until selected below.
 
-For an ordinary commit, run the focused regression first. Stage the intended
-files and inspect the staged diff. Check that the worktree matches the index
-with `git diff --exit-code` and that `git ls-files --others --exclude-standard`
-reports no untracked inputs.
-Run the documentation drift check and its tests. With `.githooks` enabled,
-the normal commit runs the full Rust suite above, checks staged public
-content and runs the installed typo checker. Count a full hook only after it
-exits successfully. Manual CI validates the resulting commit on GitHub.
+Accumulate small, reversible commits locally. The commit hooks check staged
+whitespace, public content and commit messages. Run focused regressions as
+needed. Push the finished batch from a clean checkout. The pre-push hook
+checks outgoing history and runs `bash scripts/check-local-batch.sh` once for
+the batch, including the Rust tools, workspace suites, installed typo checker
+and documentation drift check. Each outgoing tip must match the checked-out
+tree. Deletion-only pushes require just the publication check.
+
+Use one short-lived review branch per batch. Remove it after merge. Reserve
+tags for published versions and downloadable assets. Dispatch the two manual
+GitHub workflows once on the final review commit when requested.
 
 Keep the Cargo target directory owned by one worktree and revision. Record
 its path and allocated size alongside the toolchain, build flags, native

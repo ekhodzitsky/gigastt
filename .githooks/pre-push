@@ -1,3 +1,22 @@
 #!/bin/bash
 set -euo pipefail
-cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication -- --pre-push
+
+updates=$(mktemp)
+trap 'rm -f "$updates"' EXIT
+cat > "$updates"
+cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication -- --pre-push < "$updates"
+
+# Deletions have no candidate tree. Check the batch once for all other updates.
+validate=false
+while read -r local_ref local_oid remote_ref remote_oid; do
+    [[ "$local_oid" =~ ^0+$ ]] && continue
+    if ! git diff --quiet HEAD "$local_oid" --; then
+        echo "Check out the tree for $local_ref before pushing $remote_ref." >&2
+        exit 1
+    fi
+    validate=true
+done < "$updates"
+
+if "$validate"; then
+    bash scripts/check-local-batch.sh
+fi

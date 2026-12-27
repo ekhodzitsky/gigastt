@@ -37,7 +37,7 @@ export CFLAGS="${CFLAGS:+$CFLAGS }-I$OPENSSL_INCLUDE_DIR/x86_64-linux-gnu"
 Only add that flag when the directory exists. Both headers and link libraries
 must come from a compatible OpenSSL installation. With system packages, leave
 these overrides unset and let `pkg-config --cflags --libs openssl` discover them.
-The same environment must be available to Git's pre-commit hook. No temporary
+The same environment must be available to Git's pre-push hook. No temporary
 helper script or dependency-feature change is required.
 
 ```sh
@@ -54,14 +54,14 @@ cargo fmt --all -- --check
 ```
 
 During development, use [focused package and module tests](../docs/testing.md#focused-development-loop).
-The normal commit hook runs the full model-free workspace suite. See the
+Push the completed local batch once for full model-free verification. See the
 [local verification procedure](../docs/testing.md#full-model-free-merge-checks) for standalone checks and exact-tree rebases. The custom
 WER benchmark runs model-free checks by default; explicit `--run` enables corpus
 execution, and `--run --required` enables the bundled quality gate.
 
-Enable the repository hooks once. Pre-commit checks public content, the Rust
-checks above and [`typos`](https://github.com/crate-ci/typos); commit-msg and
-pre-push also check publication metadata:
+Enable the repository hooks once. Commit hooks check whitespace, public
+content and messages. Pre-push checks publication metadata and runs the
+[local batch checks](../scripts/check-local-batch.sh) on the clean candidate tree.
 
 ```sh
 git config core.hooksPath .githooks
