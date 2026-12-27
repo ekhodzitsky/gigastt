@@ -692,28 +692,17 @@ fn cli_transcribe_codec_without_sample_rate_fails() {
     );
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
-#[test]
-fn cli_transcribe_g722_wav() {
-    // G.722-in-WAV (format tag 0x0064/0x028F) is decoded by ryf
-    // through the ordinary file path — no flags needed.
+fn check_codec_transcript(path: &str, label: &str, flags: &[&str]) {
     let md = common::model_dir();
     let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech_g722.wav"),
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
+        .args(["transcribe", path])
+        .args(flags)
+        .args(["--model-dir", &md, "--punctuation", "off", "--itn", "off"])
         .output()
         .expect("run");
     assert!(
         out.status.success(),
-        "G.722 WAV transcribe failed: {}",
+        "{label} transcribe failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
@@ -721,7 +710,19 @@ fn cli_transcribe_g722_wav() {
         ["шестьдесят", "тенге", "стоить"]
             .iter()
             .any(|kw| stdout.contains(kw)),
-        "G.722 WAV transcript must contain a reference keyword, got: {stdout}"
+        "{label} transcript must contain a reference keyword, got: {stdout}"
+    );
+}
+
+#[ignore = "requires the GigaAM model (~225 MB INT8)"]
+#[test]
+fn cli_transcribe_g722_wav() {
+    // G.722-in-WAV (format tag 0x0064/0x028F) is decoded by ryf
+    // through the ordinary file path — no flags needed.
+    check_codec_transcript(
+        &format!("{TELEPHONY_DIR}/speech_g722.wav"),
+        "G.722 WAV",
+        &[],
     );
 }
 
@@ -729,35 +730,10 @@ fn cli_transcribe_g722_wav() {
 #[test]
 fn cli_transcribe_raw_ulaw_with_codec_flags() {
     // Headerless μ-law stream decoded via --codec/--sample-rate.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech.ulaw"),
-            "--codec",
-            "pcmu",
-            "--sample-rate",
-            "8000",
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "raw μ-law transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    assert!(
-        ["шестьдесят", "тенге", "стоить"]
-            .iter()
-            .any(|kw| stdout.contains(kw)),
-        "raw μ-law transcript must contain a reference keyword, got: {stdout}"
+    check_codec_transcript(
+        &format!("{TELEPHONY_DIR}/speech.ulaw"),
+        "raw μ-law",
+        &["--codec", "pcmu", "--sample-rate", "8000"],
     );
 }
 
@@ -773,32 +749,7 @@ const OPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/opus
 fn cli_transcribe_opus_files() {
     // OGG/Opus and .opus are decoded by the Opura fallback through the
     // ordinary file path — no flags needed.
-    let md = common::model_dir();
     for fixture in ["speech_16k.ogg", "speech_telegram.ogg", "speech.opus"] {
-        let out = Command::new(bin())
-            .args([
-                "transcribe",
-                &format!("{OPUS_DIR}/{fixture}"),
-                "--model-dir",
-                &md,
-                "--punctuation",
-                "off",
-                "--itn",
-                "off",
-            ])
-            .output()
-            .expect("run");
-        assert!(
-            out.status.success(),
-            "{fixture} transcribe failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        assert!(
-            ["шестьдесят", "тенге", "стоить"]
-                .iter()
-                .any(|kw| stdout.contains(kw)),
-            "{fixture} transcript must contain a reference keyword, got: {stdout}"
-        );
+        check_codec_transcript(&format!("{OPUS_DIR}/{fixture}"), fixture, &[]);
     }
 }
