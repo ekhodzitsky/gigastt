@@ -12,7 +12,8 @@ require_clean_tree() {
 }
 
 require_clean_tree
-revision=$(git rev-parse HEAD)
+revision=${1:-$(git rev-parse HEAD)}
+[[ "$(git rev-parse HEAD)" == "$revision" ]]
 cargo fmt --all --check
 bash scripts/check-rust-tools.sh
 cargo clippy --locked --workspace --all-targets -- -D warnings
