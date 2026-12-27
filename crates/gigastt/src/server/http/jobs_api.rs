@@ -16,9 +16,9 @@ use super::super::jobs::{
 };
 
 use super::error::{ApiError, api_error};
-use super::export::{ExportParams, render_export_response};
+use super::export::ExportParams;
 use super::state::{AppState, JobServerState};
-use super::transcribe::TranscribeResponse;
+use super::transcribe::render_transcript;
 
 /// POST /v1/jobs response.
 #[derive(Serialize)]
@@ -190,10 +190,6 @@ pub(super) async fn get_job_result_for(
             "job_not_finished",
         ));
     }
-    // Read before `result` is moved out below; the outcome is `Copy`.
-    let diarization = job
-        .diarization
-        .and_then(super::transcribe::diarization_notice);
     let Some(result) = job.result else {
         tracing::error!(job_id = %id, "Done job is missing result");
         return Err(api_error(
@@ -202,24 +198,7 @@ pub(super) async fn get_job_result_for(
             "internal",
         ));
     };
-    if let Some(rendered) = render_export_response(&result, &job.params)? {
-        Ok(rendered)
-    } else {
-        let segments = if job.params.segments.unwrap_or(false) {
-            Some(gigastt_core::export::to_transcript_segments(&result.words))
-        } else {
-            None
-        };
-        Ok(Json(TranscribeResponse {
-            text: result.text,
-            words: result.words,
-            duration: result.duration_s,
-            confidence: result.confidence,
-            segments,
-            diarization,
-        })
-        .into_response())
-    }
+    render_transcript(result, &job.params, job.diarization)
 }
 
 /// DELETE /v1/jobs/{id} — cancel a queued or processing job.

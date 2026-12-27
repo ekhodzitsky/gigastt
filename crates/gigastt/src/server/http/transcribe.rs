@@ -81,7 +81,7 @@ pub struct DiarizationNotice {
 /// successful or unrequested diarization leaves the response shape untouched.
 /// Every declined case carries a distinct `reason`, and the duration ceiling
 /// also carries the input and ceiling seconds.
-pub(super) fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> {
+fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> {
     match outcome {
         DiarizationOutcome::Applied => None,
         DiarizationOutcome::NoSpeakerModel => Some(DiarizationNotice {
@@ -452,34 +452,29 @@ pub async fn transcribe(
     let diar_sink: Option<Arc<OnceLock<DiarizationOutcome>>> =
         (params.diarization == Some(true)).then(|| Arc::new(OnceLock::new()));
     let result = run_file_transcription(&state, body, &params, diar_sink.clone()).await?;
-    if let Some(rendered) = render_export_response(&result, &params)? {
-        // Export formats (SRT/VTT/TSV/plain text) have no field for a capability
-        // notice; it surfaces on the JSON path below.
+    let outcome = diar_sink.as_ref().and_then(|sink| sink.get().copied());
+    render_transcript(result, &params, outcome)
+}
+
+pub(super) fn render_transcript(
+    result: gigastt_core::inference::TranscribeResult,
+    params: &ExportParams,
+    outcome: Option<DiarizationOutcome>,
+) -> Result<Response, ApiError> {
+    if let Some(rendered) = render_export_response(&result, params)? {
         Ok(rendered)
     } else {
-        // Default JSON response. `?segments=true` adds a cue-grouped
-        // `segments` array (same boundaries as SRT/VTT) alongside the
-        // unchanged top-level `text` / `words` / `duration`; absent
-        // otherwise so existing clients see the exact same shape.
-        let segments = if params.segments.unwrap_or(false) {
-            Some(gigastt_core::export::to_transcript_segments(&result.words))
-        } else {
-            None
-        };
-        // Attach a diarization notice only when diarization was requested and
-        // declined (ceiling / no model / pipeline error); `Applied` and the
-        // not-requested case leave the field absent.
-        let diarization = diar_sink
-            .as_ref()
-            .and_then(|sink| sink.get().copied())
-            .and_then(diarization_notice);
+        let segments = params
+            .segments
+            .unwrap_or(false)
+            .then(|| gigastt_core::export::to_transcript_segments(&result.words));
         Ok(Json(TranscribeResponse {
             text: result.text,
             words: result.words,
             duration: result.duration_s,
             confidence: result.confidence,
             segments,
-            diarization,
+            diarization: outcome.and_then(diarization_notice),
         })
         .into_response())
     }

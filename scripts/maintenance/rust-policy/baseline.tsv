@@ -696,7 +696,6 @@ crates/gigastt/src/server/http/admin.rs | inline test | test_wait_for_unique_arc
 crates/gigastt/src/server/http/export.rs | function lines | render_export_response | 1	67
 crates/gigastt/src/server/http/health.rs | function lines | models | 1	44
 crates/gigastt/src/server/http/jobs_api.rs | arguments | submit_job_for_using | 1	5
-crates/gigastt/src/server/http/jobs_api.rs | function lines | get_job_result_for | 1	43
 crates/gigastt/src/server/http/jobs_api.rs | function lines | job_events_for | 1	44
 crates/gigastt/src/server/http/jobs_api.rs | function lines | submit_job_for_using | 1	51
 crates/gigastt/src/server/http/openai_api.rs | function lines | openai_transcriptions_stream | 1	163
@@ -720,9 +719,8 @@ crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | t
 crates/gigastt/src/server/http/tests/stream_finalization.rs | function lines | test_file_stream_tail_errors_never_emit_success | 1	84
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_cancel_before_executor_registration_preserves_terminal_subscription | 1	55
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_rest_and_job_split_modes_preserve_observable_request_override | 1	87
-crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	554
+crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	549
 crates/gigastt/src/server/http/transcribe.rs | function lines | run_file_transcription | 1	208
-crates/gigastt/src/server/http/transcribe.rs | function lines | transcribe | 1	43
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_applied_yields_no_notice | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_duration_ceiling_carries_numbers_and_reason | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_failed_maps_to_pipeline_error | 1	1
@@ -924,7 +922,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	18024
+crates/gigastt | crate lines | - | 1	17978
 crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
