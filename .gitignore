@@ -81,3 +81,6 @@ htmlcov/
 
 # Local model cache (never publish)
 /.gigastt/
+
+# Local code graph
+/graphify-out/

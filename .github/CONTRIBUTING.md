@@ -2,7 +2,7 @@
 
 ## Development
 
-Use Rust 1.94 or newer, a native C/C++ toolchain, and `protoc`. On Debian or
+Use Rust 1.101 or newer, a native C/C++ toolchain, and `protoc`. On Debian or
 Ubuntu, install the native prerequisites before running Cargo:
 
 ```sh
@@ -37,7 +37,7 @@ export CFLAGS="${CFLAGS:+$CFLAGS }-I$OPENSSL_INCLUDE_DIR/x86_64-linux-gnu"
 Only add that flag when the directory exists. Both headers and link libraries
 must come from a compatible OpenSSL installation. With system packages, leave
 these overrides unset and let `pkg-config --cflags --libs openssl` discover them.
-The same environment must be available to Git's pre-commit hook. No temporary
+The same environment must be available to Git's pre-push hook. No temporary
 helper script or dependency-feature change is required.
 
 ```sh
@@ -54,14 +54,14 @@ cargo fmt --all -- --check
 ```
 
 During development, use [focused package and module tests](../docs/testing.md#focused-development-loop).
-The normal commit hook runs the full model-free workspace suite. See the
+Push the completed local batch once for full model-free verification. See the
 [local verification procedure](../docs/testing.md#full-model-free-merge-checks) for standalone checks and exact-tree rebases. The custom
 WER benchmark runs model-free checks by default; explicit `--run` enables corpus
 execution, and `--run --required` enables the bundled quality gate.
 
-Enable the repository hooks once. Pre-commit checks public content, the Rust
-checks above and [`typos`](https://github.com/crate-ci/typos); commit-msg and
-pre-push also check publication metadata:
+Enable the repository hooks once. Commit hooks check whitespace, public
+content and messages. Pre-push checks publication metadata and runs the
+[local batch checks](../scripts/check-local-batch.sh) on the clean candidate tree.
 
 ```sh
 git config core.hooksPath .githooks
@@ -80,8 +80,8 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 - **Rust style and size.** Apply [Rust development rules](../docs/rust-development.md)
   to new and changed code. The architecture check prevents new or growing
-  violations. Existing debt can only shrink. Limit crates to 10,000 implementation
-  lines and split them along cohesive responsibilities.
+  violations. Existing debt can only shrink. Apply 4-40-400 and target 4,000–8,000
+  implementation lines per crate. Smaller crates are fine.
 - **Single responsibility and SOLID.** Give modules one clear responsibility
   and narrow contracts. Keep domain logic independent of HTTP, CLI, filesystem
   and inference backend details where possible. Direct dependencies toward
@@ -114,7 +114,7 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 ## Pull requests
 
-- One logical change per PR; rebase on `main` before opening.
+- Group reviewed changes in one PR. Keep each change reversible in its own commit. Rebase on `main` before opening.
 - CI and Publication hygiene must be dispatched manually on the exact PR head
   when validation is requested. Pushes do not start checks. Follow
   [manual CI operation](../docs/performance-regressions.md#manual-ci-operation);

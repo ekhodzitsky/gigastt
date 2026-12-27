@@ -11,6 +11,8 @@ mod directory_policy;
 mod python_scope;
 mod safety;
 
+const MAX_RUST_LINES: usize = 172_000;
+
 type Findings = BTreeMap<String, usize>;
 
 fn separate_test(path: &str) -> bool {
@@ -30,7 +32,7 @@ fn count_lines(sizes: &mut Findings, path: &str, lines: usize) {
 fn oversized(sizes: Findings) -> Findings {
     sizes
         .into_iter()
-        .filter(|(_, lines)| *lines > 10_000)
+        .filter(|(_, lines)| *lines > 8_000)
         .map(|(package, lines)| (format!("{package} | crate lines | - | 1"), lines))
         .collect()
 }
@@ -145,7 +147,64 @@ fn maintained_paths(root: &Path) -> Vec<String> {
         .collect()
 }
 
+fn project_limit() -> usize {
+    let base = std::env::var("GIGASTT_RUST_BASE").unwrap_or_else(|_| "origin/main".into());
+    let revision = Command::new("git")
+        .args(["merge-base", "HEAD", &base])
+        .output()
+        .expect("resolve Rust size baseline");
+    if !revision.status.success() && std::env::var_os("GIGASTT_RUST_BASE").is_none() {
+        return MAX_RUST_LINES;
+    }
+    assert!(
+        revision.status.success(),
+        "cannot resolve Rust size baseline"
+    );
+    let commit = String::from_utf8(revision.stdout).expect("commit id");
+    let commit = commit.trim();
+    // The first batch establishes the limit for subsequent batches.
+    let policy = Command::new("git")
+        .args([
+            "show",
+            &format!("{commit}:scripts/maintenance/rust-policy/src/main.rs"),
+        ])
+        .output()
+        .expect("read previous policy");
+    assert!(
+        policy.status.success(),
+        "missing Rust size policy at baseline"
+    );
+    if !String::from_utf8_lossy(&policy.stdout).contains("MAX_RUST_LINES") {
+        return MAX_RUST_LINES;
+    }
+    baseline_rust_lines(commit).min(MAX_RUST_LINES)
+}
+
+fn baseline_rust_lines(commit: &str) -> usize {
+    let counts = Command::new("git")
+        .args(["grep", "-c", "^", commit, "--", "*.rs"])
+        .output()
+        .expect("count baseline Rust lines");
+    assert!(counts.status.success(), "cannot count baseline Rust lines");
+    let counts = String::from_utf8(counts.stdout).expect("Rust paths");
+    counts
+        .lines()
+        .map(|line| {
+            let (_, count) = line.rsplit_once(':').expect("line count");
+            count.parse::<usize>().expect("numeric line count")
+        })
+        .sum()
+}
+
+fn check_project_size(lines: usize, limit: usize) {
+    assert!(
+        lines <= limit,
+        "Rust project has {lines} physical lines, maximum {limit} including tests"
+    );
+}
+
 fn scan(root: &Path, paths: &[String]) -> Findings {
+    let mut total = 0;
     let mut sizes = Findings::new();
     let mut findings = Findings::new();
     for path in paths {
@@ -154,7 +213,9 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
         }
         if path.ends_with(".rs") {
             let source = fs::read_to_string(root.join(path)).expect("read Rust source");
-            count_lines(&mut sizes, path, source.lines().count());
+            let lines = source.lines().count();
+            total += lines;
+            count_lines(&mut sizes, path, lines);
             findings.extend(scan_rust(path, &source));
         } else if path.ends_with(".md") {
             let source = fs::read_to_string(root.join(path)).expect("read Markdown");
@@ -164,6 +225,7 @@ fn scan(root: &Path, paths: &[String]) -> Findings {
             }
         }
     }
+    check_project_size(total, project_limit());
     findings.extend(oversized(sizes));
     findings
 }

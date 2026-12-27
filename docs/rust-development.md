@@ -5,6 +5,10 @@ developer. Prefer correctness and clear ownership over demonstrating language
 knowledge. Keep hot paths efficient; introduce complexity only for a measured
 performance benefit or a concrete correctness requirement.
 
+Rust 1.101 supports per-function optimization hints. Use `#[optimize(speed)]`
+or `#[optimize(size)]` only with a measured benefit for the relevant profile.
+Compare the same workload and verify output equivalence before retaining a hint.
+
 ## Code and architecture
 
 - Prefer KISS, SOLID, DRY and YAGNI: small responsibilities, one owner for
@@ -25,22 +29,32 @@ performance benefit or a concrete correctness requirement.
 - Use Rust for independent project tooling. Python is restricted to concrete
   ML, data, and binding interoperability needs; see [Python scope](python-maintenance.md).
 
-## Size, readability and documentation
+## 4-40-400 and crate size
 
 | Metric | Maximum for new code |
 | --- | ---: |
 | Function physical lines | 40 |
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
-| Crate implementation lines | 10,000 |
+| Crate implementation lines | 8,000 |
+| All maintained Rust files combined, including tests and tools | 172,000 |
 | Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
-Aim for 20–40 lines per substantial function, 200–400 per source file and
-8,000–10,000 implementation lines per crate. Smaller is fine. Split by responsibility.
-Prefer 2–4 arguments including `self`, or fewer. Exceed four only when unavoidable,
-for example for a fixed ABI. Document the constraint and obtain explicit review
-before recording a narrow exception. Prefer a simple expression for simple work.
+Keep functions within four arguments including `self` and 40 physical lines.
+Keep each Rust file within 400 physical lines, including separate test files.
+Aim for 4,000–8,000 implementation lines per crate. Smaller crates are fine.
+Split by responsibility. Existing excess is recorded in the debt baseline.
+
+The repository ceiling counts every physical line of maintained `.rs` files,
+including blank lines, comments, tests, examples and benchmarks. It has no
+baseline exceptions. After adoption each batch inherits the lower of 172,000
+and the physical Rust line count at its common ancestor with `origin/main`
+(or the accepted comparison base in CI). Each merged reduction lowers the next
+budget automatically. Work toward 100,000–120,000 lines by deleting redundant
+logic and consolidating equivalent implementations. Preserve test coverage,
+recognition quality, latency, throughput and memory budgets. Verify affected
+workloads against the accepted revision before retaining a reduction.
 Use meaningful Rust names and avoid opaque boolean flags. Do not create an
 argument bundle solely to pass the limit. Preserve performance-sensitive
 interfaces and required ABI signatures when reviewing existing exceptions.

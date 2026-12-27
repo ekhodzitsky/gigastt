@@ -62,16 +62,33 @@ fn test_unsafe_allowance_rejects_replacement_and_duplication() {
 fn test_crate_limit_counts_implementation_across_files() {
     let mut sizes = BTreeMap::new();
     for (path, lines) in [
-        ("a/src/lib.rs", 6000),
+        ("a/src/lib.rs", 4000),
         ("a/src/nested/mod.rs", 4000),
         ("a/src/tests.rs", 500),
         ("a/src/tests/helper.rs", 100),
         ("a/tests/check.rs", 800),
-        ("b/src/lib.rs", 10_000),
+        ("b/src/lib.rs", 8_000),
     ] {
         count_lines(&mut sizes, path, lines);
     }
     assert!(oversized(sizes.clone()).is_empty());
     count_lines(&mut sizes, "a/src/bin/tool.rs", 1);
-    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 10_001);
+    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 8_001);
+}
+
+#[test]
+fn test_project_accepts_172000_lines() {
+    check_project_size(172_000, MAX_RUST_LINES);
+}
+
+#[test]
+#[should_panic(expected = "172001 physical lines")]
+fn test_project_rejects_172001_lines() {
+    check_project_size(172_001, MAX_RUST_LINES);
+}
+
+#[test]
+#[should_panic(expected = "maximum 160000")]
+fn test_project_rejects_regrowth_below_absolute_cap() {
+    check_project_size(160_001, 160_000);
 }

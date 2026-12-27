@@ -79,11 +79,15 @@ jobs:
     name: Format
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: bash scripts/check-rust-tools.sh
+        env:
+          GIGASTT_RUST_BASE: ${{ inputs.baseline_sha }}
 
   # Leave slots for performance pairs when the baseline resolves. Short checks
   # start after Clippy on either outcome, including a failed lint run.
@@ -335,6 +339,8 @@ jobs:
 
   build-ane:
     needs: comparison-base
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
     runs-on: macos-26
     name: Build (ANE and Candle/Metal)
     timeout-minutes: 60
@@ -345,7 +351,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          components: clippy
       - name: Install protoc
         run: brew install protobuf
       - uses: Swatinem/rust-cache@v2
@@ -410,6 +418,8 @@ jobs:
 
   speaker-performance:
     needs: comparison-base
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
     runs-on: ubuntu-latest
     name: Speaker performance
     timeout-minutes: 60
@@ -423,7 +433,7 @@ jobs:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: 1.101.0
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
@@ -513,6 +523,7 @@ jobs:
           - head: e2e_rnnt
             role: e2e-rnnt
     env:
+      RUSTUP_TOOLCHAIN: 1.101.0
       ASR_HEAD: ${{ matrix.head }}
       ASR_ROLE: ${{ matrix.role }}
     timeout-minutes: 60
@@ -526,7 +537,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          toolchain: 1.101.0
       - name: Install native build prerequisites
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
@@ -1151,13 +1162,11 @@ jobs:
     needs: clippy
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    name: MSRV (1.94)
+    name: MSRV (1.101)
     steps:
       - uses: actions/checkout@v7
-      # MSRV floor: polyvoice (rten-simd) declares rust-version 1.94. The
-      # toolchain tag is the pin — Dependabot must not bump it (see
-      # dependabot.yml ignore).
-      - uses: dtolnay/rust-toolchain@1.94
+      # Keep the MSRV job aligned with workspace.package.rust-version.
+      - uses: dtolnay/rust-toolchain@1.101.0
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
@@ -1186,7 +1195,7 @@ jobs:
           shared-key: fuzz
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-directories: fuzz/target
-      # rust-toolchain.toml pins stable repo-wide; RUSTUP_TOOLCHAIN overrides it
+      # rust-toolchain.toml pins a release repo-wide; RUSTUP_TOOLCHAIN overrides it
       # so cargo-fuzz's nightly `-Z sanitizer` flags are accepted. Force the gnu
       # target because the musl-built cargo-fuzz binary otherwise defaults to a
       # musl target that has no prebuilt onnxruntime / sanitizer runtime.
@@ -1222,7 +1231,7 @@ jobs:
       # Requalification is required before changing the benchmark toolchain.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
@@ -1244,7 +1253,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: |
           if [[ "$SHARD" == pilot ]]; then
             echo 'reused=false' >> "$GITHUB_OUTPUT"
@@ -1254,7 +1263,7 @@ jobs:
       - name: Build qualified measurement tools
         if: steps.identity.outputs.reused != 'true'
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: |
           if [[ "$SHARD" == tokenizer || "$SHARD" == pilot ]]; then
             cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
@@ -1268,7 +1277,7 @@ jobs:
           CARGO_BUILD_JOBS: 2
           GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
         run: |
           set -euo pipefail
@@ -1287,7 +1296,7 @@ jobs:
         env:
           GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
         run: |
           set -euo pipefail
@@ -1301,7 +1310,7 @@ jobs:
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true' && matrix.shard != 'pilot'
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: scripts/target/debug/performance-identity record "$SHARD" --base "$BASE_SHA"
       - name: Upload physical performance identity
@@ -1314,7 +1323,7 @@ jobs:
       - name: Bind successful comparison to this attempt
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           REUSED: ${{ steps.identity.outputs.reused }}
           COMPARE: ${{ steps.compare.outcome }}
           GATE: ${{ steps.gate.outcome }}
@@ -1337,7 +1346,7 @@ jobs:
       - name: Build Criterion diagnostic tool
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: cargo build --quiet --locked --manifest-path scripts/benchmarks/criterion-pilot-tools/Cargo.toml --bin criterion-pilot
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
@@ -1407,7 +1416,7 @@ jobs:
           entries=("$prefix"-*)
           test "${#entries[@]}" -eq "${#shards[@]}"
           compiler="$prefix-${shards[0]}/compiler"
-          grep -Fxq 'release: 1.100.1' "$compiler"
+          grep -Fxq 'release: 1.101.0' "$compiler"
           for shard in "${shards[@]}"; do
             printf '%s\n' "$shard" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - "$prefix-$shard/verified"
             cmp "$compiler" "$prefix-$shard/compiler"
