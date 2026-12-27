@@ -6,7 +6,8 @@ mod manifest;
 mod operations;
 mod pins;
 mod process;
-mod strict_json;
+#[path = "../../../../ci/release-tools/src/source/strict_json.rs"]
+mod release_json;
 
 pub use application::{
     CHECKED_CLOSURE, Closures, Credentials, ProductionChecks, ReleaseChecks, SigningTask,
@@ -21,7 +22,11 @@ pub use manifest::{
 };
 pub use operations::{PublishRequest, ReleaseRequest, publish_stage, verify_stage};
 pub use pins::{AssetIdentity, AssetPin, Identities, Pins, file_pin};
-pub use strict_json::strict_json;
+
+/// Reject duplicate keys before decoding typed model release metadata.
+pub fn strict_json<T: serde::de::DeserializeOwned>(raw: &[u8]) -> anyhow::Result<T> {
+    Ok(serde_json::from_value(release_json::parse(raw)?)?)
+}
 
 pub const MODEL_CATALOGUE_ASSET: &str = "V4-MODEL-CATALOGUE.json";
 pub const BENCHMARK_ASSET: &str = "V4-BENCHMARK-RECEIPT.json";
