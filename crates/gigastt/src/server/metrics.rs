@@ -74,15 +74,9 @@ fn format_labels(labels: &Labels) -> String {
 }
 
 #[derive(Debug, Default)]
-struct CounterFamily {
+struct ScalarFamily<T> {
     help: String,
-    values: HashMap<Labels, u64>,
-}
-
-#[derive(Debug, Default)]
-struct GaugeFamily {
-    help: String,
-    values: HashMap<Labels, i64>,
+    values: HashMap<Labels, T>,
 }
 
 #[derive(Debug, Default)]
@@ -105,8 +99,8 @@ struct HistogramSeries {
 /// an `Arc` and stashed on `AppState` so every handler can record into it.
 #[derive(Debug, Default)]
 pub struct MetricsRegistry {
-    counters: RwLock<HashMap<Arc<str>, CounterFamily>>,
-    gauges: RwLock<HashMap<Arc<str>, GaugeFamily>>,
+    counters: RwLock<HashMap<Arc<str>, ScalarFamily<u64>>>,
+    gauges: RwLock<HashMap<Arc<str>, ScalarFamily<i64>>>,
     histograms: RwLock<HashMap<Arc<str>, HistogramFamily>>,
 }
 
@@ -208,51 +202,8 @@ impl MetricsRegistry {
 
         // Counters first — stable alphabetical order for reproducible
         // scrape output across invocations.
-        let counters = self.counters.read();
-        let mut names: Vec<&Arc<str>> = counters.keys().collect();
-        names.sort();
-        for name in names {
-            let family = &counters[name];
-            if !family.help.is_empty() {
-                let _ = writeln!(out, "# HELP {name} {}", family.help);
-            }
-            let _ = writeln!(out, "# TYPE {name} counter");
-            let mut label_keys: Vec<&Labels> = family.values.keys().collect();
-            label_keys.sort();
-            for labels in label_keys {
-                let _ = writeln!(
-                    out,
-                    "{name}{} {}",
-                    format_labels(labels),
-                    family.values[labels]
-                );
-            }
-            out.push('\n');
-        }
-        drop(counters);
-
-        let gauges = self.gauges.read();
-        let mut names: Vec<&Arc<str>> = gauges.keys().collect();
-        names.sort();
-        for name in names {
-            let family = &gauges[name];
-            if !family.help.is_empty() {
-                let _ = writeln!(out, "# HELP {name} {}", family.help);
-            }
-            let _ = writeln!(out, "# TYPE {name} gauge");
-            let mut label_keys: Vec<&Labels> = family.values.keys().collect();
-            label_keys.sort();
-            for labels in label_keys {
-                let _ = writeln!(
-                    out,
-                    "{name}{} {}",
-                    format_labels(labels),
-                    family.values[labels]
-                );
-            }
-            out.push('\n');
-        }
-        drop(gauges);
+        render_scalars(&mut out, "counter", &self.counters.read());
+        render_scalars(&mut out, "gauge", &self.gauges.read());
 
         let histograms = self.histograms.read();
         let mut names: Vec<&Arc<str>> = histograms.keys().collect();
@@ -295,6 +246,29 @@ impl MetricsRegistry {
         }
 
         out
+    }
+}
+
+fn render_scalars<T: std::fmt::Display>(
+    out: &mut String,
+    kind: &str,
+    families: &HashMap<Arc<str>, ScalarFamily<T>>,
+) {
+    let mut names: Vec<_> = families.keys().collect();
+    names.sort();
+    for name in names {
+        let family = &families[name];
+        if !family.help.is_empty() {
+            let _ = writeln!(out, "# HELP {name} {}", family.help);
+        }
+        let _ = writeln!(out, "# TYPE {name} {kind}");
+        let mut keys: Vec<_> = family.values.keys().collect();
+        keys.sort();
+        for labels in keys {
+            let value = &family.values[labels];
+            let _ = writeln!(out, "{name}{} {value}", format_labels(labels));
+        }
+        out.push('\n');
     }
 }
 
