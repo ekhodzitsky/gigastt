@@ -2,7 +2,7 @@
 
 ## Development
 
-Use Rust 1.94 or newer, a native C/C++ toolchain, and `protoc`. On Debian or
+Use Rust 1.101 or newer, a native C/C++ toolchain, and `protoc`. On Debian or
 Ubuntu, install the native prerequisites before running Cargo:
 
 ```sh

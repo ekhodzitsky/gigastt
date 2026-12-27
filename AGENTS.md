@@ -37,7 +37,7 @@ latest package in every registry.
 
 ## Build and validation
 
-Rust 2024, minimum Rust version in [Cargo.toml](Cargo.toml), stable toolchain.
+Rust 2024, Rust 1.101 or newer. Use the pinned [toolchain](rust-toolchain.toml).
 Native build dependencies and OpenSSL setup are in
 [Contributing](.github/CONTRIBUTING.md#development). Default builds fetch ONNX
 Runtime at build time; offline inference does not imply an offline build.

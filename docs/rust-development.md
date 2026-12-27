@@ -5,6 +5,10 @@ developer. Prefer correctness and clear ownership over demonstrating language
 knowledge. Keep hot paths efficient; introduce complexity only for a measured
 performance benefit or a concrete correctness requirement.
 
+Rust 1.101 supports per-function optimization hints. Use `#[optimize(speed)]`
+or `#[optimize(size)]` only with a measured benefit for the relevant profile.
+Compare the same workload and verify output equivalence before retaining a hint.
+
 ## Code and architecture
 
 - Prefer KISS, SOLID, DRY and YAGNI: small responsibilities, one owner for

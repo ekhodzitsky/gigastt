@@ -35,7 +35,7 @@ Choose one installation method:
   ```sh
   cargo install gigastt --locked
   ```
-  Requires Rust 1.94+, a native toolchain and `protoc`; Linux also needs OpenSSL
+  Requires Rust 1.101+, a native toolchain and `protoc`; Linux also needs OpenSSL
   development files. [Build prerequisites](.github/CONTRIBUTING.md#development).
 
 Docker and offline/systemd packages: [deployment](docs/deployment.md).
