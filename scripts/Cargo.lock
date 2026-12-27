@@ -889,6 +889,7 @@ name = "gigastt-tool-support"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde_json",
  "sha2 0.11.3",
  "tempfile",
 ]
