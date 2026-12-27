@@ -247,26 +247,7 @@ fn test_speech_admission_later_word_after_idle_cap_is_not_marked_committed() {
         .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
         .unwrap();
     set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
-    triplet.encoder = Box::new(MockSession::unconstrained(vec![
-        Tensor::new_checked(
-            Shape::new(vec![1, 768, 2]),
-            TensorData::F32(vec![0.0; 768 * 2]),
-        ),
-        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![2])),
-    ]));
-    let joint = |values| {
-        vec![Tensor::new_checked(
-            Shape::new(vec![1, 1, 2]),
-            TensorData::F32(values),
-        )]
-    };
-    triplet.joiner = Some(Box::new(
-        MockSession::unconstrained(joint(vec![0.0, 10.0])).with_script(vec![
-            joint(vec![0.0, 10.0]),
-            joint(vec![10.0, 0.0]),
-            joint(vec![0.0, 10.0]),
-        ]),
-    ));
+    endpoint_rnnt(&mut triplet, Some(1), 2);
     engine
         .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
         .unwrap();
@@ -285,23 +266,7 @@ fn test_speech_admission_frame_zero_word_after_idle_cap_is_not_marked_committed(
         .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
         .unwrap();
     set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
-    triplet.encoder = Box::new(MockSession::unconstrained(vec![
-        Tensor::new_checked(
-            Shape::new(vec![1, 768, 2]),
-            TensorData::F32(vec![0.0; 768 * 2]),
-        ),
-        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![2])),
-    ]));
-    let joint = |values| {
-        vec![Tensor::new_checked(
-            Shape::new(vec![1, 1, 2]),
-            TensorData::F32(values),
-        )]
-    };
-    triplet.joiner = Some(Box::new(
-        MockSession::unconstrained(joint(vec![0.0, 10.0]))
-            .with_script(vec![joint(vec![10.0, 0.0]), joint(vec![0.0, 10.0])]),
-    ));
+    endpoint_rnnt(&mut triplet, Some(0), 2);
     engine
         .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
         .unwrap();
@@ -320,23 +285,7 @@ fn test_speech_admission_nonempty_frame_zero_preserves_native_filter() {
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
     state.assembler.commit_live();
     let mut triplet = engine.pool.checkout_blocking().unwrap();
-    triplet.encoder = Box::new(MockSession::unconstrained(vec![
-        Tensor::new_checked(
-            Shape::new(vec![1, 768, 2]),
-            TensorData::F32(vec![0.0; 768 * 2]),
-        ),
-        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![2])),
-    ]));
-    let joint = |values| {
-        vec![Tensor::new_checked(
-            Shape::new(vec![1, 1, 2]),
-            TensorData::F32(values),
-        )]
-    };
-    triplet.joiner = Some(Box::new(
-        MockSession::unconstrained(joint(vec![0.0, 10.0]))
-            .with_script(vec![joint(vec![10.0, 0.0]), joint(vec![0.0, 10.0])]),
-    ));
+    endpoint_rnnt(&mut triplet, Some(0), 2);
     engine
         .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
         .unwrap();
@@ -364,7 +313,7 @@ impl crate::runtime::session::RuntimeSession for TailAdmission {
         ])
     }
 }
-fn endpoint_rnnt(triplet: &mut SessionTriplet, emit: bool, frames: usize) {
+fn endpoint_rnnt(triplet: &mut SessionTriplet, token_frame: Option<usize>, frames: usize) {
     triplet.encoder = Box::new(MockSession::unconstrained(vec![
         Tensor::new_checked(
             Shape::new(vec![1, 768, frames]),
@@ -378,8 +327,8 @@ fn endpoint_rnnt(triplet: &mut SessionTriplet, emit: bool, frames: usize) {
             TensorData::F32(v),
         )]
     };
-    let mut script = vec![joint(vec![0.0, 10.0])];
-    if emit {
+    let mut script = vec![joint(vec![0.0, 10.0]); token_frame.unwrap_or(1)];
+    if token_frame.is_some() {
         script.push(joint(vec![10.0, 0.0]));
     }
     script.push(joint(vec![0.0, 10.0]));
@@ -409,7 +358,7 @@ fn test_speech_admission_endpoint_uses_existing_threshold_and_reuses_observation
         let (mut engine, _tmp) = crate::test_support::rnnt_engine();
         let calls = attach_tail(&mut engine, trailing);
         let mut triplet = engine.pool.checkout_blocking().unwrap();
-        endpoint_rnnt(&mut triplet, true, 22);
+        endpoint_rnnt(&mut triplet, Some(1), 22);
         let mut state = engine.create_state(false);
         let segments = engine
             .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
@@ -436,7 +385,7 @@ fn test_speech_admission_confirms_trailing_blank_endpoint_without_new_tokens() {
     let (mut engine, _tmp) = crate::test_support::rnnt_engine();
     let calls = attach_tail(&mut engine, 6);
     let mut triplet = engine.pool.checkout_blocking().unwrap();
-    endpoint_rnnt(&mut triplet, false, 22);
+    endpoint_rnnt(&mut triplet, None, 22);
     let mut state = engine.create_state(false);
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
     state.assembler.commit_live();
@@ -454,7 +403,7 @@ fn test_speech_admission_nonendpoint_and_explicit_stop_do_not_query_confirmation
         let (mut engine, _tmp) = crate::test_support::rnnt_engine();
         let calls = attach_tail(&mut engine, 6);
         let mut triplet = engine.pool.checkout_blocking().unwrap();
-        endpoint_rnnt(&mut triplet, true, if stop { 22 } else { 3 });
+        endpoint_rnnt(&mut triplet, Some(1), if stop { 22 } else { 3 });
         let mut state = engine.create_state(false);
         state.assembler.append(vec![word("не", 0.0, 0.1)]);
         state.assembler.commit_live();
@@ -486,7 +435,7 @@ fn test_speech_admission_confirmation_failure_preserves_prior_text_and_fails_sta
     attach(&mut engine, true);
     set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut triplet = engine.pool.checkout_blocking().unwrap();
-    endpoint_rnnt(&mut triplet, true, 22);
+    endpoint_rnnt(&mut triplet, Some(1), 22);
     let mut state = engine.create_state(false);
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
     state.agreed_prefix = 7;
@@ -504,7 +453,7 @@ fn test_speech_admission_confirmation_failure_preserves_prior_text_and_fails_sta
 fn test_speech_admission_guard_off_keeps_native_endpoint() {
     let (engine, _tmp) = crate::test_support::rnnt_engine();
     let mut triplet = engine.pool.checkout_blocking().unwrap();
-    endpoint_rnnt(&mut triplet, true, 22);
+    endpoint_rnnt(&mut triplet, Some(1), 22);
     let mut state = engine.create_state(false);
     assert!(
         engine
@@ -524,7 +473,7 @@ fn test_speech_admission_endpoint_cancellation_keeps_prior_text() {
     state.assembler.append(vec![word("не", 0.0, 0.1)]);
     state.agreed_prefix = 7;
     let mut triplet = engine.pool.checkout_blocking().unwrap();
-    endpoint_rnnt(&mut triplet, true, 22);
+    endpoint_rnnt(&mut triplet, Some(1), 22);
     assert!(matches!(
         engine.process_chunk(&vec![0.0; 12800], &mut state, &mut triplet),
         Err(GigasttError::Cancelled)

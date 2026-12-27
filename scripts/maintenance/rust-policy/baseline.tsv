@@ -243,7 +243,7 @@ crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lin
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
 crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | function lines | test_installed_runtime_workspace_equivalence | 1	137
-crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	567
+crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	516
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | transcribe_samples_with_overrides | 1	8
 crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_request | 1	155
