@@ -40,22 +40,35 @@ import time
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from typing import NamedTuple
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-OPENSTT_ARCHIVE_URL = (
-    "https://azureopendatastorage.blob.core.windows.net/openstt/"
-    "ru_open_stt_opus/archives/asr_calls_2_val.tar.gz"
-)
-OPENSTT_MANIFEST_URL = (
-    "https://azureopendatastorage.blob.core.windows.net/openstt/"
-    "ru_open_stt_opus/manifests/asr_calls_2_val.csv"
-)
-OPENSTT_UNPACKED_BASE_URL = (
-    "https://azureopendatastorage.blob.core.windows.net/openstt/"
-    "ru_open_stt_opus_unpacked"
-)
+OPENSTT_BASE = "https://azureopendatastorage.blob.core.windows.net/openstt/"
+OPENSTT_UNPACKED_BASE_URL = OPENSTT_BASE + "ru_open_stt_opus_unpacked"
 
+
+class Source(NamedTuple):
+    subset: str
+    dataset: str
+    user_agent: str
+    temp_prefix: str
+    archive_size: str = ""
+
+    @property
+    def archive_url(self) -> str:
+        return f"{OPENSTT_BASE}ru_open_stt_opus/archives/{self.subset}.tar.gz"
+
+    @property
+    def manifest_url(self) -> str:
+        return f"{OPENSTT_BASE}ru_open_stt_opus/manifests/{self.subset}.csv"
+
+
+CALLS = Source(
+    "asr_calls_2_val", "openstt_calls", "gigastt-prepare-openstt-calls", "openstt_calls_", "~0.8 GB"
+)
+OPENSTT_ARCHIVE_URL = CALLS.archive_url
+OPENSTT_MANIFEST_URL = CALLS.manifest_url
 SAMPLE_RATE = 16000
 SEED = 42
 SLICE_SIZE = 1000
@@ -75,10 +88,12 @@ def download_url(
     chunk_size: int = 65536,
     max_retries: int = 5,
     backoff: float = 1.0,
+    *,
+    source: Source = CALLS,
 ) -> None:
     """Download a file from *url* to *dest* with retries on transient errors."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = Request(url, headers={"User-Agent": "gigastt-prepare-openstt-calls"})
+    req = Request(url, headers={"User-Agent": source.user_agent})
     last_exc: Exception | None = None
     for attempt in range(max_retries):
         try:
@@ -179,7 +194,7 @@ def load_manifest_csv(path: Path) -> list[dict]:
     return rows
 
 
-def _download_one_unpacked(row: dict, extracted_dir: Path) -> None:
+def _download_one_unpacked(row: dict, extracted_dir: Path, *, source: Source = CALLS) -> None:
     """Download a single wav+txt pair from the unpacked Azure blob."""
     for rel_key in ("wav_rel", "txt_rel"):
         rel = row[rel_key]
@@ -188,24 +203,26 @@ def _download_one_unpacked(row: dict, extracted_dir: Path) -> None:
             continue
         url = f"{OPENSTT_UNPACKED_BASE_URL}/{rel}"
         try:
-            download_url(url, dest)
+            download_url(url, dest, source=source)
         except HTTPError as exc:
             raise RuntimeError(f"Failed to download {url}: {exc}") from exc
 
 
-def _download_unpacked(rows: list[dict], extracted_dir: Path, workers: int = 8) -> None:
+def _download_unpacked(
+    rows: list[dict], extracted_dir: Path, workers: int = 8, *, source: Source = CALLS
+) -> None:
     """Download selected wav+txt files from the unpacked Azure blob in parallel."""
     extracted_dir.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
-            executor.submit(_download_one_unpacked, row, extracted_dir): row
+            executor.submit(_download_one_unpacked, row, extracted_dir, source=source): row
             for row in rows
         }
         for future in as_completed(futures):
             future.result()
 
 
-def build_sample(row: dict, extracted_dir: Path, dst_dir: Path) -> dict:
+def build_sample(row: dict, extracted_dir: Path, dst_dir: Path, *, source: Source = CALLS) -> dict:
     """Copy/convert one audio file and read its reference text."""
     src_wav = extracted_dir / row["wav_rel"]
     src_txt = extracted_dir / row["txt_rel"]
@@ -219,7 +236,7 @@ def build_sample(row: dict, extracted_dir: Path, dst_dir: Path) -> dict:
         convert_to_wav(src_wav, dst_wav)
     else:
         # If only the transcript was fetched, fall back to the unpacked URL
-        _download_one_unpacked(row, extracted_dir)
+        _download_one_unpacked(row, extracted_dir, source=source)
         convert_to_wav(src_wav, dst_wav)
 
     return {
@@ -229,27 +246,27 @@ def build_sample(row: dict, extracted_dir: Path, dst_dir: Path) -> dict:
     }
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(source: Source = CALLS) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Prepare OpenSTT asr_calls_2_val benchmark subset"
+        description=f"Prepare OpenSTT {source.subset} benchmark subset"
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=home_dir() / ".gigastt" / "benchmarks" / "openstt_calls",
+        default=home_dir() / ".gigastt" / "benchmarks" / source.dataset,
         help="Directory to store converted WAV files",
     )
     parser.add_argument(
         "--manifest-output",
         type=Path,
-        default=default_benchmark_manifest_dir() / "openstt_calls.json",
+        default=default_benchmark_manifest_dir() / f"{source.dataset}.json",
         help="Output path for the committed manifest JSON",
     )
     parser.add_argument(
         "--archive",
         type=Path,
         default=None,
-        help="Path to a pre-downloaded asr_calls_2_val.tar.gz archive",
+        help=f"Path to a pre-downloaded {source.subset}.tar.gz archive",
     )
     parser.add_argument(
         "--use-unpacked-source",
@@ -257,7 +274,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Download individual wav/txt files from the unpacked Azure blob "
             "instead of the full archive. Useful for creating the 1000-sample "
-            "manifest without fetching the ~0.8 GB archive."
+            f"manifest without fetching the {source.archive_size or 'full'} archive."
         ),
     )
     parser.add_argument(
@@ -281,15 +298,15 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
-    args = parse_args()
+def main(source: Source = CALLS) -> None:
+    args = parse_args(source)
 
-    work_dir = Path(tempfile.mkdtemp(prefix="openstt_calls_"))
+    work_dir = Path(tempfile.mkdtemp(prefix=source.temp_prefix))
     try:
         # 1. Fetch manifest CSV
-        csv_path = work_dir / "asr_calls_2_val.csv"
-        print(f"Downloading manifest from {OPENSTT_MANIFEST_URL} ...")
-        download_url(OPENSTT_MANIFEST_URL, csv_path)
+        csv_path = work_dir / f"{source.subset}.csv"
+        print(f"Downloading manifest from {source.manifest_url} ...")
+        download_url(source.manifest_url, csv_path, source=source)
 
         rows = load_manifest_csv(csv_path)
         total = len(rows)
@@ -310,14 +327,15 @@ def main() -> None:
                 f"Downloading {len(selected)} wav+txt pairs from "
                 f"{OPENSTT_UNPACKED_BASE_URL} ..."
             )
-            _download_unpacked(selected, extracted_dir, workers=args.workers)
+            _download_unpacked(selected, extracted_dir, workers=args.workers, source=source)
         else:
             archive_path = args.archive
             if archive_path is None:
-                archive_path = work_dir / "asr_calls_2_val.tar.gz"
-                print(f"Downloading archive from {OPENSTT_ARCHIVE_URL} ...")
-                print("  (This is ~0.8 GB and may take several minutes.)")
-                download_url(OPENSTT_ARCHIVE_URL, archive_path)
+                archive_path = work_dir / f"{source.subset}.tar.gz"
+                print(f"Downloading archive from {source.archive_url} ...")
+                if source.archive_size:
+                    print(f"  (This is {source.archive_size} and may take several minutes.)")
+                download_url(source.archive_url, archive_path, source=source)
             print(f"Extracting {archive_path} ...")
             with tarfile.open(archive_path, "r:gz") as tar:
                 tar.extractall(path=extracted_dir)
@@ -326,15 +344,15 @@ def main() -> None:
         args.output_dir.mkdir(parents=True, exist_ok=True)
         samples = []
         for row in selected:
-            sample = build_sample(row, extracted_dir, args.output_dir)
+            sample = build_sample(row, extracted_dir, args.output_dir, source=source)
             samples.append(sample)
             if (len(samples) % 100) == 0 or len(samples) == len(selected):
                 print(f"  processed {len(samples)}/{len(selected)} samples")
 
         # 5. Write committed manifest
         manifest = {
-            "dataset": "openstt_calls",
-            "audio_root": "~/.gigastt/benchmarks/openstt_calls",
+            "dataset": source.dataset,
+            "audio_root": f"~/.gigastt/benchmarks/{source.dataset}",
             "slice_seed": args.seed,
             "slice_size": len(samples),
             "total_available": total,
