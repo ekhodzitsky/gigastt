@@ -14,7 +14,7 @@ mod transcribe_cmd;
 mod v4_cli;
 mod v4_pack;
 use serve::ServeArgs;
-use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs};
+use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs};
 use v4_cli::FamilyArgs;
 
 #[derive(Parser)]
@@ -184,7 +184,7 @@ struct TranscribeArgs {
     file: String,
 
     #[command(flatten)]
-    model: transcribe_cmd::OfflineModelArgs,
+    model: OfflineModelArgs,
 
     /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
     /// `auto` (default) enables it for `rnnt`, disables it for `e2e_rnnt`.

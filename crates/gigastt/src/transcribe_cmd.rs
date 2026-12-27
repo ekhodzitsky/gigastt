@@ -1,7 +1,7 @@
 //! Offline `transcribe` / `transcribe-batch` / `watch` command bodies.
 
 use crate::v4_cli::{V4Selection, batch_transcribe_fn};
-use crate::{TranscribeBatchArgs, WatchArgs};
+use crate::{SileroArgs, TranscribeBatchArgs, WatchArgs};
 use clap::Args;
 use gigastt::batch;
 use gigastt::boot::{
@@ -87,7 +87,7 @@ pub(crate) struct OfflineEngineArgs {
     pub(crate) v4_gigaam_vad_model: Option<std::path::PathBuf>,
 
     #[command(flatten)]
-    pub(crate) silero: crate::SileroArgs,
+    pub(crate) silero: SileroArgs,
 
     /// Intra-op thread count for the encoder session on the CPU build. When
     /// unset, defaults to the logical CPU count divided across the pool.
