@@ -847,13 +847,7 @@ async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
     let silence = common::generate_pcm16_silence(0.3, rate);
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -920,13 +914,7 @@ async fn test_ws_audio_before_configure_uses_default_rate() {
     let silence = common::generate_pcm16_silence(0.3, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -959,13 +947,7 @@ async fn test_ws_stop_then_more_audio_session_ends() {
     // Send a little audio, then Stop — Stop breaks the session loop.
     let silence = common::generate_pcm16_silence(0.1, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain Partials until the Final that Stop produced.
     loop {
@@ -1021,13 +1003,7 @@ async fn test_ws_empty_frames_below_cap_are_skipped() {
     // Real audio still flows afterwards, and Stop produces a Final.
     let silence = common::generate_pcm16_silence(0.2, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -1067,13 +1043,7 @@ async fn test_ws_client_ping_keeps_session_alive() {
     // Drain any Pong the client surfaces, then prove the session still works.
     let silence = common::generate_pcm16_silence(0.2, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -1121,13 +1091,7 @@ async fn test_ws_multiple_configure_last_wins() {
     // Audio at 16kHz (the last-configured rate); 16kHz is the passthrough path.
     let silence = common::generate_pcm16_silence(0.3, 16000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -1173,13 +1137,7 @@ async fn test_ws_configure_with_diarization_field() {
 
     let silence = common::generate_pcm16_silence(0.3, 16000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -1224,13 +1182,7 @@ async fn test_ws_tone_audio_produces_final_text() {
             .await
             .unwrap();
     }
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(30), stream.next())
@@ -1329,13 +1281,7 @@ async fn stream_golos_and_collect(
             .await
             .unwrap();
     }
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(sink).await;
 
     let mut partials = Vec::new();
     loop {
