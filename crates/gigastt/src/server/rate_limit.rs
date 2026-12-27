@@ -1,21 +1,10 @@
 //! Per-IP token-bucket rate limiter.
 //!
-//! Replaces the `tower_governor` crate (which pulled `governor`, `dashmap`,
-//! `quanta`, `parking_lot`, and `forwarded-header-value`) with a focused
-//! ~150-line implementation tailored to gigastt's single middleware hook.
+//! At 30 requests per minute each bucket gains one token every two seconds.
+//! Empty buckets return HTTP 429 with `Retry-After: 60`.
 //!
-//! Refill formula: `refill_per_ms = rpm / 60_000.0`, so
-//! `--rate-limit-per-minute 30` allows one token every 2 s with a configurable
-//! burst. When the bucket is empty the caller gets a 429 with `Retry-After: 60`.
-//!
-//! IP extraction mirrors the old `SmartIpKeyExtractor`:
-//! - first hop of `X-Forwarded-For` (trimmed), then
-//! - `X-Real-IP`, then
-//! - `ConnectInfo<SocketAddr>::ip()`.
-//!
-//! The rate-limiter & X-Forwarded-For trust boundary is documented in
-//! `docs/deployment.md` — the reverse proxy must **overwrite** the
-//! header with the real peer address, never append.
+//! Trusted proxies must overwrite forwarded client addresses as described in
+//! `docs/deployment.md`. Otherwise use the peer address.
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::StatusCode;
@@ -26,6 +15,17 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+impl super::RuntimeLimits {
+    /// Reject an empty burst only when per-IP rate limiting is enabled.
+    pub fn validate_rate_limit(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.rate_limit_per_minute == 0 || self.rate_limit_burst > 0,
+            "--rate-limit-burst must be > 0 when --rate-limit-per-minute is enabled"
+        );
+        Ok(())
+    }
+}
 
 /// Requests per minute. Invariant: `0 < rpm <= MAX_RPM`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,10 +53,6 @@ impl Rpm {
     }
 
     /// Construct without validation. Caller must guarantee `0 < rpm <= MAX_RPM`.
-    ///
-    /// { rpm > 0 && rpm <= MAX_RPM }
-    /// fn from_raw(rpm: u32) -> Rpm
-    /// { ret.0 > 0 && ret.0 <= MAX_RPM }
     pub(crate) fn from_raw(rpm: u32) -> Self {
         debug_assert!(rpm > 0 && rpm <= MAX_RPM);
         Rpm(rpm)
@@ -86,10 +82,6 @@ impl Burst {
     }
 
     /// Construct without validation. Caller must guarantee `burst >= 1`.
-    ///
-    /// { burst >= 1 }
-    /// fn from_raw(burst: u32) -> Burst
-    /// { ret.0 >= 1 }
     pub(crate) fn from_raw(burst: u32) -> Self {
         debug_assert!(burst >= 1);
         Burst(burst)
