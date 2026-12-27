@@ -231,14 +231,14 @@ fn test_real_benchmark_gate_rejects_missing_stale_and_mixed_results() {
         fs::create_dir_all(&folder).unwrap();
         let data = format!("{name}\nbase\ncandidate\n45\n2\n");
         fs::write(folder.join("verified"), data).unwrap();
-        fs::write(folder.join("compiler"), "release: 1.100.1\n").unwrap();
+        fs::write(folder.join("compiler"), "release: 1.101.0\n").unwrap();
     }
     assert!(run(false));
     assert!(!run(true));
     let mel = reports.join("verified-bench-45-2-mel");
     fs::write(mel.join("compiler"), "release: 1.100.2\n").unwrap();
     assert!(!run(false));
-    fs::write(mel.join("compiler"), "release: 1.100.1\n").unwrap();
+    fs::write(mel.join("compiler"), "release: 1.101.0\n").unwrap();
     fs::write(mel.join("verified"), "mel\nbase\ncandidate\n45\n1\n").unwrap();
     assert!(!run(false));
 }

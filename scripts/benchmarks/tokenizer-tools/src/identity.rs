@@ -10,9 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const TOOLCHAIN: &str = "1.100.1-x86_64-unknown-linux-gnu";
-pub const RUSTC_COMMIT: &str = "20ddd01716a87c0fcf06ae4752d85a4abc15bcdf";
-pub const RUSTC_VERSION: &str = "rustc 1.100.1 (20ddd0171 2026-11-25)";
+pub const TOOLCHAIN: &str = "1.101.0-x86_64-unknown-linux-gnu";
+pub const RUSTC_COMMIT: &str = "4fe83d837d4fb63f0c49e9bf5c74ea07cb8ced25";
+pub const RUSTC_VERSION: &str = "rustc 1.101.0 (4fe83d837 2026-12-22)";
 pub const PINS: [(&str, &str); 6] = [
     ("manifest_sha256", MANIFEST),
     ("lock_sha256", "Cargo.lock"),

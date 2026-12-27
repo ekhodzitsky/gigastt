@@ -1220,7 +1220,7 @@ jobs:
       # Requalification is required before changing the benchmark toolchain.
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
       - name: Install protoc
         timeout-minutes: 8
         run: bash scripts/ci/install-ci-prerequisites.sh
@@ -1242,7 +1242,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
           FORCE_PHYSICAL: ${{ inputs.full || inputs.v4_container || inputs.v4_container_ctc || inputs.measurement_pilot }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: |
           if [[ "$SHARD" == pilot ]]; then
             echo 'reused=false' >> "$GITHUB_OUTPUT"
@@ -1252,7 +1252,7 @@ jobs:
       - name: Build qualified measurement tools
         if: steps.identity.outputs.reused != 'true'
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: |
           if [[ "$SHARD" == tokenizer || "$SHARD" == pilot ]]; then
             cargo build --quiet --release --locked --manifest-path scripts/benchmarks/tokenizer-tools/Cargo.toml --bin tokenizer-comparison
@@ -1266,7 +1266,7 @@ jobs:
           CARGO_BUILD_JOBS: 2
           GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
         run: |
           set -euo pipefail
@@ -1285,7 +1285,7 @@ jobs:
         env:
           GIGASTT_CI_BUILD_TARGETS: "1"
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           MEASUREMENT_PILOT: ${{ inputs.measurement_pilot }}
         run: |
           set -euo pipefail
@@ -1299,7 +1299,7 @@ jobs:
       - name: Record physical performance identity
         if: steps.identity.outputs.reused != 'true' && matrix.shard != 'pilot'
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
         run: scripts/target/debug/performance-identity record "$SHARD" --base "$BASE_SHA"
       - name: Upload physical performance identity
@@ -1312,7 +1312,7 @@ jobs:
       - name: Bind successful comparison to this attempt
         env:
           BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
           REUSED: ${{ steps.identity.outputs.reused }}
           COMPARE: ${{ steps.compare.outcome }}
           GATE: ${{ steps.gate.outcome }}
@@ -1335,7 +1335,7 @@ jobs:
       - name: Build Criterion diagnostic tool
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
         env:
-          RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu
+          RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu
         run: cargo build --quiet --locked --manifest-path scripts/benchmarks/criterion-pilot-tools/Cargo.toml --bin criterion-pilot
       - name: Collect paired Criterion pilot evidence
         if: ${{ !cancelled() && inputs.measurement_pilot && steps.compare.outcome == 'success' }}
@@ -1405,7 +1405,7 @@ jobs:
           entries=("$prefix"-*)
           test "${#entries[@]}" -eq "${#shards[@]}"
           compiler="$prefix-${shards[0]}/compiler"
-          grep -Fxq 'release: 1.100.1' "$compiler"
+          grep -Fxq 'release: 1.101.0' "$compiler"
           for shard in "${shards[@]}"; do
             printf '%s\n' "$shard" "$BASE_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" | cmp - "$prefix-$shard/verified"
             cmp "$compiler" "$prefix-$shard/compiler"
