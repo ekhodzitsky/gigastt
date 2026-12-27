@@ -436,6 +436,20 @@ fn blank_run_decoder() -> MockSession {
     )
 }
 
+fn blank_run_joint() -> MockSession {
+    let logits =
+        |scores| vec![Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(scores)).unwrap()];
+    MockSession::new(
+        vec![
+            Shape::new(vec![1, ENC_DIM, 1]),
+            Shape::new(vec![1, PRED_HIDDEN, 1]),
+        ],
+        logits(vec![0.0; 2]),
+    )
+    // Token 0 wins once, then blank 1 wins on every subsequent call.
+    .with_script(vec![logits(vec![2.0, 0.0]), logits(vec![0.0, 2.0])])
+}
+
 /// Engine whose scripted joiner emits one "▁hi" token on its first call
 /// and blanks afterwards, over a 16-frame encoder output: a single
 /// decode then crosses the decoder's blank-run endpoint threshold
@@ -475,33 +489,7 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
         )),
     );
     sessions.insert("v3_rnnt_decoder".into(), Arc::new(blank_run_decoder()));
-    sessions.insert(
-        "v3_rnnt_joint".into(),
-        Arc::new(
-            MockSession::new(
-                vec![
-                    Shape::new(vec![1, ENC_DIM, 1]),
-                    Shape::new(vec![1, PRED_HIDDEN, 1]),
-                ],
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![0.0; 2])).unwrap(),
-                ],
-            )
-            .with_script(vec![
-                // First joiner call: token 0 ("▁hi") wins the argmax.
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![2.0, 0.0]))
-                        .unwrap(),
-                ],
-                // All later calls: blank (id 1) wins.
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![0.0, 2.0]))
-                        .unwrap(),
-                ],
-            ]),
-        ),
-    );
-
+    sessions.insert("v3_rnnt_joint".into(), Arc::new(blank_run_joint()));
     let factory = Box::new(MockFactory::new(sessions));
     let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
         .expect("engine should load with mock runtime");
@@ -596,30 +584,7 @@ fn blank_run_engine_window_cap_mode(checked_encoder: bool) -> (Engine, tempfile:
     let mut sessions: HashMap<String, Arc<MockSession>> = HashMap::new();
     sessions.insert("v3_rnnt_encoder_int8".into(), Arc::new(encoder));
     sessions.insert("v3_rnnt_decoder".into(), Arc::new(blank_run_decoder()));
-    sessions.insert(
-        "v3_rnnt_joint".into(),
-        Arc::new(
-            MockSession::new(
-                vec![
-                    Shape::new(vec![1, ENC_DIM, 1]),
-                    Shape::new(vec![1, PRED_HIDDEN, 1]),
-                ],
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![0.0; 2])).unwrap(),
-                ],
-            )
-            .with_script(vec![
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![2.0, 0.0]))
-                        .unwrap(),
-                ],
-                vec![
-                    Tensor::new(Shape::new(vec![1, 1, 2]), TensorData::F32(vec![0.0, 2.0]))
-                        .unwrap(),
-                ],
-            ]),
-        ),
-    );
+    sessions.insert("v3_rnnt_joint".into(), Arc::new(blank_run_joint()));
     let factory = Box::new(MockFactory::new(sessions));
     let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
         .expect("engine should load with mock runtime");
