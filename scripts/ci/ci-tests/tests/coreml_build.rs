@@ -35,6 +35,7 @@ impl BuildScript {
 struct Options {
     target: &'static str,
     coreml: bool,
+    portable: bool,
     tool_status: i32,
     archive: bool,
 }
@@ -44,6 +45,7 @@ impl Default for Options {
         Self {
             target: "macos",
             coreml: true,
+            portable: false,
             tool_status: 0,
             archive: true,
         }
@@ -82,6 +84,9 @@ fn invoke(script: &BuildScript, options: Options) -> (Output, PathBuf) {
     if options.coreml {
         command.env("CARGO_FEATURE_COREML", "1");
     }
+    if options.portable {
+        command.env("CARGO_FEATURE_V4_PORTABLE", "1");
+    }
     (command.output().unwrap(), directory)
 }
 
@@ -99,14 +104,39 @@ fn test_macos_coreml_links_selected_toolchain_runtime() {
 }
 
 #[test]
+fn test_macos_portable_links_runtime_without_coreml_feature() {
+    let script = BuildScript::compile();
+    let (result, _) = invoke(
+        &script,
+        Options {
+            coreml: false,
+            portable: true,
+            ..Options::default()
+        },
+    );
+    assert_status(&result, 0, "macOS portable");
+    has(
+        &String::from_utf8(result.stdout).unwrap(),
+        "cargo:rustc-link-lib=static=clang_rt.osx\n",
+    );
+}
+
+#[test]
 fn test_other_targets_and_cpu_only_do_not_require_xcode() {
     let script = BuildScript::compile();
-    for (target, coreml) in [("linux", true), ("ios", true), ("macos", false)] {
+    for (target, coreml, portable) in [
+        ("linux", true, false),
+        ("ios", true, false),
+        ("linux", false, true),
+        ("ios", false, true),
+        ("macos", false, false),
+    ] {
         let (result, _) = invoke(
             &script,
             Options {
                 target,
                 coreml,
+                portable,
                 tool_status: 42,
                 ..Options::default()
             },

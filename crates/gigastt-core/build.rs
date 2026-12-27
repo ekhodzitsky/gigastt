@@ -18,14 +18,15 @@ fn configure_v4() {
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
     configure_v4();
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
-        || env::var_os("CARGO_FEATURE_COREML").is_none()
-    {
+    let is_macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
+    let needs_compiler_rt = env::var_os("CARGO_FEATURE_COREML").is_some()
+        || env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some();
+    if !is_macos || !needs_compiler_rt {
         return Ok(());
     }
 
-    // Rust's -nodefaultlibs omits compiler-rt, which the static CoreML provider
-    // needs for Objective-C @available checks (__isPlatformVersionAtLeast).
+    // The static ORT archive contains CoreML availability checks even for
+    // portable CPU builds. Rust's -nodefaultlibs omits their compiler-rt helper.
     // Ask the selected Xcode toolchain instead of hardcoding its version/path.
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=PATH");
