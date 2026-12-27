@@ -122,20 +122,10 @@ fn test_streaming_ttfp_reads_partial_during_paced_chunks() {
 #[test]
 fn test_server_preserves_flags_and_terminates_child() {
     use gigastt_benchmark_tools::server::{Config, Server};
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
-    let binary = temp.path().join("mock-gigastt");
     let log = temp.path().join("args.txt");
-    let mock = r#"#!/bin/sh -e
-for last in "$@"; do :; done
-printf '%s\n' "$@" > "$last.tmp"
-mv "$last.tmp" "$last"
-exec sleep 30
-"#;
-    fs::write(&binary, mock).unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
     let mut process = Server::start(&Config {
-        binary: binary.to_str().unwrap(),
+        binary: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mock-gigastt.sh"),
         port: 12345,
         variant: "rnnt",
         pool_size: 1,
