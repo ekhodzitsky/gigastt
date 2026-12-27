@@ -183,19 +183,8 @@ struct TranscribeArgs {
     /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
     file: String,
 
-    /// Model directory
-    #[arg(long, default_value_t = model::default_model_dir())]
-    model_dir: String,
-
-    /// Use the installed model by default. Download rnnt if none is present.
-    /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
-    /// ml_ctc_large for multilingual recognition.
-    #[arg(
-        long,
-        env = "GIGASTT_MODEL_VARIANT",
-        value_parser = parse_model_variant
-    )]
-    model_variant: Option<ModelVariant>,
+    #[command(flatten)]
+    model: transcribe_cmd::OfflineModelArgs,
 
     /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
     /// `auto` (default) enables it for `rnnt`, disables it for `e2e_rnnt`.

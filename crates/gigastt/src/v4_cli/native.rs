@@ -23,7 +23,7 @@ pub(crate) async fn transcribe(selection: V4Selection, args: crate::TranscribeAr
     let result = tokio::task::spawn_blocking(move || {
         let run = load_transcriber(
             selection,
-            Path::new(&args.model_dir),
+            Path::new(&args.model.model_dir),
             args.v4_gigaam_vad_model.as_deref(),
         )?;
         run(args.file.into())

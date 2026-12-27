@@ -58,14 +58,14 @@ fn test_cli_transcribe_parsing() {
     match cli.command {
         Commands::Transcribe(TranscribeArgs {
             file,
-            model_variant,
+            model,
             format,
             output,
             ..
         }) => {
             assert_eq!(file, "audio.wav");
             // No --model-variant → None (auto-detect from disk).
-            assert_eq!(model_variant, None);
+            assert_eq!(model.model_variant, None);
             assert_eq!(format, "txt");
             assert!(output.is_none());
         }
