@@ -16,8 +16,6 @@ mod finalization;
 mod load;
 mod mock;
 mod paths;
-#[cfg(feature = "file-decode")]
-mod predictor_probe;
 mod stream;
 mod transcribe;
 

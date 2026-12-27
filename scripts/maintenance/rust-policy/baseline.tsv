@@ -238,10 +238,6 @@ crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_channel_progress_accumulates_across_sample_buffers | 1	50
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_engine_config_getters_and_builders | 1	54
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_transcribe_bytes_and_file_wrappers | 1	53
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | arguments | decode_from | 1	6
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | decode_from | 1	41
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
 crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | function lines | test_installed_runtime_workspace_equivalence | 1	137
 crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	516
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5

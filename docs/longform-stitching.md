@@ -193,8 +193,8 @@ original-audio times and the per-window copies decoded before stitching
 `rnnt` was not in the report but shows the same темну/темную flip. Each side
 of every disagreement is one window's reading; the stitch only selects a copy
 and never rewrites one, so merge effects are excluded. Three controls then
-separated the remaining causes (all runs sequential in a memory-limited unit,
-`crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs`):
+separated the remaining causes. The [archived probes](https://github.com/ekhodzitsky/gigastt/blob/5d06395bd8fc4c36301c8351dbe8412bb24d5453/crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs)
+ran sequentially in a memory-limited unit.
 
 - **Predictor reset is not a cause.** The same encoded window was decoded
   cold, cold from the seam frame, and from a predictor state warmed with the
@@ -324,11 +324,11 @@ speech, other languages or execution providers. Word times are model estimates,
 not forced alignments. A lower shift disagreement alone does not prove improved
 accuracy, and this stitch does not make offline decoding shift-invariant.
 
-Carrying RNN-T predictor state across windows was measured, not assumed: a
-predictor warmed with the preceding window's labels and started at the seam
-frame changed none of the disputed words (see above). It remains available as
-an experiment (`predictor_probe`), but the evidence does not support it as a
-correction. The words that still change with a shift on the official example
+Warming the RNN-T predictor with the preceding window's labels and starting at
+the seam changed none of the disputed words. To replay both controls, check out
+`5d06395bd8fc4c36301c8351dbe8412bb24d5453` with the models installed and run
+`GIGASTT_PROBE_AUDIO=/path/to/long_example.wav cargo test --release -p gigastt-core --lib predictor_probe:: -- --ignored --nocapture --test-threads=1`.
+The words that still change with a shift on the official example
 (темну for `rnnt` and `e2e_rnnt`, позлащенные for `e2e_rnnt`) change under a
 full-context decode as well; they need a language-model prior or a different
 acoustic model, not a different window grid. Offline decoding is not
