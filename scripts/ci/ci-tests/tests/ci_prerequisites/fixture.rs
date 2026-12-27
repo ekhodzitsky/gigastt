@@ -1,22 +1,24 @@
 //! Temporary-shell fixture for provisioning. No system apt, curl or sudo.
-use crate::support::{executable, mock_path, root};
+use crate::support::root;
 use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
 pub const ARCHIVE: &str = "https://archive.ubuntu.com/ubuntu";
 pub const AZURE: &str = "https://azure.archive.ubuntu.com/ubuntu";
 pub const RUNNER_MIRROR: &str = "http://azure.archive.ubuntu.com/ubuntu/ priority:1\n";
 
-const TIMEOUT: &str = r#"#!/bin/sh
+// Use subshells so a mock can exit independently without launching temporary executables.
+const INSTALLER: &str = r#"
+timeout() (
 echo "$*" >> "$CALLS"
 case "$*" in
   *" update") [ "$FAIL_UPDATE" = 0 ] ;;
   *) if [ "$FAIL_INSTALL" = 1 ] && [ ! -f "$CALLS.failed" ]; then
-       touch "$CALLS.failed"; exit 1
+       : > "$CALLS.failed"; exit 1
      fi ;;
 esac
-"#;
+)
 
-const CURL: &str = r#"#!/bin/sh
+curl() (
 set -eu
 for arg in "$@"; do
   printf '%s\t' "$arg" >> "$PROBES"
@@ -31,12 +33,10 @@ while IFS="$(printf '\t')" read -r key code status; do
 done < "$PROBE_RESPONSES"
 printf '000'
 exit 28
-"#;
+)
 
-// Exercise the actual supplied sed expression on only the fixture file.
-// BSD sed and GNU sed differ in their -i switch; stdout plus atomic rename
-// avoids coupling a model-free test to the host sed implementation.
-const SUDO: &str = r#"#!/bin/sh
+# Apply the real expression to the fixture only. Avoid platform-specific sed -i.
+sudo() (
 set -eu
 if [ "$1" = cp ]; then
   test "$#" = 4
@@ -53,6 +53,13 @@ test "$3" = -i
 test "$5" = "$MIRROR_FILE"
 sed "$2" "$4" "$5" > "$MIRROR_FILE.tmp"
 mv "$MIRROR_FILE.tmp" "$MIRROR_FILE"
+)
+
+protoc() { [ "$FAIL_TOOL" != protoc ]; }
+pkg-config() { [ "$FAIL_TOOL" != pkg-config ]; }
+
+source "$1"
+ci_main "$2" "$3" "$4" "$5"
 "#;
 
 pub fn inrelease(mirror: &str, suite: &str) -> String {
@@ -152,17 +159,13 @@ fn installer_command(dir: &Path, options: &Options<'_>) -> Command {
     let sources_template = dir.join("sources.template");
     let mut command = Command::new("bash");
     command
-        .args([
-            "-c",
-            "source \"$1\"; ci_main \"$2\" \"$3\" \"$4\" \"$5\"",
-            "test",
-        ])
+        .args(["-c", INSTALLER, "test"])
         .arg(root().join("scripts/ci/install-ci-prerequisites.sh"))
         .arg(&mirror_file)
         .arg(options.codename)
         .arg(&sources_file)
         .arg(&sources_template)
-        .env("PATH", mock_path(dir))
+        .env("FAIL_TOOL", options.fail_tool.unwrap_or_default())
         .env("CALLS", dir.join("calls"))
         .env("FAIL_INSTALL", u8::from(options.fail_install).to_string())
         .env("FAIL_UPDATE", u8::from(options.fail_update).to_string())
@@ -183,13 +186,6 @@ fn prepare_mocks(dir: &Path, options: &Options<'_>) {
     }
     if let Some(template) = options.template {
         fs::write(dir.join("sources.template"), template).unwrap();
-    }
-    executable(&dir.join("timeout"), TIMEOUT);
-    executable(&dir.join("curl"), CURL);
-    executable(&dir.join("sudo"), SUDO);
-    for tool in ["protoc", "pkg-config"] {
-        let status = u8::from(options.fail_tool == Some(tool));
-        executable(&dir.join(tool), &format!("#!/bin/sh\nexit {status}\n"));
     }
     let responses: String = options
         .probes
