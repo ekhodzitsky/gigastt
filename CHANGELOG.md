@@ -17,7 +17,7 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 - Require Rust 1.101 or newer to build the workspace.
 
-- Allow `--model-precision fp32` to be omitted for explicitly selected GigaAM v4 RNNT and CTC profiles. Multilingual-v2 still requires it.
+- Allow GigaAM v4 RNNT and CTC to omit `--model-precision fp32`. Multilingual-v2 also infers `--model-head rnnt`, its only supported head.
 - Respect a custom `manifest.toml` in `gigastt download`. Reject conflicting model selections before fetching files.
 - Document Multilingual-v2 model identifiers and native WebSocket capabilities in the health and model discovery schemas.
 - Show runnable examples in the help for single files, batch transcription and directory watching.
