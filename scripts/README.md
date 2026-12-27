@@ -33,7 +33,7 @@ entries; the source policy enforces this limit.
 | [container-tools](runtime/container-tools/) | Offline v4 MKL and REST/WebSocket qualification |
 | [small-pack-tools](models/small-pack-tools/) | Standalone small multilingual archive and smoke checks |
 | [benchmark/gates](../benchmark/gates/) | Dual-constraint, sidecar and resampling evidence gates |
-| [benchmark/tools](../benchmark/tools/) | Edge and dual-constraint measurement harnesses, WER analysis and independent audio fixture tools |
+| [benchmark/tools](../benchmark/tools/) | Edge measurements, phrase diagnostics, WER analysis and independent audio fixture tools |
 
 Run a named executable with Cargo:
 

@@ -8,7 +8,22 @@ Product path: **lean INT8 ORT** (no permanent F32 pack).
 | `stretch_ml_ctc.json` | Stretch RTF **0.015–0.020** on **`ml_ctc`** (speed SKU) |
 | `compare_freeze_post.json` | rnnt freeze vs post deltas |
 
-## Protocol
+## Replay
+
+Check the recorded freeze and post measurements from the current checkout.
+
+```sh
+cargo run --quiet --locked --manifest-path benchmark/gates/Cargo.toml --bin dual-constraint-gate -- \
+  --freeze benchmark/results_dual_constraint/freeze.json \
+  --post benchmark/results_dual_constraint/post.json
+```
+
+## Historical collection protocol
+
+The [collector](https://github.com/ekhodzitsky/gigastt/blob/5d06395bd8fc4c36301c8351dbe8412bb24d5453/benchmark/tools/src/bin/dual-constraint-bench.rs)
+belongs to the completed comparison. Run the commands below in a separate
+checkout of `5d06395bd8fc4c36301c8351dbe8412bb24d5453` with the binary under
+test and its model files available. Keep new outputs separate from the originals.
 
 ```sh
 # Competitive (rnnt, default quality head)
