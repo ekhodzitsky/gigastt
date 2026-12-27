@@ -84,3 +84,9 @@ pub fn gate_exit(result: Result<bool>) -> std::process::ExitCode {
         }
     }
 }
+
+pub fn run_measurement<T: clap::Parser>(run: fn(&Path, T) -> Result<()>) -> std::process::ExitCode {
+    let options = T::parse();
+    let result = repository_root().and_then(|root| run(&root, options));
+    gate_exit(result.map(|()| false))
+}
