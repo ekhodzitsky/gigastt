@@ -243,8 +243,7 @@ crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lin
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
 crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | function lines | test_installed_runtime_workspace_equivalence | 1	137
-crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	629
-crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | function lines | test_speech_admission_later_word_after_idle_cap_is_not_marked_committed | 1	43
+crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	516
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | transcribe_samples_with_overrides | 1	8
 crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_request | 1	155
@@ -753,12 +752,7 @@ crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurren
 crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurrent_subscribe_broadcast_and_completion_deliver_terminal | 1	49
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 1	5
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 2	5
-crates/gigastt/src/server/jobs/tests/queue.rs | file lines | - | 1	415
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_failed_job_releases_body_after_retries | 1	41
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_retry_boundary_exhausted_after_max_retries | 1	45
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_retry_then_fail | 1	45
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_runs_jobs_in_fifo_order | 1	50
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_timeout_fails_once | 1	46
+crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_runs_jobs_in_fifo_order | 1	43
 crates/gigastt/src/server/jobs/tests/store.rs | function lines | test_legacy_store_defaults_preserve_lifecycle_and_retry | 1	52
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_and_job_context | 1	6
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_reloadable | 1	5
@@ -885,24 +879,15 @@ crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_poo
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_sse_stream | 1	51
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_sse_stream_terminates_cleanly | 1	49
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_ws_emits_final_and_close | 1	58
-crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1807
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_audio_produces_final | 1	62
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_client_ping_keeps_session_alive | 1	43
+crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1530
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_audio_produces_final | 1	56
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_close_during_decode_releases_pool | 1	49
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_commit_policies_preserve_legacy_text_through_window_slides | 1	68
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_concurrent_4_clients | 1	61
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_protocol_version_mismatch | 1	43
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_valid_sample_rate | 1	45
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_with_diarization_field | 1	45
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_empty_frame_spam_closes_connection | 1	45
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_concurrent_4_clients | 1	55
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_survives_reconfigure_and_file_output_unchanged | 1	84
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_final_punctuated_with_punctuator | 1	46
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	76
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_multiple_configure_last_wins | 1	43
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_survives_diarization_reconfigure | 1	44
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_stop_then_more_audio_session_ends | 1	50
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_tone_audio_produces_final_text | 1	47
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_unrecognized_text_message_ignored | 1	47
 crates/gigastt/tests/job_status_allocations.rs | function lines | benchmark_completed_status_polling | 1	63
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_rest_transcribe | 1	64
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_ws_streaming | 1	76
