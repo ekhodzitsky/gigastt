@@ -845,7 +845,6 @@ dependencies = [
  "gigastt-tool-support",
  "reqwest",
  "rustix",
- "serde_json",
  "sha2 0.11.3",
  "tempfile",
 ]
@@ -1602,8 +1601,6 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
- "serde",
- "serde_json",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",

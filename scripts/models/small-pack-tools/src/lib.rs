@@ -9,7 +9,6 @@ mod archive;
 mod digest;
 mod download;
 mod filesystem;
-pub mod smoke;
 use archive::{Payload, unpack_verified, write_archive};
 use digest::{archive_digest, expected_digest};
 use filesystem::{Destination, ensure_absent, parent, write_new};

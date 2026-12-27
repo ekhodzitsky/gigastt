@@ -31,7 +31,7 @@ entries; the source policy enforces this limit.
 | [criterion-pilot-tools](benchmarks/criterion-pilot-tools/) | Paired Criterion pilot diagnostics |
 | [Archived cache inventory](../docs/local-build-cache-inventory.md) | Optional Linux utility, available from a pinned revision |
 | [container-tools](runtime/container-tools/) | Offline v4 MKL and REST/WebSocket qualification |
-| [small-pack-tools](models/small-pack-tools/) | Standalone small multilingual archive and smoke checks |
+| [small-pack-tools](models/small-pack-tools/) | Standalone small multilingual archive creation and installation |
 | [benchmark/gates](../benchmark/gates/) | Dual-constraint, sidecar and resampling evidence gates |
 | [benchmark/tools](../benchmark/tools/) | Edge measurements, phrase diagnostics, WER analysis and independent audio fixture tools |
 

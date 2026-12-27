@@ -121,13 +121,24 @@ recordings; enabling the existing VAD helped some cases but quality remained
 poor. No verified Uzbek real-call evaluation set was acquired. Keep these limits
 separate from the successful packaging and startup checks.
 
-## Verified local build
+## Historical local build
 
-This checkout passed 1,119 workspace unit tests (39 ignored), clippy and format
+The recorded build passed 1,119 workspace unit tests (39 ignored), clippy and format
 checks. A fresh release binary loaded the installed archive without the original
 encoder companion and reproduced all 111 frozen diagnostic transcripts exactly.
 See [standalone startup evidence](https://github.com/ekhodzitsky/gigastt/blob/117f64fa16847963fc06bd40439be6c99e6ba563/benchmark/results/multilingual_small_quantization_20261001/standalone_smoke.json)
 and [archive validation](https://github.com/ekhodzitsky/gigastt/blob/117f64fa16847963fc06bd40439be6c99e6ba563/benchmark/results/multilingual_small_quantization_20261001/package_validation.json).
+
+The [archived smoke tool](https://github.com/ekhodzitsky/gigastt/tree/5d06395bd8fc4c36301c8351dbe8412bb24d5453/scripts/models/small-pack-tools)
+requires the original private diagnosis inputs and native screening results
+under `~/.cache/gigastt-small-diagnosis` and `~/.cache/gigastt-small-quantization`.
+To replay it, use a separate checkout of `5d06395bd8fc4c36301c8351dbe8412bb24d5453`.
+
+```sh
+cargo run --locked --manifest-path scripts/models/small-pack-tools/Cargo.toml \
+  --bin smoke-small-multilingual-pack -- --binary /path/to/gigastt \
+  --pack /path/to/installed-small --output /path/to/new-report.json
+```
 
 The ready-to-run local installation can be started with:
 
