@@ -11,14 +11,14 @@ pub use measure::{measure, read_measurement};
 pub use provenance::{Artifact, Binaries, validated_binaries};
 pub use schedule::{run, run_with};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 pub use gigastt_tool_support::file_digest as binary_hash;
+use gigastt_tool_support::report::pretty_json;
+pub use gigastt_tool_support::report::{read_json, resolve_path};
 use serde_json::Value;
 use std::{
-    fmt::Write as _,
-    fs::{self, File},
-    io,
-    path::{Component, Path, PathBuf},
+    fs,
+    path::{Path, PathBuf},
 };
 
 pub const CASES: [(&str, [&str; 2]); 2] = [
@@ -46,32 +46,6 @@ pub fn repository_root() -> Result<PathBuf> {
         .canonicalize()?)
 }
 
-pub fn read_json(path: &Path) -> Result<Value> {
-    serde_json::from_reader(File::open(path).with_context(|| format!("open {}", path.display()))?)
-        .with_context(|| format!("parse {}", path.display()))
-}
-
-pub fn resolve_path(path: &Path) -> Result<PathBuf> {
-    let mut resolved = PathBuf::new();
-    for component in std::path::absolute(path)?.components() {
-        match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::CurDir => {}
-            _ => {
-                resolved.push(component);
-                match fs::symlink_metadata(&resolved) {
-                    Ok(_) => resolved = resolved.canonicalize()?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-    }
-    Ok(resolved)
-}
-
 fn mkdir_new(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -81,17 +55,7 @@ fn mkdir_new(path: &Path) -> Result<()> {
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<()> {
-    let json = serde_json::to_string_pretty(value)?;
-    let mut ascii = String::new();
-    for character in json.chars() {
-        if character < '\u{7f}' {
-            ascii.push(character);
-        } else {
-            for unit in character.encode_utf16(&mut [0; 2]) {
-                write!(ascii, "\\u{unit:04x}")?;
-            }
-        }
-    }
+    let mut ascii = pretty_json(value)?;
     ascii.push('\n');
     fs::write(path, ascii)?;
     Ok(())
