@@ -71,3 +71,16 @@ pub mod longform;
 pub mod stitch;
 
 pub mod resources;
+
+/// A true gate result indicates that a quality check failed.
+pub fn gate_exit(result: Result<bool>) -> std::process::ExitCode {
+    use std::process::ExitCode;
+    match result {
+        Ok(false) => ExitCode::SUCCESS,
+        Ok(true) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("{error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
