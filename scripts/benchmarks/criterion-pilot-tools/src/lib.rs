@@ -12,12 +12,12 @@ pub use provenance::{Artifact, Binaries, validated_binaries};
 pub use schedule::{run, run_with};
 
 use anyhow::{Context, Result};
+pub use gigastt_tool_support::file_digest as binary_hash;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
     fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Component, Path, PathBuf},
 };
 
@@ -49,25 +49,6 @@ pub fn repository_root() -> Result<PathBuf> {
 pub fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_reader(File::open(path).with_context(|| format!("open {}", path.display()))?)
         .with_context(|| format!("parse {}", path.display()))
-}
-
-/// Stream the exact executable SHA-256 before and after the complete physical pilot.
-pub fn binary_hash(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    let mut output = String::with_capacity(64);
-    for byte in hash.finalize() {
-        write!(output, "{byte:02x}")?;
-    }
-    Ok(output)
 }
 
 pub fn resolve_path(path: &Path) -> Result<PathBuf> {

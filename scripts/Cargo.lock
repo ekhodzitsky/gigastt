@@ -680,8 +680,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "wait-timeout",
 ]
