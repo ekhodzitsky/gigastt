@@ -389,6 +389,10 @@ pub(crate) struct ServeArgs {
 mod bind;
 pub(crate) use bind::{ensure_bind_allowed, ensure_metrics_bind_allowed};
 
+fn jobs_override(serve: &clap::ArgMatches, enabled: bool) -> Option<bool> {
+    (serve.value_source("enable_jobs")? != ValueSource::DefaultValue).then_some(enabled)
+}
+
 /// Apply edge-profile defaults and boot the STT server.
 pub(crate) async fn run_serve(
     matches: &clap::ArgMatches,
@@ -399,11 +403,8 @@ pub(crate) async fn run_serve(
         v4_selection.is_some() || args.v4_streaming_model_dir.is_none(),
         "--v4-streaming-model-dir requires --model-family gigaam_v4"
     );
-    // Edge profile fills weak-host defaults only when the operator left
-    // the corresponding flags at clap defaults (explicit flags always win).
-    if args.profile == ServeProfile::Edge
-        && let Some(serve_m) = matches.subcommand_matches("serve")
-    {
+    let serve_m = matches.subcommand_matches("serve").context("serve args")?;
+    if args.profile == ServeProfile::Edge {
         if serve_m.value_source("pool_size") == Some(ValueSource::DefaultValue) {
             args.pool_size = 1;
         }
@@ -428,14 +429,12 @@ pub(crate) async fn run_serve(
         args.shutdown_drain_secs,
         args.pool_checkout_timeout_secs,
         args.inference_timeout_secs,
-        Some(args.enable_jobs),
+        jobs_override(serve_m, args.enable_jobs),
         args.jobs_ttl_secs,
         args.jobs_max,
         args.jobs_max_bytes,
         args.jobs_retry,
     )?;
-    // `--max-audio-secs` overrides the config-file value with the same
-    // precedence as every other runtime limit; `0` (default) = unlimited.
     if let Some(v) = args.max_audio_secs {
         limits.max_audio_secs = v;
     }

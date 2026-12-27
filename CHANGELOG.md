@@ -13,13 +13,15 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Respect `jobs_enabled` in the server configuration when CLI and environment settings are absent.
+
 - Require Rust 1.101 or newer to build the workspace.
 
 - Allow `--model-precision fp32` to be omitted for explicitly selected GigaAM v4 RNNT and CTC profiles. Multilingual-v2 still requires it.
 - Respect a custom `manifest.toml` in `gigastt download`. Reject conflicting model selections before fetching files.
 - Document Multilingual-v2 model identifiers and native WebSocket capabilities in the health and model discovery schemas.
 - Show runnable examples in the help for single files, batch transcription and directory watching.
-- Fix `gigastt serve --stream-stable-prefix=false`. The bare flag still enables stable prefixes. Group advanced server settings by topic and keep both Conv options in long help only.
+- Fix `gigastt serve --stream-stable-prefix=false`. The bare flag still enables stable prefixes. Group advanced server settings by topic and show only the experimental Conv option in long help. Older scripts can still pass `--skip-conv`.
 - Show common file and server options with `-h`. Use `--help` for the full list. Existing commands and defaults are unchanged.
 - Use released Candle 0.11.1 and the pinned upstream Askama TOML fix, removing locally vendored dependency sources. Docker build files now live under `packaging/docker/`; standalone engineering checks use locked Rust tools.
 - Install explicit signed v4 packs natively in Rust on GNU Linux x86-64, without a Python runtime. Preserve pinned catalogue, SHA-256, Minisign and atomic publication checks. Engineering tooling is Rust; reviewed ML/research Python is kept separately.
