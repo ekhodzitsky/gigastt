@@ -6,7 +6,7 @@ use regex::bytes::{Regex, RegexBuilder};
 pub const BUILD_SCRIPTS: [(&str, &str); 4] = [
     (
         "crates/gigastt-core/build.rs",
-        "89b8cea17cec27fdfd003a5a78300eadb3f5994e9a1fc460fa6fae2a26d39aec",
+        "13ed75dc40ff5e9a4848e74c5487ce5110456d614d9db588384262cae2c52d86",
     ),
     (
         "crates/gigastt-ffi/build.rs",
