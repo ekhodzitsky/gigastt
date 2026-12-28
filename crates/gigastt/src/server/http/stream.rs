@@ -7,7 +7,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use gigastt_core::error::GigasttError;
-use gigastt_core::inference::CommitPolicy;
+use gigastt_core::inference::{CommitPolicy, Engine, OwnedReservation, SessionTriplet};
 use std::sync::Arc;
 
 use super::error::{ApiError, api_error};
@@ -95,18 +95,31 @@ pub(super) fn open_stream_chunks_blocking(
     )
 }
 
+/// Validate before taking capacity and reserve before decoding compressed audio.
+/// Keep the same engine and its pool across a concurrent reload.
+pub(super) async fn reserve_stream(
+    state: &AppState,
+    body: &[u8],
+    limits: &super::super::config::RuntimeLimits,
+) -> Result<(Arc<Engine>, OwnedReservation<SessionTriplet>), ApiError> {
+    super::transcribe::validate_audio_body(body, limits)?;
+    let engine = state.engine.load_full();
+    let reservation = reserve_batch_slot(&engine, limits, state.metrics_registry.as_ref()).await?;
+    Ok((engine, reservation))
+}
+
 /// Keep admission and upload ownership inside the tracked worker, including
 /// after a cancelled handler or probe timeout has returned its HTTP response.
 pub(super) async fn open_stream_chunks(
     state: &AppState,
     body: Bytes,
-    reservation: gigastt_core::inference::OwnedReservation<gigastt_core::inference::SessionTriplet>,
+    reservation: OwnedReservation<SessionTriplet>,
     limits: &super::super::config::RuntimeLimits,
 ) -> Result<
     (
         gigastt_core::inference::audio::AudioChunks,
         Bytes,
-        gigastt_core::inference::OwnedReservation<gigastt_core::inference::SessionTriplet>,
+        OwnedReservation<SessionTriplet>,
     ),
     ApiError,
 > {
@@ -231,20 +244,7 @@ pub async fn transcribe_stream(
             )
         })?;
     let limits = state.limits.load();
-    super::transcribe::validate_audio_body(&body, &limits)?;
-
-    // Checkout a session triplet from the batch pool BEFORE decoding. SSE file
-    // transcription decodes and transcribes the *entire* upload (holding the
-    // triplet for the whole file), so it is a batch workload, not interactive
-    // streaming. Reserving first — via the same `reserve_batch_slot` the
-    // synchronous `/v1/transcribe` uses — is load-bearing: it caps the number of
-    // *concurrent decodes* at the pool size, so a burst of large (compressed)
-    // uploads can't each expand into a full f32 PCM buffer at once and exhaust
-    // memory. A saturated pool yields 503 / `Retry-After` here, before any decode.
-    // Snapshot the current engine once; a concurrent hot-reload swap only affects
-    // later requests, so this stream rides the pool it started on.
-    let engine = state.engine.load_full();
-    let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
+    let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
     let (chunks, upload_lifetime, mut reservation) =
         open_stream_chunks(&state, body, reservation, &limits).await?;
 

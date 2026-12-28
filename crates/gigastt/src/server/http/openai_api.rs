@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
-use super::transcribe::{reserve_batch_slot, run_file_transcription};
+use super::transcribe::run_file_transcription;
 
 /// POST /v1/audio/transcriptions — OpenAI-compatible file transcription.
 ///
@@ -79,10 +79,7 @@ async fn openai_transcriptions_stream(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let limits = state.limits.load();
-    super::transcribe::validate_audio_body(&body, &limits)?;
-
-    let engine = state.engine.load_full();
-    let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
+    let (engine, reservation) = super::stream::reserve_stream(&state, &body, &limits).await?;
     let (chunks, upload_lifetime, mut reservation) =
         super::stream::open_stream_chunks(&state, body, reservation, &limits).await?;
 
