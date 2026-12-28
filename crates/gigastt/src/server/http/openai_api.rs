@@ -83,14 +83,8 @@ async fn openai_transcriptions_stream(
 
     let engine = state.engine.load_full();
     let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
-    let (chunks, upload_lifetime, mut reservation) = super::stream::open_stream_chunks(
-        &state,
-        body,
-        reservation,
-        limits.max_audio_secs_opt(),
-        limits.inference_timeout_secs,
-    )
-    .await?;
+    let (chunks, upload_lifetime, mut reservation) =
+        super::stream::open_stream_chunks(&state, body, reservation, &limits).await?;
 
     // Channel of pre-rendered SSE `data:` payloads (JSON events or `[DONE]`).
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);

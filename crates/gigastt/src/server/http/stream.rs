@@ -102,8 +102,7 @@ pub(super) async fn open_stream_chunks(
     state: &AppState,
     body: Bytes,
     reservation: gigastt_core::inference::OwnedReservation<gigastt_core::inference::SessionTriplet>,
-    max_audio_secs: Option<f64>,
-    timeout_secs: u64,
+    limits: &super::super::config::RuntimeLimits,
 ) -> Result<
     (
         gigastt_core::inference::audio::AudioChunks,
@@ -116,6 +115,7 @@ pub(super) async fn open_stream_chunks(
         AbortOnDrop, WatchdogOutcome, await_transcription_watchdog,
     };
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let max_audio_secs = limits.max_audio_secs_opt();
     let abort = Arc::new(AtomicBool::new(state.shutdown.is_cancelled()));
     let _cancel_on_drop = AbortOnDrop(abort.clone());
     let worker_abort = abort.clone();
@@ -141,7 +141,7 @@ pub(super) async fn open_stream_chunks(
         handle,
         &AtomicU64::new(0),
         &abort,
-        timeout_secs,
+        limits.inference_timeout_secs,
         &state.shutdown,
     )
     .await
@@ -247,14 +247,8 @@ pub async fn transcribe_stream(
     // later requests, so this stream rides the pool it started on.
     let engine = state.engine.load_full();
     let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
-    let (chunks, upload_lifetime, mut reservation) = open_stream_chunks(
-        &state,
-        body,
-        reservation,
-        limits.max_audio_secs_opt(),
-        limits.inference_timeout_secs,
-    )
-    .await?;
+    let (chunks, upload_lifetime, mut reservation) =
+        open_stream_chunks(&state, body, reservation, &limits).await?;
 
     // Create mpsc channel for streaming segments from the inference task to SSE.
     let (tx, rx) = tokio::sync::mpsc::channel::<
