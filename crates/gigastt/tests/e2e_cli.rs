@@ -140,9 +140,9 @@ fn cli_serve_non_loopback_without_bind_all_fails() {
 
 // ─── model-gated: transcribe ────────────────────────────────────────────────
 
-fn text_command() -> Command {
+fn transcribe_command(file: &str) -> Command {
     let mut cmd = Command::new(bin());
-    cmd.args(["transcribe", FIXTURE, "--model-dir", &common::model_dir()])
+    cmd.args(["transcribe", file, "--model-dir", &common::model_dir()])
         .args(["--punctuation", "off", "--itn", "off"]);
     cmd
 }
@@ -150,7 +150,7 @@ fn text_command() -> Command {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_to_stdout_txt() {
-    let out = text_command().output().unwrap();
+    let out = transcribe_command(FIXTURE).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(!out.stdout.is_empty(), "expected text on stdout");
@@ -161,7 +161,7 @@ fn cli_transcribe_to_stdout_txt() {
 fn test_transcribe_closed_stdout_reports_write_error() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let out = text_command().stdout(writer).output().unwrap();
+    let out = transcribe_command(FIXTURE).stdout(writer).output().unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("failed to write stdout"), "{stderr}");
@@ -171,7 +171,7 @@ fn test_transcribe_closed_stdout_reports_write_error() {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_json_stdout() {
-    let out = text_command()
+    let out = transcribe_command(FIXTURE)
         .args(["--log-level", "error", "--format", "json"])
         .output()
         .expect("run");
@@ -195,33 +195,18 @@ fn cli_transcribe_json_stdout() {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_to_file_srt_with_hotwords() {
-    let md = common::model_dir();
     let tmp = tempfile::tempdir().unwrap();
     // Exercise parse_hotwords_file: a plain phrase, a weighted phrase, a comment
     // and a blank line (the latter two must be ignored).
     let hw = tmp.path().join("hotwords.txt");
     std::fs::write(&hw, "гигачат\nсбербанк\t8.0\n# comment\n\n").unwrap();
     let outp = tmp.path().join("out.srt");
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "srt",
-            "-o",
-            outp.to_str().unwrap(),
-            "--hotwords-file",
-            hw.to_str().unwrap(),
-            "--hotwords-default",
-            "--hotwords-boost",
-            "6.0",
-        ])
+    let out = transcribe_command(FIXTURE)
+        .args(["--format", "srt", "-o"])
+        .arg(&outp)
+        .arg("--hotwords-file")
+        .arg(&hw)
+        .args(["--hotwords-default", "--hotwords-boost", "6.0"])
         .output()
         .expect("run");
     assert!(
@@ -662,18 +647,7 @@ fn test_transcribe_codec_errors_precede_model_setup() {
 fn cli_transcribe_g722_wav() {
     // G.722-in-WAV (format tag 0x0064/0x028F) is decoded by ryf
     // through the ordinary file path — no flags needed.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech_g722.wav"),
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
+    let out = transcribe_command(&format!("{TELEPHONY_DIR}/speech_g722.wav"))
         .output()
         .expect("run");
     assert!(
@@ -694,22 +668,8 @@ fn cli_transcribe_g722_wav() {
 #[test]
 fn cli_transcribe_raw_ulaw_with_codec_flags() {
     // Headerless μ-law stream decoded via --codec/--sample-rate.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech.ulaw"),
-            "--codec",
-            "pcmu",
-            "--sample-rate",
-            "8000",
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
+    let out = transcribe_command(&format!("{TELEPHONY_DIR}/speech.ulaw"))
+        .args(["--codec", "pcmu", "--sample-rate", "8000"])
         .output()
         .expect("run");
     assert!(
@@ -738,19 +698,8 @@ const OPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/opus
 fn cli_transcribe_opus_files() {
     // OGG/Opus and .opus are decoded by the Opura fallback through the
     // ordinary file path — no flags needed.
-    let md = common::model_dir();
     for fixture in ["speech_16k.ogg", "speech_telegram.ogg", "speech.opus"] {
-        let out = Command::new(bin())
-            .args([
-                "transcribe",
-                &format!("{OPUS_DIR}/{fixture}"),
-                "--model-dir",
-                &md,
-                "--punctuation",
-                "off",
-                "--itn",
-                "off",
-            ])
+        let out = transcribe_command(&format!("{OPUS_DIR}/{fixture}"))
             .output()
             .expect("run");
         assert!(
