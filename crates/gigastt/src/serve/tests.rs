@@ -1,6 +1,6 @@
 use super::ServeArgs;
 use super::bind::is_loopback_host;
-use super::{build_limits, build_server_config, ensure_bind_allowed, ensure_metrics_bind_allowed};
+use super::{build_limits, ensure_bind_allowed, ensure_metrics_bind_allowed, take_server_config};
 use crate::test_env::isolated_env_test;
 use gigastt::server::RuntimeLimits;
 
@@ -174,25 +174,32 @@ fn test_build_limits_allows_zero_rpm() {
 }
 
 #[test]
-fn test_build_server_config() {
-    let limits = RuntimeLimits::default();
-    let cfg = build_server_config(
-        1234,
-        "127.0.0.1".into(),
-        vec!["https://app.example.com".into()],
-        false,
-        limits.clone(),
-        true,
-        "127.0.0.1:9099".parse().unwrap(),
-        true,
-        Some("/tmp/config.toml".into()),
-        2,
-    );
+fn test_take_server_config_preserves_engine_options() {
+    let mut args = limit_args(&[
+        "--port=1234",
+        "--host=127.0.0.2",
+        "--allow-origin=https://app.example.com",
+        "--metrics",
+        "--metrics-listen=127.0.0.1:9099",
+        "--trust-proxy",
+        "--config=/tmp/config.toml",
+        "--batch-pool-size=2",
+    ]);
+    let limits = RuntimeLimits {
+        idle_timeout_secs: 456,
+        ..Default::default()
+    };
+    let listen = args.metrics_listen.unwrap();
+    let cfg = take_server_config(&mut args, limits, listen);
     assert_eq!(cfg.port, 1234);
     assert_eq!(cfg.metrics_listen.port(), 9099);
-    assert_eq!(cfg.host, "127.0.0.1");
+    assert_eq!(cfg.host, "127.0.0.2");
     assert_eq!(cfg.batch_pool_size, 2);
-    assert_eq!(cfg.origin_policy.allowed_origins.len(), 1);
+    assert_eq!(args.batch_pool_size, cfg.batch_pool_size);
+    assert_eq!(
+        cfg.origin_policy.allowed_origins,
+        ["https://app.example.com"]
+    );
     assert!(!cfg.origin_policy.allow_any);
     assert!(cfg.metrics_enabled);
     assert!(cfg.trust_proxy);
@@ -200,7 +207,7 @@ fn test_build_server_config() {
         cfg.config_path,
         Some(std::path::PathBuf::from("/tmp/config.toml"))
     );
-    assert_eq!(cfg.limits.idle_timeout_secs, limits.idle_timeout_secs);
+    assert_eq!(cfg.limits.idle_timeout_secs, 456);
 }
 
 isolated_env_test!(test_ensure_bind_allowed_non_loopback_requires_flag,

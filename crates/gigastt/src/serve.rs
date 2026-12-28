@@ -435,18 +435,7 @@ pub(crate) async fn run_serve(
         .metrics_listen
         .unwrap_or_else(server::config::default_metrics_listen);
     ensure_metrics_bind_allowed(args.metrics, &metrics_listen, args.bind_all)?;
-    let server_config = build_server_config(
-        args.port,
-        args.host,
-        args.allow_origin,
-        args.cors_allow_any,
-        limits,
-        args.metrics,
-        metrics_listen,
-        args.trust_proxy,
-        args.config,
-        args.batch_pool_size,
-    );
+    let server_config = take_server_config(&mut args, limits, metrics_listen);
 
     if let Some(selection) = v4_selection {
         let models = crate::v4_cli::ServerModels {
@@ -611,32 +600,25 @@ fn build_limits(args: &ServeArgs, jobs_enabled: Option<bool>) -> anyhow::Result<
     Ok(limits)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_server_config(
-    port: u16,
-    host: String,
-    allow_origin: Vec<String>,
-    cors_allow_any: bool,
+/// Move listener settings into the server while keeping engine options for boot.
+fn take_server_config(
+    args: &mut ServeArgs,
     limits: RuntimeLimits,
-    metrics: bool,
     metrics_listen: std::net::SocketAddr,
-    trust_proxy: bool,
-    config: Option<String>,
-    batch_pool_size: usize,
 ) -> ServerConfig {
     ServerConfig {
-        port,
-        host,
+        port: args.port,
+        host: std::mem::take(&mut args.host),
         origin_policy: OriginPolicy {
-            allow_any: cors_allow_any,
-            allowed_origins: allow_origin,
+            allow_any: args.cors_allow_any,
+            allowed_origins: std::mem::take(&mut args.allow_origin),
         },
         limits,
-        metrics_enabled: metrics,
+        metrics_enabled: args.metrics,
         metrics_listen,
-        trust_proxy,
-        config_path: config.map(std::path::PathBuf::from),
-        batch_pool_size,
+        trust_proxy: args.trust_proxy,
+        config_path: args.config.take().map(Into::into),
+        batch_pool_size: args.batch_pool_size,
     }
 }
 
