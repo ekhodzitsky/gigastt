@@ -691,7 +691,7 @@ crates/gigastt/src/server/http/admin.rs | function lines | reload | 1	145
 crates/gigastt/src/server/http/admin.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/http/admin.rs | inline test | test_wait_for_unique_arc_already_unique | 1	1
 crates/gigastt/src/server/http/admin.rs | inline test | test_wait_for_unique_arc_timeout_when_shared | 1	1
-crates/gigastt/src/server/http/export.rs | function lines | render_export_response | 1	67
+crates/gigastt/src/server/http/export.rs | function lines | render_export_response | 1	64
 crates/gigastt/src/server/http/health.rs | function lines | models | 1	44
 crates/gigastt/src/server/http/jobs_api.rs | arguments | submit_job_for_using | 1	5
 crates/gigastt/src/server/http/jobs_api.rs | function lines | submit_job_for_using | 1	51
@@ -713,8 +713,8 @@ crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | t
 crates/gigastt/src/server/http/tests/stream_finalization.rs | function lines | test_file_stream_tail_errors_never_emit_success | 1	84
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_cancel_before_executor_registration_preserves_terminal_subscription | 1	55
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_rest_and_job_split_modes_preserve_observable_request_override | 1	87
-crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	516
-crates/gigastt/src/server/http/transcribe.rs | function lines | run_file_transcription | 1	149
+crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	509
+crates/gigastt/src/server/http/transcribe.rs | function lines | run_file_transcription | 1	142
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_applied_yields_no_notice | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_duration_ceiling_carries_numbers_and_reason | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_failed_maps_to_pipeline_error | 1	1

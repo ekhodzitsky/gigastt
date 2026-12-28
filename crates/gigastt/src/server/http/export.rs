@@ -93,6 +93,15 @@ pub struct ExportParams {
 }
 
 impl ExportParams {
+    pub(super) fn export_format(&self) -> Result<ExportFormat, ApiError> {
+        let name = self.format.as_deref().unwrap_or("json");
+        if name.eq_ignore_ascii_case("json") {
+            return Ok(ExportFormat::Json);
+        }
+        ExportFormat::from_str(name)
+            .map_err(|e| api_error(StatusCode::BAD_REQUEST, &e.to_string(), "invalid_format"))
+    }
+
     pub(crate) fn matches_variant(&self, loaded: gigastt_core::model::ModelVariant) -> bool {
         self.variant
             .as_deref()
@@ -138,23 +147,15 @@ pub(crate) fn hotwords_from_export_params(
     })
 }
 
-/// Render a transcription result into the requested export format.
-///
-/// Returns `None` when the caller explicitly requested the default JSON
-/// response, so the handler can keep serving the existing `TranscribeResponse`
-/// contract unchanged.
-#[allow(clippy::result_large_err)]
+/// Render exports, returning `None` for the standard JSON response.
 pub(super) fn render_export_response(
     result: &gigastt_core::inference::TranscribeResult,
     params: &ExportParams,
 ) -> Result<Option<Response>, ApiError> {
-    let format_str = params.format.as_deref().unwrap_or("json");
-    if format_str.eq_ignore_ascii_case("json") {
+    let format = params.export_format()?;
+    if format == ExportFormat::Json {
         return Ok(None);
     }
-
-    let format = ExportFormat::from_str(format_str)
-        .map_err(|e| api_error(StatusCode::BAD_REQUEST, &format!("{e}"), "invalid_format"))?;
 
     let opts = RenderOpts {
         max_chars_per_line: params.max_chars_per_line.unwrap_or(80),

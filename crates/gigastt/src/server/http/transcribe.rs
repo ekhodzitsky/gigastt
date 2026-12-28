@@ -244,14 +244,9 @@ pub(super) async fn run_file_transcription(
         ));
     }
 
-    // Raw telephony upload (`?codec=`): validate the codec/rate pair up front
-    // so a malformed request 400s before a pool slot is reserved. The actual
-    // decode happens inside the blocking closure below.
     let raw_codec = resolve_raw_codec(params)?;
 
-    // Snapshot the current engine once at request start; a concurrent hot-reload
-    // swaps the `ArcSwap`, but this request keeps the engine (and its pool) it
-    // began with for its whole lifetime.
+    // Keep a single engine snapshot across concurrent hot reloads.
     let engine = state.engine.load_full();
 
     // Reject incompatible overrides before reserving a pool slot.
@@ -273,11 +268,9 @@ pub(super) async fn run_file_transcription(
         return Err(api_error(StatusCode::BAD_REQUEST, e.message(), e.code()));
     }
 
-    // Checkout a session triplet from the batch pool (blocks if none available)
-    // — this is a long file-transcription job, so it draws from the dedicated
-    // batch pool when one exists (falling back to the interactive pool otherwise)
-    // to avoid starving WebSocket / SSE streaming. Shared with the SSE handler
-    // (`reserve_batch_slot`) so both reserve identically, and before decoding.
+    params.export_format()?;
+
+    // Reserve before decoding to bound concurrent decodes by the batch pool size.
     let mut reservation =
         reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
 

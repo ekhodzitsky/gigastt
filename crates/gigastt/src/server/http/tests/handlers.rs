@@ -29,25 +29,31 @@ async fn test_readiness_when_pool_exhausted() {
 
 #[tokio::test]
 async fn test_transcribe_payload_too_large() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits {
-            body_limit_bytes: 10,
-            ..RuntimeLimits::default()
-        })),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
-    let body = Bytes::from(vec![0u8; 100]);
-    let result = transcribe(State(state), Query(ExportParams::default()), body).await;
-    match result {
-        Err(resp) => assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE),
-        Ok(_) => panic!("expected payload_too_large error"),
-    }
+    let state = bare_state(test_engine());
+    state.limits.store(Arc::new(RuntimeLimits {
+        body_limit_bytes: 10,
+        ..RuntimeLimits::default()
+    }));
+    let result = transcribe(State(state), Query(ExportParams::default()), minimal_wav()).await;
+    assert_eq!(result.unwrap_err().status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn test_transcribe_invalid_format_before_pool_checkout() {
+    let engine = fresh_engine();
+    let _slot = engine.pool_for_batch().checkout().await.unwrap();
+    assert_eq!(engine.pool_for_batch().available(), 0);
+    let uri = "/v1/transcribe?format=bogus".parse().unwrap();
+    let query = Query::try_from_uri(&uri).unwrap();
+    let request = transcribe(State(bare_state(engine.clone())), query, minimal_wav());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), request)
+        .await
+        .expect("invalid format must not wait for a session")
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["code"], "invalid_format");
 }
 
 #[tokio::test]
