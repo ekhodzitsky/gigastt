@@ -278,18 +278,17 @@ pub(super) async fn job_events_for(
     let stream = unfold(Some(rx), |receiver| async move {
         let mut receiver = receiver?;
         let event = receiver.recv().await?;
-        let next = if event.is_terminal() {
-            None
-        } else {
-            Some(receiver)
-        };
-        let event = Event::default().data(serde_json::to_string(&event).unwrap_or_default());
-        Some((Ok(event), next))
+        let next = (!event.is_terminal()).then_some(receiver);
+        Some((Ok(job_event_frame(&event)?), next))
     });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().text("")))
+}
 
-    Ok(Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(std::time::Duration::from_secs(15))
-            .text(""),
-    ))
+pub(super) fn job_event_frame(event: &impl Serialize) -> Option<Event> {
+    Event::default()
+        .json_data(event)
+        .inspect_err(|_| {
+            tracing::error!("Job event serialization failed, closing SSE stream");
+        })
+        .ok()
 }
