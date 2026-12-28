@@ -5,12 +5,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let options = quality::Options::parse();
-    match repository_root().and_then(|root| quality::run(&root, options)) {
-        Ok(false) => ExitCode::SUCCESS,
-        Ok(true) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("{error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    gigastt_quality_tools::gate_exit(
+        repository_root().and_then(|root| quality::run(&root, options)),
+    )
 }

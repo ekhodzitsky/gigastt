@@ -94,6 +94,7 @@ fn driver_receipt(root: &Path, report: &mut Value) -> Result<()> {
         "scripts/benchmarks/revision-tools/src/lib.rs",
         "scripts/maintenance/tool-support/Cargo.toml",
         "scripts/maintenance/tool-support/src/lib.rs",
+        "scripts/maintenance/tool-support/src/report.rs",
         "scripts/benchmarks/revision-tools/src/worktrees.rs",
         "scripts/benchmarks/revision-tools/src/build.rs",
     ];

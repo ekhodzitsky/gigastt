@@ -12,16 +12,5 @@ fn run() -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    result(run())
-}
-
-fn result(value: Result<bool>) -> ExitCode {
-    match value {
-        Ok(false) => ExitCode::SUCCESS,
-        Ok(true) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("{error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    gigastt_quality_tools::gate_exit(run())
 }
