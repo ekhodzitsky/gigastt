@@ -632,30 +632,29 @@ fn cli_download_offline_flag_fails_fast() {
 /// scripts/fixtures/generate_telephony_fixtures.sh.
 const TELEPHONY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/telephony");
 
-/// `transcribe --codec` without `--sample-rate` fails at argument parsing,
-/// before any model load — so this test needs no model.
 #[test]
-fn cli_transcribe_codec_without_sample_rate_fails() {
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            "call.ulaw",
-            "--codec",
-            "pcmu",
-            "--model-dir",
-            "/nonexistent",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        !out.status.success(),
-        "--codec without --sample-rate must fail at parse time"
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("sample-rate") || stderr.contains("sample_rate"),
-        "error must name the missing flag, got: {stderr}"
-    );
+fn test_transcribe_codec_errors_precede_model_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let models = tmp.path().join("models");
+    for (codec, rate, exit, reason) in [
+        ("pcmu", None, 2, "sample-rate"),
+        ("other", Some("8000"), 1, "unsupported codec"),
+        ("g722", Some("44100"), 1, "g722 decodes to 16 kHz"),
+    ] {
+        let mut cmd = Command::new(bin());
+        cmd.env_remove("GIGASTT_SAMPLE_RATE")
+            .args(["--offline", "transcribe", FIXTURE, "--codec", codec])
+            .arg("--model-dir")
+            .arg(&models);
+        if let Some(rate) = rate {
+            cmd.args(["--sample-rate", rate]);
+        }
+        let out = cmd.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(exit), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(!models.exists());
+    }
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
