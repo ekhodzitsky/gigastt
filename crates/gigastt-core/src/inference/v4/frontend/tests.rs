@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn test_v4_portable_fft_preserves_forward_geometry() {
+    let mut pcm = [0.0; WINDOW];
+    pcm[1] = 1.0;
+    for (bin, [real, imaginary]) in fft320::fft(&pcm).into_iter().enumerate() {
+        let angle = -std::f64::consts::TAU * bin as f64 / WINDOW as f64;
+        assert!((f64::from(real) - angle.cos()).abs() < 1e-6);
+        assert!((f64::from(imaginary) - angle.sin()).abs() < 1e-6);
+    }
+}
+
+#[test]
+#[cfg(feature = "v4-portable")]
+fn test_v4_portable_frontend_padded_silence_and_finite_pcm() {
+    let frontend = V4Frontend::with_mkl_dir(None).unwrap();
+    let result = frontend.compute_padded(&[0.0; 960], 641).unwrap();
+    assert_eq!(result.grid.mel_frames(), 5);
+    assert_eq!(result.grid.valid_mel_frames(), 3);
+    assert_eq!(result.values, vec![1e-9_f32.ln(); 5 * MELS]);
+    assert!(result.trace.spectrum.iter().all(|&x| x == 0.0));
+    assert!(result.trace.windowed.iter().all(|&x| x == 0.0));
+    assert!(result.trace.power.iter().all(|&x| x == 0.0));
+    assert!(result.trace.mel.iter().all(|&x| x == 0.0));
+    assert!(frontend.compute(&[f32::NAN; WINDOW]).is_err());
+    assert!(frontend.compute(&[f32::MAX; WINDOW]).is_err());
+    assert!(frontend.compute(&[0.0; WINDOW - 1]).is_err());
+}
+
+#[test]
 fn test_v4_portable_fft_matches_mkl_impulses_bitwise() {
     use crate::sha256::{Sha256, hex_lower};
 
@@ -100,32 +128,16 @@ fn same_mkl_runtime(first: &V4Frontend, second: &V4Frontend) -> bool {
 #[ignore = "requires exact local v4 model pack, author fixtures and MKL side-load directory; no ASR"]
 #[cfg(v4_mkl_runtime)]
 fn test_v4_mkl_pinned_author_frontend_parity() {
-    use crate::sha256::{Sha256, hex_lower};
+    use super::super::tests::{digest, number, verified};
     use serde_json::{Value, json};
     use std::fs;
-    fn digest(bytes: &[u8]) -> String {
-        let mut hash = Sha256::new();
-        hash.update(bytes);
-        hex_lower(&hash.finalize())
-    }
-    fn verified(path: &Path, expected: &str) -> Vec<u8> {
-        let raw = fs::read(path).unwrap();
-        assert_eq!(digest(&raw), expected);
-        raw
-    }
     fn floats(raw: &[u8]) -> Vec<f32> {
-        assert_eq!(raw.len() % 4, 0);
-        raw.as_chunks::<4>()
-            .0
-            .iter()
-            .map(|b| f32::from_le_bytes(*b))
-            .collect()
+        let (chunks, remainder) = raw.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        chunks.iter().map(|b| f32::from_le_bytes(*b)).collect()
     }
     fn bits(x: &[f32]) -> Vec<u8> {
         x.iter().flat_map(|v| v.to_le_bytes()).collect()
-    }
-    fn number(v: &Value) -> usize {
-        usize::try_from(v.as_u64().unwrap()).unwrap()
     }
     let root = std::env::var_os("GIGASTT_V4_REFERENCE_DIR").expect("local oracle root");
     let root = Path::new(&root);

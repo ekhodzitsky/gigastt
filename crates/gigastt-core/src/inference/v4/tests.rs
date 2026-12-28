@@ -1,4 +1,23 @@
 use super::*;
+use crate::sha256::{Sha256, hex_lower};
+use serde_json::Value;
+use std::{fs, path::Path};
+
+pub(super) fn digest(bytes: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(bytes);
+    hex_lower(&hash.finalize())
+}
+
+pub(super) fn verified(path: &Path, expected: &str) -> Vec<u8> {
+    let raw = fs::read(path).unwrap();
+    assert_eq!(digest(&raw), expected, "oracle fixture hash mismatch");
+    raw
+}
+
+pub(super) fn number(value: &Value) -> usize {
+    usize::try_from(value.as_u64().unwrap()).unwrap()
+}
 
 #[test]
 fn test_v4_grid_distinguishes_physical_and_valid_lengths() {
@@ -48,22 +67,13 @@ fn test_v4_word_grouping_preserves_bare_boundary_frame_and_unknown_piece() {
     let words = group_words(pieces.into_iter(), &[0, 1, 2, 7, 8], &grid).unwrap();
     assert_eq!(words.len(), 2);
     let shift = grid.frame_shift_seconds();
-    assert_eq!(
-        words[0],
-        V4WordTiming {
-            text: "hello<unk>".into(),
-            start: 0.0,
-            end: 3.0 * shift
-        }
-    );
-    assert_eq!(
-        words[1],
-        V4WordTiming {
-            text: "мир".into(),
-            start: 7.0 * shift,
-            end: 9.0 * shift
-        }
-    );
+    let expected = |text: &str, start, end| V4WordTiming {
+        text: text.into(),
+        start,
+        end,
+    };
+    assert_eq!(words[0], expected("hello<unk>", 0.0, 3.0 * shift));
+    assert_eq!(words[1], expected("мир", 7.0 * shift, 9.0 * shift));
     assert!(group_words(["▁x"].into_iter(), &[25], &grid).is_err());
     assert!(group_words(["a", "b"].into_iter(), &[2, 1], &grid).is_err());
     assert!(group_words(["a"].into_iter(), &[0, 1], &grid).is_err());
@@ -79,23 +89,7 @@ fn test_v4_tokenizer_rejects_invalid_non_model_bytes() {
 #[test]
 #[ignore = "requires pinned local author tokenizer fixtures and verified v4 pack; no inference"]
 fn test_v4_pinned_author_tokenizer_parity() {
-    use crate::sha256::{Sha256, hex_lower};
-    use serde_json::{Value, json};
-    use std::{fs, path::Path};
-
-    fn digest(bytes: &[u8]) -> String {
-        let mut hash = Sha256::new();
-        hash.update(bytes);
-        hex_lower(&hash.finalize())
-    }
-    fn verified(path: &Path, expected: &str) -> Vec<u8> {
-        let raw = fs::read(path).unwrap();
-        assert_eq!(digest(&raw), expected, "oracle fixture hash mismatch");
-        raw
-    }
-    fn number(value: &Value) -> usize {
-        usize::try_from(value.as_u64().unwrap()).unwrap()
-    }
+    use serde_json::json;
     fn ids(value: &Value) -> Vec<usize> {
         value
             .as_array()
@@ -215,17 +209,10 @@ fn test_multilingual_sentencepiece_and_language_reference() {
         (TranscriptStyle::E2e, 4026, 29),
     ] {
         let style_ref = &reference["tokenizers"][style.as_str()];
-        let mut hash = crate::sha256::Sha256::new();
-        let bytes = std::fs::read(
-            dir.join("hf")
-                .join(format!("{}_tokenizer.model", style.as_str())),
-        )
-        .unwrap();
-        hash.update(&bytes);
-        assert_eq!(
-            crate::sha256::hex_lower(&hash.finalize()),
-            style_ref["metadata"]["sha256"].as_str().unwrap()
-        );
+        let path = dir
+            .join("hf")
+            .join(format!("{}_tokenizer.model", style.as_str()));
+        let bytes = verified(&path, style_ref["metadata"]["sha256"].as_str().unwrap());
         let tokenizer = V4Tokenizer::from_profile(style, &bytes, pieces, user_defined).unwrap();
         let space = style_ref["literal_space_piece"].as_u64().unwrap() as usize;
         let entries = style_ref["all_id_decode_contexts"].as_array().unwrap();
@@ -269,12 +256,12 @@ fn test_multilingual_sentencepiece_and_language_reference() {
         } else {
             tag.parse().unwrap()
         };
-        let mut hash = crate::sha256::Sha256::new();
+        let mut hash = Sha256::new();
         for n in hint.as_vector() {
             hash.update(&n.to_le_bytes());
         }
         assert_eq!(
-            crate::sha256::hex_lower(&hash.finalize()),
+            hex_lower(&hash.finalize()),
             fields["sha256"].as_str().unwrap(),
             "{tag}"
         );
