@@ -782,7 +782,7 @@ crates/gigastt/src/server/transcription_control.rs | function lines | await_tran
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_binary_frame | 1	13
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_configure_message | 1	8
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_stop_message | 1	6
-crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	831
+crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	829
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_binary_frame | 1	162
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_configure_message | 1	156
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_stop_message | 1	88
@@ -794,12 +794,11 @@ crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initializa
 crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initialization_keeps_reactor_responsive | 1	1
 crates/gigastt/src/server/ws/frames.rs | inline test | test_stream_abort_sources_stop_in_flight_work | 1	1
 crates/gigastt/src/server/ws/mod.rs | arguments | handle_ws_inner | 1	7
-crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	602
+crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	576
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	77
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	209
 crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	63
 crates/gigastt/src/server/ws/mod.rs | inline test module | tests | 1	1
-crates/gigastt/src/server/ws/mod.rs | inline test | test_catch_unwind_preserves_ownership_across_panic | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_diagnostic_prefix_preserves_utf8_boundaries | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_diagnostic_prefix_respects_byte_limit | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_keepalive_close_threshold_and_reset | 1	1
@@ -911,7 +910,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	17783
+crates/gigastt | crate lines | - | 1	17755
 crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

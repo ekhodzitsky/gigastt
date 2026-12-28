@@ -147,11 +147,8 @@ fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingStat
     fresh.partial = old.partial.take();
 }
 
-/// Handle a single PCM16 audio frame: resample if needed, run inference in a
-/// `spawn_blocking` guarded by `catch_unwind`, and emit partial/final/error
-/// payloads. The reservation is moved into the blocking closure and returned
-/// on success; on spawn failure it is dropped inside the closure and the
-/// triplet is returned to the pool automatically.
+/// Decode PCM16 off the reactor. Return the reservation even after an inference
+/// panic so the session can resume with fresh decoder state.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
@@ -660,6 +657,7 @@ pub(super) async fn flush_and_final(
 
 #[cfg(test)]
 mod tests {
+    mod recovery;
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio_util::sync::CancellationToken;

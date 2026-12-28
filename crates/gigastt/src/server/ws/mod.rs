@@ -553,32 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn test_catch_unwind_preserves_ownership_across_panic() {
-        // Locks in the ownership contract used by `handle_ws_inner`'s spawn_blocking
-        // block: moving captured values into the closure and wrapping the inner
-        // computation in `catch_unwind(AssertUnwindSafe(_))` guarantees that the
-        // values are observable after a panic, so the triplet can be returned to the
-        // pool and the streaming state can be reset.
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        let mut state = 42u32;
-        let mut triplet_marker = String::from("pool_slot");
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            state = 99;
-            triplet_marker.push_str("/taken");
-            panic!("simulated inference panic");
-        }));
-
-        assert!(result.is_err(), "catch_unwind must report the panic");
-        assert_eq!(state, 99, "state must remain accessible after panic");
-        assert_eq!(
-            triplet_marker, "pool_slot/taken",
-            "triplet marker must survive panic"
-        );
-    }
-
-    #[test]
     fn test_session_deadline_does_not_overflow_instant() {
         // `0` and a duration that cannot fit in `Instant` used to panic at
         // connect (`u64::MAX / 2` seconds). Both must park ~30 years out.
