@@ -48,22 +48,13 @@ fn test_v4_word_grouping_preserves_bare_boundary_frame_and_unknown_piece() {
     let words = group_words(pieces.into_iter(), &[0, 1, 2, 7, 8], &grid).unwrap();
     assert_eq!(words.len(), 2);
     let shift = grid.frame_shift_seconds();
-    assert_eq!(
-        words[0],
-        V4WordTiming {
-            text: "hello<unk>".into(),
-            start: 0.0,
-            end: 3.0 * shift
-        }
-    );
-    assert_eq!(
-        words[1],
-        V4WordTiming {
-            text: "мир".into(),
-            start: 7.0 * shift,
-            end: 9.0 * shift
-        }
-    );
+    let expected = |text: &str, start, end| V4WordTiming {
+        text: text.into(),
+        start,
+        end,
+    };
+    assert_eq!(words[0], expected("hello<unk>", 0.0, 3.0 * shift));
+    assert_eq!(words[1], expected("мир", 7.0 * shift, 9.0 * shift));
     assert!(group_words(["▁x"].into_iter(), &[25], &grid).is_err());
     assert!(group_words(["a", "b"].into_iter(), &[2, 1], &grid).is_err());
     assert!(group_words(["a"].into_iter(), &[0, 1], &grid).is_err());
