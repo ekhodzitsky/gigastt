@@ -129,13 +129,8 @@ impl<E: JobExecution + 'static> JobWorker<E> {
                 .await;
             drop(permit);
 
-            match result {
-                Ok(res) => {
-                    let _ = self
-                        .store
-                        .transition(&id, JobTransition::Complete(res))
-                        .await;
-                }
+            let transition = match result {
+                Ok(res) => JobTransition::Complete(res),
                 Err(e) => {
                     let attempts = self
                         .store
@@ -145,13 +140,18 @@ impl<E: JobExecution + 'static> JobWorker<E> {
                         .flatten()
                         .map(|j| j.attempts)
                         .unwrap_or(0);
-                    let transition = if is_retryable_error(&e) && attempts <= self.max_retries {
+                    if is_retryable_error(&e) && attempts <= self.max_retries {
                         JobTransition::Retry
                     } else {
                         JobTransition::Fail(sanitize_job_error(&e))
-                    };
-                    let _ = self.store.transition(&id, transition).await;
+                    }
                 }
+            };
+
+            // A cancelled or removed job may legitimately reject the result.
+            // A store error leaves the outcome unknown, so never replay the audio.
+            if self.store.transition(&id, transition).await.is_err() {
+                tracing::error!(job_id = %id, "Failed to persist job outcome");
             }
         }
     }
