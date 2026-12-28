@@ -6,6 +6,7 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
+gigastt-tool-support = { path = "../../maintenance/tool-support" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["zlib"] }

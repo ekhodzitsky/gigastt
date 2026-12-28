@@ -6,6 +6,7 @@ rust-version = "1.94"
 publish = false
 
 [dependencies]
+gigastt-tool-support = { path = "../../maintenance/tool-support" }
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
