@@ -40,22 +40,20 @@ async fn test_live_ws_invalid_commit_policy_keeps_session_usable() {
         .unwrap();
     let (mut sink, mut stream) = ws.split();
     assert_eq!(next_json(&mut stream).await["type"], "ready");
-    sink.send(Message::Text(
-        serde_json::json!({"type":"configure","commit_policy":"unknown"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        next_json(&mut stream).await["code"],
-        "invalid_commit_policy"
-    );
-    sink.send(Message::Text(
-        serde_json::json!({"type":"stop"}).to_string().into(),
-    ))
-    .await
-    .unwrap();
+    let both_invalid = r#"{"type":"configure","endpoint_silence_ms":0,"commit_policy":"unknown"}"#;
+    let bad_policy = r#"{"type":"configure","commit_policy":"unknown"}"#;
+    for (request, expected) in [
+        (both_invalid, "invalid_endpoint_silence_ms"),
+        (bad_policy, "invalid_commit_policy"),
+    ] {
+        sink.send(Message::Text(request.into())).await.unwrap();
+        let error = next_json(&mut stream).await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], expected);
+    }
+    sink.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
     let final_ = next_json(&mut stream).await;
     assert_eq!(final_["type"], "final");
     assert_eq!(final_["committed"], "");
