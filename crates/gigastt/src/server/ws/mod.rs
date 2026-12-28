@@ -229,6 +229,18 @@ async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str
     let _ = sink.send(WsMessage::Close(Some(frame))).await;
 }
 
+// A ping cancels this wait. Only an inbound frame starts a fresh idle period.
+async fn receive_frame<T>(
+    rx: &mut tokio::sync::mpsc::Receiver<T>,
+    last_frame: &mut tokio::time::Instant,
+    idle: std::time::Duration,
+) -> Result<Option<T>, tokio::time::error::Elapsed> {
+    let remaining = idle.saturating_sub(last_frame.elapsed());
+    let frame = tokio::time::timeout(remaining, rx.recv()).await?;
+    *last_frame = tokio::time::Instant::now();
+    Ok(frame)
+}
+
 async fn close_idle(sink: &mut frames::WsSink) {
     let error = ServerMessage::Error {
         message: "Idle timeout".into(),
@@ -324,16 +336,11 @@ async fn handle_ws_inner(
     let mut pending_byte: Option<u8> = None;
     let mut pcm_decode_buf: Vec<f32> = Vec::new();
 
+    let mut last_frame = tokio::time::Instant::now();
     let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
 
-    // Independent of `idle_timeout`. A disabled cap stays in this `select`
-    // (parked far ahead) instead of adding another branch.
     let session_deadline = session_deadline(limits.max_session_secs);
 
-    // Server-initiated keepalive: ping every `WS_PING_INTERVAL_SECS`, close once
-    // `WS_MAX_MISSED_PONGS` consecutive pings go unanswered. Any inbound frame
-    // (Pong, Binary, Text) counts as liveness and resets the counter. The first
-    // tick is one interval out so we don't ping at connect time.
     let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
     let mut ping_interval =
         tokio::time::interval_at(tokio::time::Instant::now() + ping_period, ping_period);
@@ -349,14 +356,7 @@ async fn handle_ws_inner(
         deadline: session_deadline,
     };
     let result: Result<()> = loop {
-        // Fast-path deadline / cancel check: if a client streams frames
-        // continuously (e.g. 20 ms silence every 100 ms) the `source.next()`
-        // arm is always ready when we re-enter `select!`, and with `biased;`
-        // the runtime still polls cancel / sleep_until first — but only if
-        // they have a registered waker. `sleep_until` registers its waker
-        // correctly, yet a subtle race on fast CI runners can let the frame
-        // arm fire before the timer's waker is installed. A cheap
-        // pre-check here guarantees the deadline / cancel wins.
+        // Check shutdown and the cap even when frames are continuously ready.
         if cancel.is_cancelled() {
             tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
             // Attempt Close even when Final failed, then surface the original error.
@@ -375,9 +375,6 @@ async fn handle_ws_inner(
         }
 
         tokio::select! {
-            // `biased;` — cancel > deadline > frame. Guarantees that a
-            // SIGTERM always wins a race against a pending frame, so the
-            // drain path is deterministic.
             biased;
 
             // Cancellation is sticky. The pre-check above owns shutdown and runs first.
@@ -399,7 +396,7 @@ async fn handle_ws_inner(
                 continue;
             }
 
-            maybe_msg = tokio::time::timeout(idle_timeout, incoming.rx.recv()) => {
+            maybe_msg = receive_frame(&mut incoming.rx, &mut last_frame, idle_timeout) => {
                 let msg = match maybe_msg {
                     Ok(Some(Ok(msg))) => msg,
                     Ok(Some(Err(e))) => break Err(e.into()),
@@ -489,6 +486,7 @@ async fn handle_ws_inner(
 
 #[cfg(test)]
 mod tests {
+    mod idle;
     use super::FAR_FUTURE;
 
     #[test]
@@ -522,34 +520,14 @@ mod tests {
     fn test_keepalive_close_threshold_and_reset() {
         use super::{WS_MAX_MISSED_PONGS, keepalive_should_close};
 
-        // Walk the tick sequence for a peer that never answers: each tick that
-        // doesn't close sends a ping and bumps the counter. It must close after
-        // exactly WS_MAX_MISSED_PONGS pings have gone unanswered, within a
-        // bounded number of ticks.
         let mut unanswered = 0u32;
-        let mut ticks = 0u32;
         while !keepalive_should_close(unanswered) {
-            unanswered += 1; // ping sent this tick
-            ticks += 1;
-            assert!(
-                ticks <= 16,
-                "keepalive must close within a bounded tick count"
-            );
+            unanswered += 1;
+            assert!(unanswered <= 16);
         }
-        assert_eq!(
-            unanswered, WS_MAX_MISSED_PONGS,
-            "socket closes exactly once the cap of unanswered pings is reached"
-        );
-
-        // Any inbound frame resets the counter to 0; the next tick must NOT close.
-        assert!(
-            !keepalive_should_close(0),
-            "a reset (inbound frame) keeps the socket open"
-        );
-        assert!(
-            !keepalive_should_close(WS_MAX_MISSED_PONGS - 1),
-            "one below the cap must stay open"
-        );
+        assert_eq!(unanswered, WS_MAX_MISSED_PONGS);
+        assert!(!keepalive_should_close(0));
+        assert!(!keepalive_should_close(WS_MAX_MISSED_PONGS - 1));
     }
 
     #[test]
