@@ -60,13 +60,12 @@ struct FileInput<'a> {
 
 impl FileInput<'_> {
     async fn transcribe(&self, args: OfflineEngineArgs) -> anyhow::Result<TranscribeResult> {
+        std::fs::metadata(self.file)
+            .with_context(|| format!("Cannot access audio file: {}", self.file))?;
         // Long files can borrow extra triplets from the same pool for overlapping windows.
         let concurrency = args.pool_size;
-        let engine = args
-            .into_recipe()
-            .with_file_window_concurrency(concurrency)
-            .load_offline_engine()
-            .await?;
+        let recipe = args.into_recipe().with_file_window_concurrency(concurrency);
+        let engine = recipe.load_offline_engine().await?;
         let mut guard = engine.pool_for_batch().checkout().await?;
         if let Some(codec) = self.codec {
             let samples = telephony_samples(self.file, codec, self.sample_rate)?;

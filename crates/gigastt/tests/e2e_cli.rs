@@ -247,27 +247,23 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
     assert!(!body.trim().is_empty(), "srt file should not be empty");
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_missing_file_fails() {
-    let md = common::model_dir();
+    let tmp = tempfile::tempdir().unwrap();
+    let missing = tmp.path().join("absent.wav");
+    let models = tmp.path().join("models");
     let out = Command::new(bin())
-        .args([
-            "transcribe",
-            "/no/such/file.wav",
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
+        .args(["--offline", "transcribe"])
+        .arg(&missing)
+        .arg("--model-dir")
+        .arg(&models)
+        .args(["--punctuation", "off", "--itn", "off"])
         .output()
         .expect("run");
-    assert!(
-        !out.status.success(),
-        "transcribing a missing file must fail"
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains(missing.to_str().unwrap()), "{stderr}");
+    assert!(!models.exists(), "missing input must not provision a model");
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
