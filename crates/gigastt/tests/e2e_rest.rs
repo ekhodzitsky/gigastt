@@ -62,16 +62,7 @@ async fn test_transcribe_wav_returns_text() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
     let wav = common::generate_wav(2, 16000);
 
-    let resp = tokio::time::timeout(Duration::from_secs(30), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "", wav, 30).await;
 
     assert_eq!(resp.status(), 200);
 
@@ -142,16 +133,7 @@ async fn test_transcribe_invalid_audio_returns_422() {
     // 1000 random-ish bytes that are not a valid audio file
     let garbage: Vec<u8> = (0u8..=255).cycle().take(1000).collect();
 
-    let resp = tokio::time::timeout(Duration::from_secs(30), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
-            .body(garbage)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "", garbage, 30).await;
 
     assert_eq!(resp.status(), 422);
 
