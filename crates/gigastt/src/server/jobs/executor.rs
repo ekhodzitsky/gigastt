@@ -130,7 +130,6 @@ impl JobExecution for RealJobExecutor {
                 })
             })
             .await;
-        let shutdown = self.shutdown.clone();
 
         // Dropping the sender also stops publication if the executor is dropped.
         let (stop_progress, stopped) = tokio::sync::oneshot::channel();
@@ -160,8 +159,6 @@ impl JobExecution for RealJobExecutor {
             let mut reservation = guard.into_owned();
 
             let inference_timeout_secs = limits.inference_timeout_secs;
-            let engine_for_inference = engine.clone();
-            let body_for_inference = body.clone();
             let span = tracing::Span::current();
             let file_opts = super::super::file_transcribe::FileTranscribeOpts {
                 overrides,
@@ -170,9 +167,9 @@ impl JobExecution for RealJobExecutor {
                 diarization: params.diarization == Some(true),
                 raw_codec: None,
                 abort: Some(abort.clone()),
-                partial: Some(partial.clone()),
+                partial: Some(partial),
                 progress: Some(progress.clone()),
-                progress_channels: Some(progress_channels.clone()),
+                progress_channels: Some(progress_channels),
                 // Same sink the synchronous endpoint uses, so an async job that
                 // produces no speaker labels can say why instead of returning a
                 // transcript with silently empty speaker fields. Only armed when
@@ -185,8 +182,8 @@ impl JobExecution for RealJobExecutor {
             let handle = tokio::task::spawn_blocking(move || {
                 let _enter = span.enter();
                 super::super::file_transcribe::run_file_transcribe_blocking(
-                    &engine_for_inference,
-                    body_for_inference,
+                    &engine,
+                    body,
                     &mut reservation,
                     &file_opts,
                 )
@@ -202,7 +199,7 @@ impl JobExecution for RealJobExecutor {
                 &progress,
                 &abort,
                 inference_timeout_secs,
-                &shutdown,
+                &self.shutdown,
             )
             .await
             {
