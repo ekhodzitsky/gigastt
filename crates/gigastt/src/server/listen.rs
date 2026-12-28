@@ -6,9 +6,21 @@ use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::middleware::Next;
 use axum::routing::get;
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+fn configured_limiter(limits: &super::RuntimeLimits) -> Option<Arc<rate_limit::RateLimiter>> {
+    let rpm = limits.rate_limit_per_minute;
+    (rpm > 0).then(|| {
+        let burst = limits.rate_limit_burst;
+        let limiter = rate_limit::RateLimiter::new(rpm, burst);
+        let interval_ms = limiter.interval_ms();
+        tracing::info!(rpm, interval_ms, burst, "per-IP rate limiting enabled");
+        Arc::new(limiter)
+    })
+}
 
 /// Start server with a full [`ServerConfig`] and optional programmatic
 /// shutdown signal. This is the canonical entry point — the other `run_*`
@@ -391,16 +403,10 @@ async fn run_with_config_listener_and_job_context(
         jobs: jobs_state.clone(),
     });
 
-    let rate_limiter_swap = if config.limits.rate_limit_per_minute > 0 {
-        Some(Arc::new(ArcSwap::from(Arc::new(
-            rate_limit::RateLimiter::new(
-                config.limits.rate_limit_per_minute,
-                config.limits.rate_limit_burst,
-            ),
-        ))))
-    } else {
-        None
-    };
+    // A reloadable listener needs the layer even when its initial limit is zero.
+    let limiter = configured_limiter(&config.limits);
+    let rate_limiter_swap = (limiter.is_some() || (cfg!(unix) && config.config_path.is_some()))
+        .then(|| Arc::new(arc_swap::ArcSwapOption::from(limiter)));
 
     #[cfg(unix)]
     {
@@ -429,23 +435,18 @@ async fn run_with_config_listener_and_job_context(
                         let old = reload_state.limits.load();
                         match config::load_reload_config(path, reload_state.jobs.is_some()) {
                             Ok(new_limits) => {
+                                if let Some(ref rl) = reload_limiter
+                                    && (old.rate_limit_per_minute
+                                        != new_limits.rate_limit_per_minute
+                                        || old.rate_limit_burst != new_limits.rate_limit_burst)
+                                {
+                                    rl.store(configured_limiter(&new_limits));
+                                }
                                 tracing::info!(
                                     path = %path.display(), idle_timeout_secs = new_limits.idle_timeout_secs,
                                     rate_limit_per_minute = new_limits.rate_limit_per_minute,
                                     "RuntimeLimits reloaded"
                                 );
-                                if let Some(ref rl) = reload_limiter
-                                    && (old.rate_limit_per_minute
-                                        != new_limits.rate_limit_per_minute
-                                        || old.rate_limit_burst != new_limits.rate_limit_burst)
-                                    && new_limits.rate_limit_per_minute > 0
-                                {
-                                    rl.store(Arc::new(rate_limit::RateLimiter::new(
-                                        new_limits.rate_limit_per_minute,
-                                        new_limits.rate_limit_burst,
-                                    )));
-                                    tracing::info!(burst = new_limits.rate_limit_burst, "Rate limiter recreated");
-                                }
                                 reload_state.limits.store(Arc::new(new_limits));
                             }
                             Err(e) => {
@@ -492,9 +493,7 @@ async fn run_with_config_listener_and_job_context(
         ))
         .with_state(state.clone());
 
-    let protected = if let Some(ref limiter_swap) = rate_limiter_swap {
-        let interval_ms = limiter_swap.load().interval_ms();
-
+    let protected = if let Some(limiter_swap) = rate_limiter_swap {
         let evict_limiter = limiter_swap.clone();
         let evict_cancel = shutdown_root.clone();
         tokio::spawn(async move {
@@ -506,27 +505,24 @@ async fn run_with_config_listener_and_job_context(
                     biased;
                     _ = evict_cancel.cancelled() => break,
                     _ = ticker.tick() => {
-                        evict_limiter.load().evict_stale(std::time::Duration::from_secs(300));
+                        if let Some(limiter) = evict_limiter.load().as_ref() {
+                            limiter.evict_stale(std::time::Duration::from_secs(300));
+                        }
                     }
                 }
             }
         });
 
-        tracing::info!(
-            rpm = config.limits.rate_limit_per_minute,
-            interval_ms,
-            burst = config.limits.rate_limit_burst,
-            "per-IP rate limiting enabled"
-        );
-        let layer_limiter = limiter_swap.clone();
-        let layer_trust_proxy = config.trust_proxy;
+        let trust_proxy = config.trust_proxy;
         let layer_metrics = metrics_registry.clone();
-        protected.layer(axum::middleware::from_fn(move |req, next| {
-            let limiter = layer_limiter.load_full();
+        protected.layer(axum::middleware::from_fn(move |req, next: Next| {
+            let limiter = limiter_swap.load_full();
             let metrics = layer_metrics.clone();
             async move {
-                rate_limit::rate_limit_middleware(limiter, layer_trust_proxy, metrics, req, next)
-                    .await
+                let Some(limiter) = limiter else {
+                    return next.run(req).await;
+                };
+                rate_limit::rate_limit_middleware(limiter, trust_proxy, metrics, req, next).await
             }
         }))
     } else {
