@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
+use gigastt_core::error::GigasttError;
 use gigastt_core::inference::CommitPolicy;
 use std::sync::Arc;
 
@@ -82,12 +83,10 @@ pub(super) fn open_stream_chunks_blocking(
             gigastt_core::inference::audio::probe_duration_bytes(body.clone())
         && declared > limit
     {
-        return Err(anyhow::Error::from(
-            gigastt_core::error::GigasttError::AudioTooLong {
-                observed_secs: declared,
-                limit_secs: limit,
-            },
-        ));
+        return Err(anyhow::Error::from(GigasttError::AudioTooLong {
+            observed_secs: declared,
+            limit_secs: limit,
+        }));
     }
     gigastt_core::inference::audio::AudioChunks::from_bytes(
         body,
@@ -122,17 +121,16 @@ pub(super) async fn open_stream_chunks(
     let handle = state.tracker.spawn_blocking(move || {
         let upload_lifetime = body.clone();
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if worker_abort.load(Ordering::Relaxed) {
-                return Err(anyhow::Error::from(
-                    gigastt_core::error::GigasttError::Cancelled,
-                ));
-            }
+            let check_active = || {
+                anyhow::ensure!(
+                    !worker_abort.load(Ordering::Relaxed),
+                    GigasttError::Cancelled
+                );
+                Ok(())
+            };
+            check_active()?;
             let chunks = open_stream_chunks_blocking(body, max_audio_secs)?;
-            if worker_abort.load(Ordering::Relaxed) {
-                return Err(anyhow::Error::from(
-                    gigastt_core::error::GigasttError::Cancelled,
-                ));
-            }
+            check_active()?;
             Ok((chunks, upload_lifetime, reservation))
         }))
         .unwrap_or_else(|_| Err(anyhow::anyhow!("Audio decode thread panicked")))
@@ -329,7 +327,7 @@ pub async fn transcribe_stream(
                         // is already open — so it ends the stream with the same
                         // machine-readable code the status would have carried.
                         let code = e
-                            .downcast_ref::<gigastt_core::error::GigasttError>()
+                            .downcast_ref::<GigasttError>()
                             .map_or("invalid_audio", |g| g.code());
                         tracing::error!("SSE audio decode error: {e:#}");
                         report_error(code, "Failed to decode audio file. Check format.");
@@ -408,27 +406,24 @@ pub async fn transcribe_stream(
 
 /// Map probe/open failures for file-stream endpoints to HTTP errors.
 pub(super) fn map_stream_open_error(e: anyhow::Error) -> ApiError {
-    if matches!(
-        e.downcast_ref::<gigastt_core::error::GigasttError>(),
-        Some(gigastt_core::error::GigasttError::Cancelled)
-    ) {
-        return api_error(
+    match e.downcast_ref::<GigasttError>() {
+        Some(GigasttError::Cancelled) => api_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Server is shutting down",
             "cancelled",
-        );
+        ),
+        Some(error @ GigasttError::AudioTooLong { .. }) => api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &error.to_string(),
+            error.code(),
+        ),
+        _ => {
+            tracing::error!("Audio decode error: {e:#}");
+            api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Failed to decode audio file. Check format.",
+                "invalid_audio",
+            )
+        }
     }
-    // "Too long" is distinct from "corrupt": answer 413 `audio_too_long`
-    // with the observed/limit seconds instead of the generic 422.
-    if let Some(g @ gigastt_core::error::GigasttError::AudioTooLong { .. }) =
-        e.downcast_ref::<gigastt_core::error::GigasttError>()
-    {
-        return api_error(StatusCode::PAYLOAD_TOO_LARGE, &g.to_string(), g.code());
-    }
-    tracing::error!("Audio decode error: {e:#}");
-    api_error(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Failed to decode audio file. Check format.",
-        "invalid_audio",
-    )
 }
