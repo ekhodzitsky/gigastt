@@ -157,12 +157,7 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
         _ = state.shutdown.cancelled() => {
             tracing::info!(peer = %peer, "Shutdown requested before pool checkout");
             let (mut sink, _) = socket.split();
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1001,
-                    reason: "server shutdown".into(),
-                })))
-                .await;
+            close_socket(&mut sink, 1001, "server shutdown").await;
             return;
         }
         res = tokio::time::timeout(
@@ -225,6 +220,42 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
     }
 }
 
+// The peer may already be gone. Close must not mask a failed final write.
+async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str) {
+    let frame = axum::extract::ws::CloseFrame {
+        code,
+        reason: reason.into(),
+    };
+    let _ = sink.send(WsMessage::Close(Some(frame))).await;
+}
+
+async fn close_idle(sink: &mut frames::WsSink) {
+    let error = ServerMessage::Error {
+        message: "Idle timeout".into(),
+        code: "idle_timeout".into(),
+        retry_after_ms: None,
+    };
+    let _ = send_server_message(sink, &error).await;
+    close_socket(sink, 1001, "idle timeout").await;
+}
+
+async fn keepalive_tick(
+    sink: &mut frames::WsSink,
+    peer: SocketAddr,
+    missed: &mut u32,
+) -> FrameOutcome {
+    if keepalive_should_close(*missed) {
+        tracing::info!(%peer, missed = *missed, "WS peer unresponsive to pings — closing");
+        close_socket(sink, 1001, "ping timeout").await;
+        return FrameOutcome::Break;
+    }
+    if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+        return FrameOutcome::Break;
+    }
+    *missed += 1;
+    FrameOutcome::Continue
+}
+
 async fn close_expired(
     sink: &mut frames::WsSink,
     engine: &Arc<Engine>,
@@ -240,12 +271,7 @@ async fn close_expired(
         },
     )
     .await;
-    let _ = sink
-        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-            code: 1008,
-            reason: "max session duration".into(),
-        })))
-        .await;
+    close_socket(sink, 1008, "max session duration").await;
     final_result
 }
 
@@ -335,12 +361,7 @@ async fn handle_ws_inner(
             tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
             // Attempt Close even when Final failed, then surface the original error.
             let final_result = flush_and_final(&mut sink, engine, &mut state_opt).await;
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1001,
-                    reason: "server shutdown".into(),
-                })))
-                .await;
+            close_socket(&mut sink, 1001, "server shutdown").await;
             break final_result;
         }
         if tokio::time::Instant::now() >= session_deadline {
@@ -372,24 +393,9 @@ async fn handle_ws_inner(
             }
 
             _ = ping_interval.tick() => {
-                if keepalive_should_close(unanswered_pings) {
-                    tracing::info!(
-                        peer = %peer,
-                        missed = unanswered_pings,
-                        "WS peer unresponsive to pings — closing"
-                    );
-                    let _ = sink
-                        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1001,
-                            reason: "ping timeout".into(),
-                        })))
-                        .await;
+                if let FrameOutcome::Break = keepalive_tick(&mut sink, peer, &mut unanswered_pings).await {
                     break Ok(());
                 }
-                if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
-                    break Ok(());
-                }
-                unanswered_pings += 1;
                 continue;
             }
 
@@ -403,18 +409,7 @@ async fn handle_ws_inner(
                             "Client {peer} idle timeout ({}s)",
                             limits.idle_timeout_secs
                         );
-                        let err = ServerMessage::Error {
-                            message: "Idle timeout".into(),
-                            code: "idle_timeout".into(),
-                            retry_after_ms: None,
-                        };
-                        let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                        let _ = sink
-                            .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                                code: 1001,
-                                reason: "idle timeout".into(),
-                            })))
-                            .await;
+                        close_idle(&mut sink).await;
                         break Ok(());
                     }
                 };
