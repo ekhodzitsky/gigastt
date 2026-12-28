@@ -162,16 +162,7 @@ async fn test_transcribe_invalid_audio_returns_422() {
     let _ = shutdown.send(());
 }
 
-// ---------------------------------------------------------------------------
-// 5. POST /v1/transcribe/stream — SSE stream completes without error
-// ---------------------------------------------------------------------------
-
-#[ignore]
-#[tokio::test]
-async fn test_transcribe_stream_sse_incremental() {
-    let (port, shutdown) = common::start_server(&common::model_dir()).await;
-    let wav = common::generate_wav(10, 16000);
-
+async fn post_stream_wav(port: u16, wav: Vec<u8>) -> reqwest::Response {
     let resp = tokio::time::timeout(Duration::from_secs(60), async {
         reqwest::Client::new()
             .post(format!("http://127.0.0.1:{port}/v1/transcribe/stream"))
@@ -184,6 +175,20 @@ async fn test_transcribe_stream_sse_incremental() {
     .expect("POST /v1/transcribe/stream timed out");
 
     assert_eq!(resp.status(), 200);
+    resp
+}
+
+// ---------------------------------------------------------------------------
+// 5. POST /v1/transcribe/stream — SSE stream completes without error
+// ---------------------------------------------------------------------------
+
+#[ignore]
+#[tokio::test]
+async fn test_transcribe_stream_sse_incremental() {
+    let (port, shutdown) = common::start_server(&common::model_dir()).await;
+    let wav = common::generate_wav(10, 16000);
+
+    let resp = post_stream_wav(port, wav).await;
 
     // Collect all SSE bytes — stream should terminate cleanly
     let mut stream = resp.bytes_stream();
@@ -323,18 +328,7 @@ async fn test_sse_events_well_formed() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
     let wav = common::generate_wav(5, 16000);
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe/stream"))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe/stream failed")
-    })
-    .await
-    .expect("POST /v1/transcribe/stream timed out");
-
-    assert_eq!(resp.status(), 200);
+    let resp = post_stream_wav(port, wav).await;
 
     // Collect all SSE bytes
     let mut stream = resp.bytes_stream();
@@ -390,18 +384,7 @@ async fn test_sse_midstream_disconnect() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
     let wav = common::generate_wav(10, 16000);
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe/stream"))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe/stream failed")
-    })
-    .await
-    .expect("POST /v1/transcribe/stream timed out");
-
-    assert_eq!(resp.status(), 200);
+    let resp = post_stream_wav(port, wav).await;
 
     // Begin reading the stream, then drop it mid-flight to simulate a client
     // disconnect. The point of this test is the server's resilience to that
