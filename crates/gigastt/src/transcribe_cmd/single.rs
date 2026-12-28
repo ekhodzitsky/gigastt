@@ -4,12 +4,13 @@ use crate::{TranscribeArgs, v4_cli::V4Selection};
 use anyhow::Context;
 use gigastt_core::{
     error::GigasttError,
-    export::{ExportFormat, RenderOpts},
+    export::ExportFormat,
     inference::{
         DiarizationOutcome, Engine, SessionTriplet, TranscribeRequest, TranscribeResult,
         TranscribeSource, audio,
     },
 };
+use same_file::Handle;
 use std::fs;
 use std::io::{Write, stdout};
 use std::sync::{Arc, OnceLock};
@@ -31,8 +32,18 @@ pub(crate) async fn run_transcribe(
         args.word_timestamps,
     );
     let output = args.output.take();
-    let result = transcribe_file(args).await?;
-    write_result(&result, format, &opts, output.as_deref())
+    let input = match &output {
+        Some(path) if meta.is_file() => Some(check_output(file, path)?),
+        _ => None,
+    };
+    let rendered = format.render(&transcribe_file(args).await?, &opts);
+    if let Some(path) = output {
+        write_output(&path, input, &rendered).with_context(|| format!("failed to write {path}"))?;
+        tracing::info!("Wrote {format} export to {path}");
+    } else {
+        writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?;
+    }
+    Ok(())
 }
 
 async fn transcribe_file(args: TranscribeArgs) -> anyhow::Result<TranscribeResult> {
@@ -152,21 +163,31 @@ fn require_diarization(outcome: Option<DiarizationOutcome>) -> Result<(), Gigast
     }
 }
 
-/// Propagate write errors even when a downstream reader closes the pipe early.
-fn write_result(
-    result: &TranscribeResult,
-    format: ExportFormat,
-    opts: &RenderOpts,
-    output: Option<&str>,
-) -> anyhow::Result<()> {
-    let rendered = format.render(result, opts);
-    if let Some(path) = output {
-        fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
-        tracing::info!("Wrote {format} export to {path}");
-    } else {
-        writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?;
+fn check_output(file: &str, path: &str) -> anyhow::Result<(String, Handle)> {
+    let audio = Handle::from_path(file).with_context(|| format!("Cannot open {file}"))?;
+    if std::path::Path::new(path).is_file() {
+        let out = Handle::from_path(path)
+            .or_else(|_| Handle::from_file(fs::File::options().write(true).open(path)?))
+            .with_context(|| format!("Cannot inspect --output {path}"))?;
+        anyhow::ensure!(out != audio, "--output {path} points to the input audio");
     }
-    Ok(())
+    Ok((file.to_owned(), audio))
+}
+
+fn write_output(path: &str, input: Option<(String, Handle)>, text: &str) -> anyhow::Result<()> {
+    // Check and truncate the same handle, even if a link changed during inference.
+    let mut opts = fs::File::options();
+    let file = opts.write(true).create(true).truncate(false).open(path)?;
+    let mut out = Handle::from_file(file)?;
+    if let Some((file, original)) = input
+        && (out == original || out == Handle::from_path(file)?)
+    {
+        anyhow::bail!("--output {path} points to the input audio");
+    }
+    if out.as_file().metadata()?.is_file() {
+        out.as_file().set_len(0)?;
+    }
+    Ok(out.as_file_mut().write_all(text.as_bytes())?)
 }
 
 #[cfg(test)]

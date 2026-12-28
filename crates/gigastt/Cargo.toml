@@ -87,6 +87,7 @@ arc-swap = "1"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v7"] }
 tempfile = "3.27"
+same-file = "1"
 
 # Explicit signed pack installation is supported on GNU Linux x86-64 only.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]

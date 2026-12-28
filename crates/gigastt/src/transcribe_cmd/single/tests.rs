@@ -53,3 +53,32 @@ fn test_diarization_requires_positive_confirmation_and_preserves_limits() {
         })
     ));
 }
+
+#[test]
+fn test_output_aliases_and_replacement_during_transcription_preserve_audio() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("audio.wav");
+    let transcript = dir.path().join("transcript");
+    let (input, output) = (audio.to_str().unwrap(), transcript.to_str().unwrap());
+    fs::write(input, "recording").unwrap();
+    fs::write(output, "old transcript").unwrap();
+    let checked = || Some(check_output(input, output).unwrap());
+    write_output(output, checked(), "new").unwrap();
+    assert_eq!(fs::read(output).unwrap(), b"new");
+    let original = checked();
+    fs::remove_file(output).unwrap();
+    fs::hard_link(input, output).unwrap();
+    let relative = dir.path().join("./audio.wav");
+    for path in [input, relative.to_str().unwrap(), output] {
+        let error = check_output(input, path).unwrap_err();
+        assert!(error.to_string().contains("--output"));
+    }
+    assert!(write_output(output, original, "text").is_err());
+    #[cfg(unix)]
+    {
+        fs::remove_file(output).unwrap();
+        std::os::unix::fs::symlink(input, output).unwrap();
+        assert!(check_output(input, output).is_err());
+    }
+    assert_eq!(fs::read(input).unwrap(), b"recording");
+}
