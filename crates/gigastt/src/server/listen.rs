@@ -310,17 +310,22 @@ async fn run_with_config_listener_and_job_context(
         .parse()
         .context("Invalid host:port")?;
 
-    // Stand up our in-tree metrics registry when the operator asked for it.
-    // Unlike the old `PrometheusBuilder::install_recorder()` path this is
-    // per-`run_with_config` rather than process-global — restarting the
-    // server in tests cannot collide with itself, so we do not need the
-    // "already installed" warning fallback the old stack needed.
-    let metrics_registry = if config.metrics_enabled {
-        let reg = std::sync::Arc::new(metrics::register_server_metrics());
+    // Bind both listeners before starting workers. A failed metrics bind
+    // must not leave the queue or SIGHUP task holding the engine.
+    let (metrics_listener, metrics_registry) = if config.metrics_enabled {
+        let metrics_listener = tokio::net::TcpListener::bind(config.metrics_listen)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to bind metrics listener on {}",
+                    config.metrics_listen
+                )
+            })?;
+        let registry = Arc::new(metrics::register_server_metrics());
         tracing::info!("Prometheus /metrics endpoint enabled");
-        Some(reg)
+        (Some(metrics_listener), Some(registry))
     } else {
-        None
+        (None, None)
     };
 
     // Sanity check: an `idle_timeout` larger than `max_session_secs`
@@ -343,6 +348,9 @@ async fn run_with_config_listener_and_job_context(
     // clone so a SIGTERM propagates without racing `axum::serve`'s own
     // graceful shutdown.
     let shutdown_root = tokio_util::sync::CancellationToken::new();
+    // Also signal detached tasks if serving fails or the caller drops
+    // this future before graceful shutdown has run.
+    let _cancel_on_exit = shutdown_root.clone().drop_guard();
     let tracker = tokio_util::task::TaskTracker::new();
 
     let engine_swap = Arc::new(ArcSwap::from_pointee(engine));
@@ -542,7 +550,7 @@ async fn run_with_config_listener_and_job_context(
 
     // Clone the state for the separate metrics listener before `state` is moved
     // into the primary router's `with_state`. `None` when metrics are disabled.
-    let metrics_state = config.metrics_enabled.then(|| state.clone());
+    let metrics_state = metrics_listener.map(|listener| (listener, state.clone()));
 
     let request_id_layer = axum::middleware::from_fn(middleware::request_id_middleware);
 
@@ -576,18 +584,10 @@ async fn run_with_config_listener_and_job_context(
     // convention): off the primary CORS allowlist + rate limiter, and exposed
     // deliberately by the operator. Shuts down with the same cancellation
     // token as the main server.
-    let metrics_server = if let Some(metrics_state) = metrics_state {
+    let metrics_server = if let Some((metrics_listener, metrics_state)) = metrics_state {
         let metrics_app = Router::new()
             .route("/metrics", get(http::metrics))
             .with_state(metrics_state);
-        let metrics_listener = tokio::net::TcpListener::bind(config.metrics_listen)
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to bind metrics listener on {}",
-                    config.metrics_listen
-                )
-            })?;
         tracing::info!("  Metrics:   http://{}/metrics", config.metrics_listen);
         let metrics_cancel = shutdown_root.clone();
         Some(tokio::spawn(async move {
