@@ -20,6 +20,8 @@ pub(super) struct StreamWatchdog {
     phase: Mutex<(Phase, Instant)>,
     timed_out: CancellationToken,
     finished: CancellationToken,
+    abort: Arc<AtomicBool>,
+    cancel: CancellationToken,
 }
 
 impl StreamWatchdog {
@@ -33,6 +35,8 @@ impl StreamWatchdog {
             phase: Mutex::new((Phase::Processing, Instant::now())),
             timed_out: CancellationToken::new(),
             finished: CancellationToken::new(),
+            abort,
+            cancel,
         });
         if seconds != 0 {
             let worker = watchdog.clone();
@@ -43,21 +47,10 @@ impl StreamWatchdog {
                     tokio::select! {
                         biased;
                         _ = worker.finished.cancelled() => return,
-                        _ = cancel.cancelled() => return,
+                        _ = worker.cancel.cancelled() => return,
                         _ = interval.tick() => {
-                            let expired = {
-                                let mut phase = worker.phase.lock();
-                                if phase.0 == Phase::Processing && phase.1.elapsed().as_secs() >= seconds {
-                                    phase.0 = Phase::TimedOut;
-                                    abort.store(true, Ordering::Relaxed);
-                                    // Publish under the arbitration lock so producer completion
-                                    // cannot close the queue before the timeout is observable.
-                                    worker.timed_out.cancel();
-                                    true
-                                } else { false }
-                            };
-                            if expired {
-                                cancel.cancel();
+                            if worker.expire(seconds) {
+                                worker.cancel.cancel();
                                 if let Some(metrics) = &metrics {
                                     metrics.counter_inc("gigastt_inference_timeouts_total", &[], 1);
                                 }
@@ -69,6 +62,18 @@ impl StreamWatchdog {
             });
         }
         watchdog
+    }
+
+    fn expire(&self, seconds: u64) -> bool {
+        let mut phase = self.phase.lock();
+        if phase.0 != Phase::Processing || phase.1.elapsed().as_secs() < seconds {
+            return false;
+        }
+        phase.0 = Phase::TimedOut;
+        self.abort.store(true, Ordering::Relaxed);
+        // Publish under the lock before the producer can close the queue.
+        self.timed_out.cancel();
+        true
     }
 
     pub(super) fn progress(&self) {
@@ -94,13 +99,7 @@ impl StreamWatchdog {
         Completion(self.clone())
     }
 
-    pub(super) async fn send<T>(
-        &self,
-        tx: &tokio::sync::mpsc::Sender<T>,
-        item: T,
-        cancel: &CancellationToken,
-        abort: &AtomicBool,
-    ) -> bool {
+    pub(super) async fn send<T>(&self, tx: &tokio::sync::mpsc::Sender<T>, item: T) -> bool {
         let previous = {
             let mut phase = self.phase.lock();
             match phase.0 {
@@ -116,7 +115,7 @@ impl StreamWatchdog {
             watchdog: self,
             previous,
         };
-        super::stream::send_stream_item(tx, item, cancel, abort).await
+        super::stream::send_stream_item(tx, item, &self.cancel, &self.abort).await
     }
 
     /// No forwarding queue: preserve the endpoint's existing backpressure bound.
@@ -126,9 +125,8 @@ impl StreamWatchdog {
         rx: tokio::sync::mpsc::Receiver<T>,
         timeout_items: impl FnOnce() -> Vec<T> + Send + 'static,
     ) -> impl futures_util::Stream<Item = T> + Send {
-        let watchdog = self.clone();
         futures_util::stream::unfold(
-            (rx, watchdog, Some(timeout_items), Vec::new().into_iter()),
+            (rx, self, Some(timeout_items), Vec::new().into_iter()),
             |(mut rx, watchdog, mut timeout_items, mut pending)| async move {
                 if timeout_items.is_none() {
                     return pending
@@ -206,7 +204,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         tokio::task::yield_now().await;
         assert!(watchdog.claim_finish());
-        assert!(watchdog.send(&tx, "final", &cancel, &abort).await);
+        assert!(watchdog.send(&tx, "final").await);
         advance(2000).await;
         assert!(!watchdog.timed_out.is_cancelled());
         assert!(!abort.load(Ordering::Relaxed));
@@ -237,7 +235,7 @@ mod tests {
         assert!(abort.load(Ordering::Relaxed));
         watchdog.progress();
         assert!(!watchdog.claim_finish());
-        assert!(!watchdog.send(&tx, "late final", &cancel, &abort).await);
+        assert!(!watchdog.send(&tx, "late final").await);
         let response = watchdog.response(rx, || vec!["timeout"]);
         futures_util::pin_mut!(response);
         assert_eq!(response.next().await, Some("timeout"));
@@ -257,9 +255,7 @@ mod tests {
         tx.try_send("first").unwrap();
         let sender = {
             let watchdog = watchdog.clone();
-            let abort = abort.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move { watchdog.send(&tx, "second", &cancel, &abort).await })
+            tokio::spawn(async move { watchdog.send(&tx, "second").await })
         };
         tokio::task::yield_now().await;
         assert!(watchdog.phase.lock().0 == Phase::Sending);

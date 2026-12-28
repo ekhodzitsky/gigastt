@@ -108,7 +108,7 @@ async fn openai_transcriptions_stream(
         use super::super::openai::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload};
 
         let runtime = tokio::runtime::Handle::current();
-        let send = |payload: String| runtime.block_on(watchdog.send(&tx, payload, &cancel, &abort));
+        let send = |payload: String| runtime.block_on(watchdog.send(&tx, payload));
 
         let mut asm = OpenAIStreamAssembler::new();
         let report_error = |asm: &mut OpenAIStreamAssembler, code, message: &str| {
@@ -131,7 +131,7 @@ async fn openai_transcriptions_stream(
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream_state = engine.create_state(false);
-            stream_state.abort = Some(abort.clone());
+            stream_state.abort = Some(abort);
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 

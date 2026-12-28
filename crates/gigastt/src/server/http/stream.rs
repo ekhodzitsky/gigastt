@@ -282,7 +282,7 @@ pub async fn transcribe_stream(
         let _finished = finished;
         let _enter = span.enter();
         let runtime = tokio::runtime::Handle::current();
-        let send = |item| runtime.block_on(watchdog.send(&tx, item, &cancel, &abort));
+        let send = |item| runtime.block_on(watchdog.send(&tx, item));
         let report_error = |code, message: &str| {
             if !watchdog.claim_finish() {
                 return;
@@ -301,7 +301,7 @@ pub async fn transcribe_stream(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream_state = engine.create_state(false);
             stream_state.commit_policy = commit_policy;
-            stream_state.abort = Some(abort.clone());
+            stream_state.abort = Some(abort);
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 
