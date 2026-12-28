@@ -12,20 +12,24 @@ use std::time::Duration;
 // 1. Health endpoint
 // ---------------------------------------------------------------------------
 
+async fn timed_health(port: u16, context: &str) -> reqwest::Response {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        reqwest::Client::new()
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .send()
+            .await
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{context} timed out"))
+    .unwrap_or_else(|error| panic!("{context} failed: {error}"))
+}
+
 #[ignore]
 #[tokio::test]
 async fn test_health_returns_ok() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
 
-    let resp = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .get(format!("http://127.0.0.1:{port}/health"))
-            .send()
-            .await
-            .expect("GET /health failed")
-    })
-    .await
-    .expect("GET /health timed out");
+    let resp = timed_health(port, "GET /health").await;
 
     assert_eq!(resp.status(), 200);
 
@@ -403,15 +407,7 @@ async fn test_sse_midstream_disconnect() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     // Server should still be alive — verify with a /health check
-    let health_resp = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .get(format!("http://127.0.0.1:{port}/health"))
-            .send()
-            .await
-            .expect("GET /health after disconnect failed")
-    })
-    .await
-    .expect("GET /health after disconnect timed out");
+    let health_resp = timed_health(port, "GET /health after disconnect").await;
 
     assert_eq!(
         health_resp.status(),
