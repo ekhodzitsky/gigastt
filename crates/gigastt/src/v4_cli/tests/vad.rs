@@ -45,7 +45,7 @@ crate::test_env::isolated_env_test!(test_v4_server_file_vad_profile,
                 for limit in ["0", "31", "120"] {
                     let args = [&argv[..], &["--max-audio-secs", limit]].concat();
                     let result = validate(&args);
-                    if cfg!(all(feature = "v4-mkl", target_os = "linux", target_arch = "x86_64", target_env = "gnu")) {
+                    if cfg!(v4_inference) {
                         assert!(result.is_ok(), "{limit}: {result:?}");
                     } else {
                         assert!(result.unwrap_err().to_string().contains("GNU Linux"));
@@ -61,12 +61,7 @@ crate::test_env::isolated_env_test!(test_v4_server_file_vad_profile,
     },
 );
 
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 #[tokio::test]
 async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
     use gigastt_core::{error::GigasttError, model::TranscriptStyle};
@@ -77,7 +72,7 @@ async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
         crate::v4_cli::V4Selection {
             head: crate::v4_cli::PackHead::Rnnt,
             style: TranscriptStyle::Raw,
-            mkl_dir: dir.path().to_owned(),
+            mkl_dir: Some(dir.path().to_owned()),
             multilingual_hint: None,
         },
         crate::v4_cli::ServerModels {
@@ -151,12 +146,7 @@ crate::test_env::isolated_env_test!(test_gigaam_vad_only_accepts_explicit_raw_fp
             crate::v4_cli::validate_requested_profile(&m, found.as_ref())
         }
 
-        let supported_build = cfg!(all(
-            feature = "v4-mkl",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_env = "gnu"
-        ));
+        let supported_build = cfg!(v4_inference);
         for (command, inputs) in OFFLINE_TRANSCRIPTION_COMMANDS {
             let base = [&["gigastt", command], inputs].concat();
             assert!(parsed(&base).is_ok());

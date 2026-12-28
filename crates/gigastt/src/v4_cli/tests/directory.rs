@@ -17,10 +17,7 @@ crate::test_env::isolated_env_test!(test_v4_directory_profiles,
             let selection = cli.family.resolve()?;
             crate::v4_cli::validate_requested_profile(&matches, selection.as_ref())
         }
-        let supported = cfg!(all(
-            feature = "v4-mkl", target_os = "linux",
-            target_arch = "x86_64", target_env = "gnu"
-        ));
+        let supported = cfg!(v4_inference);
         for command in ["transcribe-batch", "watch"] {
             for (family, head) in [
                 ("gigaam_v4", "rnnt"),
@@ -61,10 +58,7 @@ crate::test_env::isolated_env_test!(test_v4_directory_profiles,
 crate::test_env::isolated_env_test!(test_multilingual_directory_typed_hint,
     [("GIGASTT_V4_GIGAAM_VAD_MODEL", None), ("GIGASTT_ENCODER_INTRA_THREADS", None), ("GIGASTT_LANGUAGE_HINT", None)] => {
         use clap::{CommandFactory, FromArgMatches};
-        let supported = cfg!(all(
-            feature = "v4-mkl", target_os = "linux",
-            target_arch = "x86_64", target_env = "gnu"
-        ));
+        let supported = cfg!(v4_inference);
         for command in ["transcribe-batch", "watch"] {
             let argv = [
                 "gigastt", command, "input", "output",

@@ -276,12 +276,7 @@ pub async fn parse_openai_multipart(
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
     parse_openai_multipart_mode(multipart, false).await
 }
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) async fn parse_v4_openai_multipart(
     multipart: Multipart,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {

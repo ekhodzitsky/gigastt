@@ -55,12 +55,7 @@ pub(crate) async fn http_metrics_middleware(
 
 /// Request accounting for versioned servers, whose method label is bounded
 /// even when callers send arbitrary HTTP extension methods.
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(crate) async fn http_request_metrics(
     State(registry): State<Arc<super::metrics::MetricsRegistry>>,
     req: axum::extract::Request,

@@ -62,9 +62,9 @@ The ordinary v3 INT8 default stays in place. To use an explicit FP32 profile:
    RNNT and CTC each ship both in one bundle; Multilingual-v2 uses separate
    file and native bundles.
 
-Other platforms, containers and registry bindings do not automatically acquire
-this optional runtime or model capability. No v4 INT8 or accelerated profile
-is qualified. See the [supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope)
+For an MKL-free source build, see [Portable v4](docs/v4-portable.md). No v4
+INT8 or accelerated profile is qualified. See the
+[supported surface matrix](docs/v4-supplemental-delivery.md#supported-scope)
 for limits on file, native streaming, bindings and VAD, and the
 [default-selection and rollback guide](docs/v4-supplemental-delivery.md#default-selection-and-rollback).
 
@@ -150,7 +150,7 @@ own and needs more resources. Default downloads remain INT8.
 
 ### Explicit v4 profiles
 
-Use separately selected FP32 raw or e2e heads with the qualified MKL runtime:
+Use separately selected FP32 raw or e2e heads with the [portable frontend](docs/v4-portable.md) or qualified MKL runtime.
 RNNT and CTC for Russian/English, or Multilingual-v2 RNNT with language
 conditioning (not language detection). Full-context file recognition is
 limited to 30 seconds. Native WebSocket recognition uses 16 kHz mono PCM16,

@@ -15,12 +15,7 @@ use std::sync::Arc;
 
 mod frames;
 mod incoming;
-#[cfg(all(
-    feature = "v4-mkl",
-    target_os = "linux",
-    target_arch = "x86_64",
-    target_env = "gnu"
-))]
+#[cfg(v4_inference)]
 pub(super) mod native_v4;
 use frames::{
     FrameOutcome, flush_and_final, handle_binary_frame, handle_configure_message,
