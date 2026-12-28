@@ -32,25 +32,21 @@ impl BuildScript {
     }
 }
 
-struct Options {
-    target: &'static str,
-    coreml: bool,
-    tool_status: i32,
-    archive: bool,
+const COREML: Option<&str> = Some("CARGO_FEATURE_COREML");
+const PORTABLE: Option<&str> = Some("CARGO_FEATURE_V4_PORTABLE");
+
+enum Xcode {
+    Available,
+    MissingArchive,
+    ToolError,
 }
 
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            target: "macos",
-            coreml: true,
-            tool_status: 0,
-            archive: true,
-        }
-    }
-}
-
-fn invoke(script: &BuildScript, options: Options) -> (Output, PathBuf) {
+fn invoke(
+    script: &BuildScript,
+    target: &str,
+    feature: Option<&str>,
+    xcode: Xcode,
+) -> (Output, PathBuf) {
     let fixture = tempfile::Builder::new()
         .prefix("coreml build ")
         .tempdir()
@@ -59,15 +55,16 @@ fn invoke(script: &BuildScript, options: Options) -> (Output, PathBuf) {
     let resource = root.join("Xcode Toolchain/lib/clang/19");
     let directory = resource.join("lib/darwin");
     fs::create_dir_all(&directory).unwrap();
-    if options.archive {
+    if !matches!(xcode, Xcode::MissingArchive) {
         fs::write(directory.join("libclang_rt.osx.a"), b"test archive").unwrap();
     }
+    let fails = matches!(xcode, Xcode::ToolError);
     executable(
         &root.join("xcrun"),
         &format!(
             "#!/bin/sh\ntest \"$*\" = \"--sdk macosx clang --print-resource-dir\" || exit 99\nprintf \"%s\\n\" \"{}\"\nexit {}\n",
             resource.display(),
-            options.tool_status,
+            if fails { 42 } else { 0 },
         ),
     );
     let mut command = Command::new(script.path());
@@ -78,9 +75,9 @@ fn invoke(script: &BuildScript, options: Options) -> (Output, PathBuf) {
     }
     command
         .env("PATH", mock_path(root))
-        .env("CARGO_CFG_TARGET_OS", options.target);
-    if options.coreml {
-        command.env("CARGO_FEATURE_COREML", "1");
+        .env("CARGO_CFG_TARGET_OS", target);
+    if let Some(feature) = feature {
+        command.env(feature, "1");
     }
     (command.output().unwrap(), directory)
 }
@@ -88,7 +85,7 @@ fn invoke(script: &BuildScript, options: Options) -> (Output, PathBuf) {
 #[test]
 fn test_macos_coreml_links_selected_toolchain_runtime() {
     let script = BuildScript::compile();
-    let (result, directory) = invoke(&script, Options::default());
+    let (result, directory) = invoke(&script, "macos", COREML, Xcode::Available);
     assert_status(&result, 0, "macOS CoreML");
     let output = String::from_utf8(result.stdout).unwrap();
     has(
@@ -99,18 +96,27 @@ fn test_macos_coreml_links_selected_toolchain_runtime() {
 }
 
 #[test]
+fn test_macos_portable_links_runtime_without_coreml_feature() {
+    let script = BuildScript::compile();
+    let (result, _) = invoke(&script, "macos", PORTABLE, Xcode::Available);
+    assert_status(&result, 0, "macOS portable");
+    has(
+        &String::from_utf8(result.stdout).unwrap(),
+        "cargo:rustc-link-lib=static=clang_rt.osx\n",
+    );
+}
+
+#[test]
 fn test_other_targets_and_cpu_only_do_not_require_xcode() {
     let script = BuildScript::compile();
-    for (target, coreml) in [("linux", true), ("ios", true), ("macos", false)] {
-        let (result, _) = invoke(
-            &script,
-            Options {
-                target,
-                coreml,
-                tool_status: 42,
-                ..Options::default()
-            },
-        );
+    for (target, feature) in [
+        ("linux", COREML),
+        ("ios", COREML),
+        ("linux", PORTABLE),
+        ("ios", PORTABLE),
+        ("macos", None),
+    ] {
+        let (result, _) = invoke(&script, target, feature, Xcode::ToolError);
         assert_status(&result, 0, target);
         lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-");
     }
@@ -119,13 +125,7 @@ fn test_other_targets_and_cpu_only_do_not_require_xcode() {
 #[test]
 fn test_failed_tool_is_not_silently_ignored() {
     let script = BuildScript::compile();
-    let (result, _) = invoke(
-        &script,
-        Options {
-            tool_status: 42,
-            ..Options::default()
-        },
-    );
+    let (result, _) = invoke(&script, "macos", COREML, Xcode::ToolError);
     assert!(!result.status.success());
     lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-lib");
 }
@@ -133,13 +133,7 @@ fn test_failed_tool_is_not_silently_ignored() {
 #[test]
 fn test_missing_archive_is_not_silently_ignored() {
     let script = BuildScript::compile();
-    let (result, _) = invoke(
-        &script,
-        Options {
-            archive: false,
-            ..Options::default()
-        },
-    );
+    let (result, _) = invoke(&script, "macos", COREML, Xcode::MissingArchive);
     assert!(!result.status.success());
     lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-lib");
 }
