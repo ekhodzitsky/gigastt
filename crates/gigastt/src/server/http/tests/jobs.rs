@@ -327,3 +327,11 @@ async fn test_job_sse_ends_after_terminal_even_with_job_snapshot() {
     );
     drop(snapshot);
 }
+
+#[test]
+fn test_job_event_encoding_failure_produces_no_frame() {
+    use crate::server::http::jobs_api::job_event_frame;
+    let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+    assert!(job_event_frame(&invalid).is_none());
+    assert!(job_event_frame(&crate::server::jobs::JobEvent::Done).is_some());
+}
