@@ -70,9 +70,9 @@ async fn send_abort(
     control: &StreamControl<'_>,
     reason: StreamAbort,
 ) -> Result<()> {
-    let partial = control.partial.get();
-    if let Some(segment) = &partial {
-        send_server_message(sink, &ServerMessage::Partial(segment.clone())).await?;
+    let partial = control.partial.get().map(ServerMessage::Partial);
+    if let Some(message) = &partial {
+        send_server_message(sink, message).await?;
     }
     let message = match reason {
         StreamAbort::Timeout => "Inference timed out.",
@@ -97,13 +97,13 @@ async fn send_abort(
         },
     };
     if matches!(reason, StreamAbort::Shutdown | StreamAbort::SessionLimit) {
-        // The text goes out before the error so a client that stops reading
-        // on `error` still has the committed utterance. `on_finalize`
-        // partials publish an empty `committed` field; the truncated final
-        // puts the recognized text back there.
-        let segment = partial
-            .map(gigastt_core::inference::TranscriptSegment::into_truncated_final)
-            .unwrap_or_else(gigastt_core::inference::TranscriptSegment::empty_truncated_final);
+        // Clients may stop reading at the error. Send the final first,
+        // reusing the partial to restore recognized text in `committed`
+        // when `on_finalize` left it empty.
+        let segment = match partial {
+            Some(ServerMessage::Partial(segment)) => segment.into_truncated_final(),
+            _ => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
+        };
         send_server_message(sink, &ServerMessage::Final(segment)).await?;
     }
     send_server_message(sink, &error).await?;
