@@ -128,7 +128,7 @@ impl Encoded {
         // valid final frame. The
         // valid prefix is applied only when searching the joiner outputs.
         let mut values = Vec::with_capacity(self.channels * WINDOW);
-        for channel in self.data.as_slice().chunks_exact(self.physical) {
+        for channel in self.data.chunks_exact(self.physical) {
             for offset in 0..WINDOW {
                 values.push(channel[(pos + offset).min(self.physical - 1)]);
             }
