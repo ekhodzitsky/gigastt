@@ -79,27 +79,18 @@ impl JobExecution for RealJobExecutor {
             validate_file_zero_context_params(&params)?;
         }
 
-        // Size the progress bar from the container header when it declares a
-        // duration (WAV / FLAC / M4A / OGG do). A probe reads O(header) bytes
-        // and decodes nothing, so we skip the full O(T) decode this used to run
-        // purely to throw the samples away — the engine re-decodes `body` for
-        // the actual transcript below. That eliminates one wasted full decode
-        // per job: its wall time and its transient f32 buffer (measured ~0.9 s
-        // and ~73 MB on a 20-min 48 kHz file). Peak RSS is roughly unchanged —
-        // the old pre-decode buffer was already freed before the engine decode,
-        // so the two never coexisted — but the redundant CPU pass is gone.
-        let probed = tokio::task::spawn_blocking({
+        // Probe headers only. A full pre-decode cost ~0.9 s and a transient
+        // ~73 MB on a 20-min 48 kHz file, with little effect on peak RSS.
+        // Unknown duration leaves percent at zero until completion.
+        let total_seconds = tokio::task::spawn_blocking({
             let body = body.clone();
             move || gigastt_core::inference::audio::probe_duration_bytes(body)
         })
         .await
         .map_err(|e| anyhow::anyhow!("audio probe task panicked: {e}"))?
         .ok()
-        .flatten();
-
-        // Unknown duration keeps progress at 0% until completion. Never expand a
-        // compressed upload to f32 before pool checkout just to estimate duration.
-        let total_seconds = probed.unwrap_or(0.0);
+        .flatten()
+        .unwrap_or(0.0);
         let _ = store
             .update(id, Box::new(move |j| j.total_seconds = total_seconds))
             .await;
@@ -124,10 +115,7 @@ impl JobExecution for RealJobExecutor {
             return Err(anyhow::anyhow!("Invalid input: {}", e.message()));
         }
 
-        // Cooperative cancellation + real progress. `abort` is flipped by
-        // `DELETE /v1/jobs/{id}` or a shutdown drain; `progress` carries the
-        // engine's cumulative processed 16 kHz sample count out of the blocking
-        // decode. Register `abort` on the job so the cancel handler can reach it.
+        // DELETE and shutdown signal the same abort flag to the blocking decode.
         let abort = Arc::new(AtomicBool::new(false));
         let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
         let progress = Arc::new(AtomicU64::new(0));
@@ -137,10 +125,7 @@ impl JobExecution for RealJobExecutor {
                 let abort = abort.clone();
                 let partial = partial.clone();
                 Box::new(move |j| {
-                    // Honour a cancel that raced in between the worker marking
-                    // this job Processing and this registration: seed the flag
-                    // from the current status so the run still stops at its first
-                    // window instead of ignoring the already-recorded cancel.
+                    // Cancellation may have won the race between Start and registration.
                     if matches!(j.status, JobStatus::Cancelled) {
                         abort.store(true, Ordering::Relaxed);
                     }
@@ -154,32 +139,15 @@ impl JobExecution for RealJobExecutor {
         let shutdown = self.shutdown.clone();
 
         // Dropping the sender also stops publication if the executor is dropped.
-        let (stop_progress, mut stopped) = tokio::sync::oneshot::channel::<()>();
-        let progress_handle = {
-            let store = store.clone();
-            let id = id.to_string();
-            let progress = progress.clone();
-            let progress_channels = progress_channels.clone();
-            tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                let mut warned = false;
-                loop {
-                    tokio::select! {
-                        biased;
-                        _ = &mut stopped => break,
-                        _ = interval.tick() => {}
-                    }
-                    // Acquire samples first so the engine's channel count is visible.
-                    let fields = progress_fields(
-                        progress.load(Ordering::Acquire),
-                        progress_channels.load(Ordering::Relaxed),
-                        total_seconds,
-                    );
-                    publish_progress(&*store, &id, fields, &mut warned).await;
-                }
-            })
+        let (stop_progress, stopped) = tokio::sync::oneshot::channel();
+        let publisher = ProgressPublisher {
+            id: id.to_owned(),
+            store: store.clone(),
+            samples: progress.clone(),
+            channels: progress_channels.clone(),
+            total_seconds,
         };
+        let progress_handle = tokio::spawn(publisher.run(stopped));
 
         // Only arm the outcome sink when the caller requested diarization.
         let diar_sink: Option<
@@ -279,6 +247,36 @@ impl JobExecution for RealJobExecutor {
         }
 
         inference_result
+    }
+}
+
+struct ProgressPublisher {
+    id: String,
+    store: Arc<dyn JobStore>,
+    samples: Arc<AtomicU64>,
+    channels: Arc<AtomicU64>,
+    total_seconds: f64,
+}
+
+impl ProgressPublisher {
+    async fn run(self, mut stopped: tokio::sync::oneshot::Receiver<()>) {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut warned = false;
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                _ = interval.tick() => {}
+            }
+            // Acquire samples first so the engine's channel count is visible.
+            let fields = progress_fields(
+                self.samples.load(Ordering::Acquire),
+                self.channels.load(Ordering::Relaxed),
+                self.total_seconds,
+            );
+            publish_progress(&*self.store, &self.id, fields, &mut warned).await;
+        }
     }
 }
 
