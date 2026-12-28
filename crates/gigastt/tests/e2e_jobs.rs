@@ -8,6 +8,20 @@ mod common;
 use futures_util::StreamExt;
 use std::time::Duration;
 
+async fn accepted_job_id(response: reqwest::Response) -> String {
+    #[derive(serde::Deserialize)]
+    struct Submission {
+        job_id: String,
+        status: String,
+    }
+
+    assert_eq!(response.status(), 202);
+    let text = response.text().await.expect("submit response body");
+    let submission: Submission = serde_json::from_str(&text).expect("valid job submission");
+    assert_eq!(submission.status, "queued");
+    submission.job_id
+}
+
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_job_cancel_processing_keeps_readable_partial() {
@@ -29,9 +43,7 @@ async fn test_job_cancel_processing_keeps_readable_partial() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 202);
-    let submitted: serde_json::Value = response.json().await.unwrap();
-    let id = submitted["job_id"].as_str().unwrap();
+    let id = accepted_job_id(response).await;
     let url = format!("http://127.0.0.1:{port}/v1/jobs/{id}");
     let first_word = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
@@ -121,15 +133,7 @@ async fn test_job_submit_poll_done_result() {
     .await
     .expect("POST /v1/jobs timed out");
 
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
-    assert_eq!(body["status"], "queued");
+    let job_id = accepted_job_id(submit).await;
 
     // Poll until the job finishes.
     let client = reqwest::Client::new();
@@ -194,14 +198,7 @@ async fn test_job_cancel_queued_frees_pool() {
         .send()
         .await
         .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let job_id = accepted_job_id(submit).await;
 
     // Cancel immediately while still queued.
     let cancel = client
@@ -241,14 +238,7 @@ async fn test_job_sse_events() {
         .send()
         .await
         .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let job_id = accepted_job_id(submit).await;
 
     // Connect to the SSE stream before the job finishes.
     let resp = client
@@ -312,14 +302,7 @@ async fn test_job_invalid_audio_fails_with_sanitized_error() {
         .send()
         .await
         .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let job_id = accepted_job_id(submit).await;
 
     let mut final_status = serde_json::Value::Null;
     for _ in 0..60 {
@@ -356,10 +339,7 @@ async fn run_job_to_result(port: u16, query: &str, wav: Vec<u8>) -> serde_json::
         .send()
         .await
         .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let body: serde_json::Value =
-        serde_json::from_str(&submit.text().await.expect("submit text")).expect("submit JSON");
-    let job_id = body["job_id"].as_str().expect("job_id").to_string();
+    let job_id = accepted_job_id(submit).await;
 
     for _ in 0..240 {
         let status_text = client

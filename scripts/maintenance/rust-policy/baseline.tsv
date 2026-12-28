@@ -845,12 +845,9 @@ crates/gigastt/tests/e2e_errors.rs | function lines | test_sse_stream_reserves_p
 crates/gigastt/tests/e2e_errors.rs | function lines | test_ws_idle_timeout | 1	59
 crates/gigastt/tests/e2e_errors.rs | function lines | test_ws_oversized_frame_rejected | 1	60
 crates/gigastt/tests/e2e_http_cov.rs | function lines | test_transcribe_pool_timeout_records_metrics | 1	49
-crates/gigastt/tests/e2e_jobs.rs | file lines | - | 1	420
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_cancel_processing_keeps_readable_partial | 1	71
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_cancel_queued_frees_pool | 1	44
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_invalid_audio_fails_with_sanitized_error | 1	44
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_sse_events | 1	67
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_submit_poll_done_result | 1	73
+crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_cancel_processing_keeps_readable_partial | 1	69
+crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_sse_events | 1	60
+crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_submit_poll_done_result | 1	65
 crates/gigastt/tests/e2e_rate_limit.rs | function lines | test_rate_limit_burst_then_refill | 1	50
 crates/gigastt/tests/e2e_rest.rs | file lines | - | 1	1828
 crates/gigastt/tests/e2e_rest.rs | function lines | test_offline_source_contracts_preserve_numerical_output | 1	86
