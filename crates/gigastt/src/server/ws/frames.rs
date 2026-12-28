@@ -38,6 +38,32 @@ enum StreamAbort {
     SessionLimit,
 }
 
+struct AbortDetails {
+    code: &'static str,
+    message: &'static str,
+    close_code: u16,
+}
+
+fn abort_details(reason: StreamAbort) -> AbortDetails {
+    match reason {
+        StreamAbort::Timeout => AbortDetails {
+            code: "inference_timeout",
+            message: "Inference timed out.",
+            close_code: 1001,
+        },
+        StreamAbort::SessionLimit => AbortDetails {
+            code: "max_session_duration_exceeded",
+            message: "Maximum session duration exceeded",
+            close_code: 1008,
+        },
+        StreamAbort::Cancelled | StreamAbort::Shutdown => AbortDetails {
+            code: "cancelled",
+            message: "Transcription cancelled.",
+            close_code: 1001,
+        },
+    }
+}
+
 async fn await_decode<T>(
     mut handle: tokio::task::JoinHandle<T>,
     control: &StreamControl<'_>,
@@ -74,46 +100,24 @@ async fn send_abort(
     if let Some(message) = &partial {
         send_server_message(sink, message).await?;
     }
-    let message = match reason {
-        StreamAbort::Timeout => "Inference timed out.",
-        StreamAbort::SessionLimit => "Maximum session duration exceeded",
-        _ => "Transcription cancelled.",
-    };
-    let error = match reason {
-        StreamAbort::Timeout => ServerMessage::Error {
-            code: "inference_timeout".into(),
-            message: message.into(),
-            retry_after_ms: None,
-        },
-        StreamAbort::SessionLimit => ServerMessage::Error {
-            code: "max_session_duration_exceeded".into(),
-            message: message.into(),
-            retry_after_ms: None,
-        },
-        _ => ServerMessage::Error {
-            code: "cancelled".into(),
-            message: message.into(),
-            retry_after_ms: None,
-        },
-    };
     if matches!(reason, StreamAbort::Shutdown | StreamAbort::SessionLimit) {
-        // Clients may stop reading at the error. Send the final first,
-        // reusing the partial to restore recognized text in `committed`
-        // when `on_finalize` left it empty.
+        // Restore committed text before clients stop reading at the error.
         let segment = match partial {
             Some(ServerMessage::Partial(segment)) => segment.into_truncated_final(),
             _ => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
         };
         send_server_message(sink, &ServerMessage::Final(segment)).await?;
     }
+    let details = abort_details(reason);
+    let error = ServerMessage::Error {
+        code: details.code.into(),
+        message: details.message.into(),
+        retry_after_ms: None,
+    };
     send_server_message(sink, &error).await?;
     sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-        code: if reason == StreamAbort::SessionLimit {
-            1008
-        } else {
-            1001
-        },
-        reason: message.into(),
+        code: details.close_code,
+        reason: details.message.into(),
     })))
     .await?;
     Ok(())
@@ -161,13 +165,8 @@ pub(super) async fn handle_binary_frame(
                 code: "policy_violation".into(),
                 retry_after_ms: None,
             };
-            let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1008,
-                    reason: "policy violation".into(),
-                })))
-                .await;
+            let _ = send_server_message(sink, &err).await;
+            super::close_socket(sink, 1008, "policy violation").await;
             return Err(anyhow::anyhow!("Empty frame limit exceeded"));
         }
         tracing::debug!(
