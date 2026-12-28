@@ -156,21 +156,19 @@ impl JobExecution for RealJobExecutor {
             .await;
         let shutdown = self.shutdown.clone();
 
-        // Real per-window progress updater: mirrors the engine's processed-sample
-        // count into the store and SSE stream every 500 ms. No RTF guess — the
-        // bar tracks audio actually decoded, monotonically. Same interval and
-        // `JobEvent` shape as before, so the SSE wire contract is unchanged.
+        // Progress reflects decoded samples, never a prediction based on elapsed time.
         let progress_cancel = tokio_util::sync::CancellationToken::new();
         let progress_handle = {
             let store = store.clone();
             let id = id.to_string();
             let cancel = progress_cancel.clone();
-            let total = total_seconds;
             let progress = progress.clone();
             let progress_channels = progress_channels.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                // Keep retrying each tick, but log at most once per job and never include payloads.
+                let mut warned = false;
                 loop {
                     interval.tick().await;
                     if cancel.is_cancelled() {
@@ -181,9 +179,9 @@ impl JobExecution for RealJobExecutor {
                         // so the routing channel count is visible before any work.
                         progress.load(Ordering::Acquire),
                         progress_channels.load(Ordering::Relaxed),
-                        total,
+                        total_seconds,
                     );
-                    let _ = store
+                    let updated = store
                         .update(
                             &id,
                             Box::new(move |j| {
@@ -193,30 +191,29 @@ impl JobExecution for RealJobExecutor {
                             }),
                         )
                         .await;
-                    broadcast_event(
-                        &*store,
-                        &id,
-                        JobEvent::Progress {
-                            percent,
-                            processed_seconds: processed,
-                        },
-                    )
-                    .await;
+                    let event = JobEvent::Progress {
+                        percent,
+                        processed_seconds: processed,
+                    };
+                    let published = broadcast_event(&*store, &id, event).await;
+                    if !warned && (updated.is_err() || !published) {
+                        tracing::warn!(
+                            update_failed = updated.is_err(),
+                            publish_failed = !published,
+                            "Job progress update failed"
+                        );
+                        warned = true;
+                    }
                 }
             })
         };
 
-        // Write-once sink for *why* speakers were or were not labeled. Armed
-        // only when diarization was requested, matching the synchronous path:
-        // an unarmed sink makes the engine record nothing.
+        // Only arm the outcome sink when the caller requested diarization.
         let diar_sink: Option<
             Arc<std::sync::OnceLock<gigastt_core::inference::DiarizationOutcome>>,
         > = (params.diarization == Some(true)).then(|| Arc::new(std::sync::OnceLock::new()));
 
-        // Check out a triplet from the batch pool and run inference.
-        // This is wrapped in its own async block so the progress updater is
-        // always cancelled and awaited before the function returns, even on
-        // the early-return error paths below.
+        // Capture early returns so every inference exit cancels and joins the publisher.
         let inference_result: anyhow::Result<gigastt_core::inference::TranscribeResult> = async {
             let guard = tokio::time::timeout(
                 std::time::Duration::from_secs(limits.pool_checkout_timeout_secs),
@@ -293,12 +290,15 @@ impl JobExecution for RealJobExecutor {
         .await;
 
         progress_cancel.cancel();
-        let _ = progress_handle.await;
+        if let Err(error) = progress_handle.await {
+            tracing::warn!(
+                panicked = error.is_panic(),
+                "Job progress publisher stopped unexpectedly"
+            );
+        }
 
-        // Record the outcome on the job before returning: the worker stores the
-        // transcript after this call, and `GET /v1/jobs/{id}/result` reads both
-        // together. Written even on a failed run — the sink is empty then, so
-        // this is a no-op rather than a stale value.
+        // Store the outcome before the worker publishes the transcript.
+        // An empty sink leaves no stale value on failed runs.
         if let Some(outcome) = diar_sink.as_ref().and_then(|s| s.get().copied()) {
             let _ = store
                 .update(id, Box::new(move |j| j.diarization = Some(outcome)))
