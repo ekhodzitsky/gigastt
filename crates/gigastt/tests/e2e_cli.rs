@@ -603,59 +603,38 @@ fn cli_download_json_error_event_and_exit_code_are_consistent() {
 
 // ─── no-model: air-gapped mode (GIGASTT_OFFLINE / --offline) ────────────────
 
-/// With the env var set and an empty model dir, download must fail fast with
-/// an instruction naming the missing file — not a network timeout. Hermetic:
-/// no model, no network (the guard fires before any connection attempt).
-#[test]
-fn cli_download_offline_env_fails_fast_with_instruction() {
+fn assert_offline_download_error(command: &mut Command) {
+    #[cfg(feature = "diarization")]
+    command.arg("--skip-diarization");
     let tmp = tempfile::tempdir().expect("tempdir");
-    let out = Command::new(bin())
-        .env("GIGASTT_OFFLINE", "1")
-        .args([
-            "download",
-            "--model-dir",
-            tmp.path().to_str().unwrap(),
-            "--model-variant",
-            "rnnt",
-            #[cfg(feature = "diarization")]
-            "--skip-diarization",
-        ])
+    let out = command
+        .arg("--model-dir")
+        .arg(tmp.path())
+        .args(["--model-variant", "rnnt"])
         .output()
         .expect("run");
-    assert!(!out.status.success(), "offline download must fail");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("offline mode"),
-        "error must explain offline mode, got: {stderr}"
-    );
-    assert!(
-        stderr.contains(tmp.path().to_str().unwrap()),
-        "error must name where to place the file, got: {stderr}"
+    let missing = tmp.path().join("v3_rnnt_encoder_int8.onnx");
+    assert!(stderr.contains("offline mode"), "{stderr}");
+    assert!(stderr.contains(missing.to_str().unwrap()), "{stderr}");
+}
+
+#[test]
+fn cli_download_offline_env_fails_fast_with_instruction() {
+    assert_offline_download_error(
+        Command::new(bin())
+            .env("GIGASTT_OFFLINE", "1")
+            .arg("download"),
     );
 }
 
-/// The --offline flag is equivalent to GIGASTT_OFFLINE=1.
 #[test]
 fn cli_download_offline_flag_fails_fast() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let out = Command::new(bin())
-        .env("GIGASTT_OFFLINE", "0")
-        .args([
-            "download",
-            "--offline",
-            "--model-dir",
-            tmp.path().to_str().unwrap(),
-            "--model-variant",
-            "rnnt",
-            #[cfg(feature = "diarization")]
-            "--skip-diarization",
-        ])
-        .output()
-        .expect("run");
-    assert!(!out.status.success(), "--offline download must fail");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("offline mode"),
-        "error must explain offline mode"
+    assert_offline_download_error(
+        Command::new(bin())
+            .env("GIGASTT_OFFLINE", "0")
+            .args(["download", "--offline"]),
     );
 }
 
