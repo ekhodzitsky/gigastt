@@ -99,19 +99,23 @@ async fn test_transcribe_wav_returns_text() {
 #[tokio::test]
 async fn test_transcribe_empty_body_returns_400() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
+    assert_empty_body_error(port, "/v1/transcribe").await;
+    let _ = shutdown.send(());
+}
 
+async fn assert_empty_body_error(port: u16, path: &str) {
     let resp = tokio::time::timeout(Duration::from_secs(10), async {
         reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
+            .post(format!("http://127.0.0.1:{port}{path}"))
             .body(Vec::<u8>::new())
             .send()
             .await
-            .expect("POST /v1/transcribe failed")
+            .unwrap_or_else(|e| panic!("POST {path} failed: {e}"))
     })
     .await
-    .expect("POST /v1/transcribe timed out");
+    .unwrap_or_else(|_| panic!("POST {path} timed out"));
 
-    assert_eq!(resp.status(), 400);
+    assert_eq!(resp.status(), 400, "POST {path}");
 
     let text = resp.text().await.expect("Expected text body");
     let body: serde_json::Value = serde_json::from_str(&text).expect("Expected JSON body");
@@ -120,8 +124,6 @@ async fn test_transcribe_empty_body_returns_400() {
         "code field should be \"empty_body\", got: {:?}",
         body["code"]
     );
-
-    let _ = shutdown.send(());
 }
 
 // ---------------------------------------------------------------------------
@@ -307,20 +309,7 @@ async fn test_sse_commit_policies_preserve_legacy_text_through_window_slides() {
 #[tokio::test]
 async fn test_transcribe_stream_empty_body_returns_400() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
-
-    let resp = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe/stream"))
-            .body(Vec::<u8>::new())
-            .send()
-            .await
-            .expect("POST /v1/transcribe/stream failed")
-    })
-    .await
-    .expect("POST /v1/transcribe/stream timed out");
-
-    assert_eq!(resp.status(), 400);
-
+    assert_empty_body_error(port, "/v1/transcribe/stream").await;
     let _ = shutdown.send(());
 }
 

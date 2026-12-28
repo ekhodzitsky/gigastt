@@ -854,7 +854,7 @@ crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_invalid_audio_fails
 crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_sse_events | 1	67
 crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_submit_poll_done_result | 1	73
 crates/gigastt/tests/e2e_rate_limit.rs | function lines | test_rate_limit_burst_then_refill | 1	50
-crates/gigastt/tests/e2e_rest.rs | file lines | - | 1	1878
+crates/gigastt/tests/e2e_rest.rs | file lines | - | 1	1867
 crates/gigastt/tests/e2e_rest.rs | function lines | test_offline_source_contracts_preserve_numerical_output | 1	86
 crates/gigastt/tests/e2e_rest.rs | function lines | test_ready_returns_503_when_pool_exhausted | 1	46
 crates/gigastt/tests/e2e_rest.rs | function lines | test_sse_commit_policies_preserve_legacy_text_through_window_slides | 1	74
