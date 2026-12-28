@@ -438,38 +438,6 @@ async fn handle_ws_inner(
                         .await
                     }
                     WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(ClientMessage::Configure {
-                            sample_rate,
-                            diarization,
-                            protocol_version,
-                            punctuation,
-                            itn,
-                            endpoint_mode,
-                            endpoint_silence_ms,
-                            min_silence_ms,
-                            commit_policy,
-                            ..
-                        }) => {
-                            handle_configure_message(
-                                &mut sink,
-                                engine,
-                                &mut state_opt,
-                                &mut client_sample_rate,
-                                audio_received,
-                                sample_rate,
-                                diarization,
-                                protocol_version,
-                                punctuation,
-                                itn,
-                                endpoint_mode,
-                            endpoint_silence_ms,
-                                min_silence_ms,
-                                commit_policy,
-                                peer,
-                                &control,
-                            )
-                            .await
-                        }
                         Ok(ClientMessage::Stop) => {
                             handle_stop_message(
                                 &mut sink,
@@ -481,7 +449,19 @@ async fn handle_ws_inner(
                             )
                             .await
                         }
-                        Ok(_) => Ok(FrameOutcome::Continue),
+                        Ok(message) => {
+                            handle_configure_message(
+                                &mut sink,
+                                engine,
+                                &mut state_opt,
+                                &mut client_sample_rate,
+                                audio_received,
+                                message,
+                                peer,
+                                &control,
+                            )
+                            .await
+                        }
                         Err(_) => {
                             tracing::debug!(
                                 "Unrecognized text message from {peer}: {}",

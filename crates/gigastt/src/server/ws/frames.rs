@@ -10,8 +10,7 @@ use gigastt_core::protocol::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMessa
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-/// Outcome returned by per-frame handlers. Keeps `handle_ws_inner` a thin
-/// orchestration loop instead of a 250-line one-big-match.
+/// Tell the session loop whether to read another frame.
 pub(super) enum FrameOutcome {
     /// Continue consuming frames.
     Continue,
@@ -369,28 +368,32 @@ pub(super) async fn handle_configure_message(
     state_opt: &mut Option<gigastt_core::inference::StreamingState>,
     client_sample_rate: &mut u32,
     audio_received: bool,
-    sample_rate: Option<u32>,
-    diarization: Option<bool>,
-    protocol_version: Option<String>,
-    punctuation: Option<bool>,
-    itn: Option<bool>,
-    endpoint_mode: Option<String>,
-    endpoint_silence_ms: Option<u32>,
-    min_silence_ms: Option<u32>,
-    commit_policy: Option<String>,
+    message: super::ClientMessage,
     peer: SocketAddr,
     control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
+    let super::ClientMessage::Configure {
+        sample_rate,
+        diarization,
+        protocol_version,
+        punctuation,
+        itn,
+        endpoint_mode,
+        endpoint_silence_ms,
+        min_silence_ms,
+        commit_policy,
+        ..
+    } = message
+    else {
+        return Ok(FrameOutcome::Continue);
+    };
     if audio_received {
-        send_server_message(
-            sink,
-            &ServerMessage::Error {
-                message: "Configure must be sent before first audio frame".into(),
-                code: "configure_too_late".into(),
-                retry_after_ms: None,
-            },
-        )
-        .await?;
+        let error = ServerMessage::Error {
+            message: "Configure must be sent before first audio frame".into(),
+            code: "configure_too_late".into(),
+            retry_after_ms: None,
+        };
+        send_server_message(sink, &error).await?;
         return Ok(FrameOutcome::Continue);
     }
     if let Some(ref ver) = protocol_version
@@ -470,10 +473,7 @@ pub(super) async fn handle_configure_message(
     #[cfg(not(feature = "diarization"))]
     let _ = (diarization, control);
 
-    // Post-processing / endpoint overrides apply to whatever state the session
-    // now holds (the diarization branch above may have just recreated it). An
-    // absent field leaves the previous value, so repeated Configures compose
-    // the same way `sample_rate` does.
+    // Apply only explicit overrides so repeated Configure messages compose.
     if let Some(state) = state_opt.as_mut() {
         if let Some(duration) = endpoint_silence {
             state.endpoint_silence = duration;
@@ -524,7 +524,6 @@ pub(super) async fn handle_configure_message(
             }
         }
     }
-    let _ = engine;
     Ok(FrameOutcome::Continue)
 }
 
