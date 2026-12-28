@@ -5,8 +5,8 @@ use super::super::json_text;
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::SinkExt;
-use gigastt_core::inference::{Engine, SessionTriplet};
-use gigastt_core::protocol::ServerMessage;
+use gigastt_core::inference::{CommitPolicy, EndpointSilence, Engine, SessionTriplet};
+use gigastt_core::protocol::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMessage};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -332,6 +332,32 @@ async fn initialize_stream_state<T: Send + 'static>(
     await_decode(handle, control).await
 }
 
+struct ConfigureError {
+    code: &'static str,
+    message: String,
+}
+
+fn parse_stream_options(
+    silence_ms: Option<u32>,
+    policy: Option<&str>,
+) -> Result<(Option<EndpointSilence>, Option<CommitPolicy>), ConfigureError> {
+    let silence = silence_ms
+        .map(EndpointSilence::new)
+        .transpose()
+        .map_err(|error| ConfigureError {
+            code: "invalid_endpoint_silence_ms",
+            message: error.to_string(),
+        })?;
+    let Some(token) = policy else {
+        return Ok((silence, None));
+    };
+    let policy = CommitPolicy::parse_token(token).ok_or_else(|| ConfigureError {
+        code: "invalid_commit_policy",
+        message: "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix".into(),
+    })?;
+    Ok((silence, Some(policy)))
+}
+
 /// Handle `{"type":"configure",…}`. Rejects configure-after-first-audio,
 /// validates sample rate against `SUPPORTED_RATES`, (with diarization
 /// feature) recreates the streaming state, and stores the per-session
@@ -368,21 +394,14 @@ pub(super) async fn handle_configure_message(
         return Ok(FrameOutcome::Continue);
     }
     if let Some(ref ver) = protocol_version
-        && ![
-            gigastt_core::protocol::MIN_PROTOCOL_VERSION,
-            "1.1",
-            "1.2",
-            gigastt_core::protocol::PROTOCOL_VERSION,
-        ]
-        .contains(&ver.as_str())
+        && ![MIN_PROTOCOL_VERSION, "1.1", "1.2", PROTOCOL_VERSION].contains(&ver.as_str())
     {
         send_server_message(
             sink,
             &ServerMessage::Error {
                 message: format!(
                     "Unsupported protocol version: {ver}. Supported: {} through {}",
-                    gigastt_core::protocol::MIN_PROTOCOL_VERSION,
-                    gigastt_core::protocol::PROTOCOL_VERSION
+                    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION
                 ),
                 code: "unsupported_protocol_version".into(),
                 retry_after_ms: None,
@@ -392,43 +411,19 @@ pub(super) async fn handle_configure_message(
         return Ok(FrameOutcome::Break);
     }
     // Validate before changing any session fields or recreating its state.
-    let endpoint_silence = match endpoint_silence_ms
-        .map(gigastt_core::inference::EndpointSilence::new)
-        .transpose()
-    {
-        Ok(duration) => duration,
-        Err(error) => {
-            send_server_message(
-                sink,
-                &ServerMessage::Error {
-                    message: error.to_string(),
-                    code: "invalid_endpoint_silence_ms".into(),
+    let (endpoint_silence, commit_policy) =
+        match parse_stream_options(endpoint_silence_ms, commit_policy.as_deref()) {
+            Ok(options) => options,
+            Err(error) => {
+                let error = ServerMessage::Error {
+                    code: error.code.into(),
+                    message: error.message,
                     retry_after_ms: None,
-                },
-            )
-            .await?;
-            return Ok(FrameOutcome::Continue);
-        }
-    };
-    let commit_policy = if let Some(token) = commit_policy {
-        let Some(policy) = gigastt_core::inference::CommitPolicy::parse_token(&token) else {
-            send_server_message(
-                sink,
-                &ServerMessage::Error {
-                    message:
-                        "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix"
-                            .into(),
-                    code: "invalid_commit_policy".into(),
-                    retry_after_ms: None,
-                },
-            )
-            .await?;
-            return Ok(FrameOutcome::Continue);
+                };
+                send_server_message(sink, &error).await?;
+                return Ok(FrameOutcome::Continue);
+            }
         };
-        Some(policy)
-    } else {
-        None
-    };
     if let Some(rate) = sample_rate {
         if SUPPORTED_RATES.contains(&rate) {
             *client_sample_rate = rate;
