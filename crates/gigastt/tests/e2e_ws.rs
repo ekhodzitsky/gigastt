@@ -9,6 +9,36 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+async fn send_stop(sink: &mut WsSink) {
+    sink.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
+}
+
+async fn expect_final(stream: &mut WsStream, timeout_secs: u64) -> serde_json::Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(timeout_secs), stream.next())
+            .await
+            .expect("timeout waiting for Final")
+            .expect("stream ended")
+            .expect("ws error");
+        let text = msg.into_text().expect("expected text message");
+        let value: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
+        match value["type"].as_str().unwrap_or("") {
+            "partial" => continue,
+            "final" => return value,
+            other => panic!("Unexpected message type {other} while waiting for Final: {text}"),
+        }
+    }
+}
+
+async fn configure_rate(sink: &mut WsSink, rate: u32) {
+    let config = serde_json::json!({"type": "configure", "sample_rate": rate});
+    sink.send(Message::Text(config.to_string().into()))
+        .await
+        .unwrap();
+}
+
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_ws_commit_policies_preserve_legacy_text_through_window_slides() {
@@ -245,13 +275,7 @@ async fn test_ws_audio_produces_final() {
     }
 
     // Send Stop
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain any Partial messages; we only care about Final
     loop {
@@ -290,13 +314,7 @@ async fn test_ws_stop_without_audio() {
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
         .await
@@ -330,43 +348,17 @@ async fn test_ws_configure_valid_sample_rate() {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
     // Configure to 16kHz
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     // 1 second of PCM16 silence at 16kHz = 32000 bytes
     let silence = common::generate_pcm16_silence(1.0, 16000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
     // Send Stop
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain Partials, expect Final (not Error)
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type: {other} (expected final, not error)"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -381,13 +373,7 @@ async fn test_ws_configure_invalid_sample_rate() {
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 7000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 7000).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
@@ -420,13 +406,7 @@ async fn test_ws_configure_after_audio() {
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
     // Now try to configure — should be rejected
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
@@ -460,30 +440,10 @@ async fn test_ws_malformed_json() {
         .unwrap();
 
     // Connection must NOT be closed; send Stop and expect Final
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain until Final (server silently ignores malformed messages)
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
-            .await
-            .expect("timeout — connection may have been closed by malformed JSON")
-            .expect("stream ended unexpectedly after malformed JSON")
-            .expect("ws error");
-
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type after malformed JSON: {other}"),
-        }
-    }
+    expect_final(&mut stream, 10).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -549,13 +509,7 @@ async fn test_ws_concurrent_4_clients() {
             assert_eq!(v["type"], "ready", "Client {i} did not receive Ready");
 
             // Send Stop
-            sink.send(Message::Text(
-                serde_json::to_string(&serde_json::json!({"type": "stop"}))
-                    .unwrap()
-                    .into(),
-            ))
-            .await
-            .unwrap();
+            send_stop(&mut sink).await;
 
             // Should receive Final
             let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
@@ -589,22 +543,7 @@ async fn test_ws_empty_frame_spam_closes_connection() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Receive Ready
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = msg.into_text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "ready");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send many empty binary frames to trigger the spam limit.
     for _ in 0..1002 {
@@ -637,22 +576,7 @@ async fn test_ws_configure_protocol_version_mismatch() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Receive Ready
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = msg.into_text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "ready");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Configure with an unsupported protocol version
     sink.send(Message::Text(
@@ -687,19 +611,7 @@ async fn test_ws_unrecognized_text_message_ignored() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send a text message that is valid JSON but not a recognized ClientMessage variant
     sink.send(Message::Text(
@@ -741,19 +653,7 @@ async fn test_ws_client_close_frame_ends_session() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Send Close frame from client side
     sink.send(Message::Close(None)).await.expect("send close");
@@ -781,19 +681,7 @@ async fn test_ws_max_session_precheck() {
     };
     let (port, _shutdown) = common::start_server_with_limits(&model_dir, limits).await;
 
-    let (mut sink, mut stream) = {
-        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
-            .await
-            .expect("WS connect failed");
-        ws.split()
-    };
-
-    // Consume Ready
-    let _ = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout")
-        .expect("stream ended")
-        .expect("ws error");
+    let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
     // Stream frames rapidly (every 50 ms) so the pre-check at the top of the
     // loop fires before the select! sleep_until branch can time out.
@@ -859,40 +747,15 @@ async fn test_ws_max_session_precheck() {
 async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": rate}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, rate).await;
 
     // ~0.3 s of silence at the configured rate.
     let silence = common::generate_pcm16_silence(0.3, rate);
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .unwrap_or_else(|_| panic!("timeout waiting for Final at {rate}Hz"))
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} at {rate}Hz (expected final): {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 #[ignore]
@@ -944,28 +807,9 @@ async fn test_ws_audio_before_configure_uses_default_rate() {
     let silence = common::generate_pcm16_silence(0.3, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
 
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} (expected final): {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -983,29 +827,10 @@ async fn test_ws_stop_then_more_audio_session_ends() {
     // Send a little audio, then Stop — Stop breaks the session loop.
     let silence = common::generate_pcm16_silence(0.1, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     // Drain Partials until the Final that Stop produced.
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} after stop: {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 
     // The server breaks the loop after Stop, returning the triplet to the pool.
     // Any further audio we push must NOT produce another Final/Partial — the
@@ -1045,28 +870,9 @@ async fn test_ws_empty_frames_below_cap_are_skipped() {
     // Real audio still flows afterwards, and Stop produces a Final.
     let silence = common::generate_pcm16_silence(0.2, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final after empty frames")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} after empty frames: {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1091,13 +897,7 @@ async fn test_ws_client_ping_keeps_session_alive() {
     // Drain any Pong the client surfaces, then prove the session still works.
     let silence = common::generate_pcm16_silence(0.2, 48000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
@@ -1133,40 +933,15 @@ async fn test_ws_multiple_configure_last_wins() {
 
     // First configure 8kHz, then re-configure to 16kHz before any audio.
     for rate in [8000u32, 16000u32] {
-        sink.send(Message::Text(
-            serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": rate}))
-                .unwrap()
-                .into(),
-        ))
-        .await
-        .unwrap();
+        configure_rate(&mut sink, rate).await;
     }
 
     // Audio at 16kHz (the last-configured rate); 16kHz is the passthrough path.
     let silence = common::generate_pcm16_silence(0.3, 16000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final after multiple configure")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} after configure x2: {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1197,28 +972,9 @@ async fn test_ws_configure_with_diarization_field() {
 
     let silence = common::generate_pcm16_silence(0.3, 16000);
     sink.send(Message::Binary(silence.into())).await.unwrap();
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .expect("timeout waiting for Final after diarization configure")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => break,
-            other => panic!("Unexpected message type {other} with diarization field: {text}"),
-        }
-    }
+    expect_final(&mut stream, 20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,13 +990,7 @@ async fn test_ws_tone_audio_produces_final_text() {
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
     // A real (non-silent) tone at 16kHz so the encoder genuinely runs.
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let tone = common::generate_pcm16_tone(0.5, 16000, 220.0);
     for chunk in tone.chunks(3200) {
@@ -1248,31 +998,10 @@ async fn test_ws_tone_audio_produces_final_text() {
             .await
             .unwrap();
     }
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(&mut sink).await;
 
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => {
-                assert!(v["text"].is_string(), "Final must carry a text field");
-                break;
-            }
-            other => panic!("Unexpected message type {other}: {text}"),
-        }
-    }
+    let v = expect_final(&mut stream, 30).await;
+    assert!(v["text"].is_string(), "Final must carry a text field");
 }
 
 // ---------------------------------------------------------------------------
@@ -1353,13 +1082,7 @@ async fn stream_golos_and_collect(
             .await
             .unwrap();
     }
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "stop"}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    send_stop(sink).await;
 
     let mut partials = Vec::new();
     loop {

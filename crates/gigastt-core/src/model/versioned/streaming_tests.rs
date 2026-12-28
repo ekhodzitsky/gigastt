@@ -22,7 +22,12 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
     let parsed = StreamingPackDescriptor::parse(&doc).unwrap();
     assert_eq!(parsed.future_context_ms, [160, 320, 640]);
     assert_eq!(parsed.artifacts.len(), 11);
+    assert_eq!(
+        parsed.content_identity(),
+        "2de9bb278f846885bd839415488d73e8aa61c2b177ce2804424491f5fa594694"
+    );
     assert!(super::super::VersionedPackDescriptor::parse(&doc).is_err());
+    let contexts = "future_context_ms = [160, 320, 640]";
     for (old, new) in [
         ("schema_version = 1", "schema_version = 2"),
         ("family = \"gigaam_v4\"", "family = \"gigaam_v3\""),
@@ -34,14 +39,8 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
         ("precision = \"fp32\"", "precision = \"int8\""),
         ("provider = \"cpu\"", "provider = \"auto\""),
         ("styles = [\"raw\", \"e2e\"]", "styles = [\"raw\", \"raw\"]"),
-        (
-            "future_context_ms = [160, 320, 640]",
-            "future_context_ms = [160, 160, 640]",
-        ),
-        (
-            "future_context_ms = [160, 320, 640]",
-            "future_context_ms = [160, 320, 1280]",
-        ),
+        (contexts, "future_context_ms = [160, 160, 640]"),
+        (contexts, "future_context_ms = [160, 320, 1280]"),
         ("left_context_frames = 32", "left_context_frames = 64"),
         (
             "state_schema = \"v4_zapformer_cache_v1\"",
@@ -87,6 +86,7 @@ fn test_streaming_profile_cache_and_outlet_contract() {
     assert_eq!(outputs[0].name, "pre_encoded");
     let (inputs, outputs) = StreamingArtifactRole::Step.graph_specs().unwrap();
     assert_eq!((inputs.len(), outputs.len()), (59, 58));
+    assert_layer_cache_slots(inputs, outputs);
     assert_eq!(inputs[2].name, "context_frames");
     assert_eq!(inputs[2].shape, &[1]);
     assert_eq!(inputs[58].shape, &[1, 768, 2]);
@@ -189,4 +189,23 @@ fn test_v4_streaming_pack_exact_local_bytes() {
     assert_eq!(pack.descriptor().artifacts.len(), 11);
     assert!(super::super::QualifiedV4Pack::load(Path::new(&dir)).is_err());
     assert!(super::super::super::reject_versioned_pack(Path::new(&dir)).is_err());
+}
+
+fn assert_layer_cache_slots(inputs: &[StreamingTensorSpec], outputs: &[StreamingTensorSpec]) {
+    for (i, physical) in V4_STREAMING_LAYER_CACHE_SHAPES.iter().enumerate() {
+        let (fixed, dynamic) = match i {
+            16..=37 => ([1, 16, 1024], [1, -1, 1024]),
+            3 | 7 | 11 | 15 | 41 | 45 | 49 | 53 => ([1, 768, 2], [1, 768, -1]),
+            _ => ([1, 32, 768], [1, -1, 768]),
+        };
+        let input = inputs[5 + i];
+        let output = outputs[4 + i];
+        assert_eq!(input.name, format!("cache_{i}"));
+        assert_eq!(output.name, format!("next_cache_{i}"));
+        assert_eq!(input.element, TensorElement::F32);
+        assert_eq!(output.element, TensorElement::F32);
+        assert_eq!(input.shape, fixed);
+        assert_eq!(output.shape, dynamic);
+        assert_eq!(*physical, fixed.map(|d| d as usize));
+    }
 }

@@ -1,38 +1,37 @@
 //! Offline `transcribe` / `transcribe-batch` / `watch` command bodies.
 
-use crate::{TranscribeBatchArgs, WatchArgs, v4_cli::V4Selection};
+use crate::v4_cli::{V4Selection, batch_transcribe_fn};
+use crate::{SileroArgs, TranscribeBatchArgs, WatchArgs};
 use clap::Args;
 use gigastt::batch;
 use gigastt::boot::{
     EngineRecipe, ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode,
 };
-use gigastt_core::error::GigasttError;
-use gigastt_core::export::RenderOpts;
-use gigastt_core::inference;
-use gigastt_core::model;
-use gigastt_core::model::ModelVariant;
+use gigastt_core::{error::GigasttError, export::RenderOpts, inference, model};
 
 mod single;
 pub(crate) use single::run_transcribe;
 #[cfg(test)]
 mod tests;
 
-/// Engine / post-processing flags shared by the offline directory commands
-/// (`transcribe-batch`, `watch`). Mirrors the corresponding `transcribe` flags.
 #[derive(Args)]
-pub(crate) struct OfflineEngineArgs {
+pub(crate) struct OfflineModelArgs {
     /// Model directory
     #[arg(long, default_value_t = model::default_model_dir())]
     pub(crate) model_dir: String,
 
-    /// Recognition head to use. Omit to auto-detect from the model directory.
-    /// Env: GIGASTT_MODEL_VARIANT.
-    #[arg(
-        long,
-        env = "GIGASTT_MODEL_VARIANT",
-        value_parser = crate::parse_model_variant
-    )]
-    pub(crate) model_variant: Option<ModelVariant>,
+    /// Use the installed model by default. Download rnnt if none is present.
+    /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
+    /// ml_ctc_large for multilingual recognition.
+    #[arg(long, env = "GIGASTT_MODEL_VARIANT", value_parser = crate::parse_model_variant)]
+    pub(crate) model_variant: Option<model::ModelVariant>,
+}
+
+/// Shared engine settings for directory transcription and watch.
+#[derive(Args)]
+pub(crate) struct OfflineEngineArgs {
+    #[command(flatten)]
+    pub(crate) model: OfflineModelArgs,
 
     /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
     /// Env: GIGASTT_PUNCTUATION.
@@ -87,20 +86,8 @@ pub(crate) struct OfflineEngineArgs {
     #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
     pub(crate) v4_gigaam_vad_model: Option<std::path::PathBuf>,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5].
-    /// Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    pub(crate) vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// Env: GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    pub(crate) vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`).
-    /// Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    pub(crate) vad_model_dir: String,
+    #[command(flatten)]
+    pub(crate) silero: SileroArgs,
 
     /// Intra-op thread count for the encoder session on the CPU build. When
     /// unset, defaults to the logical CPU count divided across the pool.
@@ -159,8 +146,8 @@ pub(crate) struct BatchOutputArgs {
 impl OfflineEngineArgs {
     fn into_recipe(self) -> EngineRecipe {
         EngineRecipe::offline(
-            self.model_dir,
-            self.model_variant,
+            self.model.model_dir,
+            self.model.model_variant,
             self.punctuation,
             self.punct_model_dir,
             self.itn,
@@ -168,9 +155,9 @@ impl OfflineEngineArgs {
             self.hotwords_default,
             self.hotwords_boost,
             self.vad,
-            self.vad_threshold,
-            self.vad_min_silence_ms,
-            self.vad_model_dir,
+            self.silero.vad_threshold,
+            self.silero.vad_min_silence_ms,
+            self.silero.vad_model_dir,
             self.encoder_intra_threads,
             self.pool_size,
         )
@@ -279,8 +266,7 @@ async fn directory_transcribe_fn(
 ) -> anyhow::Result<(batch::TranscribeFn, usize)> {
     if let Some(selection) = selection {
         let transcribe =
-            crate::v4_cli::batch_transcribe_fn(selection, eng.model_dir, eng.v4_gigaam_vad_model)
-                .await?;
+            batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await?;
         return Ok((transcribe, 1));
     }
     let pool_size = eng.pool_size;

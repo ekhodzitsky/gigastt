@@ -79,7 +79,7 @@ crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a
 crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_keeps_non_aac_mp4_fallthrough | 1	1
 crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_preserves_public_raw_id3_file_bytes_batches | 1	1
 crates/gigastt-core/src/inference/audio/decode/channels.rs | arguments | decode_audio_inner_channels | 1	6
-crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | decode_audio_inner_channels | 1	180
+crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | decode_audio_inner_channels | 1	164
 crates/gigastt-core/src/inference/audio/decode/channels.rs | function lines | load_audio_channels_bounded | 1	47
 crates/gigastt-core/src/inference/audio/decode/scan.rs | function lines | scan_channels_inner | 1	159
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels | 1	5
@@ -93,7 +93,7 @@ crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fi
 crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_unlace | 1	53
 crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_wave | 1	45
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | arguments | from_mss | 1	5
-crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	102
+crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	86
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | open | 1	42
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
 crates/gigastt-core/src/inference/audio/resample.rs | function lines | resample | 1	52
@@ -243,8 +243,7 @@ crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lin
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
 crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | function lines | test_installed_runtime_workspace_equivalence | 1	137
-crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	629
-crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | function lines | test_speech_admission_later_word_after_idle_cap_is_not_marked_committed | 1	43
+crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | file lines | - | 1	516
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | transcribe_samples_with_overrides | 1	8
 crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_request | 1	155
@@ -477,7 +476,7 @@ crates/gigastt-core/src/model/tests/download.rs | function lines | test_stream_t
 crates/gigastt-core/src/model/tests/download.rs | function lines | test_versioned_markers_refuse_all_legacy_download_paths_without_fetch | 1	56
 crates/gigastt-core/src/model/tests/progress.rs | function lines | test_progress_event_ndjson_schema | 1	52
 crates/gigastt-core/src/model/variant.rs | file lines | - | 1	456
-crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	895
+crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	894
 crates/gigastt-core/src/model/versioned.rs | function lines | select | 1	44
 crates/gigastt-core/src/model/versioned.rs | function lines | validate_profile | 1	64
 crates/gigastt-core/src/model/versioned/ctc.rs | function lines | validate_profile | 1	54
@@ -496,17 +495,16 @@ crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_stream_abi_distinct_language_and_cache_roles | 1	1
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_descriptor_rejects_family_role_mode_and_index_conflicts | 1	1
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_exact_local_pack | 1	1
-crates/gigastt-core/src/model/versioned/streaming.rs | file lines | - | 1	501
+crates/gigastt-core/src/model/versioned/streaming.rs | file lines | - | 1	491
 crates/gigastt-core/src/model/versioned/streaming.rs | function lines | validate_profile | 1	67
-crates/gigastt-core/src/model/versioned/streaming_abi.rs | file lines | - | 1	781
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | function lines | test_streaming_descriptor_is_separate_exact_profile | 1	53
+crates/gigastt-core/src/model/versioned/streaming_tests.rs | function lines | test_streaming_descriptor_is_separate_exact_profile | 1	52
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_descriptor_is_separate_exact_profile | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_rejects_role_swaps_and_partial_manifest | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_rejects_symlink_artifact | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_verifies_all_roles_and_rechecks_consumption | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_profile_cache_and_outlet_contract | 1	1
 crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_v4_streaming_pack_exact_local_bytes | 1	1
-crates/gigastt-core/src/model/versioned/tests.rs | file lines | - | 1	466
+crates/gigastt-core/src/model/versioned/tests.rs | file lines | - | 1	458
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_descriptor_rejects_unsupported_declared_contracts | 1	50
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_checks_all_artifact_bytes_and_selected_paths | 1	49
 crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_selection_rejects_unqualified_mode_precision_provider_and_batch | 1	49
@@ -678,11 +676,9 @@ crates/gigastt/src/boot.rs | arguments | offline | 1	14
 crates/gigastt/src/boot.rs | function lines | finish_build | 1	53
 crates/gigastt/src/boot.rs | function lines | offline | 1	44
 crates/gigastt/src/boot/sidecars.rs | function lines | ensure_int8_encoder | 1	44
-crates/gigastt/src/serve.rs | arguments | build_limits | 1	15
 crates/gigastt/src/serve.rs | arguments | build_server_config | 1	10
-crates/gigastt/src/serve.rs | file lines | - | 1	702
-crates/gigastt/src/serve.rs | function lines | build_limits | 1	69
-crates/gigastt/src/serve.rs | function lines | run_serve | 1	148
+crates/gigastt/src/serve.rs | file lines | - | 1	644
+crates/gigastt/src/serve.rs | function lines | run_serve | 1	124
 crates/gigastt/src/serve/tests.rs | function lines | test_stream_ctc_envelope_and_default_off | 1	46
 crates/gigastt/src/server/bootstrap.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/bootstrap.rs | inline test | test_bootstrap_response_codes | 1	1
@@ -700,14 +696,13 @@ crates/gigastt/src/server/http/admin.rs | inline test | test_wait_for_unique_arc
 crates/gigastt/src/server/http/export.rs | function lines | render_export_response | 1	67
 crates/gigastt/src/server/http/health.rs | function lines | models | 1	44
 crates/gigastt/src/server/http/jobs_api.rs | arguments | submit_job_for_using | 1	5
-crates/gigastt/src/server/http/jobs_api.rs | function lines | get_job_result_for | 1	43
 crates/gigastt/src/server/http/jobs_api.rs | function lines | job_events_for | 1	44
-crates/gigastt/src/server/http/jobs_api.rs | function lines | submit_job_for_using | 1	64
-crates/gigastt/src/server/http/openai_api.rs | function lines | openai_transcriptions_stream | 1	177
+crates/gigastt/src/server/http/jobs_api.rs | function lines | submit_job_for_using | 1	51
+crates/gigastt/src/server/http/openai_api.rs | function lines | openai_transcriptions_stream | 1	163
 crates/gigastt/src/server/http/stream.rs | arguments | open_stream_chunks | 1	5
-crates/gigastt/src/server/http/stream.rs | file lines | - | 1	456
+crates/gigastt/src/server/http/stream.rs | file lines | - | 1	440
 crates/gigastt/src/server/http/stream.rs | function lines | open_stream_chunks | 1	66
-crates/gigastt/src/server/http/stream.rs | function lines | transcribe_stream | 1	211
+crates/gigastt/src/server/http/stream.rs | function lines | transcribe_stream | 1	195
 crates/gigastt/src/server/http/stream_watchdog.rs | arguments | send | 1	5
 crates/gigastt/src/server/http/stream_watchdog.rs | function lines | start | 1	47
 crates/gigastt/src/server/http/stream_watchdog.rs | inline test module | tests | 1	1
@@ -717,7 +712,6 @@ crates/gigastt/src/server/http/stream_watchdog.rs | inline test | test_output_ba
 crates/gigastt/src/server/http/stream_watchdog.rs | inline test | test_terminal_success_prevents_timeout_after_final_is_queued | 1	1
 crates/gigastt/src/server/http/tests/error.rs | function lines | test_override_conflict_error_mapping | 1	48
 crates/gigastt/src/server/http/tests/export.rs | file lines | - | 1	439
-crates/gigastt/src/server/http/tests/handlers.rs | file lines | - | 1	420
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | file lines | - | 1	426
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | test_file_stream_timeout_closes_response_before_native_call_returns | 1	85
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | test_rest_watchdog_cancels_stalled_inference_and_recovers_capacity | 1	97
@@ -725,9 +719,8 @@ crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | t
 crates/gigastt/src/server/http/tests/stream_finalization.rs | function lines | test_file_stream_tail_errors_never_emit_success | 1	84
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_cancel_before_executor_registration_preserves_terminal_subscription | 1	55
 crates/gigastt/src/server/http/tests/transcription_contracts.rs | function lines | test_rest_and_job_split_modes_preserve_observable_request_override | 1	87
-crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	555
-crates/gigastt/src/server/http/transcribe.rs | function lines | run_file_transcription | 1	228
-crates/gigastt/src/server/http/transcribe.rs | function lines | transcribe | 1	43
+crates/gigastt/src/server/http/transcribe.rs | file lines | - | 1	549
+crates/gigastt/src/server/http/transcribe.rs | function lines | run_file_transcription | 1	208
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_applied_yields_no_notice | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_duration_ceiling_carries_numbers_and_reason | 1	1
 crates/gigastt/src/server/http/transcribe.rs | inline test | test_failed_maps_to_pipeline_error | 1	1
@@ -754,23 +747,18 @@ crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurren
 crates/gigastt/src/server/jobs/tests/events.rs | function lines | test_concurrent_subscribe_broadcast_and_completion_deliver_terminal | 1	49
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 1	5
 crates/gigastt/src/server/jobs/tests/mod.rs | arguments | execute | 2	5
-crates/gigastt/src/server/jobs/tests/queue.rs | file lines | - | 1	415
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_failed_job_releases_body_after_retries | 1	41
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_retry_boundary_exhausted_after_max_retries | 1	45
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_retry_then_fail | 1	45
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_runs_jobs_in_fifo_order | 1	50
-crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_timeout_fails_once | 1	46
+crates/gigastt/src/server/jobs/tests/queue.rs | function lines | test_queue_runs_jobs_in_fifo_order | 1	43
 crates/gigastt/src/server/jobs/tests/store.rs | function lines | test_legacy_store_defaults_preserve_lifecycle_and_retry | 1	52
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_and_job_context | 1	6
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_reloadable | 1	5
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_loading_reloadable_and_job_context | 1	5
-crates/gigastt/src/server/listen.rs | file lines | - | 1	744
-crates/gigastt/src/server/listen.rs | function lines | run_with_config_listener_and_job_context | 1	439
+crates/gigastt/src/server/listen.rs | file lines | - | 1	733
+crates/gigastt/src/server/listen.rs | function lines | run_with_config_listener_and_job_context | 1	428
 crates/gigastt/src/server/listen.rs | function lines | run_with_config_loading_reloadable_and_job_context | 1	105
 crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_reload_checks_actual_engine | 1	1
 crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_startup_requires_jobs | 1	1
-crates/gigastt/src/server/metrics.rs | file lines | - | 1	437
-crates/gigastt/src/server/metrics.rs | function lines | render_prometheus | 1	93
+crates/gigastt/src/server/metrics.rs | file lines | - | 1	411
+crates/gigastt/src/server/metrics.rs | function lines | render_prometheus | 1	50
 crates/gigastt/src/server/middleware.rs | arguments | observe_http_request | 1	5
 crates/gigastt/src/server/middleware.rs | function lines | origin_middleware | 1	61
 crates/gigastt/src/server/middleware/tests.rs | function lines | test_origin_middleware_integration | 1	97
@@ -783,7 +771,7 @@ crates/gigastt/src/server/openai/tests.rs | file lines | - | 1	443
 crates/gigastt/src/server/openai/tests.rs | function lines | test_parse_multipart_full_form | 1	69
 crates/gigastt/src/server/openai/tests.rs | function lines | test_parse_multipart_invalid_format | 1	42
 crates/gigastt/src/server/rate_limit.rs | arguments | rate_limit_middleware | 1	5
-crates/gigastt/src/server/rate_limit.rs | file lines | - | 1	420
+crates/gigastt/src/server/rate_limit.rs | file lines | - | 1	412
 crates/gigastt/src/server/router.rs | function lines | protected_v1_router | 1	82
 crates/gigastt/src/server/router.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/router.rs | inline test | test_explicit_v4_profile_cannot_fall_through_to_legacy | 1	1
@@ -811,9 +799,9 @@ crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initializa
 crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initialization_keeps_reactor_responsive | 1	1
 crates/gigastt/src/server/ws/frames.rs | inline test | test_stream_abort_sources_stop_in_flight_work | 1	1
 crates/gigastt/src/server/ws/mod.rs | arguments | handle_ws_inner | 1	7
-crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	646
+crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	627
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	82
-crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	303
+crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	260
 crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	63
 crates/gigastt/src/server/ws/mod.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_catch_unwind_preserves_ownership_across_panic | 1	1
@@ -886,24 +874,15 @@ crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_poo
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_sse_stream | 1	51
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_sse_stream_terminates_cleanly | 1	49
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_ws_emits_final_and_close | 1	58
-crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1807
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_audio_produces_final | 1	62
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_client_ping_keeps_session_alive | 1	43
+crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1530
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_audio_produces_final | 1	56
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_close_during_decode_releases_pool | 1	49
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_commit_policies_preserve_legacy_text_through_window_slides | 1	68
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_concurrent_4_clients | 1	61
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_protocol_version_mismatch | 1	43
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_valid_sample_rate | 1	45
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_configure_with_diarization_field | 1	45
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_empty_frame_spam_closes_connection | 1	45
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_concurrent_4_clients | 1	55
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_survives_reconfigure_and_file_output_unchanged | 1	84
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_final_punctuated_with_punctuator | 1	46
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	76
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_multiple_configure_last_wins | 1	43
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_survives_diarization_reconfigure | 1	44
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_stop_then_more_audio_session_ends | 1	50
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_tone_audio_produces_final_text | 1	47
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_unrecognized_text_message_ignored | 1	47
 crates/gigastt/tests/job_status_allocations.rs | function lines | benchmark_completed_status_polling | 1	63
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_rest_transcribe | 1	64
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_ws_streaming | 1	76
@@ -928,7 +907,7 @@ docs/longform-stitching.md | markdown lines | - | 1	355
 docs/managed-lifecycle.md | markdown lines | - | 1	245
 docs/performance-regressions.md | markdown lines | - | 1	526
 docs/runbook.md | markdown lines | - | 1	471
-docs/testing.md | markdown lines | - | 1	262
+docs/testing.md | markdown lines | - | 1	261
 docs/v4-pack-validation.md | markdown lines | - | 1	404
 docs/v4-supplemental-delivery.md | markdown lines | - | 1	293
 packaging/notices/opura-0.2.14/THIRD_PARTY_NOTICES.md | markdown lines | - | 1	1196
@@ -943,8 +922,8 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	18118
-crates/gigastt-core | crate lines | - | 1	43752
+crates/gigastt | crate lines | - | 1	17900
+crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

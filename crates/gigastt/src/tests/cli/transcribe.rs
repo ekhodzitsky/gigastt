@@ -58,14 +58,14 @@ fn test_cli_transcribe_parsing() {
     match cli.command {
         Commands::Transcribe(TranscribeArgs {
             file,
-            model_variant,
+            model,
             format,
             output,
             ..
         }) => {
             assert_eq!(file, "audio.wav");
             // No --model-variant → None (auto-detect from disk).
-            assert_eq!(model_variant, None);
+            assert_eq!(model.model_variant, None);
             assert_eq!(format, "txt");
             assert!(output.is_none());
         }
@@ -260,12 +260,12 @@ isolated_env_test!(test_cli_transcribe_vad_and_itn_flags,
         match cli.command {
             Commands::Transcribe(TranscribeArgs {
                 vad,
-                vad_threshold,
+                silero,
                 itn,
                 ..
             }) => {
                 assert!(vad);
-                assert_eq!(vad_threshold, Some(0.6));
+                assert_eq!(silero.vad_threshold, Some(0.6));
                 assert_eq!(itn, ItnMode::Off);
             }
             _ => panic!("expected Transcribe"),

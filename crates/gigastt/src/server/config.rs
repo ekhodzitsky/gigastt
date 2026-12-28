@@ -310,11 +310,32 @@ impl From<RuntimeLimitsConfig> for RuntimeLimits {
 
 /// Load runtime limits from a TOML config file.
 pub fn load_config_file(path: &std::path::Path) -> anyhow::Result<RuntimeLimits> {
+    read_config::<RuntimeLimitsConfig>(path).map(Into::into)
+}
+
+#[cfg(any(unix, test))]
+pub(super) fn load_reload_config(
+    path: &std::path::Path,
+    jobs_enabled: bool,
+) -> anyhow::Result<RuntimeLimits> {
+    // The router and queue are built at startup. Only an omitted key inherits their mode.
+    let mut table: toml::Table = read_config(path)?;
+    table.entry("jobs_enabled").or_insert(jobs_enabled.into());
+    let config: RuntimeLimitsConfig = table.try_into()?;
+    anyhow::ensure!(
+        config.jobs_enabled == jobs_enabled,
+        "changing jobs_enabled requires a restart"
+    );
+    let limits = RuntimeLimits::from(config);
+    limits.validate_rate_limit()?;
+    Ok(limits)
+}
+
+fn read_config<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> anyhow::Result<T> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-    let cfg: RuntimeLimitsConfig = toml::from_str(&content)
-        .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
-    Ok(cfg.into())
+    toml::from_str(&content)
+        .with_context(|| format!("Failed to parse config file: {}", path.display()))
 }
 
 /// Default bind address for the Prometheus `/metrics` listener — loopback

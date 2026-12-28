@@ -9,18 +9,13 @@ pub mod quality;
 pub mod wav;
 
 use anyhow::{Context, Result};
-pub use gigastt_revision_tools::{digest as hash_bytes, hex, sha as digest};
+pub use gigastt_revision_tools::{ROLES as SIDES, digest as hash_bytes, hex, sha as digest};
+pub use gigastt_tool_support::report::{pretty_json, read_json, resolve_path};
 use serde_json::Value;
-use std::{
-    fmt::Write as _,
-    fs::{self, File},
-    io,
-    path::{Component, Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub const HEADS: [&str; 2] = ["rnnt", "e2e_rnnt"];
 pub const CASES: [&str; 4] = ["golos_00.wav", "golos_01.wav", "golos_02.wav", "long.wav"];
-pub const SIDES: [&str; 2] = ["base", "candidate"];
 pub const TEST: &str = "test_asr_revision_probe";
 pub const PROBE: &str = "crates/gigastt-core/tests/asr_revision_probe.rs";
 pub const ROUNDS: usize = 7;
@@ -60,15 +55,7 @@ impl Config {
 }
 
 pub fn repository_root() -> Result<PathBuf> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .context("locate ASR source repository")
-}
-
-pub fn read_json(path: &Path) -> Result<Value> {
-    serde_json::from_reader(File::open(path).with_context(|| format!("open {}", path.display()))?)
-        .with_context(|| format!("parse {}", path.display()))
+    gigastt_revision_tools::repository_root().context("locate ASR source repository")
 }
 
 pub fn hex_sha(value: &str, length: usize) -> bool {
@@ -102,43 +89,4 @@ pub fn exactly_keys(value: &Value, keys: &[&str]) -> bool {
     value.as_object().is_some_and(|members| {
         members.len() == keys.len() && keys.iter().all(|key| members.contains_key(*key))
     })
-}
-
-/// Resolve existing path components, allowing a not-yet-created output path.
-pub fn resolve_path(path: &Path) -> Result<PathBuf> {
-    let absolute = std::path::absolute(path)?;
-    let mut resolved = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            _ => {
-                resolved.push(component);
-                match fs::symlink_metadata(&resolved) {
-                    Ok(_) => resolved = resolved.canonicalize()?,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-    }
-    Ok(resolved)
-}
-
-/// Serialize report JSON with Python json.dumps' ASCII string escaping and indentation.
-pub fn pretty_json(value: &Value) -> Result<String> {
-    let raw = serde_json::to_string_pretty(value)?;
-    let mut result = String::with_capacity(raw.len());
-    for character in raw.chars() {
-        if character < '\u{7f}' {
-            result.push(character);
-        } else {
-            for unit in character.encode_utf16(&mut [0; 2]) {
-                write!(result, "\\u{unit:04x}")?;
-            }
-        }
-    }
-    Ok(result)
 }

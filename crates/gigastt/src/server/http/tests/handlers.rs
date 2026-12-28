@@ -2,16 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn test_readiness_when_shutdown_cancelled() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
     state.shutdown.cancel();
     let resp = readiness(State(state)).await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -27,16 +18,7 @@ async fn test_readiness_when_pool_exhausted() {
     let _guards: Vec<_> = (0..engine.pool.total())
         .map(|_| engine.pool.checkout_blocking().unwrap())
         .collect();
-    let state = Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(engine);
     let resp = readiness(State(state)).await;
     assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
     let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
@@ -70,16 +52,7 @@ async fn test_transcribe_payload_too_large() {
 
 #[tokio::test]
 async fn test_transcribe_channels_split_diarization_conflict_returns_400() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
     let params = ExportParams {
         channels: Some("split".into()),
         diarization: Some(true),
@@ -145,16 +118,7 @@ async fn test_readiness_with_metrics() {
 async fn test_transcribe_pool_closed() {
     let engine = fresh_engine();
     engine.pool.close();
-    let state = Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(engine);
     let body = Bytes::from(vec![0u8; 100]);
     let result = transcribe(State(state), Query(ExportParams::default()), body).await;
     match result {
@@ -165,16 +129,7 @@ async fn test_transcribe_pool_closed() {
 
 #[tokio::test]
 async fn test_transcribe_stream_invalid_audio() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
     let body = Bytes::from(vec![0u8; 100]);
     let result =
         transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await;
@@ -232,16 +187,7 @@ async fn test_transcribe_stream_payload_too_large() {
 async fn test_transcribe_stream_pool_closed() {
     let engine = fresh_engine();
     engine.pool.close();
-    let state = Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(engine);
     let body = minimal_wav();
     let result =
         transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await;
@@ -294,16 +240,7 @@ async fn test_transcribe_segments_json() {
     // `?segments=true` on the default JSON response adds a `segments` array
     // with sane start/end ordering and per-segment words, while keeping the
     // top-level text/words/duration contract.
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
     let params = ExportParams {
         segments: Some(true),
         ..ExportParams::default()

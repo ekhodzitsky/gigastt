@@ -127,7 +127,7 @@ from the source checkout.
 
 ## Requirements
 
-- Rust 1.94+ (edition 2024)
+- Rust 1.101+ (edition 2024)
 - `protoc` on PATH only when the `quantize` feature is on (`brew install protobuf` / `apt install protobuf-compiler`)
 
 ## License

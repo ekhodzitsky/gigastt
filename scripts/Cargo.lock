@@ -608,6 +608,7 @@ dependencies = [
  "anyhow",
  "clap",
  "gigastt-revision-tools",
+ "gigastt-tool-support",
  "nix 0.31.3",
  "percent-encoding",
  "regex",
@@ -639,9 +640,9 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "gigastt-tool-support",
  "regex",
  "serde_json",
- "sha2 0.11.3",
  "tar",
  "tempfile",
  "wait-timeout",
@@ -664,6 +665,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "csv",
+ "gigastt-tool-support",
  "reqwest",
  "rustix",
  "serde",
@@ -680,8 +682,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "wait-timeout",
 ]
@@ -702,10 +704,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "regex",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "shlex 2.0.1",
  "tempfile",
 ]
@@ -747,6 +749,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -779,7 +782,6 @@ dependencies = [
  "gigastt-tokenizer-tools",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
 ]
 
@@ -800,11 +802,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "httpdate",
  "nix 0.31.3",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "ureq",
  "wait-timeout",
@@ -831,10 +833,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "gigastt-tool-support",
  "nix 0.31.3",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "wait-timeout",
 ]
@@ -855,6 +857,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "gigastt-tool-support",
  "reqwest",
  "rustix",
  "serde_json",
@@ -880,6 +883,16 @@ dependencies = [
  "tempfile",
  "toml",
  "wait-timeout",
+]
+
+[[package]]
+name = "gigastt-tool-support"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
 ]
 
 [[package]]

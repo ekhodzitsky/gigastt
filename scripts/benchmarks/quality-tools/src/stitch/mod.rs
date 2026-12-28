@@ -5,6 +5,8 @@ mod reproduce;
 pub(crate) mod server;
 mod summary;
 pub(crate) mod system;
+#[cfg(test)]
+mod tests;
 mod timing;
 
 use crate::{
@@ -255,21 +257,26 @@ pub fn summarize(quality: Vec<Value>, timings: Vec<Value>) -> Result<Value> {
 }
 
 pub(crate) fn sources_hash(root: &Path) -> Result<String> {
-    let base = root.join("scripts/benchmarks/quality-tools");
     let workspace = root.join("scripts");
+    let base = workspace.join("benchmarks/quality-tools");
     let mut files = vec![
         workspace.join("Cargo.toml"),
         workspace.join("Cargo.lock"),
         base.join("Cargo.toml"),
     ];
     collect_sources(&base.join("src"), &mut files)?;
+    let support = workspace.join("maintenance/tool-support");
+    files.push(support.join("Cargo.toml"));
+    collect_sources(&support.join("src"), &mut files)?;
     files.sort();
     let mut pins = String::new();
     for file in files {
         let relative = file
-            .strip_prefix(&base)?
+            .strip_prefix(&workspace)?
             .to_str()
             .context("tool source path")?;
+        #[cfg(windows)]
+        let relative = &relative.replace('\\', "/");
         pins.push_str(relative);
         pins.push('\0');
         pins.push_str(&digest(&file)?);

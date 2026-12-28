@@ -48,12 +48,5 @@ fn run(action: Action) -> Result<bool> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse().command) {
-        Ok(false) => ExitCode::SUCCESS,
-        Ok(true) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("{error:#}");
-            ExitCode::FAILURE
-        }
-    }
+    gigastt_quality_tools::gate_exit(run(Cli::parse().command))
 }

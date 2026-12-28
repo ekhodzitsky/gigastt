@@ -2,13 +2,12 @@
 
 use axum::body::Bytes;
 use axum::extract::{Multipart, State};
-use axum::http::StatusCode;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::sync::Arc;
 
-use super::error::{ApiError, api_error};
+use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
 use super::transcribe::{reserve_batch_slot, run_file_transcription};
@@ -79,22 +78,8 @@ async fn openai_transcriptions_stream(
     state: Arc<AppState>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    // Same early guards as `/v1/transcribe/stream` — empty / oversized body.
-    if body.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        ));
-    }
     let limits = state.limits.load();
-    if body.len() > limits.body_limit_bytes {
-        return Err(api_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request body exceeds the configured size limit",
-            "payload_too_large",
-        ));
-    }
+    super::transcribe::validate_audio_body(&body, &limits)?;
 
     let engine = state.engine.load_full();
     let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;

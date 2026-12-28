@@ -104,7 +104,7 @@ fn validate_directory(args: &ArgMatches) -> Result<()> {
         matches!(
             (family, head),
             (Some("gigaam_v4"), Some("rnnt" | "ctc"))
-                | (Some("gigaam_multilingual_v2"), Some("rnnt"))
+                | (Some("gigaam_multilingual_v2"), None | Some("rnnt"))
         ),
         "v4 directory transcription supports explicit GigaAM v4 RNNT/CTC or Multilingual-v2 RNNT"
     );

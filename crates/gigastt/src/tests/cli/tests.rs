@@ -77,13 +77,14 @@ super::isolated_env_test!(test_stream_stable_prefix_respects_explicit_values,
 
 #[cfg(feature = "quantize")]
 #[test]
-fn test_quantize_short_help_hides_compatibility_and_experimental_options() {
+fn test_quantize_help_hides_legacy_flag_and_limits_experimental_option_to_long_help() {
     let short = help(&["quantize", "-h"]);
-    let full = help(&["quantize", "--help"]);
     assert!(short.contains("--force"));
-    for flag in ["--skip-conv", "--quantize-conv"] {
-        assert!(!short.contains(flag), "{short}");
-        assert!(full.contains(flag), "{full}");
+    assert!(!short.contains("--skip-conv"));
+    assert!(!short.contains("--quantize-conv"));
+    for full in [help(&["quantize", "--help"]), help(&["help", "quantize"])] {
+        assert!(!full.contains("--skip-conv"), "{full}");
+        assert!(full.contains("--quantize-conv"), "{full}");
     }
 }
 

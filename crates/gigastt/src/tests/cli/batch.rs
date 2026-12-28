@@ -13,7 +13,7 @@ isolated_env_test!(test_cli_transcribe_batch_defaults,
                 assert_eq!(input_dir, "samples/");
                 assert_eq!(output_dir, "out/");
                 assert_eq!(engine.pool_size, 2);
-                assert_eq!(engine.model_variant, None);
+                assert_eq!(engine.model.model_variant, None);
                 assert_eq!(output.format, "txt,json");
                 assert_eq!(output.move_to, None);
                 assert!(!output.delete_source);

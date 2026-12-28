@@ -14,7 +14,7 @@ mod transcribe_cmd;
 mod v4_cli;
 mod v4_pack;
 use serve::ServeArgs;
-use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs};
+use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs};
 use v4_cli::FamilyArgs;
 
 #[derive(Parser)]
@@ -64,8 +64,7 @@ enum Commands {
         #[arg(long)]
         force: bool,
 
-        /// Leave Conv in FP32 (the default); retained for existing scripts.
-        #[arg(long, hide_short_help = true, conflicts_with = "quantize_conv")]
+        #[arg(long, hide = true, conflicts_with = "quantize_conv")]
         skip_conv: bool,
 
         /// Experimental legacy recipe: also quantize Conv; may lose phrases and run slower.
@@ -161,23 +160,31 @@ struct DownloadArgs {
 }
 
 #[derive(clap::Args)]
+struct SileroArgs {
+    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
+    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
+    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
+    vad_threshold: Option<f32>,
+
+    /// Minimum trailing silence (ms) to close a speech region [default: 500].
+    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
+    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
+    vad_min_silence_ms: Option<u32>,
+
+    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
+    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
+    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
+    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
+    vad_model_dir: String,
+}
+
+#[derive(clap::Args)]
 struct TranscribeArgs {
     /// Path to audio file (WAV, M4A, MP3, OGG, Opus, WebM, FLAC; raw telephony via --codec)
     file: String,
 
-    /// Model directory
-    #[arg(long, default_value_t = model::default_model_dir())]
-    model_dir: String,
-
-    /// Use the installed model by default. Download rnnt if none is present.
-    /// Select rnnt for bare text, e2e_rnnt for formatting, or ml_ctc or
-    /// ml_ctc_large for multilingual recognition.
-    #[arg(
-        long,
-        env = "GIGASTT_MODEL_VARIANT",
-        value_parser = parse_model_variant
-    )]
-    model_variant: Option<ModelVariant>,
+    #[command(flatten)]
+    model: OfflineModelArgs,
 
     /// Punctuation + capitalization restoration: `on`, `off`, or `auto`.
     /// `auto` (default) enables it for `rnnt`, disables it for `e2e_rnnt`.
@@ -239,21 +246,8 @@ struct TranscribeArgs {
     #[arg(long, env = "GIGASTT_V4_GIGAAM_VAD_MODEL", value_name = "PATH")]
     v4_gigaam_vad_model: Option<std::path::PathBuf>,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
-    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
-    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
-    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    vad_model_dir: String,
+    #[command(flatten)]
+    silero: SileroArgs,
 
     /// CPU encoder threads. Defaults to the logical CPU count for a single session.
     /// Setting 1 can slow down multi-core hosts. Ignored on CoreML and CUDA.

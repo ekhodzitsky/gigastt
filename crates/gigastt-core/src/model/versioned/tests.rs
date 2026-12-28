@@ -66,6 +66,10 @@ fn test_versioned_descriptor_parse_and_derived_abi() {
     assert_eq!(descriptor.head, PackHead::Rnnt);
     assert_eq!(descriptor.precision, ModelPrecision::Fp32);
     assert_eq!(descriptor.artifacts.len(), 7);
+    assert_eq!(
+        descriptor.content_identity(),
+        "73800e4ce64df1672b10a775e26af724066bee353db9508e6431db7085b02e7e"
+    );
     let abi = descriptor.abi.specification();
     assert_eq!(abi.opset, 17);
     assert_eq!(abi.sample_rate, 16_000);
@@ -79,22 +83,10 @@ fn test_versioned_descriptor_parse_and_derived_abi() {
     assert!(abi.encoder_cache.is_empty());
     assert_eq!(abi.tokenizer_format, "sentencepiece");
     assert_eq!(abi.encoder_outputs[0].name, "encoded");
-    assert_eq!(
-        abi.encoder_outputs[0].axes,
-        &[
-            TensorAxis::Batch,
-            TensorAxis::Fixed(768),
-            TensorAxis::Frames
-        ]
-    );
+    assert_eq!(abi.encoder_outputs[0].axes, &[Batch, Fixed(768), Frames]);
     assert_eq!(
         abi.joint_outputs[0].axes,
-        &[
-            TensorAxis::Batch,
-            TensorAxis::Frames,
-            TensorAxis::Fixed(1),
-            TensorAxis::Fixed(1025)
-        ]
+        &[Batch, Frames, Fixed(1), Fixed(1025)]
     );
 }
 

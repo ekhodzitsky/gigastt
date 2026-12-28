@@ -1,12 +1,11 @@
 //! Bind benchmark measurements to the exact independent artifact inventories.
 use crate::{read_json, repository_root};
 use anyhow::{Context, Result, ensure};
+pub(crate) use gigastt_revision_tools::digest as digest_bytes;
+use gigastt_revision_tools::{ROLES, sha as digest_file};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -182,28 +181,6 @@ fn validate_file(path: &Path, side: &str, artifact: &Value) -> Result<()> {
     Ok(())
 }
 
-fn encode_digest(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub(crate) fn digest_bytes(bytes: &[u8]) -> String {
-    encode_digest(&Sha256::digest(bytes))
-}
-
-fn digest_file(path: &Path) -> Result<String> {
-    let mut input = File::open(path)?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let size = input.read(&mut buffer)?;
-        if size == 0 {
-            break;
-        }
-        sha.update(&buffer[..size]);
-    }
-    Ok(encode_digest(&sha.finalize()))
-}
-
 /// Provenance must bind both ordinary measurement sides to current artifact bytes.
 pub fn validate_benchmark_provenance(
     root: &Path,
@@ -243,7 +220,7 @@ pub(crate) fn validate_inventory(
         "invalid comparison provenance sides"
     );
     let mut identities = Vec::new();
-    for (side, revision) in ["base", "candidate"].into_iter().zip(revisions) {
+    for (side, revision) in ROLES.into_iter().zip(revisions) {
         let tree = tree_of(revision)?;
         let source = Source {
             side,

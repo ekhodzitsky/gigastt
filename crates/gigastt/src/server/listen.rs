@@ -426,18 +426,13 @@ async fn run_with_config_listener_and_job_context(
                             tracing::info!("No config file specified, ignoring SIGHUP");
                             continue;
                         };
-                        match config::load_config_file(path) {
+                        let old = reload_state.limits.load();
+                        match config::load_reload_config(path, reload_state.jobs.is_some()) {
                             Ok(new_limits) => {
-                                if jobs_file_zero_context && !new_limits.jobs_enabled {
-                                    tracing::error!("Cannot disable jobs while jobs file zero context is enabled; keeping previous runtime limits");
-                                    continue;
-                                }
-                                let old = reload_state.limits.load();
                                 tracing::info!(
-                                    "RuntimeLimits reloaded from {}: idle_timeout_secs {} → {}, rate_limit_per_minute {} → {}",
-                                    path.display(),
-                                    old.idle_timeout_secs, new_limits.idle_timeout_secs,
-                                    old.rate_limit_per_minute, new_limits.rate_limit_per_minute,
+                                    path = %path.display(), idle_timeout_secs = new_limits.idle_timeout_secs,
+                                    rate_limit_per_minute = new_limits.rate_limit_per_minute,
+                                    "RuntimeLimits reloaded"
                                 );
                                 if let Some(ref rl) = reload_limiter
                                     && (old.rate_limit_per_minute
@@ -449,13 +444,7 @@ async fn run_with_config_listener_and_job_context(
                                         new_limits.rate_limit_per_minute,
                                         new_limits.rate_limit_burst,
                                     )));
-                                    tracing::info!(
-                                        "Rate limiter recreated: rpm {} → {}, burst {} → {}",
-                                        old.rate_limit_per_minute,
-                                        new_limits.rate_limit_per_minute,
-                                        old.rate_limit_burst,
-                                        new_limits.rate_limit_burst,
-                                    );
+                                    tracing::info!(burst = new_limits.rate_limit_burst, "Rate limiter recreated");
                                 }
                                 reload_state.limits.store(Arc::new(new_limits));
                             }

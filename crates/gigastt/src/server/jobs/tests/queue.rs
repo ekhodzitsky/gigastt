@@ -1,5 +1,33 @@
 use super::*;
 
+async fn submit_and_wait(store: &dyn JobStore, body: &'static [u8], expected: JobStatus) -> Job {
+    let job = Job::queued(Bytes::from_static(body), ExportParams::default());
+    let id = store.create(job).await.unwrap();
+    for _ in 0..50 {
+        if store.get(&id).await.unwrap().unwrap().status == expected {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let job = store.get(&id).await.unwrap().unwrap();
+    assert_eq!(job.status, expected);
+    job
+}
+
+fn spawn_workers(
+    store: &Arc<dyn JobStore>,
+    concurrency: usize,
+    retries: u32,
+    executor: impl JobExecution + Clone + 'static,
+) -> (Arc<JobQueue>, tokio_util::task::TaskTracker) {
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let queue = JobQueue::new(store.clone(), concurrency, retries, shutdown);
+    let tracker = tokio_util::task::TaskTracker::new();
+    queue.spawn(executor, &tracker);
+    (queue, tracker)
+}
+
 #[tokio::test]
 async fn test_queue_runs_jobs_in_fifo_order() {
     let limits = test_limits();
@@ -8,14 +36,7 @@ async fn test_queue_runs_jobs_in_fifo_order() {
         results: Arc::new(Mutex::new(vec![ok_result(), ok_result()])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        2,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 2, 0, executor);
 
     let id1 = store
         .create(Job::queued(
@@ -69,33 +90,9 @@ async fn test_queue_retry_then_fail() {
         ])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        2,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 2, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 3);
 }
 
@@ -106,14 +103,7 @@ async fn test_queue_cancellation_discards_result() {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 300,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 0, executor);
 
     let id = store
         .create(Job::queued(
@@ -169,35 +159,9 @@ async fn test_queue_concurrency_clamped_to_one() {
         delay_ms: 0,
     };
     // Pass 0; the queue must still spawn at least one worker.
-    let queue = JobQueue::new(
-        store.clone(),
-        0,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 0, 0, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Done) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    assert!(matches!(
-        store.get(&id).await.unwrap().unwrap().status,
-        JobStatus::Done
-    ));
+    submit_and_wait(store.as_ref(), b"x", JobStatus::Done).await;
 }
 
 #[tokio::test]
@@ -209,33 +173,9 @@ async fn test_queue_non_retryable_error_fails_immediately() {
         ))])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        3,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 3, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 1);
 }
 
@@ -254,33 +194,9 @@ async fn test_queue_timeout_fails_once() {
         delay_ms: 0,
     };
     // Generous retry budget (3) — the point is that timeout ignores it.
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        3,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 3, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(
         job.attempts, 1,
         "inference_timeout must fail once, not retry"
@@ -304,33 +220,9 @@ async fn test_queue_retry_boundary_exhausted_after_max_retries() {
         ])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        1,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 1, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
     assert_eq!(job.attempts, 2);
 }
 
@@ -341,33 +233,9 @@ async fn test_queue_done_job_releases_body() {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 0,
     };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        0,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 0, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Done) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Done));
+    let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Done).await;
     assert!(job.body.is_empty());
 }
 
@@ -381,33 +249,9 @@ async fn test_queue_failed_job_releases_body_after_retries() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
     let lens = Arc::new(Mutex::new(Vec::new()));
     let executor = BodyLenRecorder { lens: lens.clone() };
-    let queue = JobQueue::new(
-        store.clone(),
-        1,
-        1,
-        tokio_util::sync::CancellationToken::new(),
-    );
-    let tracker = tokio_util::task::TaskTracker::new();
-    queue.spawn(executor, &tracker);
+    let _workers = spawn_workers(&store, 1, 1, executor);
 
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Failed) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Failed));
+    let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Failed).await;
     // Both attempts received the full upload; the body is released only
     // once the job reaches a terminal state.
     assert_eq!(*lens.lock(), vec![11, 11]);

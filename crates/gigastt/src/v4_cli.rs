@@ -38,13 +38,13 @@ pub(crate) struct FamilyArgs {
     /// Explicit family: gigaam_v3 (default), gigaam_v4, or gigaam_multilingual_v2.
     #[arg(long, global=true, env="GIGASTT_MODEL_FAMILY", value_parser=["gigaam_v3","gigaam_v4","gigaam_multilingual_v2"])]
     model_family: Option<String>,
-    /// Explicit recognition head (RNNT or v4 CTC; Multilingual-v2 is RNNT only).
+    /// Choose rnnt or ctc for GigaAM v4. Multilingual-v2 uses rnnt automatically.
     #[arg(long, global=true, env="GIGASTT_MODEL_HEAD", value_parser=["rnnt","ctc"])]
     model_head: Option<String>,
     /// Explicit v4 transcript style (raw or e2e).
     #[arg(long, global=true, env="GIGASTT_TRANSCRIPT_STYLE", value_parser=["raw","e2e"])]
     transcript_style: Option<String>,
-    /// FP32 only. Optional for gigaam_v4, required for gigaam_multilingual_v2.
+    /// Optional for GigaAM v4 and Multilingual-v2. Only fp32 is supported.
     #[arg(long, global=true, env="GIGASTT_MODEL_PRECISION", value_parser=["fp32"])]
     model_precision: Option<String>,
     /// Multilingual-v2 conditioning hint: auto or hyphen-separated language tags.
@@ -97,15 +97,12 @@ impl FamilyArgs {
             );
             return Ok(None);
         }
-        ensure!(
-            !multilingual || self.model_precision.as_deref() == Some("fp32"),
-            "Multilingual-v2 requires explicit --model-precision fp32"
-        );
         self.selection(multilingual).map(Some)
     }
 
     fn selection(&self, multilingual: bool) -> Result<V4Selection> {
         let head = match self.model_head.as_deref() {
+            None if multilingual => PackHead::Rnnt,
             Some("rnnt") => PackHead::Rnnt,
             Some("ctc") if !multilingual => PackHead::Ctc,
             _ => anyhow::bail!(

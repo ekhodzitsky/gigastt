@@ -14,7 +14,11 @@ latest package in every registry.
   They are ignored workstation instructions, not files required in a public clone.
 - This project uses Backlog.md for local tracking. If configured, run
   `backlog instructions overview`, read the matching creation/execution/finalization
-  guide, and mutate records through the CLI. Keep one logical task per PR.
+  guide, and mutate records through the CLI. Planning does not start development.
+  Group independently reviewed tasks in one bounded PR. Keep one reversible
+  commit per change. Read the local pipeline before selecting or delegating work.
+  Prefer the smallest verifiable user benefit. A supported decision to leave
+  the code unchanged is a valid result. Scale review depth to risk.
 - Keep internal planning identifiers and local tool state out of tracked files,
   branches, commits, tags and PR metadata. Describe what changed and why in English.
 - Use the installed `rust-skills` instructions when writing, reviewing or
@@ -33,7 +37,7 @@ latest package in every registry.
 
 ## Build and validation
 
-Rust 2024, minimum Rust version in [Cargo.toml](Cargo.toml), stable toolchain.
+Rust 2024, Rust 1.101 or newer. Use the pinned [toolchain](rust-toolchain.toml).
 Native build dependencies and OpenSSL setup are in
 [Contributing](.github/CONTRIBUTING.md#development). Default builds fetch ONNX
 Runtime at build time; offline inference does not imply an offline build.
@@ -48,7 +52,9 @@ cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.
 cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
 
-Always run the workspace unit/bin tests and Clippy before finishing a change.
+Accumulate reversible commits locally on one short-lived branch. Run the full
+workspace tests and Clippy once per completed batch through the pre-push hook.
+Remove merged branches and reserve tags for versions and published assets.
 The custom WER target runs only model-free checks by default. Corpus execution requires
 explicit `--run`; use `--run --required` for the bundled quality gate.
 Use explicit integration targets. Model-backed, load/soak, long-form and feature
@@ -58,6 +64,15 @@ All GitHub workflows use manual `workflow_dispatch`; do not add automatic push,
 PR, schedule or chained triggers. Dispatch only when requested. Required checks
 still apply to merging and publishing; see
 [manual CI operation](docs/performance-regressions.md#manual-ci-operation).
+
+## Local code graph
+
+Use `graphify update .` at a batch boundary to refresh the local AST graph
+without an API key. Inspect `graphify-out/GRAPH_REPORT.md`, then use
+`graphify explain`, `graphify affected` or `graphify path` to locate callers.
+Verify inferred edges and apparent cycles in source. After intentional
+deletions, use `graphify update . --force` to accept a smaller graph.
+Generated files stay local. Graphify is optional and runs outside CI.
 
 ## Source map
 
@@ -80,10 +95,11 @@ still apply to merging and publishing; see
 - Write efficient Rust that a Python or JavaScript developer can follow.
   Add complexity only for correctness or a measured benefit. No new `unsafe`,
   including tests, macros and FFI. Reduce existing debt when possible.
-- Aim for 20–40 lines per function, 200–400 per file, 8–10k implementation
-  lines per crate and 2–4 arguments including `self`. Shorter is fine. Respect
-  the upper limits. More than four arguments requires demonstrated necessity
-  and explicit review. Put tests in separate files.
+- Apply 4-40-400 to Rust code. At most four arguments including `self`,
+  40 physical lines per function and 400 per file. Target 4,000–8,000
+  implementation lines per crate. Smaller is fine. Keep tests in separate files.
+- Cap the repository at 172,000 physical Rust lines including tests and tools.
+  Aim for 100,000–120,000 while preserving quality, coverage and performance.
 
 - Use `anyhow` for internal errors and typed `GigasttError` at the public API.
   Convert ORT errors to `RuntimeError` at the runtime seam.

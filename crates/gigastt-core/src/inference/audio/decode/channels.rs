@@ -4,12 +4,11 @@ use anyhow::{Context, Result};
 use bytes::Bytes;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::formats::FormatOptions;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
-use super::super::MAX_SAMPLE_RATE;
 use super::super::aac::{try_decode_planes_bytes, try_decode_planes_path};
 use super::super::opus::{OPUS_DECODE_RATE, decode_opus_channels_with_abort, next_demux_packet};
 use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
@@ -160,24 +159,8 @@ fn decode_audio_inner_channels<'s>(
     check_decode_abort(abort)?;
     #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
     super::super::unlace::require_non_opus_after_identification_error(&*format, unidentified)?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .context("No audio track found")?;
+    let (track, audio_params, sample_rate, channels) = super::audio_track(&*format)?;
     let track_id = track.id;
-    let audio_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .context("No audio codec parameters")?;
-    let sample_rate = audio_params.sample_rate.context("Unknown sample rate")?;
-    if sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE {
-        anyhow::bail!("Unsupported sample rate: {sample_rate}Hz");
-    }
-    let channels = audio_params
-        .channels
-        .as_ref()
-        .map(|c| c.count())
-        .unwrap_or(1);
     let n_frames_hint = track.num_frames;
     // Opus packets decode at 48 kHz regardless of the container tag. The
     // length budget and the resampler have to use that rate, or a WebM

@@ -19,10 +19,10 @@ Options:
   --model-family <FAMILY>  Explicit family: gigaam_v3 (legacy default), gigaam_v4,
                          or gigaam_multilingual_v2.
                          Env: GIGASTT_MODEL_FAMILY.
-  --model-head <HEAD>     Explicit v4 head: rnnt or ctc. Env: GIGASTT_MODEL_HEAD.
+  --model-head <HEAD>     Required for v4 (rnnt or ctc). Multilingual-v2 uses rnnt. Env: GIGASTT_MODEL_HEAD.
   --transcript-style <STYLE>  Explicit v4 style: raw | e2e.
                          Env: GIGASTT_TRANSCRIPT_STYLE.
-  --model-precision <PRECISION>  fp32 only. Optional for gigaam_v4, required for gigaam_multilingual_v2.
+  --model-precision <PRECISION>  Optional for GigaAM v4 and Multilingual-v2. Only fp32 is supported.
                          Env: GIGASTT_MODEL_PRECISION.
   --language-hint <TAGS> Multilingual-v2 conditioning (auto or hyphen-separated tags).
                          Env: GIGASTT_LANGUAGE_HINT. Default: auto in that family only.
@@ -223,8 +223,8 @@ gigastt serve [OPTIONS]
                                 Env: GIGASTT_MAX_SESSION_SECS.
   --shutdown-drain-secs <S>     Max wait for in-flight sessions on SIGTERM [default: 10].
                                 Env: GIGASTT_SHUTDOWN_DRAIN_SECS.
-  --config <FILE>               Path to a TOML config file for runtime limits
-                                (reloaded on SIGHUP).
+  --config <FILE>               Reload TOML limits with SIGHUP. Omit jobs_enabled to keep its
+                                active value. Changing it requires a restart. Invalid limits reject the reload.
 
 gigastt download [OPTIONS]
   --pack <PACK>            Explicit signed GigaAM FP32 release pack ID.
@@ -421,11 +421,11 @@ gigastt quantize [OPTIONS]          # packaging only (local FP32 source; quantiz
   --model-variant <HEAD> Rebuild this head; otherwise detect from local files.
                          Env: GIGASTT_MODEL_VARIANT. Use this in mixed-head dirs.
   --force                Required to replace an existing INT8 encoder
-  --skip-conv            Kept for older scripts. Conv stays FP32 by default, with
-                         per-channel INT8 for MatMul and Gemm. Both Conv flags appear in long help only.
-  --quantize-conv        Experimental legacy ConvInteger recipe. May increase
-                         phrase loss and latency; conflicts with --skip-conv.
-                         Env: GIGASTT_QUANTIZE_CONV (packaging only).
+  --quantize-conv        Experimental ConvInteger recipe shown in long help only.
+                         May increase phrase loss and latency. Env: GIGASTT_QUANTIZE_CONV.
+  Migration: Remove --skip-conv from older scripts and leave GIGASTT_QUANTIZE_CONV unset.
+  Conv stays FP32 by default, with per-channel INT8 for MatMul and Gemm.
+  The hidden --skip-conv flag remains accepted and conflicts with --quantize-conv.
 
 gigastt cache-gc [OPTIONS]
   --model-dir <DIR>      Model directory [default: ~/.gigastt/models]
@@ -523,8 +523,8 @@ its own streaming pack.
 ## Explicit Multilingual-v2 full-context file profile
 
 Use `--model-family gigaam_multilingual_v2` with a separate [qualified pack](multilingual-v2.md),
-`--model-dir`, `--model-head rnnt`, `--model-precision fp32`, explicit
-`--transcript-style raw|e2e`, and `--v4-mkl-runtime-dir` on MKL builds.
+`--model-dir`, `--transcript-style raw|e2e`, and `--v4-mkl-runtime-dir` on MKL-only builds.
+The only supported combination, `--model-head rnnt --model-precision fp32`, is implicit.
 `--language-hint` / `GIGASTT_LANGUAGE_HINT` is only available for this family;
 it sets the file hint, fixed batch hint or the server default. Existing v3 and bilingual v4
 selection are unchanged. To enable native conditioned WebSocket, additionally
@@ -620,8 +620,8 @@ CTC uses greedy decoding and has no optional VAD, language hints or hotwords.
 ```sh
 gigastt transcribe-batch recordings/ transcripts/ --offline \
   --model-dir /path/to/multilingual-v2-pack/file \
-  --model-family gigaam_multilingual_v2 --model-head rnnt \
-  --model-precision fp32 --transcript-style e2e \
+  --model-family gigaam_multilingual_v2 \
+  --transcript-style e2e \
   --v4-mkl-runtime-dir /path/to/runtime --language-hint ru-en --format txt,json
 ```
 

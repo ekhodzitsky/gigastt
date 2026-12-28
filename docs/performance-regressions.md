@@ -91,7 +91,7 @@ the temporary source overlay. The wrapper executes the existing deterministic
 synthetic tokenizer workload, checks output bytes and exact decode counts,
 and keeps Rust ownership inside each library.
 
-The benchmark job pins Rust 1.100.1 and explicitly selects that toolchain
+The benchmark job pins Rust 1.101.0 and explicitly selects that toolchain
 for both role builds. A future compiler change requires requalification of
 the paired method. Other CI jobs keep their existing toolchain selection.
 

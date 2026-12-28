@@ -21,8 +21,8 @@ fn test_workflow_shares_only_measurements() {
     assert!(bench.contains("--tokenizer-paired-dir target/tokenizer-paired"));
     assert!(bench.contains("target/criterion target/tokenizer-paired"));
     assert!(!bench.contains("--bin performance-gates -- criterion target/criterion"));
-    assert!(bench.contains("RUSTUP_TOOLCHAIN: 1.100.1-x86_64-unknown-linux-gnu"));
-    assert!(bench.contains("toolchain: 1.100.1"));
+    assert!(bench.contains("RUSTUP_TOOLCHAIN: 1.101.0-x86_64-unknown-linux-gnu"));
+    assert!(bench.contains("toolchain: 1.101.0"));
     assert!(bench.contains("name: tokenizer-paired-report"));
     assert!(bench.contains("path: target/tokenizer-paired/"));
 }
