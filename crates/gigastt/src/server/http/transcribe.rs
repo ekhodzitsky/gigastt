@@ -11,8 +11,9 @@ use std::sync::{Arc, OnceLock};
 
 use super::super::config::RuntimeLimits;
 use super::super::metrics::MetricsRegistry;
+use gigastt_core::error::GigasttError;
 use gigastt_core::export::Segment;
-use gigastt_core::inference::{DiarizationOutcome, Engine};
+use gigastt_core::inference::{DiarizationOutcome, Engine, TranscriptSnapshot};
 
 use super::error::{
     ApiError, api_error, api_inference_timeout_error, api_pool_closed_error, api_timeout_error,
@@ -299,7 +300,7 @@ pub(super) async fn run_file_transcription(
     // `progress` carries per-window processed-sample counts back to the watchdog
     // so a long file that keeps advancing never trips the timeout.
     let abort = Arc::new(AtomicBool::new(false));
-    let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
+    let partial = Arc::new(TranscriptSnapshot::default());
     let progress = Arc::new(AtomicU64::new(0));
 
     let file_opts = super::super::file_transcribe::FileTranscribeOpts {
@@ -344,7 +345,7 @@ pub(super) async fn run_file_transcription(
             Ok(inference_result) => inference_result,
             Err(_) => {
                 tracing::error!("Panic in REST transcribe — triplet recovered");
-                Err(gigastt_core::error::GigasttError::Inference {
+                Err(GigasttError::Inference {
                     source: anyhow::anyhow!("Inference thread panicked").into(),
                 })
             }
@@ -389,47 +390,39 @@ pub(super) async fn run_file_transcription(
         );
     }
 
-    match result {
-        Ok(Ok(result)) => Ok(result),
-        Ok(Err(gigastt_core::error::GigasttError::Cancelled)) => {
-            // Reached only when a shutdown cancelled the run while the client was
-            // still connected (a disconnect drops this future before here). Be
-            // honest that the server is going away rather than faking success.
-            Err(super::error::api_error_with_partial(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-                "cancelled",
-                partial.get(),
-            ))
-        }
-        Ok(Err(e)) if matches!(&e, gigastt_core::error::GigasttError::AudioTooLong { .. }) => {
-            // Distinct from the generic decode failure below: a client must be
-            // able to tell "too long" (raise `--max-audio-secs` or split) from
-            // "corrupt". 413 + `audio_too_long`, with the observed/limit seconds.
-            Err(api_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &e.to_string(),
-                e.code(),
-            ))
-        }
-        Ok(Err(e)) => {
-            tracing::error!("Transcription error: {e}");
-            Err(api_error(
+    let transcript = result.map_err(|error| {
+        tracing::error!("spawn_blocking join error: {error}");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+            "internal",
+        )
+    })?;
+    transcript.map_err(|error| file_inference_error(error, &partial))
+}
+
+fn file_inference_error(error: GigasttError, partial: &TranscriptSnapshot) -> ApiError {
+    match error {
+        // A disconnected client has already dropped the handler. A connected
+        // client can still recover its partial transcript during shutdown.
+        GigasttError::Cancelled => super::error::api_error_with_partial(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+            "cancelled",
+            partial.get(),
+        ),
+        GigasttError::AudioTooLong { .. } => api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &error.to_string(),
+            error.code(),
+        ),
+        _ => {
+            tracing::error!("Transcription error: {error}");
+            api_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "Transcription failed. Check audio format.",
                 "transcription_error",
-            ))
-        }
-        Err(e) => {
-            // spawn_blocking task itself failed (e.g., runtime shutdown).
-            // The reservation was dropped inside the closure and the triplet
-            // was returned to the pool automatically.
-            tracing::error!("spawn_blocking join error: {e}");
-            Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-                "internal",
-            ))
+            )
         }
     }
 }
