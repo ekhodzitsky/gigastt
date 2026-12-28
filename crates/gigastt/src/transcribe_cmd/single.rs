@@ -60,25 +60,26 @@ struct FileInput<'a> {
 
 impl FileInput<'_> {
     async fn transcribe(&self, args: OfflineEngineArgs) -> anyhow::Result<TranscribeResult> {
-        std::fs::metadata(self.file)
-            .with_context(|| format!("Cannot access audio file: {}", self.file))?;
+        let file = self.file;
+        let meta =
+            std::fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
+        anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
         // Long files can borrow extra triplets from the same pool for overlapping windows.
         let concurrency = args.pool_size;
         let recipe = args.into_recipe().with_file_window_concurrency(concurrency);
         let engine = recipe.load_offline_engine().await?;
         let mut guard = engine.pool_for_batch().checkout().await?;
         if let Some(codec) = self.codec {
-            let samples = telephony_samples(self.file, codec, self.sample_rate)?;
+            let samples = telephony_samples(file, codec, self.sample_rate)?;
             let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
-            return Ok(engine.transcribe_request(request, &mut guard)?);
+            Ok(engine.transcribe_request(request, &mut guard)?)
+        } else if self.stereo_speakers {
+            transcribe_stereo(&engine, file, &mut guard)
+        } else if self.diarization {
+            transcribe_diarized(&engine, file, &mut guard)
+        } else {
+            Ok(engine.transcribe_file(file, &mut guard)?)
         }
-        if self.stereo_speakers {
-            return transcribe_stereo(&engine, self.file, &mut guard);
-        }
-        if self.diarization {
-            return transcribe_diarized(&engine, self.file, &mut guard);
-        }
-        Ok(engine.transcribe_file(self.file, &mut guard)?)
     }
 }
 
@@ -161,12 +162,11 @@ fn write_result(
 ) -> anyhow::Result<()> {
     let format = format.parse::<ExportFormat>().map_err(anyhow::Error::msg)?;
     let rendered = format.render(result, opts);
-    match output {
-        Some(path) => {
-            std::fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
-            tracing::info!("Wrote {format} export to {path}");
-        }
-        None => writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?,
+    if let Some(path) = output {
+        std::fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
+        tracing::info!("Wrote {format} export to {path}");
+    } else {
+        writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?;
     }
     Ok(())
 }

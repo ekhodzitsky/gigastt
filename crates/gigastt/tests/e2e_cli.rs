@@ -248,22 +248,27 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
 }
 
 #[test]
-fn cli_transcribe_missing_file_fails() {
+fn test_transcribe_invalid_paths_fail_before_model_setup() {
     let tmp = tempfile::tempdir().unwrap();
-    let missing = tmp.path().join("absent.wav");
     let models = tmp.path().join("models");
-    let out = Command::new(bin())
-        .args(["--offline", "transcribe"])
-        .arg(&missing)
-        .arg("--model-dir")
-        .arg(&models)
-        .args(["--punctuation", "off", "--itn", "off"])
-        .output()
-        .expect("run");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains(missing.to_str().unwrap()), "{stderr}");
-    assert!(!models.exists(), "missing input must not provision a model");
+    let missing = tmp.path().join("absent.wav");
+    let directory = tmp.path().join("audio");
+    std::fs::create_dir(&directory).unwrap();
+    for (input, reason) in [(&missing, "Cannot access"), (&directory, "is a directory")] {
+        let out = Command::new(bin())
+            .args(["--offline", "transcribe"])
+            .arg(input)
+            .arg("--model-dir")
+            .arg(&models)
+            .args(["--punctuation", "off", "--itn", "off"])
+            .output()
+            .expect("run");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(input.to_str().unwrap()), "{stderr}");
+        assert!(stderr.contains(reason), "{stderr}");
+        assert!(!models.exists(), "invalid input must not provision a model");
+    }
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
@@ -271,20 +276,8 @@ fn cli_transcribe_missing_file_fails() {
 fn cli_transcribe_bad_format_fails() {
     // The format string is validated after a successful decode, so the model
     // must load first — hence model-gated.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "bogus",
-        ])
+    let out = text_command()
+        .args(["--format", "bogus"])
         .output()
         .expect("run");
     assert!(!out.status.success(), "an unknown export format must fail");
