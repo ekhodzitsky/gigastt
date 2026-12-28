@@ -794,9 +794,9 @@ async fn loaded_variant(port: u16) -> String {
 
 const GOLOS_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golos_00.wav");
 
-async fn post_transcribe(port: u16, query: &str, body: Vec<u8>) -> (reqwest::StatusCode, String) {
+async fn send_transcribe(port: u16, query: &str, body: Vec<u8>, seconds: u64) -> reqwest::Response {
     let sep = if query.is_empty() { "" } else { "?" };
-    let resp = tokio::time::timeout(Duration::from_secs(30), async {
+    tokio::time::timeout(Duration::from_secs(seconds), async {
         reqwest::Client::new()
             .post(format!("http://127.0.0.1:{port}/v1/transcribe{sep}{query}"))
             .body(body)
@@ -805,7 +805,11 @@ async fn post_transcribe(port: u16, query: &str, body: Vec<u8>) -> (reqwest::Sta
             .expect("POST /v1/transcribe failed")
     })
     .await
-    .expect("POST /v1/transcribe timed out");
+    .expect("POST /v1/transcribe timed out")
+}
+
+async fn post_transcribe(port: u16, query: &str, body: Vec<u8>) -> (reqwest::StatusCode, String) {
+    let resp = send_transcribe(port, query, body, 30).await;
     let status = resp.status();
     let text = resp.text().await.expect("body text");
     (status, text)
@@ -1015,18 +1019,7 @@ async fn test_transcribe_channels_split_returns_speakers_and_ordered_words() {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golos_01.wav"),
     );
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?channels=split"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "channels=split", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.expect("expected text body");
@@ -1061,18 +1054,7 @@ async fn test_transcribe_channels_split_mono_fallback() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
     let wav = common::generate_wav(1, 16000);
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?channels=split"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "channels=split", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.expect("expected text body");
@@ -1097,18 +1079,7 @@ async fn test_transcribe_channels_split_dual_mono_fallback() {
         "/tests/fixtures/golos_00.wav"
     ));
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?channels=split"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "channels=split", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.expect("expected text body");
@@ -1211,18 +1182,7 @@ async fn test_transcribe_segments_true_returns_words_and_segments() {
     // would make the non-empty segments assertion below vacuously fail.
     let wav = std::fs::read(GOLOS_FIXTURE).expect("read golos fixture");
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?segments=true&word_timestamps=true"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "segments=true&word_timestamps=true", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.expect("expected text body");
@@ -1274,18 +1234,7 @@ async fn test_transcribe_segments_true_with_channels_split_carries_speaker() {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golos_01.wav"),
     );
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?channels=split&segments=true"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "channels=split&segments=true", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let text = resp.text().await.expect("expected text body");
@@ -1316,18 +1265,7 @@ async fn test_transcribe_md_segments_emits_headers() {
     // Real speech fixture: a tone yields no words, hence no "### [" headers.
     let wav = std::fs::read(GOLOS_FIXTURE).expect("read golos fixture");
 
-    let resp = tokio::time::timeout(Duration::from_secs(60), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?format=md&segments=true"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "format=md&segments=true", wav, 60).await;
 
     assert_eq!(resp.status(), 200);
     let md = resp.text().await.expect("expected text body");
