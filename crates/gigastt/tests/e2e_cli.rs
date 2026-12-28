@@ -140,32 +140,32 @@ fn cli_serve_non_loopback_without_bind_all_fails() {
 
 // ─── model-gated: transcribe ────────────────────────────────────────────────
 
+fn text_command() -> Command {
+    let mut cmd = Command::new(bin());
+    cmd.args(["transcribe", FIXTURE, "--model-dir", &common::model_dir()])
+        .args(["--punctuation", "off", "--itn", "off"]);
+    cmd
+}
+
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_to_stdout_txt() {
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !out.stdout.is_empty(),
-        "transcribe should print text to stdout"
-    );
+    let out = text_command().output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!out.stdout.is_empty(), "expected text on stdout");
+}
+
+#[ignore = "requires the GigaAM model (~225 MB INT8)"]
+#[test]
+fn test_transcribe_closed_stdout_reports_write_error() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = text_command().stdout(writer).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("failed to write stdout"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]

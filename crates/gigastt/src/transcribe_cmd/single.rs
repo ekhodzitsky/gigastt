@@ -10,6 +10,7 @@ use gigastt_core::{
         TranscribeSource, audio,
     },
 };
+use std::io::{Write, stdout};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) async fn run_transcribe(
@@ -152,22 +153,21 @@ fn require_diarization(outcome: Option<DiarizationOutcome>) -> Result<(), Gigast
     }
 }
 
+/// Propagate write errors even when a downstream reader closes the pipe early.
 fn write_result(
     result: &TranscribeResult,
     format: &str,
     opts: &RenderOpts,
     output: Option<&str>,
 ) -> anyhow::Result<()> {
-    let format = format
-        .parse::<ExportFormat>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let format = format.parse::<ExportFormat>().map_err(anyhow::Error::msg)?;
     let rendered = format.render(result, opts);
     match output {
         Some(path) => {
             std::fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
-            tracing::info!("Wrote {} export to {path}", format);
+            tracing::info!("Wrote {format} export to {path}");
         }
-        None => println!("{rendered}"),
+        None => writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?,
     }
     Ok(())
 }
