@@ -250,10 +250,34 @@ pub(super) async fn handle_binary_frame(
         }
     };
 
-    match join_result {
-        Ok((Ok(Ok(segments)), state_back, reservation_back)) => {
-            *reservation = Some(reservation_back);
-            *state_opt = Some(state_back);
+    let (decoded, mut state, slot) = join_result.map_err(|error| {
+        tracing::error!("spawn_blocking join error for {peer}: {error}");
+        anyhow::anyhow!("Blocking task join failed")
+    })?;
+    *reservation = Some(slot);
+    let Ok(result) = decoded else {
+        // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
+        tracing::error!(
+            "Panic in WS inference for {peer} — triplet recovered, streaming state reset"
+        );
+        let mut fresh = engine.create_state(false);
+        transfer_session_settings(&mut state, &mut fresh);
+        *state_opt = Some(fresh);
+        send_server_message(
+            sink,
+            &ServerMessage::Error {
+                message: "Inference failed unexpectedly. Session reset.".into(),
+                code: "inference_panic".into(),
+                retry_after_ms: None,
+            },
+        )
+        .await?;
+        return Ok(FrameOutcome::Continue);
+    };
+    *state_opt = Some(state);
+
+    match result {
+        Ok(segments) => {
             for seg in segments {
                 let msg = if seg.is_final {
                     ServerMessage::Final(seg)
@@ -262,11 +286,8 @@ pub(super) async fn handle_binary_frame(
                 };
                 send_server_message(sink, &msg).await?;
             }
-            Ok(FrameOutcome::Continue)
         }
-        Ok((Ok(Err(e)), state_back, reservation_back)) => {
-            *reservation = Some(reservation_back);
-            *state_opt = Some(state_back);
+        Err(e) => {
             if matches!(e, gigastt_core::error::GigasttError::Cancelled) {
                 send_abort(sink, control, StreamAbort::Cancelled).await?;
                 return Ok(FrameOutcome::Break);
@@ -281,36 +302,9 @@ pub(super) async fn handle_binary_frame(
                 },
             )
             .await?;
-            Ok(FrameOutcome::Continue)
-        }
-        Ok((Err(_panic), mut state_back, reservation_back)) => {
-            // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
-            tracing::error!(
-                "Panic in WS inference for {peer} — triplet recovered, streaming state reset"
-            );
-            *reservation = Some(reservation_back);
-            let mut fresh = engine.create_state(false);
-            transfer_session_settings(&mut state_back, &mut fresh);
-            *state_opt = Some(fresh);
-            send_server_message(
-                sink,
-                &ServerMessage::Error {
-                    message: "Inference failed unexpectedly. Session reset.".into(),
-                    code: "inference_panic".into(),
-                    retry_after_ms: None,
-                },
-            )
-            .await?;
-            Ok(FrameOutcome::Continue)
-        }
-        Err(e) => {
-            // spawn_blocking itself failed (runtime shutdown or cancellation).
-            // The reservation was dropped inside the closure and the triplet
-            // was returned to the pool automatically.
-            tracing::error!("spawn_blocking join error for {peer}: {e}");
-            Err(anyhow::anyhow!("Blocking task join failed"))
         }
     }
+    Ok(FrameOutcome::Continue)
 }
 
 /// Lazy speaker loading (and waiting on another loader) must stay off Tokio
