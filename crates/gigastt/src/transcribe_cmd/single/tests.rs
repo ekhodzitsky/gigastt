@@ -9,7 +9,8 @@ fn test_raw_telephony_matches_pcm16_wav_round_trip() {
     let raw = audio::decode_telephony_raw(&bytes, audio::TelephonyCodec::Pcmu, 8000).unwrap();
     let wav = audio::encode_wav_pcm16(&raw, 16000);
     let expected = audio::decode_audio_bytes(&wav).unwrap();
-    let samples = telephony_samples(file.to_str().unwrap(), "ulaw", Some(8000)).unwrap();
+    let codec = raw_codec("ulaw", Some(8000)).unwrap();
+    let samples = telephony_samples(file.to_str().unwrap(), codec).unwrap();
     assert_ne!(raw, expected);
     assert_eq!(samples, expected);
 }
@@ -21,7 +22,7 @@ fn test_raw_telephony_validates_codec_and_rate_before_reading_file() {
         ("pcmu", None, "--sample-rate is required"),
         ("g722", Some(44100), "g722 decodes to 16 kHz"),
     ] {
-        let error = telephony_samples("", codec, rate).unwrap_err();
+        let error = raw_codec(codec, rate).unwrap_err();
         assert!(error.to_string().contains(message));
     }
 }

@@ -15,7 +15,7 @@ use std::io::{Write, stdout};
 use std::sync::{Arc, OnceLock};
 
 pub(crate) async fn run_transcribe(
-    args: TranscribeArgs,
+    mut args: TranscribeArgs,
     selection: Option<V4Selection>,
 ) -> anyhow::Result<()> {
     if let Some(selection) = selection {
@@ -25,7 +25,25 @@ pub(crate) async fn run_transcribe(
     let meta = fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
     anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
     let format = args.format.parse::<ExportFormat>()?;
-    let engine = OfflineEngineArgs {
+    let opts = render_opts(
+        args.max_chars_per_line,
+        args.max_words_per_line,
+        args.word_timestamps,
+    );
+    let output = args.output.take();
+    let result = transcribe_file(args).await?;
+    write_result(&result, format, &opts, output.as_deref())
+}
+
+async fn transcribe_file(args: TranscribeArgs) -> anyhow::Result<TranscribeResult> {
+    let file = args.file.as_str();
+    let raw = args
+        .codec
+        .as_deref()
+        .map(|name| raw_codec(name, args.sample_rate))
+        .transpose()?;
+    let concurrency = args.file_window_concurrency.max(1);
+    let settings = OfflineEngineArgs {
         model: args.model,
         punctuation: args.punctuation,
         punct_model_dir: args.punct_model_dir,
@@ -37,54 +55,27 @@ pub(crate) async fn run_transcribe(
         v4_gigaam_vad_model: args.v4_gigaam_vad_model,
         silero: args.silero,
         encoder_intra_threads: args.encoder_intra_threads,
-        pool_size: args.file_window_concurrency.max(1),
+        pool_size: concurrency,
     };
-    let input = FileInput {
-        file,
-        codec: args.codec.as_deref(),
-        sample_rate: args.sample_rate,
-        stereo_speakers: args.stereo_speakers,
-        diarization: args.diarization,
-    };
-    let result = input.transcribe(engine).await?;
-    let opts = render_opts(
-        args.max_chars_per_line,
-        args.max_words_per_line,
-        args.word_timestamps,
-    );
-    write_result(&result, format, &opts, args.output.as_deref())
-}
-
-struct FileInput<'a> {
-    file: &'a str,
-    codec: Option<&'a str>,
-    sample_rate: Option<u32>,
-    stereo_speakers: bool,
-    diarization: bool,
-}
-
-impl FileInput<'_> {
-    async fn transcribe(&self, args: OfflineEngineArgs) -> anyhow::Result<TranscribeResult> {
-        // Long files can borrow extra triplets from the same pool for overlapping windows.
-        let concurrency = args.pool_size;
-        let recipe = args.into_recipe().with_file_window_concurrency(concurrency);
-        let engine = recipe.load_offline_engine().await?;
-        let mut guard = engine.pool_for_batch().checkout().await?;
-        if let Some(codec) = self.codec {
-            let samples = telephony_samples(self.file, codec, self.sample_rate)?;
-            let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
-            Ok(engine.transcribe_request(request, &mut guard)?)
-        } else if self.stereo_speakers {
-            transcribe_stereo(&engine, self.file, &mut guard)
-        } else if self.diarization {
-            transcribe_diarized(&engine, self.file, &mut guard)
-        } else {
-            Ok(engine.transcribe_file(self.file, &mut guard)?)
-        }
+    let recipe = settings
+        .into_recipe()
+        .with_file_window_concurrency(concurrency);
+    let engine = recipe.load_offline_engine().await?;
+    let mut guard = engine.pool_for_batch().checkout().await?;
+    if let Some(codec) = raw {
+        let samples = telephony_samples(file, codec)?;
+        let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
+        Ok(engine.transcribe_request(request, &mut guard)?)
+    } else if args.stereo_speakers {
+        transcribe_stereo(&engine, file, &mut guard)
+    } else if args.diarization {
+        transcribe_diarized(&engine, file, &mut guard)
+    } else {
+        Ok(engine.transcribe_file(file, &mut guard)?)
     }
 }
 
-fn telephony_samples(file: &str, name: &str, sample_rate: Option<u32>) -> anyhow::Result<Vec<f32>> {
+fn raw_codec(name: &str, sample_rate: Option<u32>) -> anyhow::Result<(audio::TelephonyCodec, u32)> {
     let codec = audio::TelephonyCodec::from_name(name).ok_or_else(|| {
         anyhow::anyhow!("unsupported codec '{name}' (supported: pcmu, pcma, g722)")
     })?;
@@ -92,6 +83,13 @@ fn telephony_samples(file: &str, name: &str, sample_rate: Option<u32>) -> anyhow
     codec
         .validate_sample_rate(rate)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((codec, rate))
+}
+
+fn telephony_samples(
+    file: &str,
+    (codec, rate): (audio::TelephonyCodec, u32),
+) -> anyhow::Result<Vec<f32>> {
     let raw = fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
     let mut samples = audio::decode_telephony_raw(&raw, codec, rate)?;
     // Match the historical PCM16 WAV round trip. Passing the raw f32 values
