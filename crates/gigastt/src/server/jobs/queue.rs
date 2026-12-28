@@ -157,13 +157,13 @@ impl<E: JobExecution + 'static> JobWorker<E> {
     }
 }
 
-/// Send an event to all active listeners, pruning dead channels. Terminal
-/// events are fire-and-forget: the channel is dropped afterwards so the SSE
-/// stream ends naturally.
-pub(crate) async fn broadcast_event(store: &dyn JobStore, id: &str, event: JobEvent) {
-    let _ = store
+/// Report whether the store applied the broadcast, not whether clients read it.
+/// Terminal events close the SSE channel after publication.
+pub(crate) async fn broadcast_event(store: &dyn JobStore, id: &str, event: JobEvent) -> bool {
+    store
         .update(id, Box::new(move |job| job.broadcast(event)))
-        .await;
+        .await
+        .is_ok()
 }
 
 pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
