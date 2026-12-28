@@ -140,17 +140,25 @@ pub(crate) fn prepare_raw_audio(
 
 /// Blocking file transcription against a reserved triplet.
 ///
-/// Handles raw-codec preparation, `channels=split` with mono fallback, diarization,
-/// and the default mono path. Callers own pool checkout, panic wrapping, and
-/// timeout policy.
+/// Callers own admission and timeouts. Keep the reservation outside the unwind
+/// boundary so the worker can return it to the pool after a panic.
 pub(crate) fn run_file_transcribe_blocking(
     engine: &Engine,
     body: Bytes,
     reservation: &mut OwnedReservation<SessionTriplet>,
     opts: &FileTranscribeOpts,
 ) -> Result<TranscribeResult, GigasttError> {
-    with_file_transcribe_request(body, opts, engine.has_vad(), |request| {
-        engine.transcribe_request(request, reservation)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        with_file_transcribe_request(body, opts, engine.has_vad(), |request| {
+            engine.transcribe_request(request, reservation)
+        })
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("Panic during file transcription");
+        // The jobs queue recognizes this error as retryable.
+        Err(GigasttError::Inference {
+            source: anyhow::anyhow!("Inference thread panicked").into(),
+        })
     })
 }
 

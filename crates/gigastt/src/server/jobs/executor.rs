@@ -190,20 +190,12 @@ impl JobExecution for RealJobExecutor {
             };
             let handle = tokio::task::spawn_blocking(move || {
                 let _enter = span.enter();
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    super::super::file_transcribe::run_file_transcribe_blocking(
-                        &engine_for_inference,
-                        body_for_inference,
-                        &mut reservation,
-                        &file_opts,
-                    )
-                }));
-                match r {
-                    Ok(result) => result,
-                    Err(_) => Err(gigastt_core::error::GigasttError::Inference {
-                        source: anyhow::anyhow!("Inference thread panicked").into(),
-                    }),
-                }
+                super::super::file_transcribe::run_file_transcribe_blocking(
+                    &engine_for_inference,
+                    body_for_inference,
+                    &mut reservation,
+                    &file_opts,
+                )
             });
 
             // The inference timeout is a no-progress watchdog (shared with the

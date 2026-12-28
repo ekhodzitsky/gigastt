@@ -332,25 +332,12 @@ pub(super) async fn run_file_transcription(
     // and would be abandoned on shutdown, cutting the response mid-run.
     let handle = state.tracker.spawn_blocking(move || {
         let _enter = span.enter();
-        // catch_unwind ensures triplet is returned to pool even on panic
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::super::file_transcribe::run_file_transcribe_blocking(
-                &engine,
-                body,
-                &mut reservation,
-                &file_opts,
-            )
-        }));
-        match r {
-            Ok(inference_result) => inference_result,
-            Err(_) => {
-                tracing::error!("Panic in REST transcribe — triplet recovered");
-                Err(GigasttError::Inference {
-                    source: anyhow::anyhow!("Inference thread panicked").into(),
-                })
-            }
-        }
-        // reservation dropped here automatically returns the triplet to the pool
+        super::super::file_transcribe::run_file_transcribe_blocking(
+            &engine,
+            body,
+            &mut reservation,
+            &file_opts,
+        )
     });
 
     // The per-request inference timeout is now a no-progress watchdog: the
