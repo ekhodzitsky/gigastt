@@ -2,7 +2,6 @@
 
 use arc_swap::ArcSwap;
 use axum::body::Bytes;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -96,13 +95,8 @@ impl JobExecution for RealJobExecutor {
             .await;
 
         // Validate per-request variant / knob overrides before holding a triplet.
-        if let Some(requested) = params.variant.as_deref() {
-            let matches = gigastt_core::model::ModelVariant::from_str(requested)
-                .map(|v| v == engine.variant())
-                .unwrap_or(false);
-            if !matches {
-                return Err(anyhow::anyhow!("Requested model variant is not loaded"));
-            }
+        if !params.matches_variant(engine.variant()) {
+            return Err(anyhow::anyhow!("Requested model variant is not loaded"));
         }
         let overrides = super::super::http::overrides_from_export_params(&params);
         if let Err(e) = engine.validate_overrides(&overrides) {

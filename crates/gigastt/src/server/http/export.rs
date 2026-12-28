@@ -92,6 +92,14 @@ pub struct ExportParams {
     pub sample_rate: Option<u32>,
 }
 
+impl ExportParams {
+    pub(crate) fn matches_variant(&self, loaded: gigastt_core::model::ModelVariant) -> bool {
+        self.variant
+            .as_deref()
+            .is_none_or(|name| name.parse().ok() == Some(loaded))
+    }
+}
+
 /// Split a comma-separated `?hotwords=` value into trimmed non-empty phrases.
 /// Empty input (or only empty segments) yields an empty list, which the engine
 /// treats as force-off for this request.

@@ -5,7 +5,6 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, OnceLock};
 
@@ -255,25 +254,13 @@ pub(super) async fn run_file_transcription(
     // began with for its whole lifetime.
     let engine = state.engine.load_full();
 
-    // Per-request recognition-knob overrides (additive; all absent = the boot
-    // defaults, byte-identical to the pre-feature response). Validate them
-    // *before* checking out a session so an impossible request (a knob turned on
-    // without its resource loaded, or a variant this single-model engine can't
-    // serve) fails fast with a 409 instead of holding a pool triplet.
-    if let Some(requested) = params.variant.as_deref() {
-        // Forward-compat guard only: a single-variant engine can't switch heads,
-        // so a `?variant=X` where X != the loaded variant is a 409. An unknown
-        // token likewise can't match the loaded variant, so it 409s too.
-        let matches = gigastt_core::model::ModelVariant::from_str(requested)
-            .map(|v| v == engine.variant())
-            .unwrap_or(false);
-        if !matches {
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Requested model variant is not loaded",
-                "variant_not_loaded",
-            ));
-        }
+    // Reject incompatible overrides before reserving a pool slot.
+    if !params.matches_variant(engine.variant()) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Requested model variant is not loaded",
+            "variant_not_loaded",
+        ));
     }
     let overrides = overrides_from_export_params(params);
     if let Err(e) = engine.validate_overrides(&overrides) {
