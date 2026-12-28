@@ -65,3 +65,42 @@ async fn test_rate_limit_burst_then_refill() {
 
     let _ = shutdown.send(());
 }
+
+#[cfg(unix)]
+#[ignore = "requires the GigaAM model"]
+#[tokio::test]
+async fn test_sighup_enables_and_disables_rate_limits() {
+    use gigastt::server::{ServerConfig, run_with_config_listener};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (port, listener) = common::free_port().await;
+    let mut config = ServerConfig::local(port);
+    config.config_path = Some(file.path().into());
+    let engine = gigastt::inference::Engine::load(&common::model_dir()).unwrap();
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let server = run_with_config_listener(engine, config, Some(shutdown), listener);
+    let task = tokio::spawn(server);
+    common::wait_for_ready(port, Duration::from_secs(30)).await;
+    let url = format!("http://127.0.0.1:{port}/v1/models");
+    let client = reqwest::Client::new();
+    let status = || async { client.get(&url).send().await.unwrap().status().as_u16() };
+    assert_eq!(status().await, 200);
+    for (rpm, expected) in [(1, 429), (0, 200)] {
+        let limits = format!("rate_limit_per_minute = {rpm}\nrate_limit_burst = 1\n");
+        std::fs::write(file.path(), limits).unwrap();
+        let sent = std::process::Command::new("kill")
+            .args(["-HUP", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while status().await != expected {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("SIGHUP did not update admission");
+        assert_eq!(status().await, expected);
+    }
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
