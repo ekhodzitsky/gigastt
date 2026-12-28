@@ -384,7 +384,7 @@ crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_fa
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_namespace_rejects_unknown_paths_without_loading | 1	1
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_status_c_layout_and_missing_symbol | 1	1
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_wrong_abi_and_runtime_version_are_rejected | 1	1
-crates/gigastt-core/src/inference/v4/frontend/tests.rs | function lines | test_v4_mkl_pinned_author_frontend_parity | 1	196
+crates/gigastt-core/src/inference/v4/frontend/tests.rs | function lines | test_v4_mkl_pinned_author_frontend_parity | 1	180
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | acoustic_outputs | 1	5
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | advance | 1	5
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | advance | 2	7
@@ -436,8 +436,8 @@ crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_malformed_cache_and_position_outputs_fail_closed | 1	56
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_publication_and_independent_context_reset | 1	53
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_runtime_errors_and_post_native_cancellation_require_reset | 1	43
-crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_multilingual_sentencepiece_and_language_reference | 1	78
-crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_v4_pinned_author_tokenizer_parity | 1	121
+crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_multilingual_sentencepiece_and_language_reference | 1	71
+crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_v4_pinned_author_tokenizer_parity | 1	105
 crates/gigastt-core/src/inference/v4/vad.rs | function lines | score | 1	49
 crates/gigastt-core/src/inference/v4/vad/oracle.rs | function lines | qualified_row | 1	78
 crates/gigastt-core/src/inference/v4/vad/oracle.rs | function lines | test_gigaam_vad_native_matches_fixed_author_oracle | 1	78
