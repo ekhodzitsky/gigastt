@@ -171,22 +171,8 @@ fn test_transcribe_closed_stdout_reports_write_error() {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_json_stdout() {
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--log-level",
-            "error",
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "json",
-        ])
+    let out = text_command()
+        .args(["--log-level", "error", "--format", "json"])
         .output()
         .expect("run");
     assert!(
@@ -271,16 +257,28 @@ fn test_transcribe_invalid_paths_fail_before_model_setup() {
     }
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
-fn cli_transcribe_bad_format_fails() {
-    // The format string is validated after a successful decode, so the model
-    // must load first — hence model-gated.
-    let out = text_command()
-        .args(["--format", "bogus"])
+fn test_transcribe_rejects_bad_format_before_model_setup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let models = tmp.path().join("models");
+    let output = tmp.path().join("output.txt");
+    std::fs::write(&output, "keep").unwrap();
+    let out = Command::new(bin())
+        .args(["--offline", "transcribe", FIXTURE])
+        .args(["--format", "bogus", "--model-dir"])
+        .arg(&models)
+        .arg("--output")
+        .arg(&output)
         .output()
-        .expect("run");
-    assert!(!out.status.success(), "an unknown export format must fail");
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("unsupported export format: bogus"),
+        "{stderr}"
+    );
+    assert!(!models.exists());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "keep");
 }
 
 // ─── no-model: quantize overwrite protection ────────────────────────────────

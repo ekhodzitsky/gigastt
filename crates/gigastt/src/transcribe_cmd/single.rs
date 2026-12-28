@@ -10,6 +10,7 @@ use gigastt_core::{
         TranscribeSource, audio,
     },
 };
+use std::fs;
 use std::io::{Write, stdout};
 use std::sync::{Arc, OnceLock};
 
@@ -20,6 +21,10 @@ pub(crate) async fn run_transcribe(
     if let Some(selection) = selection {
         return crate::v4_cli::transcribe(selection, args).await;
     }
+    let file = args.file.as_str();
+    let meta = fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
+    anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
+    let format = args.format.parse::<ExportFormat>()?;
     let engine = OfflineEngineArgs {
         model: args.model,
         punctuation: args.punctuation,
@@ -35,7 +40,7 @@ pub(crate) async fn run_transcribe(
         pool_size: args.file_window_concurrency.max(1),
     };
     let input = FileInput {
-        file: &args.file,
+        file,
         codec: args.codec.as_deref(),
         sample_rate: args.sample_rate,
         stereo_speakers: args.stereo_speakers,
@@ -47,7 +52,7 @@ pub(crate) async fn run_transcribe(
         args.max_words_per_line,
         args.word_timestamps,
     );
-    write_result(&result, &args.format, &opts, args.output.as_deref())
+    write_result(&result, format, &opts, args.output.as_deref())
 }
 
 struct FileInput<'a> {
@@ -60,25 +65,21 @@ struct FileInput<'a> {
 
 impl FileInput<'_> {
     async fn transcribe(&self, args: OfflineEngineArgs) -> anyhow::Result<TranscribeResult> {
-        let file = self.file;
-        let meta =
-            std::fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
-        anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
         // Long files can borrow extra triplets from the same pool for overlapping windows.
         let concurrency = args.pool_size;
         let recipe = args.into_recipe().with_file_window_concurrency(concurrency);
         let engine = recipe.load_offline_engine().await?;
         let mut guard = engine.pool_for_batch().checkout().await?;
         if let Some(codec) = self.codec {
-            let samples = telephony_samples(file, codec, self.sample_rate)?;
+            let samples = telephony_samples(self.file, codec, self.sample_rate)?;
             let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
             Ok(engine.transcribe_request(request, &mut guard)?)
         } else if self.stereo_speakers {
-            transcribe_stereo(&engine, file, &mut guard)
+            transcribe_stereo(&engine, self.file, &mut guard)
         } else if self.diarization {
-            transcribe_diarized(&engine, file, &mut guard)
+            transcribe_diarized(&engine, self.file, &mut guard)
         } else {
-            Ok(engine.transcribe_file(file, &mut guard)?)
+            Ok(engine.transcribe_file(self.file, &mut guard)?)
         }
     }
 }
@@ -91,7 +92,7 @@ fn telephony_samples(file: &str, name: &str, sample_rate: Option<u32>) -> anyhow
     codec
         .validate_sample_rate(rate)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    let raw = std::fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
+    let raw = fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
     let mut samples = audio::decode_telephony_raw(&raw, codec, rate)?;
     // Match the historical PCM16 WAV round trip. Passing the raw f32 values
     // directly changed 153 tokens on a nine-minute call.
@@ -156,14 +157,13 @@ fn require_diarization(outcome: Option<DiarizationOutcome>) -> Result<(), Gigast
 /// Propagate write errors even when a downstream reader closes the pipe early.
 fn write_result(
     result: &TranscribeResult,
-    format: &str,
+    format: ExportFormat,
     opts: &RenderOpts,
     output: Option<&str>,
 ) -> anyhow::Result<()> {
-    let format = format.parse::<ExportFormat>().map_err(anyhow::Error::msg)?;
     let rendered = format.render(result, opts);
     if let Some(path) = output {
-        std::fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
+        fs::write(path, rendered).with_context(|| format!("failed to write {path}"))?;
         tracing::info!("Wrote {format} export to {path}");
     } else {
         writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?;
