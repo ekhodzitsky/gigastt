@@ -5,7 +5,9 @@ use super::super::json_text;
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::SinkExt;
-use gigastt_core::inference::{CommitPolicy, EndpointSilence, Engine, SessionTriplet};
+use gigastt_core::inference::{
+    CommitPolicy, EndpointSilence, Engine, SessionTriplet, StreamingState,
+};
 use gigastt_core::protocol::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMessage};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -134,6 +136,17 @@ pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) 
 /// Beyond this the connection is closed to prevent CPU / queue spam.
 const MAX_EMPTY_FRAMES_PER_SESSION: usize = 1_000;
 
+/// Carry session settings and control handles across a reset, never decoder buffers.
+fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingState) {
+    fresh.punctuation = old.punctuation;
+    fresh.itn = old.itn;
+    fresh.endpoint_mode = old.endpoint_mode;
+    fresh.endpoint_silence = old.endpoint_silence;
+    fresh.commit_policy = old.commit_policy;
+    fresh.abort = old.abort.take();
+    fresh.partial = old.partial.take();
+}
+
 /// Handle a single PCM16 audio frame: resample if needed, run inference in a
 /// `spawn_blocking` guarded by `catch_unwind`, and emit partial/final/error
 /// payloads. The reservation is moved into the blocking closure and returned
@@ -143,7 +156,7 @@ const MAX_EMPTY_FRAMES_PER_SESSION: usize = 1_000;
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
+    state_opt: &mut Option<StreamingState>,
     reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
     audio_received: &mut bool,
     empty_frame_count: &mut usize,
@@ -273,24 +286,14 @@ pub(super) async fn handle_binary_frame(
             .await?;
             Ok(FrameOutcome::Continue)
         }
-        Ok((Err(_panic), state_back, reservation_back)) => {
-            // Inference panicked: reservation is recovered, but the streaming
-            // state (LSTM h/c buffers) may be mid-update and unsafe to reuse.
-            // Drop it and install a fresh state so the session continues. The
-            // per-session post-processing overrides are plain session policy
-            // (never touched by inference), and configure-after-audio is
-            // rejected, so they must survive the reset — the client has no
-            // way to re-send them.
+        Ok((Err(_panic), mut state_back, reservation_back)) => {
+            // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
             tracing::error!(
                 "Panic in WS inference for {peer} — triplet recovered, streaming state reset"
             );
             *reservation = Some(reservation_back);
             let mut fresh = engine.create_state(false);
-            fresh.punctuation = state_back.punctuation;
-            fresh.itn = state_back.itn;
-            fresh.abort = state_back.abort;
-            fresh.partial = state_back.partial;
-            fresh.commit_policy = state_back.commit_policy;
+            transfer_session_settings(&mut state_back, &mut fresh);
             *state_opt = Some(fresh);
             send_server_message(
                 sink,
@@ -365,7 +368,7 @@ fn parse_stream_options(
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
+    state_opt: &mut Option<StreamingState>,
     client_sample_rate: &mut u32,
     audio_received: bool,
     message: super::ClientMessage,
@@ -457,16 +460,8 @@ pub(super) async fn handle_configure_message(
                     return Ok(FrameOutcome::Break);
                 }
             };
-        // The state is recreated wholesale; carry over any post-processing
-        // overrides an earlier Configure already set on this session.
-        if let Some(old) = state_opt.as_ref() {
-            new_state.punctuation = old.punctuation;
-            new_state.itn = old.itn;
-            new_state.endpoint_mode = old.endpoint_mode;
-            new_state.endpoint_silence = old.endpoint_silence;
-            new_state.abort = old.abort.clone();
-            new_state.partial = old.partial.clone();
-            new_state.commit_policy = old.commit_policy;
+        if let Some(old) = state_opt.as_mut() {
+            transfer_session_settings(old, &mut new_state);
         }
         *state_opt = Some(new_state);
     }
@@ -535,7 +530,7 @@ pub(super) async fn handle_configure_message(
 pub(super) async fn handle_stop_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
+    state_opt: &mut Option<StreamingState>,
     reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
     peer: SocketAddr,
     control: &StreamControl<'_>,
@@ -654,7 +649,7 @@ async fn send_finish_error(
 pub(super) async fn flush_and_final(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
+    state_opt: &mut Option<StreamingState>,
 ) -> Result<()> {
     let segment = match state_opt.as_mut() {
         Some(state) => engine.flush_truncated(state),
