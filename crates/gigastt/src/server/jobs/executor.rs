@@ -97,11 +97,8 @@ impl JobExecution for RealJobExecutor {
         .ok()
         .flatten();
 
-        // Unknown duration (raw MP3, headerless streams): do **not** expand
-        // the whole file to f32 just to size a progress bar. That used to run
-        // before pool checkout and could OOM a `--enable-jobs` host on a
-        // compressed upload. Percent stays 0 until the job finishes; the
-        // engine still decodes after the slot is reserved.
+        // Unknown duration keeps progress at 0% until completion. Never expand a
+        // compressed upload to f32 before pool checkout just to estimate duration.
         let total_seconds = probed.unwrap_or(0.0);
         let _ = store
             .update(id, Box::new(move |j| j.total_seconds = total_seconds))
@@ -156,54 +153,30 @@ impl JobExecution for RealJobExecutor {
             .await;
         let shutdown = self.shutdown.clone();
 
-        // Progress reflects decoded samples, never a prediction based on elapsed time.
-        let progress_cancel = tokio_util::sync::CancellationToken::new();
+        // Dropping the sender also stops publication if the executor is dropped.
+        let (stop_progress, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let progress_handle = {
             let store = store.clone();
             let id = id.to_string();
-            let cancel = progress_cancel.clone();
             let progress = progress.clone();
             let progress_channels = progress_channels.clone();
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                // Keep retrying each tick, but log at most once per job and never include payloads.
                 let mut warned = false;
                 loop {
-                    interval.tick().await;
-                    if cancel.is_cancelled() {
-                        break;
+                    tokio::select! {
+                        biased;
+                        _ = &mut stopped => break,
+                        _ = interval.tick() => {}
                     }
-                    let (processed, percent) = progress_fields(
-                        // Acquire pairs with the engine's sample publication,
-                        // so the routing channel count is visible before any work.
+                    // Acquire samples first so the engine's channel count is visible.
+                    let fields = progress_fields(
                         progress.load(Ordering::Acquire),
                         progress_channels.load(Ordering::Relaxed),
                         total_seconds,
                     );
-                    let updated = store
-                        .update(
-                            &id,
-                            Box::new(move |j| {
-                                if j.status == JobStatus::Processing {
-                                    j.processed_seconds = processed;
-                                }
-                            }),
-                        )
-                        .await;
-                    let event = JobEvent::Progress {
-                        percent,
-                        processed_seconds: processed,
-                    };
-                    let published = broadcast_event(&*store, &id, event).await;
-                    if !warned && (updated.is_err() || !published) {
-                        tracing::warn!(
-                            update_failed = updated.is_err(),
-                            publish_failed = !published,
-                            "Job progress update failed"
-                        );
-                        warned = true;
-                    }
+                    publish_progress(&*store, &id, fields, &mut warned).await;
                 }
             })
         };
@@ -289,7 +262,7 @@ impl JobExecution for RealJobExecutor {
         }
         .await;
 
-        progress_cancel.cancel();
+        drop(stop_progress);
         if let Err(error) = progress_handle.await {
             tracing::warn!(
                 panicked = error.is_panic(),
@@ -306,6 +279,33 @@ impl JobExecution for RealJobExecutor {
         }
 
         inference_result
+    }
+}
+
+async fn publish_progress(
+    store: &dyn JobStore,
+    id: &str,
+    (processed_seconds, percent): (f64, u32),
+    warned: &mut bool,
+) {
+    let update = Box::new(move |job: &mut super::store::Job| {
+        if job.status == JobStatus::Processing {
+            job.processed_seconds = processed_seconds;
+        }
+    });
+    let updated = store.update(id, update).await;
+    let event = JobEvent::Progress {
+        percent,
+        processed_seconds,
+    };
+    let published = broadcast_event(store, id, event).await;
+    if !*warned && (updated.is_err() || !published) {
+        tracing::warn!(
+            update_failed = updated.is_err(),
+            publish_failed = !published,
+            "Job progress update failed"
+        );
+        *warned = true;
     }
 }
 

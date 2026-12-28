@@ -730,7 +730,7 @@ crates/gigastt/src/server/http/v4.rs | arguments | run_v4_ctc_files_with_streami
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_gigaam_vad | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_streaming | 1	5
 crates/gigastt/src/server/jobs/executor.rs | arguments | execute | 1	5
-crates/gigastt/src/server/jobs/executor.rs | function lines | execute | 1	242
+crates/gigastt/src/server/jobs/executor.rs | function lines | execute | 1	215
 crates/gigastt/src/server/jobs/executor.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/jobs/executor.rs | inline test | test_channel_completion_is_bounded_and_monotonic | 1	1
 crates/gigastt/src/server/jobs/executor.rs | inline test | test_unknown_duration_progress_keeps_processed_work | 1	1
