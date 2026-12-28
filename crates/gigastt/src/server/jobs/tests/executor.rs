@@ -10,15 +10,13 @@ fn mock_engine() -> (Arc<Engine>, tempfile::TempDir) {
     (Arc::new(engine), tmp)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_real_executor_transcribes_short_wav() {
     let (engine, _tmp) = mock_engine();
     let limits = test_limits();
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits.clone()));
-    let job = Job::queued(
-        Bytes::from(gigastt_core::test_support::pcm16_wav(&[0; 320], 16_000)),
-        ExportParams::default(),
-    );
+    let body = Bytes::from(gigastt_core::test_support::pcm16_wav(&[0; 320], 16_000));
+    let job = Job::queued(body.clone(), ExportParams::default());
     let id = store.create(job).await.expect("create");
 
     let executor = RealJobExecutor::new(
@@ -26,15 +24,13 @@ async fn test_real_executor_transcribes_short_wav() {
         Arc::new(ArcSwap::from_pointee(limits)),
         tokio_util::sync::CancellationToken::new(),
     );
+    let start = tokio::time::Instant::now();
     let result = executor
-        .execute(
-            &id,
-            store.clone(),
-            Bytes::from(gigastt_core::test_support::pcm16_wav(&[0; 320], 16_000)),
-            ExportParams::default(),
-        )
+        .execute(&id, store, body, ExportParams::default())
         .await
         .expect("executor");
+    // A finished job must not wait for the next 500 ms progress tick.
+    assert!(start.elapsed() < std::time::Duration::from_millis(500));
     assert!(result.text.is_empty());
     assert!(result.duration_s > 0.0);
 }
