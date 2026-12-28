@@ -393,17 +393,7 @@ fn jobs_override(serve: &clap::ArgMatches, enabled: bool) -> Option<bool> {
     (serve.value_source("enable_jobs")? != ValueSource::DefaultValue).then_some(enabled)
 }
 
-/// Apply edge-profile defaults and boot the STT server.
-pub(crate) async fn run_serve(
-    matches: &clap::ArgMatches,
-    mut args: ServeArgs,
-    v4_selection: Option<crate::v4_cli::V4Selection>,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        v4_selection.is_some() || args.v4_streaming_model_dir.is_none(),
-        "--v4-streaming-model-dir requires --model-family gigaam_v4"
-    );
-    let serve_m = matches.subcommand_matches("serve").context("serve args")?;
+fn configure(args: &mut ServeArgs, serve_m: &clap::ArgMatches) -> anyhow::Result<ServerConfig> {
     if args.profile == ServeProfile::Edge {
         if serve_m.value_source("pool_size") == Some(ValueSource::DefaultValue) {
             args.pool_size = 1;
@@ -418,7 +408,7 @@ pub(crate) async fn run_serve(
         );
     }
     ensure_bind_allowed(&args.host, args.bind_all)?;
-    let limits = build_limits(&args, jobs_override(serve_m, args.enable_jobs))?;
+    let limits = build_limits(args, jobs_override(serve_m, args.enable_jobs))?;
     anyhow::ensure!(
         !args.jobs_file_zero_context || limits.jobs_enabled,
         "--jobs-file-zero-context requires --enable-jobs"
@@ -435,8 +425,20 @@ pub(crate) async fn run_serve(
         .metrics_listen
         .unwrap_or_else(server::config::default_metrics_listen);
     ensure_metrics_bind_allowed(args.metrics, &metrics_listen, args.bind_all)?;
-    let server_config = take_server_config(&mut args, limits, metrics_listen);
+    Ok(take_server_config(args, limits, metrics_listen))
+}
 
+pub(crate) async fn run_serve(
+    matches: &clap::ArgMatches,
+    mut args: ServeArgs,
+    v4_selection: Option<crate::v4_cli::V4Selection>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        v4_selection.is_some() || args.v4_streaming_model_dir.is_none(),
+        "--v4-streaming-model-dir requires --model-family gigaam_v4"
+    );
+    let serve_m = matches.subcommand_matches("serve").context("serve args")?;
+    let server_config = configure(&mut args, serve_m)?;
     if let Some(selection) = v4_selection {
         let models = crate::v4_cli::ServerModels {
             model_dir: args.model_dir,
@@ -447,13 +449,24 @@ pub(crate) async fn run_serve(
         return crate::v4_cli::serve(selection, models, server_config).await;
     }
 
-    // Shared recipe: first-run boot and `POST /v1/admin/reload` both
-    // build through `EngineRecipe::build_engine` so post-processors
-    // (punct / ITN / VAD / hotwords / endpoint mode) stay identical.
-    // Synchronous (ONNX session load, quantization) so it can run on a
-    // blocking thread; it re-detects the on-disk variant so a reload
-    // picks up a model swapped between boot and reload.
-    let recipe = EngineRecipe {
+    let sidecar = args.stream_ctc_model_dir.take();
+    let jobs_file_zero_context = args.jobs_file_zero_context;
+    let recipe = engine_recipe(args);
+    validate_stream_ctc_recipe(&recipe, sidecar.as_deref())?;
+    let build_engine = make_engine_builder(recipe.clone(), sidecar);
+    server::run_with_config_loading_reloadable_and_job_context(
+        server_config,
+        None,
+        load_engine(recipe, build_engine.clone()),
+        Some(build_engine),
+        jobs_file_zero_context,
+    )
+    .await
+}
+
+/// Initial boot and reload share one recipe, including all post-processors.
+fn engine_recipe(args: ServeArgs) -> EngineRecipe {
+    EngineRecipe {
         model_dir: args.model_dir,
         model_variant: args.model_variant,
         punctuation: args.punctuation,
@@ -480,32 +493,19 @@ pub(crate) async fn run_serve(
         file_window_concurrency: args.file_window_concurrency.max(1),
         optimized_cache_dir: args.optimized_cache_dir,
         execution_provider: args.execution_provider,
-    };
-    validate_stream_ctc_recipe(&recipe, args.stream_ctc_model_dir.as_deref())?;
-    let build_engine = make_engine_builder(recipe.clone(), args.stream_ctc_model_dir);
+    }
+}
 
-    // Build the engine in the background while a minimal bootstrap
-    // responder serves /health (200) and /ready (503 initializing) on the
-    // port, so probes / Docker HEALTHCHECK don't see connection-refused
-    // during the first-run lean INT8 download. The heavy synchronous
-    // work (ONNX session load, post-processor loads) runs on a blocking
-    // thread so the bootstrap responder stays snappy.
-    let boot_builder = build_engine.clone();
-    let load = async move {
-        let resolved = model::ensure_model_variant(recipe.model_variant, &recipe.model_dir).await?;
-        recipe.ensure_side_assets(resolved).await;
-        tokio::task::spawn_blocking(move || boot_builder())
-            .await
-            .context("engine load task panicked")?
-    };
-    server::run_with_config_loading_reloadable_and_job_context(
-        server_config,
-        None,
-        load,
-        Some(build_engine),
-        args.jobs_file_zero_context,
-    )
-    .await
+// Keep the bootstrap probes responsive while loading the initial model.
+async fn load_engine(
+    recipe: EngineRecipe,
+    build: server::EngineBuilder,
+) -> anyhow::Result<gigastt_core::inference::Engine> {
+    let resolved = model::ensure_model_variant(recipe.model_variant, &recipe.model_dir).await?;
+    recipe.ensure_side_assets(resolved).await;
+    tokio::task::spawn_blocking(move || build())
+        .await
+        .context("engine load task panicked")?
 }
 
 /// Shared by initial boot and administrative reload; never provisions sidecar assets.
