@@ -229,9 +229,8 @@ async fn close_expired(
     sink: &mut frames::WsSink,
     engine: &Arc<Engine>,
     state_opt: &mut Option<gigastt_core::inference::StreamingState>,
-) {
-    // Final first: the cap is a truncation, not a failed empty session.
-    let _ = flush_and_final(sink, engine, state_opt).await;
+) -> Result<()> {
+    let final_result = flush_and_final(sink, engine, state_opt).await;
     let _ = send_server_message(
         sink,
         &ServerMessage::Error {
@@ -247,6 +246,7 @@ async fn close_expired(
             reason: "max session duration".into(),
         })))
         .await;
+    final_result
 }
 
 /// Runs the WebSocket session loop. The reservation is consumed and returned
@@ -333,14 +333,15 @@ async fn handle_ws_inner(
         // pre-check here guarantees the deadline / cancel wins.
         if cancel.is_cancelled() {
             tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
-            let _ = flush_and_final(&mut sink, engine, &mut state_opt).await;
+            // Attempt Close even when Final failed, then surface the original error.
+            let final_result = flush_and_final(&mut sink, engine, &mut state_opt).await;
             let _ = sink
                 .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
                     code: 1001,
                     reason: "server shutdown".into(),
                 })))
                 .await;
-            break Ok(());
+            break final_result;
         }
         if tokio::time::Instant::now() >= session_deadline {
             tracing::warn!(
@@ -348,8 +349,8 @@ async fn handle_ws_inner(
                 max_session_secs = limits.max_session_secs,
                 "Session cap reached — closing WS"
             );
-            close_expired(&mut sink, engine, &mut state_opt).await;
-            break Ok(());
+            // Preserve the final write error after attempting the terminal frames.
+            break close_expired(&mut sink, engine, &mut state_opt).await;
         }
 
         tokio::select! {
@@ -367,8 +368,7 @@ async fn handle_ws_inner(
                     max_session_secs = limits.max_session_secs,
                     "Session cap reached — closing WS"
                 );
-                close_expired(&mut sink, engine, &mut state_opt).await;
-                break Ok(());
+                break close_expired(&mut sink, engine, &mut state_opt).await;
             }
 
             _ = ping_interval.tick() => {
