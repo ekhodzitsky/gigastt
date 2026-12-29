@@ -295,6 +295,48 @@ async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
 }
 
 #[tokio::test]
+async fn test_shutdown_drains_pending_creates_and_rejects_late_uploads() {
+    use super::super::jobs_api::submit_job_for_using as submit;
+    use crate::server::jobs::{JobEvent, job_event_channel};
+    use futures_util::{FutureExt, future::pending, poll};
+
+    let limits = RuntimeLimits::default();
+    let state = jobs_state(test_engine(), limits.clone());
+    let jobs = state.jobs.as_ref().unwrap();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = job_event_channel();
+    let create = |job| async move {
+        gate.await?;
+        let id = jobs.store.create(job).await?;
+        jobs.store.subscribe(&id, tx).await?;
+        Ok(id)
+    };
+    let params = ExportParams::default();
+    let first = submit(jobs, &limits, params.clone(), short_wav(), create);
+    let blocked = submit(jobs, &limits, params, short_wav(), |_| pending());
+    let mut second = Box::pin(blocked);
+    tokio::pin!(first);
+    assert!(poll!(&mut first).is_pending());
+    assert!(poll!(&mut second).is_pending());
+    state.shutdown.cancel();
+    let drain = jobs.queue.cancel_all_queued();
+    tokio::pin!(drain);
+    assert!(poll!(&mut drain).is_pending());
+    let late = submit_job(State(state.clone()), job_query(""), short_wav());
+    let response = late.now_or_never().unwrap().unwrap_err();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    release.send(()).unwrap();
+    let accepted = first.now_or_never().unwrap().unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert!(poll!(&mut drain).is_pending());
+    drop(second);
+    assert!(poll!(&mut drain).is_ready());
+    assert!(matches!(rx.try_recv(), Ok(JobEvent::Cancelled)));
+    assert!(rx.is_closed() && rx.is_empty());
+    assert!(jobs.store.next_queued().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn test_job_sse_ends_after_terminal_even_with_job_snapshot() {
     let state = jobs_state(test_engine(), RuntimeLimits::default());
     let store = &state.jobs.as_ref().unwrap().store;
