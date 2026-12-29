@@ -116,8 +116,10 @@ impl<E: JobExecution + 'static> JobWorker<E> {
                 continue;
             }
 
-            let (body, params) = match self.store.get(&id).await {
-                Ok(Some(job)) if job.status == JobStatus::Processing => (job.body, job.params),
+            let (body, params, attempts) = match self.store.get(&id).await {
+                Ok(Some(job)) if job.status == JobStatus::Processing => {
+                    (job.body, job.params, job.attempts)
+                }
                 _ => continue,
             };
 
@@ -129,21 +131,10 @@ impl<E: JobExecution + 'static> JobWorker<E> {
 
             let transition = match result {
                 Ok(res) => JobTransition::Complete(res),
-                Err(e) => {
-                    let attempts = self
-                        .store
-                        .get(&id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|j| j.attempts)
-                        .unwrap_or(0);
-                    if is_retryable_error(&e) && attempts <= self.max_retries {
-                        JobTransition::Retry
-                    } else {
-                        JobTransition::Fail(sanitize_job_error(&e))
-                    }
+                Err(e) if attempts <= self.max_retries && is_retryable_error(&e) => {
+                    JobTransition::Retry
                 }
+                Err(e) => JobTransition::Fail(sanitize_job_error(&e)),
             };
 
             // A cancelled or removed job may legitimately reject the result.

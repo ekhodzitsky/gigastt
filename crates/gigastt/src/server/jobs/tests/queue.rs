@@ -192,3 +192,73 @@ async fn test_queue_failed_job_releases_body_after_retries() {
         assert!(job.body.is_empty());
     }
 }
+
+// One job per store. Extra reads after a retryable error fail, but transitions
+// still work independently, as they would on a backend with atomic writes.
+struct SingleReadStore {
+    inner: InMemoryJobStore,
+    last_attempt: Mutex<u32>,
+}
+
+impl JobStore for SingleReadStore {
+    fn transition<'a>(
+        &'a self,
+        id: &str,
+        transition: JobTransition,
+    ) -> JobStoreFuture<'a, anyhow::Result<TransitionOutcome>> {
+        self.inner.transition(id, transition)
+    }
+    fn get<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
+        let read = self.inner.get(id);
+        Box::pin(async move {
+            let job = read.await?;
+            if let Some(job) = &job {
+                let mut last = self.last_attempt.lock();
+                anyhow::ensure!(*last != job.attempts, "second read failed");
+                *last = job.attempts;
+            }
+            Ok(job)
+        })
+    }
+    fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>> {
+        self.inner.create(job)
+    }
+    fn update<'a>(
+        &'a self,
+        id: &str,
+        f: Box<dyn FnOnce(&mut Job) + Send>,
+    ) -> JobStoreFuture<'a, anyhow::Result<()>> {
+        self.inner.update(id, f)
+    }
+    fn next_queued<'a>(&'a self) -> JobStoreFuture<'a, anyhow::Result<Option<String>>> {
+        self.inner.next_queued()
+    }
+    fn requeue<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<()>> {
+        self.inner.requeue(id)
+    }
+    fn is_full<'a>(&'a self) -> JobStoreFuture<'a, bool> {
+        self.inner.is_full()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_queue_retry_limit_survives_repeated_read_failure() {
+    for retries in [0, 1, 2] {
+        let store = Arc::new(SingleReadStore {
+            inner: InMemoryJobStore::new(test_limits()),
+            last_attempt: Mutex::new(0),
+        });
+        let mut results: Vec<_> = (0..=retries)
+            .map(|_| Err(anyhow::anyhow!("worker thread panicked")))
+            .collect();
+        results.push(ok_result()); // An extra attempt would incorrectly succeed.
+        let executor = MockExecutor {
+            results: Arc::new(Mutex::new(results)),
+            delay_ms: 0,
+        };
+        let backend: Arc<dyn JobStore> = store.clone();
+        let _workers = spawn_workers(&backend, 1, retries, executor);
+        let job = submit_and_wait(&store.inner, b"x", JobStatus::Failed).await;
+        assert_eq!(job.attempts, retries + 1);
+    }
+}
