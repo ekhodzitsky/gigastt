@@ -21,23 +21,26 @@ pub fn is_audio_file(path: &Path) -> bool {
 /// Recursively collect supported audio files under `root`, sorted for a
 /// deterministic processing order. Symlinked directories are not followed.
 pub fn collect_audio_files(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    collect_except(root, None)
+}
+
+pub(super) fn collect_except(root: &Path, archive: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    collect_into(root, &mut out)?;
+    collect_into(root, archive, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_into(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+fn collect_into(dir: &Path, archive: Option<&Path>, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir)
         .with_context(|| format!("failed to read directory {}", dir.display()))?;
     for entry in entries {
         let entry = entry.with_context(|| format!("failed to read entry in {}", dir.display()))?;
         let path = entry.path();
-        // DirEntry::file_type does not follow symlinks, so a symlinked
-        // directory can never send the walker into a loop.
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            collect_into(&path, out)?;
+        if entry.file_type()?.is_dir() {
+            if Some(path.as_path()) != archive {
+                collect_into(&path, archive, out)?;
+            }
         } else if path.is_file() && is_audio_file(&path) {
             out.push(path);
         }

@@ -34,6 +34,30 @@ async fn test_batch_refuses_duplicate_destinations_before_transcribing() {
 }
 
 #[tokio::test]
+async fn test_archive_cannot_equal_or_contain_input() {
+    let (tmp, input, output) = test_dirs();
+    let audio = input.join("call.wav");
+    std::fs::write(&audio, b"source").unwrap();
+    #[cfg(unix)]
+    let alias = tmp.path().join("alias");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&input, &alias).unwrap();
+    for dir in [
+        input.as_path(),
+        tmp.path(),
+        #[cfg(unix)]
+        alias.as_path(),
+    ] {
+        let mut batch = test_opts(&input, &output);
+        batch.move_to = Some(dir.to_owned());
+        let result = run_batch(&batch, ok_transcribe(), CancellationToken::new()).await;
+        assert!(result.unwrap_err().to_string().contains("--move-to"));
+        assert_eq!(std::fs::read(&audio).unwrap(), b"source");
+        assert!(!output.exists());
+    }
+}
+
+#[tokio::test]
 async fn test_batch_preserves_existing_archive_and_both_sources() {
     let (tmp, input, output) = test_dirs();
     let archive = tmp.path().join("archive");

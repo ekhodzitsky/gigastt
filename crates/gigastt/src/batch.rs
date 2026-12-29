@@ -29,7 +29,7 @@ pub struct BatchOptions {
     pub formats: Vec<ExportFormat>,
     /// Subtitle / Markdown rendering options.
     pub render_opts: RenderOpts,
-    /// Optional directory successfully processed sources are moved into.
+    /// Archive for successful inputs. Must not equal or contain the input directory.
     pub move_to: Option<PathBuf>,
     /// Delete the source file after successful processing.
     pub delete_source: bool,
@@ -103,12 +103,7 @@ impl ProcessCtx {
     }
 
     fn scan_inputs(&self) -> anyhow::Result<Vec<PathBuf>> {
-        let mut files = collect_audio_files(&self.dirs.input)?;
-        // Sources moved by earlier runs must not be picked up again.
-        if let Some(excluded) = &self.dirs.archive {
-            files.retain(|p| !p.starts_with(excluded));
-        }
-        Ok(files)
+        paths::collect_except(&self.dirs.input, self.dirs.archive.as_deref())
     }
 }
 
