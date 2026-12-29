@@ -628,47 +628,32 @@ fn test_transcribe_codec_errors_precede_model_setup() {
     }
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
-#[test]
-fn cli_transcribe_g722_wav() {
-    // G.722-in-WAV (format tag 0x0064/0x028F) is decoded by ryf
-    // through the ordinary file path — no flags needed.
-    let out = transcribe_command(&format!("{TELEPHONY_DIR}/speech_g722.wav"))
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "G.722 WAV transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
+fn assert_fixture_transcript(file: &str, args: &[&str]) {
+    let out = transcribe_command(file).args(args).output().unwrap();
+    assert!(out.status.success(), "{file}: {out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap().to_lowercase();
+    assert_eq!(stdout.lines().count(), 1, "{file}: {stdout}");
     assert!(
         ["шестьдесят", "тенге", "стоить"]
             .iter()
             .any(|kw| stdout.contains(kw)),
-        "G.722 WAV transcript must contain a reference keyword, got: {stdout}"
+        "{file} transcript must contain a reference keyword, got: {stdout}"
     );
+}
+
+#[ignore = "requires the GigaAM model (~225 MB INT8)"]
+#[test]
+fn cli_transcribe_g722_wav() {
+    assert_fixture_transcript(&format!("{TELEPHONY_DIR}/speech_g722.wav"), &[]);
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_raw_ulaw_with_codec_flags() {
     // Headerless μ-law stream decoded via --codec/--sample-rate.
-    let out = transcribe_command(&format!("{TELEPHONY_DIR}/speech.ulaw"))
-        .args(["--codec", "pcmu", "--sample-rate", "8000"])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "raw μ-law transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    assert!(
-        ["шестьдесят", "тенге", "стоить"]
-            .iter()
-            .any(|kw| stdout.contains(kw)),
-        "raw μ-law transcript must contain a reference keyword, got: {stdout}"
+    assert_fixture_transcript(
+        &format!("{TELEPHONY_DIR}/speech.ulaw"),
+        &["--codec", "pcmu", "--sample-rate", "8000"],
     );
 }
 
@@ -685,20 +670,6 @@ fn cli_transcribe_opus_files() {
     // OGG/Opus and .opus are decoded by the Opura fallback through the
     // ordinary file path — no flags needed.
     for fixture in ["speech_16k.ogg", "speech_telegram.ogg", "speech.opus"] {
-        let out = transcribe_command(&format!("{OPUS_DIR}/{fixture}"))
-            .output()
-            .expect("run");
-        assert!(
-            out.status.success(),
-            "{fixture} transcribe failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        assert!(
-            ["шестьдесят", "тенге", "стоить"]
-                .iter()
-                .any(|kw| stdout.contains(kw)),
-            "{fixture} transcript must contain a reference keyword, got: {stdout}"
-        );
+        assert_fixture_transcript(&format!("{OPUS_DIR}/{fixture}"), &[]);
     }
 }
