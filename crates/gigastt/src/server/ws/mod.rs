@@ -144,7 +144,7 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
     let engine = state.engine.load_full();
     let checkout_start = std::time::Instant::now();
     // Give shutdown priority even when a pool checkout is ready.
-    let guard = tokio::select! {
+    let reservation = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => {
             tracing::info!(peer = %peer, "Shutdown requested before pool checkout");
@@ -154,7 +154,7 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
         }
         res = tokio::time::timeout(
             std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs),
-            engine.pool.checkout(),
+            super::checkout::reserve(&engine.pool),
         ) => match res {
             Ok(Ok(guard)) => guard,
             Ok(Err(_pool_closed)) => {
@@ -201,7 +201,7 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
         peer,
         &engine,
         &limits,
-        guard.into_owned(),
+        reservation,
         &state,
         deadline,
     );

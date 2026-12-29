@@ -1,6 +1,7 @@
 use super::*;
 use crate::server::jobs::RealJobExecutor;
 use arc_swap::ArcSwap;
+use gigastt_core::error::GigasttError;
 use gigastt_core::inference::Engine;
 use tokio_util::sync::CancellationToken;
 
@@ -91,13 +92,7 @@ async fn test_cancelled_checkout_preserves_the_slot() {
     }
 }
 
-async fn check_cancelled_checkout(release_first: bool) {
-    use gigastt_core::error::GigasttError;
-    use tokio::time::{Duration, timeout};
-    let (engine, _tmp) = mock_engine();
-    let pool = engine.pool_for_batch();
-    let mut held = Some(pool.checkout().await.unwrap());
-    let (store, executor) = setup(engine.clone());
+async fn start_raw_job(store: &InMemoryJobStore) -> (String, Bytes, ExportParams) {
     // Raw input skips the blocking header probe. First poll reaches checkout.
     let params = ExportParams {
         codec: Some("pcmu".into()),
@@ -108,6 +103,16 @@ async fn check_cancelled_checkout(release_first: bool) {
     let job = Job::queued(body.clone(), params.clone());
     let id = store.create(job).await.unwrap();
     store.transition(&id, JobTransition::Start).await.unwrap();
+    (id, body, params)
+}
+
+async fn check_cancelled_checkout(release_first: bool) {
+    use tokio::time::{Duration, timeout};
+    let (engine, _tmp) = mock_engine();
+    let pool = engine.pool_for_batch();
+    let mut held = Some(pool.checkout().await.unwrap());
+    let (store, executor) = setup(engine.clone());
+    let (id, body, params) = start_raw_job(&store).await;
     let (tx, mut rx) = job_event_channel();
     store.subscribe(&id, tx).await.unwrap();
     let task = executor.execute(&id, store.clone(), body, params);
@@ -129,4 +134,40 @@ async fn check_cancelled_checkout(release_first: bool) {
     let next = timeout(Duration::from_secs(1), pool.checkout()).await;
     drop(next.expect("lost slot").unwrap());
     assert_eq!(pool.available(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_cancelled_wait_does_not_let_later_sockets_overtake_jobs_after_reload() {
+    let (old, _tmp) = mock_engine();
+    let _old_socket = old.pool.checkout().await.unwrap();
+    let engines = Arc::new(ArcSwap::new(old.clone()));
+    let executor = RealJobExecutor::new(
+        engines.clone(),
+        Arc::new(ArcSwap::from_pointee(test_limits())),
+        CancellationToken::new(),
+    );
+    let store = Arc::new(InMemoryJobStore::new(test_limits()));
+    let (id, body, params) = start_raw_job(&store).await;
+    let mut cancelled = Box::pin(executor.execute(&id, store.clone(), body, params));
+    assert!(futures_util::poll!(&mut cancelled).is_pending());
+    tokio::task::yield_now().await;
+    store.transition(&id, JobTransition::Cancel).await.unwrap();
+    let result = cancelled.await;
+    let error = result.unwrap_err().downcast::<GigasttError>().unwrap();
+    assert!(matches!(error, GigasttError::Cancelled));
+
+    let (new, _tmp) = mock_engine();
+    engines.store(new.clone());
+    let held = new.pool.checkout().await.unwrap();
+    let (second, body, params) = start_raw_job(&store).await;
+    let mut job = Box::pin(executor.execute(&second, store, body, params));
+    assert!(futures_util::poll!(&mut job).is_pending());
+    tokio::task::yield_now().await;
+    drop(held);
+    let mut socket = Box::pin(crate::server::checkout::reserve(&new.pool));
+    assert!(futures_util::poll!(&mut socket).is_pending());
+    assert!(job.await.unwrap().duration_s > 0.0);
+    drop(socket.await.unwrap());
+    assert_eq!(new.pool.available(), 1);
+    assert_eq!(crate::server::checkout::waiters(&old.pool), 0);
 }
