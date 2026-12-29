@@ -296,6 +296,7 @@ async fn run_job_to_result(
     let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
     let status = wait_for_job(&client, &url, polls).await;
     assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(status["percent"], 100, "{status}");
 
     let result = client
         .get(format!("{url}/result"))
@@ -304,6 +305,37 @@ async fn run_job_to_result(
         .expect("GET result failed");
     assert_eq!(result.status(), 200);
     serde_json::from_str(&result.text().await.expect("result text")).expect("result JSON")
+}
+
+#[ignore = "requires model"]
+#[tokio::test]
+async fn test_job_raw_telephony_matches_rest() {
+    let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/telephony");
+    for (file, codec, rate) in [
+        ("speech.ulaw", "pcmu", 8000),
+        ("speech.alaw", "pcma", 8000),
+        ("speech.g722", "g722", 8000),
+        ("speech.g722", "g722", 16000),
+    ] {
+        let audio = std::fs::read(dir.join(file)).unwrap();
+        let query = format!("?codec={codec}&sample_rate={rate}");
+        let rest = client
+            .post(format!("http://127.0.0.1:{port}/v1/transcribe{query}"))
+            .body(audio.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rest.status(), 200, "{query}");
+        let expected: serde_json::Value = rest.json().await.unwrap();
+        let result = run_job_to_result(port, &query, audio, 120).await;
+        assert_eq!(result, expected, "{query}");
+    }
+    let _ = shutdown.send(());
 }
 
 /// A job submitted with `?diarization=true` against a server that has no speaker

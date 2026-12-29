@@ -65,10 +65,13 @@ pub(crate) fn job_status_response(job: &Job) -> JobStatusResponse {
 }
 
 fn job_status_metadata(job: &Job) -> JobStatusResponse {
-    let percent = if job.total_seconds > 0.0 {
-        (((job.processed_seconds / job.total_seconds) * 100.0) as u32).min(100)
-    } else {
-        0
+    // Decoded duration can differ slightly from the estimate after resampling.
+    let percent = match job.status {
+        JobStatus::Done => 100,
+        _ if job.total_seconds > 0.0 => {
+            (((job.processed_seconds / job.total_seconds) * 100.0) as u32).min(100)
+        }
+        _ => 0,
     };
     JobStatusResponse {
         job_id: job.id.clone(),
@@ -108,11 +111,8 @@ pub struct Job {
     pub error: Option<String>,
     /// Active SSE listeners.
     pub event_channels: Vec<JobEventSender>,
-    /// Cooperative-cancellation flag for the in-flight run. The executor sets it
-    /// when it begins inference; `DELETE /v1/jobs/{id}` flips it so the engine
-    /// releases its pooled triplet after the current runtime call instead of transcribing the
-    /// whole file. `None` while queued and after a terminal state. Purely
-    /// in-memory (never serialized): it is a live handle, not job metadata.
+    /// Set during inference. DELETE requests cancellation at the next decode step.
+    /// This live handle is never serialized and is cleared on exit or retry.
     pub abort: Option<Arc<AtomicBool>>,
     /// Shared with a blocking run, so late cancellation can still publish its
     /// final partial after the watchdog has already returned to the worker.
