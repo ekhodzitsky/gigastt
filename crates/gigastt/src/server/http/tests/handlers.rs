@@ -75,16 +75,7 @@ async fn test_transcribe_channels_split_diarization_conflict_returns_400() {
 
 #[tokio::test]
 async fn test_models_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let resp = models(State(state)).await;
     let json = serde_json::to_value(&*resp).unwrap();
     // The id reflects the head actually loaded on disk (rnnt or e2e_rnnt),
@@ -106,16 +97,7 @@ async fn test_models_with_metrics() {
 
 #[tokio::test]
 async fn test_readiness_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(fresh_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(fresh_engine(), Arc::new(MetricsRegistry::new()));
     let resp = readiness(State(state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -167,19 +149,11 @@ async fn test_transcribe_stream_invalid_commit_policy_is_bad_request() {
 
 #[tokio::test]
 async fn test_transcribe_stream_payload_too_large() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits {
-            body_limit_bytes: 10,
-            ..RuntimeLimits::default()
-        })),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
+    state.limits.store(Arc::new(RuntimeLimits {
+        body_limit_bytes: 10,
+        ..RuntimeLimits::default()
+    }));
     let body = Bytes::from(vec![0u8; 100]);
     let result =
         transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await;
@@ -205,16 +179,7 @@ async fn test_transcribe_stream_pool_closed() {
 
 #[tokio::test]
 async fn test_transcribe_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let body = short_wav();
     match transcribe(State(state), Query(ExportParams::default()), body).await {
         Ok(_) => {}
@@ -224,16 +189,7 @@ async fn test_transcribe_with_metrics() {
 
 #[tokio::test]
 async fn test_transcribe_stream_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let body = short_wav();
     match transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await {
         Ok(_) => {}
@@ -273,6 +229,12 @@ async fn test_transcribe_segments_json() {
     }
 }
 
+fn metrics_state(engine: Arc<Engine>, registry: Arc<MetricsRegistry>) -> Arc<AppState> {
+    let mut state = bare_state(engine);
+    Arc::get_mut(&mut state).unwrap().metrics_registry = Some(registry);
+    state
+}
+
 pub(super) fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
     Arc::new(AppState {
         engine: engine_swap(engine),
@@ -306,16 +268,7 @@ async fn test_metrics_disabled_returns_404() {
 async fn test_metrics_enabled_returns_prometheus_text() {
     let registry = Arc::new(MetricsRegistry::new());
     registry.counter_inc("gigastt_http_requests_total", &[], 1);
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(registry),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), registry);
     let resp = metrics(State(state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
