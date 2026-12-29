@@ -115,6 +115,22 @@ async fn test_jobs_disabled_returns_404() {
     let _ = shutdown.send(());
 }
 
+async fn wait_for_job(client: &reqwest::Client, url: &str, polls: usize) -> serde_json::Value {
+    for _ in 0..polls {
+        let response = client.get(url).send().await.expect("GET job status");
+        assert_eq!(response.status(), 200);
+        let status: serde_json::Value = response.json().await.expect("job status JSON");
+        if matches!(
+            status["status"].as_str(),
+            Some("done" | "failed" | "cancelled")
+        ) {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    panic!("job did not finish after {polls} polls")
+}
+
 /// Full happy path: submit a short WAV, poll until done, then fetch the result.
 #[ignore = "requires model"]
 #[tokio::test]
@@ -137,22 +153,8 @@ async fn test_job_submit_poll_done_result() {
 
     // Poll until the job finishes.
     let client = reqwest::Client::new();
-    let mut final_status = serde_json::Value::Null;
-    for _ in 0..120 {
-        let resp = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id} failed");
-        assert_eq!(resp.status(), 200);
-        let text = resp.text().await.expect("status response should have text");
-        let status: serde_json::Value = serde_json::from_str(&text).expect("status should be JSON");
-        if status["status"] == "done" || status["status"] == "failed" {
-            final_status = status;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
+    let final_status = wait_for_job(&client, &url, 120).await;
 
     assert_eq!(
         final_status["status"], "done",
@@ -304,22 +306,8 @@ async fn test_job_invalid_audio_fails_with_sanitized_error() {
         .expect("POST /v1/jobs failed");
     let job_id = accepted_job_id(submit).await;
 
-    let mut final_status = serde_json::Value::Null;
-    for _ in 0..60 {
-        let resp = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id} failed");
-        assert_eq!(resp.status(), 200);
-        let text = resp.text().await.expect("status response should have text");
-        let status: serde_json::Value = serde_json::from_str(&text).expect("status should be JSON");
-        if status["status"] == "failed" {
-            final_status = status;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
+    let final_status = wait_for_job(&client, &url, 60).await;
 
     assert_eq!(final_status["status"], "failed");
     assert!(
@@ -341,22 +329,9 @@ async fn run_job_to_result(port: u16, query: &str, wav: Vec<u8>) -> serde_json::
         .expect("POST /v1/jobs failed");
     let job_id = accepted_job_id(submit).await;
 
-    for _ in 0..240 {
-        let status_text = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-            .send()
-            .await
-            .expect("GET status failed")
-            .text()
-            .await
-            .expect("status text");
-        let status: serde_json::Value = serde_json::from_str(&status_text).expect("status JSON");
-        if status["status"] == "done" {
-            break;
-        }
-        assert_ne!(status["status"], "failed", "job failed: {status:?}");
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
+    let status = wait_for_job(&client, &url, 240).await;
+    assert_eq!(status["status"], "done", "{status}");
 
     let result = client
         .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/result"))
