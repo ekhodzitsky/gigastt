@@ -280,6 +280,10 @@ impl std::error::Error for JobStoreFull {}
 /// Persistence boundary for jobs. Handlers talk to this trait; the in-memory
 /// implementation is the default, but a SQLite-backed store can be dropped in.
 pub trait JobStore: Send + Sync + 'static {
+    /// Register immediately, before the first poll or queue check. Defaults to polling.
+    fn on_enqueue(&self) -> JobStoreFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
     /// Persist a new job and return its id.
     fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>>;
     /// Return a clone of the job, if it exists.
@@ -374,6 +378,7 @@ impl JobEntry {
 
 /// In-memory FIFO job store with TTL eviction.
 pub struct InMemoryJobStore {
+    ready: tokio::sync::Notify,
     limits: RuntimeLimits,
     jobs: Mutex<HashMap<String, JobEntry>>,
     queue: Mutex<VecDeque<String>>,
@@ -384,6 +389,7 @@ impl InMemoryJobStore {
     pub fn new(limits: RuntimeLimits) -> Self {
         Self {
             limits,
+            ready: tokio::sync::Notify::new(),
             jobs: Mutex::new(HashMap::new()),
             queue: Mutex::new(VecDeque::new()),
         }
@@ -411,36 +417,23 @@ impl InMemoryJobStore {
         }
     }
 
-    /// Total bytes of buffered uploads currently resident across all jobs.
-    /// Terminal jobs release their body (`Bytes::new()`), so this is the live
-    /// upload footprint — the quantity `jobs_max_bytes` bounds. O(jobs), and
-    /// `jobs_max` already caps the count, so this is a short walk.
-    fn resident_body_bytes(jobs: &HashMap<String, JobEntry>) -> usize {
-        jobs.values().map(|j| j.job.body.len()).sum()
-    }
-
-    /// Whether the store is at capacity by count OR by resident upload bytes.
-    /// Folding the byte budget in here means an over-budget queue produces the
-    /// exact same 429 + `Retry-After` backpressure as a count-full one, with no
-    /// new error type. Bounds live upload RAM to `jobs_max_bytes` plus at most
-    /// one `body_limit_bytes` (the job that crosses the line is admitted, the
-    /// next is refused), mirroring how the count cap admits exactly `jobs_max`.
+    /// Terminal jobs release their bytes. One upload can cross the byte cap before a 429.
     fn at_capacity(&self, jobs: &HashMap<String, JobEntry>) -> bool {
         jobs.len() >= self.limits.jobs_max
-            || Self::resident_body_bytes(jobs) >= self.limits.jobs_max_bytes
+            || jobs.values().map(|j| j.job.body.len()).sum::<usize>() >= self.limits.jobs_max_bytes
     }
 
     fn insert(&self, entry: JobEntry) -> anyhow::Result<String> {
         let mut jobs = self.jobs.lock();
         let mut queue = self.queue.lock();
         self.evict_expired_locked(&mut jobs, &mut queue);
-        // Admission and insertion share the lock, including optional options.
         if self.at_capacity(&jobs) {
             return Err(JobStoreFull.into());
         }
         let id = entry.job.id.clone();
         jobs.insert(id.clone(), entry);
         queue.push_back(id.clone());
+        self.ready.notify_one();
         Ok(id)
     }
 
@@ -466,6 +459,12 @@ impl InMemoryJobStore {
 }
 
 impl JobStore for InMemoryJobStore {
+    fn on_enqueue(&self) -> JobStoreFuture<'_, ()> {
+        let mut ready = Box::pin(self.ready.notified());
+        ready.as_mut().enable(); // Register now so burst arrivals wake distinct waiters.
+        ready
+    }
+
     fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>> {
         Box::pin(async move { self.insert(JobEntry::legacy(job)) })
     }
@@ -529,6 +528,7 @@ impl JobStore for InMemoryJobStore {
             let outcome = job.transition(transition);
             if retry && outcome == TransitionOutcome::Applied {
                 self.queue.lock().push_back(id);
+                self.ready.notify_one();
             }
             Ok(outcome)
         })
@@ -570,8 +570,8 @@ impl JobStore for InMemoryJobStore {
     fn requeue<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<()>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let mut queue = self.queue.lock();
-            queue.push_back(id);
+            self.queue.lock().push_back(id);
+            self.ready.notify_one();
             Ok(())
         })
     }

@@ -23,30 +23,22 @@ async fn test_in_memory_store_crud() {
 #[tokio::test]
 async fn test_store_fifo_order() {
     let store = InMemoryJobStore::new(test_limits());
-    let id1 = store
-        .create(Job::queued(
-            Bytes::from_static(b"1"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    let id2 = store
-        .create(Job::queued(
-            Bytes::from_static(b"2"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let mut first = store.on_enqueue();
+    let mut second = store.on_enqueue();
+    let mut third = store.on_enqueue();
+    assert_eq!(store.next_queued().await.unwrap(), None);
+    let job = || Job::queued(Bytes::new(), ExportParams::default());
+    let id1 = store.create(job()).await.unwrap();
+    let id2 = store.create(job()).await.unwrap();
+    assert!(futures_util::poll!(&mut first).is_ready());
+    assert!(futures_util::poll!(&mut third).is_pending());
+    assert!(futures_util::poll!(&mut second).is_ready());
     assert_eq!(store.next_queued().await.unwrap(), Some(id1.clone()));
-    // id1 is still queued in the store; next_queued returned it but did not
-    // change its status. Simulate another worker trying to pop while id1
-    // is still queued: it should see id1 again because status is still Queued.
-    // Mark id1 processing and then next should be id2.
-    store
-        .update(&id1, Box::new(|j| j.status = JobStatus::Processing))
-        .await
-        .unwrap();
+    store.transition(&id1, JobTransition::Start).await.unwrap();
+    store.transition(&id1, JobTransition::Retry).await.unwrap();
+    assert!(futures_util::poll!(&mut third).is_ready());
     assert_eq!(store.next_queued().await.unwrap(), Some(id2));
+    assert_eq!(store.next_queued().await.unwrap(), Some(id1));
 }
 
 #[tokio::test]

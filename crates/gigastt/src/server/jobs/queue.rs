@@ -87,10 +87,7 @@ struct JobWorker<E> {
 
 impl<E: JobExecution + 'static> JobWorker<E> {
     async fn run(self) {
-        loop {
-            if self.shutdown.is_cancelled() {
-                break;
-            }
+        while !self.shutdown.is_cancelled() {
             let permit = match tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 self.semaphore.clone().acquire_owned(),
@@ -100,32 +97,33 @@ impl<E: JobExecution + 'static> JobWorker<E> {
                 Ok(Ok(p)) => p,
                 _ => continue,
             };
+            let ready = self.store.on_enqueue();
             let Some(id) = self.store.next_queued().await.unwrap_or(None) else {
                 drop(permit);
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                tokio::select! {
+                    _ = ready => {},
+                    _ = self.shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                }
                 continue;
             };
 
+            drop(ready);
             if !matches!(
                 self.store.transition(&id, JobTransition::Start).await,
                 Ok(TransitionOutcome::Applied)
             ) {
-                drop(permit);
                 continue;
             }
 
-            let store = self.store.clone();
             let (body, params) = match self.store.get(&id).await {
                 Ok(Some(job)) if job.status == JobStatus::Processing => (job.body, job.params),
-                _ => {
-                    drop(permit);
-                    continue;
-                }
+                _ => continue,
             };
 
             let result = self
                 .executor
-                .execute(&id, store.clone(), body, params)
+                .execute(&id, self.store.clone(), body, params)
                 .await;
             drop(permit);
 
