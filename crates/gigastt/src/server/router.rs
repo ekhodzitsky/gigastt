@@ -7,8 +7,45 @@ use axum::routing::{delete, get, options, post};
 use axum::{Extension, Router};
 use std::sync::Arc;
 
-use super::http;
-use super::ws;
+use super::{ServerConfig, config, http, middleware, rate_limit, ws};
+use arc_swap::ArcSwapOption;
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+
+/// Build the protected API with boot-time upload limits and a reloadable limiter.
+pub(super) fn protected_routes(
+    config: &ServerConfig,
+    state: &Arc<http::AppState>,
+    limiter: Option<Arc<ArcSwapOption<rate_limit::RateLimiter>>>,
+) -> Router<Arc<http::AppState>> {
+    let upload_capacity = state.engine.load().pool_for_batch().total();
+    let admission = UploadAdmission::new(
+        upload_capacity,
+        config::pool_retry_after_secs(&config.limits),
+    );
+    tracing::info!(
+        upload_capacity,
+        body_limit_bytes = config.limits.body_limit_bytes,
+        "HTTP upload admission enabled (boot-time limits)"
+    );
+    let protected = protected_v1_router(config.limits.jobs_enabled, admission).layer(
+        from_fn_with_state(state.clone(), middleware::http_metrics_middleware),
+    );
+    let Some(limiter) = limiter else {
+        return protected;
+    };
+    let trust_proxy = config.trust_proxy;
+    let registry = state.metrics_registry.clone();
+    protected.layer(from_fn(move |req, next: Next| {
+        let limiter = limiter.load_full();
+        let metrics = registry.clone();
+        async move {
+            let Some(limiter) = limiter else {
+                return next.run(req).await;
+            };
+            rate_limit::rate_limit_middleware(limiter, trust_proxy, metrics, req, next).await
+        }
+    }))
+}
 
 /// New explicit v4 request selectors are reserved, never interpreted as
 /// legacy aliases. Other historic OpenAI model aliases remain compatible.

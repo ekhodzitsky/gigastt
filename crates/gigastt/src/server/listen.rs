@@ -1,12 +1,11 @@
 //! Bound-listener serve, drain, and SIGHUP reload loop.
 
 use super::ServerConfig;
-use super::{bootstrap, config, http, jobs, metrics, middleware, rate_limit, router};
+use super::{bootstrap, http, jobs, metrics, middleware, rate_limit, router};
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
-use axum::middleware::Next;
 use axum::routing::get;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -409,7 +408,7 @@ async fn run_with_config_listener_and_job_context(
         engine_builder: engine_builder.clone(),
         reload_lock: Arc::new(tokio::sync::Mutex::new(())),
         limits: limits_swap,
-        metrics_registry: metrics_registry.clone(),
+        metrics_registry,
         shutdown: shutdown_root.clone(),
         tracker: tracker.clone(),
         jobs: jobs_state.clone(),
@@ -445,7 +444,7 @@ async fn run_with_config_listener_and_job_context(
                             continue;
                         };
                         let old = reload_state.limits.load();
-                        match config::load_reload_config(path, reload_state.jobs.is_some()) {
+                        match super::config::load_reload_config(path, reload_state.jobs.is_some()) {
                             Ok(new_limits) => {
                                 if let Some(ref rl) = reload_limiter
                                     && (old.rate_limit_per_minute
@@ -481,32 +480,7 @@ async fn run_with_config_listener_and_job_context(
         })
     };
 
-    // Protected sub-router: /v1/* and the /v1/ws WebSocket — all subject to
-    // the origin allowlist and (when enabled) the per-IP rate limiter.
-    // `/metrics` is intentionally NOT here: it lives on its own loopback
-    // listener (see below) so telemetry is never exposed to allowlisted
-    // browser origins nor throttled by the per-IP limiter.
-    let upload_capacity = state.engine.load().pool_for_batch().total();
-    let admission = super::upload::UploadAdmission::new(
-        upload_capacity,
-        config::pool_retry_after_secs(&config.limits),
-    );
-    tracing::info!(
-        upload_capacity,
-        body_limit_bytes = config.limits.body_limit_bytes,
-        "HTTP upload admission enabled (boot-time limits)"
-    );
-    let protected = router::protected_v1_router(config.limits.jobs_enabled, admission);
-
-    let protected = protected
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            middleware::http_metrics_middleware,
-        ))
-        .with_state(state.clone());
-
-    let protected = if let Some(limiter_swap) = rate_limiter_swap {
-        let evict_limiter = limiter_swap.clone();
+    if let Some(evict_limiter) = rate_limiter_swap.clone() {
         let evict_cancel = shutdown_root.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -524,22 +498,9 @@ async fn run_with_config_listener_and_job_context(
                 }
             }
         });
+    }
 
-        let trust_proxy = config.trust_proxy;
-        let layer_metrics = metrics_registry.clone();
-        protected.layer(axum::middleware::from_fn(move |req, next: Next| {
-            let limiter = limiter_swap.load_full();
-            let metrics = layer_metrics.clone();
-            async move {
-                let Some(limiter) = limiter else {
-                    return next.run(req).await;
-                };
-                rate_limit::rate_limit_middleware(limiter, trust_proxy, metrics, req, next).await
-            }
-        }))
-    } else {
-        protected
-    };
+    let protected = router::protected_routes(&config, &state, rate_limiter_swap);
 
     // Clone the *swap handle* (not a snapshot) before `state` is consumed by
     // `with_state` so the shutdown closure can close the pools of whichever
