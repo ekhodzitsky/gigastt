@@ -1,47 +1,23 @@
-//! Job types and in-memory store for the async transcription queue.
+//! Job persistence contract, status views and in-memory FIFO storage.
 
-use bytes::Bytes;
-use serde::{Deserialize, Serialize};
+mod job;
+#[cfg(test)]
+mod tests;
+
+use parking_lot::Mutex;
+use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
-use parking_lot::Mutex;
 
 use super::super::config::RuntimeLimits;
-use super::super::file_input::ExportParams;
-use super::events::{JobEvent, JobEventSender};
+use super::events::JobEventSender;
+#[cfg(test)]
+pub(crate) use job::MAX_JOB_EVENT_SUBSCRIBERS;
+pub use job::{Job, JobStatus, JobTransition, TransitionOutcome};
 
 /// Object-safe boxed future returned by [`JobStore`] methods.
 pub type JobStoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Lifecycle status of a transcription job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobStatus {
-    /// Waiting for a worker slot.
-    Queued,
-    /// Currently holding a triplet and transcribing.
-    Processing,
-    /// Finished successfully; result is available.
-    Done,
-    /// Failed after exhausting retries.
-    Failed,
-    /// Cancelled by the client or by shutdown.
-    Cancelled,
-}
-
-impl JobStatus {
-    /// Whether the job has reached a terminal state.
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled
-        )
-    }
-}
 
 /// Public status response for `GET /v1/jobs/{id}`.
 #[derive(Debug, Clone, Serialize)]
@@ -81,189 +57,6 @@ fn job_status_metadata(job: &Job) -> JobStatusResponse {
         error: job.error.clone(),
         partial: None,
     }
-}
-
-/// A transcription job.
-#[derive(Debug, Clone)]
-pub struct Job {
-    pub id: String,
-    pub status: JobStatus,
-    /// Raw uploaded audio bytes.
-    pub body: Bytes,
-    /// Export / post-processing parameters captured at submission.
-    pub params: ExportParams,
-    pub created_at: f64,
-    pub updated_at: f64,
-    pub processed_seconds: f64,
-    /// Total audio duration in seconds, set once the body is decoded.
-    pub total_seconds: f64,
-    /// Number of execution attempts made so far.
-    pub attempts: u32,
-    /// Populated when status becomes `Done`.
-    pub result: Option<gigastt_core::inference::TranscribeResult>,
-    /// Why speakers were or were not labeled, recorded when the run finishes and
-    /// only when `?diarization=true` was submitted. `GET /v1/jobs/{id}/result`
-    /// turns it into the same capability notice the synchronous endpoint
-    /// attaches, so an async job cannot answer with silently empty speaker
-    /// fields either. `None` when diarization was not requested.
-    pub diarization: Option<gigastt_core::inference::DiarizationOutcome>,
-    /// Populated when status becomes `Failed`.
-    pub error: Option<String>,
-    /// Active SSE listeners.
-    pub event_channels: Vec<JobEventSender>,
-    /// Set during inference. DELETE requests cancellation at the next decode step.
-    /// This live handle is never serialized and is cleared on exit or retry.
-    pub abort: Option<Arc<AtomicBool>>,
-    /// Shared with a blocking run, so late cancellation can still publish its
-    /// final partial after the watchdog has already returned to the worker.
-    pub partial: Option<Arc<gigastt_core::inference::TranscriptSnapshot>>,
-}
-
-/// Upper bound on simultaneous SSE listeners per job. Dead channels are
-/// pruned on subscribe and on broadcast, but broadcasts can be ≥500 ms apart
-/// (and rarer for a queued job), so a connect/disconnect flood could otherwise
-/// accumulate listeners faster than they get cleaned up.
-pub(crate) const MAX_JOB_EVENT_SUBSCRIBERS: usize = 32;
-
-impl Job {
-    /// Create a new queued job.
-    pub fn queued(body: Bytes, params: ExportParams) -> Self {
-        let now = gigastt_core::inference::now_timestamp();
-        Self {
-            id: uuid::Uuid::now_v7().to_string(),
-            status: JobStatus::Queued,
-            body,
-            params,
-            created_at: now,
-            updated_at: now,
-            processed_seconds: 0.0,
-            total_seconds: 0.0,
-            attempts: 0,
-            result: None,
-            diarization: None,
-            error: None,
-            event_channels: Vec::new(),
-            abort: None,
-            partial: None,
-        }
-    }
-
-    /// Apply metadata and publish the corresponding event while the store
-    /// owns its mutation lock. Queue bookkeeping belongs to the store.
-    fn transition(&mut self, transition: JobTransition) -> TransitionOutcome {
-        let allowed = match &transition {
-            JobTransition::Start => self.status == JobStatus::Queued,
-            JobTransition::Cancel => !self.status.is_terminal(),
-            _ => self.status == JobStatus::Processing,
-        };
-        if !allowed {
-            return TransitionOutcome::Rejected(self.status);
-        }
-        match transition {
-            JobTransition::Start => {
-                self.status = JobStatus::Processing;
-                self.attempts += 1;
-            }
-            JobTransition::Complete(result) => {
-                self.status = JobStatus::Done;
-                self.processed_seconds = result.duration_s;
-                self.result = Some(result);
-                self.partial = None;
-            }
-            JobTransition::Fail(error) => {
-                self.status = JobStatus::Failed;
-                self.error = Some(error);
-            }
-            JobTransition::Retry => {
-                self.status = JobStatus::Queued;
-                self.abort = None;
-            }
-            JobTransition::Cancel => {
-                self.status = JobStatus::Cancelled;
-                if let Some(abort) = &self.abort {
-                    abort.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-        self.updated_at = gigastt_core::inference::now_timestamp();
-        if self.status.is_terminal() {
-            self.body = Bytes::new();
-            self.abort = None;
-        }
-        let event = self.terminal_event().unwrap_or(JobEvent::Progress {
-            percent: 0,
-            processed_seconds: 0.0,
-        });
-        self.broadcast(event);
-        TransitionOutcome::Applied
-    }
-
-    fn terminal_event(&self) -> Option<JobEvent> {
-        match self.status {
-            JobStatus::Done => Some(JobEvent::Done),
-            JobStatus::Failed => Some(JobEvent::Failed {
-                error: self
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Transcription failed.".into()),
-            }),
-            JobStatus::Cancelled => Some(JobEvent::Cancelled),
-            _ => None,
-        }
-    }
-
-    /// Publish while holding the store mutation lock; never restore a stale
-    /// subscriber list or send progress after a terminal transition.
-    pub(crate) fn broadcast(&mut self, event: JobEvent) {
-        let compatible = matches!(
-            (&event, self.status),
-            (JobEvent::Done, JobStatus::Done)
-                | (JobEvent::Failed { .. }, JobStatus::Failed)
-                | (JobEvent::Cancelled, JobStatus::Cancelled)
-        ) || (!event.is_terminal() && !self.status.is_terminal());
-        if !compatible {
-            return;
-        }
-        self.event_channels
-            .retain(|tx| tx.publish(event.clone()) && !event.is_terminal());
-    }
-
-    /// Register an SSE listener, pruning closed channels first. When the
-    /// subscriber cap is reached, the oldest listener is evicted (its stream
-    /// ends) so a connect/disconnect flood cannot grow the list without bound.
-    pub(crate) fn subscribe(&mut self, tx: JobEventSender) {
-        if let Some(event) = self.terminal_event() {
-            let _ = tx.publish(event);
-            return;
-        }
-        self.event_channels.retain(|tx| !tx.is_closed());
-        if self.event_channels.len() >= MAX_JOB_EVENT_SUBSCRIBERS {
-            self.event_channels.remove(0);
-        }
-        self.event_channels.push(tx);
-    }
-}
-
-/// Guarded metadata transitions. Runtime handles are registered separately.
-pub enum JobTransition {
-    /// Claim a queued job and count this attempt.
-    Start,
-    /// Finish a processing job successfully.
-    Complete(gigastt_core::inference::TranscribeResult),
-    /// Fail a processing job with a sanitized public error.
-    Fail(String),
-    /// Requeue a processing job without releasing its upload.
-    Retry,
-    /// Cancel a queued or processing job and signal its runtime handle.
-    Cancel,
-}
-
-/// Result observed under the same lock as the attempted transition.
-#[derive(Debug, PartialEq, Eq)]
-pub enum TransitionOutcome {
-    Applied,
-    Rejected(JobStatus),
-    Missing,
 }
 
 /// Atomic admission rejected the upload because the queue is full.
@@ -593,51 +386,6 @@ impl InMemoryJobStore {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(id) {
             job.job.updated_at -= seconds;
-        }
-    }
-}
-
-#[cfg(test)]
-mod polling_benchmark {
-    use super::*;
-
-    #[test]
-    #[ignore = "synthetic lock-hold benchmark; run explicitly with --nocapture"]
-    fn benchmark_completed_status_lock_hold() {
-        let store = InMemoryJobStore::new(RuntimeLimits::default());
-        let mut job = Job::queued(Bytes::new(), ExportParams::default());
-        job.status = JobStatus::Done;
-        job.result = Some(gigastt_core::inference::TranscribeResult {
-            text: "x".repeat(8 * 1024 * 1024),
-            words: vec![],
-            duration_s: 1.0,
-            confidence: None,
-        });
-        let id = job.id.clone();
-        store.jobs.lock().insert(id.clone(), JobEntry::legacy(job));
-        for legacy in [true, false] {
-            let mut elapsed = std::time::Duration::ZERO;
-            for _ in 0..200 {
-                let jobs = store.jobs.lock();
-                let started = std::time::Instant::now();
-                let job = &jobs.get(&id).unwrap().job;
-                if legacy {
-                    let snapshot = std::hint::black_box(job.clone());
-                    elapsed += started.elapsed();
-                    drop(jobs);
-                    drop(snapshot);
-                } else {
-                    let snapshot =
-                        std::hint::black_box((job_status_metadata(job), job.partial.clone()));
-                    elapsed += started.elapsed();
-                    drop(jobs);
-                    drop(snapshot);
-                }
-            }
-            eprintln!(
-                "legacy={legacy} mean_lock_hold_ns={}",
-                elapsed.as_nanos() / 200
-            );
         }
     }
 }

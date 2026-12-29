@@ -17,7 +17,7 @@ use super::super::file_transcribe::{
 use super::super::transcription_control::{WatchdogOutcome, await_transcription_watchdog};
 use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
-use super::store::{JobStatus, JobStore};
+use super::store::{Job, JobStatus, JobStore};
 
 /// Batch inference executor with timer-based progress.
 #[derive(Clone)]
@@ -94,6 +94,100 @@ pub(super) fn validate_file_zero_context_params(params: &ExportParams) -> anyhow
     Ok(())
 }
 
+async fn prepare_file(
+    params: &ExportParams,
+    body: &Bytes,
+    engine: &Engine,
+    limits: &RuntimeLimits,
+) -> anyhow::Result<(FileTranscribeOpts, f64)> {
+    let invalid = |reason: &str| anyhow::anyhow!("Invalid input: {reason}");
+    let raw = params
+        .raw_codec()
+        .map_err(|_| invalid("incompatible audio parameters"))?;
+    let duration = if let Some((codec, rate)) = raw {
+        // G.722 carries two 16 kHz samples per byte even with the 8 kHz SDP clock.
+        let bytes_per_sec = match codec {
+            TelephonyCodec::G722 => 8000,
+            _ => rate,
+        };
+        body.len() as f64 / f64::from(bytes_per_sec)
+    } else {
+        // Probe only headers. Unknown duration keeps progress at zero percent.
+        let bytes = body.clone();
+        tokio::task::spawn_blocking(move || probe_duration_bytes(bytes))
+            .await
+            .map_err(|e| anyhow::anyhow!("audio probe task panicked: {e}"))?
+            .ok()
+            .flatten()
+            .unwrap_or(0.0)
+    };
+    let opts = FileTranscribeOpts::validated(params, engine, raw, limits.max_audio_secs_opt())
+        .map_err(|error| match error {
+            FileOptionError::Variant => anyhow::anyhow!("Requested model variant is not loaded"),
+            FileOptionError::Override(e) => invalid(e.message()),
+            FileOptionError::Hotwords(e) => invalid(e.message()),
+        })?;
+    Ok((opts, duration))
+}
+
+struct Attempt {
+    engine: Arc<Engine>,
+    body: Bytes,
+    opts: FileTranscribeOpts,
+    abort: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
+}
+
+impl Attempt {
+    async fn register(&mut self, publisher: &ProgressPublisher) -> anyhow::Result<()> {
+        let duration = publisher.total_seconds;
+        let abort = self.abort.clone();
+        let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
+        self.opts.partial = Some(partial.clone());
+        self.opts.progress_channels = Some(publisher.channels.clone());
+        let update = Box::new(move |job: &mut Job| match job.status {
+            JobStatus::Cancelled => abort.store(true, Ordering::Relaxed),
+            JobStatus::Processing => {
+                job.total_seconds = duration;
+                job.abort = Some(abort);
+                job.partial = Some(partial);
+            }
+            _ => {}
+        });
+        publisher.store.update(&publisher.id, update).await
+    }
+
+    async fn run(
+        mut self,
+        executor: &RealJobExecutor,
+        limits: &RuntimeLimits,
+    ) -> anyhow::Result<TranscribeResult> {
+        let wait = limits.pool_checkout_timeout_secs;
+        let mut reservation = executor
+            .reserve_batch(&self.engine, &self.abort, wait)
+            .await?;
+        let seconds = limits.inference_timeout_secs;
+        let span = tracing::Span::current();
+        self.opts.abort = Some(self.abort.clone());
+        self.opts.progress = Some(self.progress.clone());
+        self.opts.file_zero_context = executor.file_zero_context;
+        let handle = tokio::task::spawn_blocking(move || {
+            let _enter = span.enter();
+            run_file_transcribe_blocking(&self.engine, self.body, &mut reservation, &self.opts)
+        });
+
+        let shutdown = &executor.shutdown;
+        match await_transcription_watchdog(handle, &self.progress, &self.abort, seconds, shutdown)
+            .await
+        {
+            WatchdogOutcome::Joined(r) => r
+                .map_err(|e| anyhow::anyhow!("spawn_blocking join error: {e}"))?
+                .map_err(anyhow::Error::from),
+            WatchdogOutcome::TimedOut => Err(anyhow::anyhow!("inference_timeout")),
+        }
+    }
+}
+
 impl JobExecution for RealJobExecutor {
     async fn execute(
         &self,
@@ -104,118 +198,35 @@ impl JobExecution for RealJobExecutor {
     ) -> anyhow::Result<TranscribeResult> {
         let engine = self.engine.load_full();
         let limits = self.limits.load();
-
         if self.file_zero_context {
             validate_file_zero_context_params(&params)?;
         }
-
-        let invalid = |reason: &str| anyhow::anyhow!("Invalid input: {reason}");
-        let raw_codec = params
-            .raw_codec()
-            .map_err(|_| invalid("incompatible audio parameters"))?;
-        let total_seconds = if let Some((codec, rate)) = raw_codec {
-            // G.722 carries two 16 kHz samples per byte, including with the 8 kHz SDP clock.
-            let bytes_per_sec = match codec {
-                TelephonyCodec::G722 => 8000,
-                _ => rate,
-            };
-            body.len() as f64 / f64::from(bytes_per_sec)
-        } else {
-            // Only probe container headers. Unknown duration keeps progress at zero percent.
-            let bytes = body.clone();
-            tokio::task::spawn_blocking(move || probe_duration_bytes(bytes))
-                .await
-                .map_err(|e| anyhow::anyhow!("audio probe task panicked: {e}"))?
-                .ok()
-                .flatten()
-                .unwrap_or(0.0)
+        let (opts, total_seconds) = prepare_file(&params, &body, &engine, &limits).await?;
+        let mut attempt = Attempt {
+            engine,
+            body,
+            opts,
+            abort: Arc::default(),
+            progress: Arc::default(),
         };
-
-        let mut file_opts =
-            FileTranscribeOpts::validated(&params, &engine, raw_codec, limits.max_audio_secs_opt())
-                .map_err(|error| match error {
-                    FileOptionError::Variant => {
-                        anyhow::anyhow!("Requested model variant is not loaded")
-                    }
-                    FileOptionError::Override(e) => invalid(e.message()),
-                    FileOptionError::Hotwords(e) => invalid(e.message()),
-                })?;
-
-        // DELETE and shutdown signal the same abort flag to the blocking decode.
-        let abort = Arc::new(AtomicBool::new(false));
-        let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
-        let progress = Arc::new(AtomicU64::new(0));
-        let progress_channels = Arc::new(AtomicU64::new(1));
-        store
-            .update(id, {
-                let abort = abort.clone();
-                let partial = partial.clone();
-                Box::new(move |j| match j.status {
-                    JobStatus::Cancelled => abort.store(true, Ordering::Relaxed),
-                    JobStatus::Processing => {
-                        j.total_seconds = total_seconds;
-                        j.abort = Some(abort);
-                        j.partial = Some(partial);
-                    }
-                    _ => {}
-                })
-            })
-            .await?;
-
-        // Dropping the sender also stops publication if the executor is dropped.
-        let (stop_progress, stopped) = tokio::sync::oneshot::channel();
         let publisher = ProgressPublisher {
             id: id.to_owned(),
             store: store.clone(),
-            samples: progress.clone(),
-            channels: progress_channels.clone(),
+            samples: attempt.progress.clone(),
+            channels: Arc::new(AtomicU64::new(1)),
             total_seconds,
         };
-        let progress_handle = tokio::spawn(publisher.run(stopped));
-
+        attempt.register(&publisher).await?;
         let diar_sink = (params.diarization == Some(true)).then(Arc::default);
-
-        // Capture early returns so every inference exit cancels and joins the publisher.
-        let inference_result: anyhow::Result<TranscribeResult> = async {
-            let wait = limits.pool_checkout_timeout_secs;
-            let mut reservation = self.reserve_batch(&engine, &abort, wait).await?;
-            let seconds = limits.inference_timeout_secs;
-            let span = tracing::Span::current();
-            file_opts.abort = Some(abort.clone());
-            file_opts.partial = Some(partial);
-            file_opts.progress = Some(progress.clone());
-            file_opts.progress_channels = Some(progress_channels);
-            file_opts.diarization_outcome = diar_sink.clone();
-            file_opts.file_zero_context = self.file_zero_context;
-            let handle = tokio::task::spawn_blocking(move || {
-                let _enter = span.enter();
-                run_file_transcribe_blocking(&engine, body, &mut reservation, &file_opts)
-            });
-
-            let shutdown = &self.shutdown;
-            match await_transcription_watchdog(handle, &progress, &abort, seconds, shutdown).await {
-                WatchdogOutcome::Joined(r) => r
-                    .map_err(|e| anyhow::anyhow!("spawn_blocking join error: {e}"))?
-                    .map_err(anyhow::Error::from),
-                WatchdogOutcome::TimedOut => Err(anyhow::anyhow!("inference_timeout")),
-            }
-        }
-        .await;
-
-        drop(stop_progress);
-        if let Err(error) = progress_handle.await {
-            let panicked = error.is_panic();
-            tracing::warn!(panicked, "Job progress publisher stopped unexpectedly");
-        }
-
-        // Save any diarization outcome before the worker publishes the transcript.
+        attempt.opts.diarization_outcome = diar_sink.clone();
+        let result = publisher.during(attempt.run(self, &limits)).await;
         if let Some(outcome) = diar_sink.as_ref().and_then(|s| s.get().copied()) {
+            // This optional notice must not discard an already decoded transcript.
             let _ = store
-                .update(id, Box::new(move |j| j.diarization = Some(outcome)))
+                .update(id, Box::new(move |job| job.diarization = Some(outcome)))
                 .await;
         }
-
-        inference_result
+        result
     }
 }
 
@@ -228,6 +239,19 @@ struct ProgressPublisher {
 }
 
 impl ProgressPublisher {
+    async fn during<T>(self, inference: impl Future<Output = T>) -> T {
+        // Dropping this sender on cancellation also retires the publisher.
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(self.run(stopped));
+        let result = inference.await;
+        drop(stop);
+        if let Err(error) = handle.await {
+            let panicked = error.is_panic();
+            tracing::warn!(panicked, "Job progress publisher stopped unexpectedly");
+        }
+        result
+    }
+
     async fn run(self, mut stopped: tokio::sync::oneshot::Receiver<()>) {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -255,7 +279,7 @@ async fn publish_progress(
     (processed_seconds, percent): (f64, u32),
     warned: &mut bool,
 ) {
-    let update = Box::new(move |job: &mut super::store::Job| {
+    let update = Box::new(move |job: &mut Job| {
         if job.status == JobStatus::Processing {
             job.processed_seconds = processed_seconds;
         }
