@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use axum::Router;
 use axum::routing::get;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 fn configured_limiter(limits: &super::RuntimeLimits) -> Option<Arc<rate_limit::RateLimiter>> {
@@ -72,23 +72,31 @@ async fn watch_config(
     }
 }
 
-/// Start server with a full [`ServerConfig`] and optional programmatic
-/// shutdown signal. This is the canonical entry point — the other `run_*`
-/// helpers construct a default `ServerConfig` and dispatch here.
+/// Resolve localhost locally. Only numeric addresses may reach the listener.
+pub(super) fn bind_address(config: &ServerConfig) -> Result<SocketAddr> {
+    let host = config.host.trim();
+    let port = config.port;
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    let literal = format!("{host}:{port}");
+    literal.parse().context("Invalid host:port")
+}
+
+/// Start with the supplied [`ServerConfig`] and an optional shutdown signal.
 pub async fn run_with_config(
     engine: gigastt_core::inference::Engine,
     config: ServerConfig,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()> {
-    let addr: SocketAddr = format!("{}:{}", config.host, config.port)
-        .parse()
-        .context("Invalid host:port")?;
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = tokio::net::TcpListener::bind(bind_address(&config)?).await?;
     run_with_config_listener(engine, config, shutdown, listener).await
 }
 
-/// Share signal registration between bootstrap and direct serving. Every exit
-/// returns to the caller so it can cancel workers and release its listeners.
+/// Share shutdown handling between bootstrap and direct serving.
 pub(super) async fn wait_for_shutdown(shutdown: Option<tokio::sync::oneshot::Receiver<()>>) {
     match shutdown {
         Some(rx) => {
@@ -189,10 +197,8 @@ where
         !jobs_file_zero_context || config.limits.jobs_enabled,
         "--jobs-file-zero-context requires --enable-jobs"
     );
-    let addr: SocketAddr = format!("{}:{}", config.host, config.port)
-        .parse()
-        .context("Invalid host:port")?;
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    let listener = tokio::net::TcpListener::bind(bind_address(&config)?).await?;
+    let addr = listener.local_addr()?;
     tracing::info!("gigastt bootstrapping on http://{addr} — loading model, /health is up");
     // Keep a single signal subscription across both phases, scoped to this server.
     let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -338,23 +344,17 @@ async fn run_with_config_listener_and_job_context(
     .await
     .context("engine warmup task panicked")?;
 
-    let addr: SocketAddr = format!("{}:{}", config.host, config.port)
-        .parse()
-        .context("Invalid host:port")?;
+    let addr = listener.local_addr()?;
 
-    // Bind both listeners before starting workers. A failed metrics bind
-    // must not leave the queue or SIGHUP task holding the engine.
+    // Bind before workers start so a failed metrics bind cannot retain the engine.
     let (metrics_listener, metrics_registry) = if config.metrics_enabled {
-        let metrics_listener = tokio::net::TcpListener::bind(config.metrics_listen)
+        let target = config.metrics_listen;
+        let metrics_listener = tokio::net::TcpListener::bind(target)
             .await
-            .with_context(|| {
-                format!(
-                    "Failed to bind metrics listener on {}",
-                    config.metrics_listen
-                )
-            })?;
+            .with_context(|| format!("Failed to bind metrics listener on {target}"))?;
         let registry = Arc::new(metrics::register_server_metrics());
-        tracing::info!("Prometheus /metrics endpoint enabled");
+        let bound = metrics_listener.local_addr()?;
+        tracing::info!("  Metrics:   http://{bound}/metrics");
         (Some(metrics_listener), Some(registry))
     } else {
         (None, None)
@@ -472,7 +472,6 @@ async fn run_with_config_listener_and_job_context(
             let app = Router::new()
                 .route("/metrics", get(http::metrics))
                 .with_state(state.clone());
-            tracing::info!("  Metrics:   http://{}/metrics", config.metrics_listen);
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown_root.clone().cancelled_owned())
                 .await?;

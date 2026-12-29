@@ -229,18 +229,27 @@ async fn test_stalled_upload_cannot_hold_either_listener_past_drain() -> anyhow:
     Ok(())
 }
 
+#[test]
+fn test_bind_address_accepts_loopback_without_dns() {
+    let mut config = ServerConfig::local(1234);
+    for host in ["127.0.0.1", "LOCALHOST", "::1", "[::1]"] {
+        config.host = host.into();
+        let addr = listen::bind_address(&config).unwrap();
+        assert_eq!(addr.port(), 1234);
+        assert!(addr.ip().is_loopback());
+        assert_eq!(addr.is_ipv6(), host.contains(':'));
+    }
+    config.host = "localhost.example".into();
+    assert!(listen::bind_address(&config).is_err());
+}
+
 #[tokio::test]
 async fn test_run_with_shutdown_starts_and_stops() {
     let (engine, _tmp) = mock_engine();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let handle =
-        tokio::spawn(
-            async move { run_with_shutdown(engine, 0, "127.0.0.1", Some(shutdown_rx)).await },
-        );
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let _ = shutdown_tx.send(());
-    let result = handle.await.expect("join");
-    assert!(result.is_ok(), "server should stop gracefully");
+    let server = tokio::spawn(run_with_shutdown(engine, 0, "localhost", Some(shutdown_rx)));
+    shutdown_tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -324,7 +333,8 @@ async fn start_boot(
     shutdown: tokio::sync::oneshot::Receiver<()>,
     release: tokio::sync::oneshot::Receiver<Result<gigastt_core::inference::Engine>>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    let config = ServerConfig::local(addr.port());
+    let mut config = ServerConfig::local(addr.port());
+    config.host = "localhost".into();
     let (started, loading) = tokio::sync::oneshot::channel();
     let load = async move {
         started.send(()).unwrap();
