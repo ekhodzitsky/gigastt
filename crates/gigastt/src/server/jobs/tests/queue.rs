@@ -174,11 +174,18 @@ async fn test_queue_failed_job_releases_body_after_retries() {
     }
 }
 
-// One job per store. Extra reads after a retryable error fail, but transitions
-// still work independently, as they would on a backend with atomic writes.
+#[derive(Clone, Copy)]
+enum Fault {
+    Before,
+    After,
+    Read,
+    Unreadable,
+    Cancel,
+}
 struct SingleReadStore {
     inner: InMemoryJobStore,
     last_attempt: Mutex<u32>,
+    fault: Mutex<Option<Fault>>,
 }
 
 impl JobStore for SingleReadStore {
@@ -187,13 +194,37 @@ impl JobStore for SingleReadStore {
         id: &str,
         transition: JobTransition,
     ) -> JobStoreFuture<'a, anyhow::Result<TransitionOutcome>> {
-        self.inner.transition(id, transition)
+        let start = matches!(transition, JobTransition::Start);
+        let write = self.inner.transition(id, transition);
+        let id = id.to_owned();
+        Box::pin(async move {
+            let fault = if start { *self.fault.lock() } else { None };
+            if let Some(Fault::Before | Fault::After | Fault::Cancel) = fault {
+                self.fault.lock().take();
+                if !matches!(fault, Some(Fault::Before)) {
+                    write.await?;
+                }
+                if matches!(fault, Some(Fault::Cancel)) {
+                    self.inner.transition(&id, JobTransition::Cancel).await?;
+                }
+                anyhow::bail!("write failed")
+            }
+            write.await
+        })
     }
     fn get<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
         let read = self.inner.get(id);
         Box::pin(async move {
+            let fault = *self.fault.lock();
+            if matches!(fault, Some(Fault::Read)) {
+                self.fault.lock().take();
+                anyhow::bail!("first read failed")
+            }
+            anyhow::ensure!(!matches!(fault, Some(Fault::Unreadable)), "read failed");
             let job = read.await?;
-            if let Some(job) = &job {
+            if let Some(job) = &job
+                && job.status == JobStatus::Processing
+            {
                 let mut last = self.last_attempt.lock();
                 anyhow::ensure!(*last != job.attempts, "second read failed");
                 *last = job.attempts;
@@ -228,6 +259,7 @@ async fn test_queue_retry_limit_survives_repeated_read_failure() {
         let store = Arc::new(SingleReadStore {
             inner: InMemoryJobStore::new(test_limits()),
             last_attempt: Mutex::new(0),
+            fault: Mutex::new(None),
         });
         let mut results: Vec<_> = (0..=retries)
             .map(|_| Err(anyhow::anyhow!("worker thread panicked")))
@@ -241,5 +273,39 @@ async fn test_queue_retry_limit_survives_repeated_read_failure() {
         let _workers = spawn_workers(&backend, 1, retries, executor);
         let job = submit_and_wait(&store.inner, b"x", JobStatus::Failed).await;
         assert_eq!(job.attempts, retries + 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_claim_recovers_once_without_overriding_cancellation() {
+    use Fault::*;
+    for fault in [Before, After, Read, Cancel, Unreadable] {
+        let store = Arc::new(SingleReadStore {
+            inner: InMemoryJobStore::new(test_limits()),
+            last_attempt: Mutex::new(0),
+            fault: Mutex::new(Some(fault)),
+        });
+        let id = store.inner.create(one_job()).await.unwrap();
+        let (tx, mut rx) = job_event_channel();
+        store.inner.subscribe(&id, tx).await.unwrap();
+        let results = Arc::new(Mutex::new(vec![ok_result()]));
+        let executor = MockExecutor {
+            results: results.clone(),
+            delay_ms: 0,
+        };
+        let backend: Arc<dyn JobStore> = store.clone();
+        let _workers = spawn_workers(&backend, 2, 0, executor);
+        wait_for_start(&mut rx).await;
+        let job = store.inner.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.attempts, 1);
+        let expected = usize::from(matches!(fault, Cancel | Unreadable));
+        assert_eq!(results.lock().len(), expected);
+        assert!(matches!(
+            (rx.try_recv().unwrap(), fault),
+            (JobEvent::Done, Before | After | Read)
+                | (JobEvent::Cancelled, Cancel)
+                | (JobEvent::Failed { .. }, Unreadable)
+        ));
+        assert!(rx.is_closed() && rx.is_empty());
     }
 }
