@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
+use super::stream_watchdog::spawn_stream;
 use super::transcribe::run_file_transcription;
 
 /// POST /v1/audio/transcriptions — OpenAI-compatible file transcription.
@@ -86,29 +87,15 @@ async fn openai_transcriptions_stream(
     // Channel of pre-rendered SSE `data:` payloads (JSON events or `[DONE]`).
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
 
-    let cancel = state.shutdown.child_token();
-    let tracker = state.tracker.clone();
-    let (abort, finished) =
-        super::super::transcription_control::stream_abort(&tx, cancel.clone(), &tracker);
-    let watchdog = super::stream_watchdog::StreamWatchdog::start(
-        &state,
-        limits.inference_timeout_secs,
-        abort.clone(),
-        cancel.clone(),
-    );
-    let response_watchdog = watchdog.clone();
+    let seconds = limits.inference_timeout_secs;
     let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
     let response_partial = partial.clone();
-    let span = tracing::Span::current();
-    tracker.spawn_blocking(move || {
-        let _completion = watchdog.completion();
+    let response_watchdog = spawn_stream(&state, seconds, tx, move |watchdog, tx| {
         let _upload_lifetime = upload_lifetime;
-        let _finished = finished;
-        let _enter = span.enter();
         use super::super::openai::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload};
 
         let runtime = tokio::runtime::Handle::current();
-        let send = |payload: String| runtime.block_on(watchdog.send(&tx, payload));
+        let send = |payload: String| runtime.block_on(watchdog.send(tx, payload));
 
         let mut asm = OpenAIStreamAssembler::new();
         let report_error = |asm: &mut OpenAIStreamAssembler, code, message: &str| {
@@ -131,12 +118,12 @@ async fn openai_transcriptions_stream(
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream_state = engine.create_state(false);
-            stream_state.abort = Some(abort);
+            stream_state.abort = Some(watchdog.abort_flag());
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 
             loop {
-                if cancel.is_cancelled() {
+                if watchdog.is_cancelled() {
                     tracing::info!("OpenAI SSE transcription cancelled by shutdown");
                     return;
                 }

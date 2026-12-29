@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use super::error::{ApiError, api_error};
 use super::state::AppState;
+use super::stream_watchdog::spawn_stream;
 use super::transcribe::reserve_batch_slot;
 
 /// Samples per `process_chunk` call on file-stream paths (native SSE and
@@ -253,36 +254,13 @@ pub async fn transcribe_stream(
         Result<gigastt_core::inference::TranscriptSegment, StreamError>,
     >(16);
 
-    // The axum handler future has already returned by the time the SSE stream
-    // starts flowing, so `with_graceful_shutdown` can't observe this task. Clone
-    // the shutdown token and check it before every chunk so SIGTERM during a
-    // long transcription drops cleanly.
-    //
-    // The whole file is transcribed in one blocking task, streaming each 1 s
-    // chunk's segments out as they are produced. The independent watchdog
-    // closes stalled responses even during a native call. Output waits retain
-    // their separate bounded backpressure policy.
-    let cancel = state.shutdown.child_token();
-    let tracker = state.tracker.clone();
-    let (abort, finished) =
-        super::super::transcription_control::stream_abort(&tx, cancel.clone(), &tracker);
-    let watchdog = super::stream_watchdog::StreamWatchdog::start(
-        &state,
-        limits.inference_timeout_secs,
-        abort.clone(),
-        cancel.clone(),
-    );
-    let response_watchdog = watchdog.clone();
+    let seconds = limits.inference_timeout_secs;
     let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
     let response_partial = partial.clone();
-    let span = tracing::Span::current();
-    tracker.spawn_blocking(move || {
-        let _completion = watchdog.completion();
+    let response_watchdog = spawn_stream(&state, seconds, tx, move |watchdog, tx| {
         let _upload_lifetime = upload_lifetime;
-        let _finished = finished;
-        let _enter = span.enter();
         let runtime = tokio::runtime::Handle::current();
-        let send = |item| runtime.block_on(watchdog.send(&tx, item));
+        let send = |item| runtime.block_on(watchdog.send(tx, item));
         let report_error = |code, message: &str| {
             if !watchdog.claim_finish() {
                 return;
@@ -301,14 +279,14 @@ pub async fn transcribe_stream(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream_state = engine.create_state(false);
             stream_state.commit_policy = commit_policy;
-            stream_state.abort = Some(abort);
+            stream_state.abort = Some(watchdog.abort_flag());
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 
             // Fixed-size chunks (STREAM_CHUNK_SAMPLES), last one short — so the
             // streaming state advances with a stable cadence.
             loop {
-                if cancel.is_cancelled() {
+                if watchdog.is_cancelled() {
                     tracing::info!("SSE transcription cancelled by shutdown");
                     if !watchdog.claim_finish() {
                         return;

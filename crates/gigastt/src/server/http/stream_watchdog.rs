@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -24,8 +25,39 @@ pub(super) struct StreamWatchdog {
     cancel: CancellationToken,
 }
 
+/// Track the blocking producer after the HTTP handler returns. Keep the sender
+/// alive until completion so the response cannot observe EOF before a timeout.
+pub(super) fn spawn_stream<T: Send + 'static>(
+    state: &super::state::AppState,
+    seconds: u64,
+    tx: Sender<T>,
+    produce: impl FnOnce(&StreamWatchdog, &Sender<T>) + Send + 'static,
+) -> Arc<StreamWatchdog> {
+    let cancel = state.shutdown.child_token();
+    let (abort, finished) =
+        super::super::transcription_control::stream_abort(&tx, cancel.clone(), &state.tracker);
+    let watchdog = StreamWatchdog::start(state, seconds, abort, cancel);
+    let worker = watchdog.clone();
+    let span = tracing::Span::current();
+    state.tracker.spawn_blocking(move || {
+        let _completion = worker.completion();
+        let _finished = finished;
+        let _enter = span.enter();
+        produce(&worker, &tx);
+    });
+    watchdog
+}
+
 impl StreamWatchdog {
-    pub(super) fn start(
+    pub(super) fn abort_flag(&self) -> Arc<AtomicBool> {
+        self.abort.clone()
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn start(
         state: &super::state::AppState,
         seconds: u64,
         abort: Arc<AtomicBool>,
@@ -95,11 +127,11 @@ impl StreamWatchdog {
         }
     }
 
-    pub(super) fn completion(self: &Arc<Self>) -> Completion {
+    fn completion(self: &Arc<Self>) -> Completion {
         Completion(self.clone())
     }
 
-    pub(super) async fn send<T>(&self, tx: &tokio::sync::mpsc::Sender<T>, item: T) -> bool {
+    pub(super) async fn send<T>(&self, tx: &Sender<T>, item: T) -> bool {
         let previous = {
             let mut phase = self.phase.lock();
             match phase.0 {
@@ -157,7 +189,7 @@ impl Drop for Sending<'_> {
         *self.watchdog.phase.lock() = (self.previous, Instant::now());
     }
 }
-pub(super) struct Completion(Arc<StreamWatchdog>);
+struct Completion(Arc<StreamWatchdog>);
 impl Drop for Completion {
     fn drop(&mut self) {
         let mut phase = self.0.phase.lock();
