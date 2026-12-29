@@ -3,36 +3,93 @@ use gigastt_core::inference::EndpointMode;
 use gigastt_core::test_support::{
     FailingStreamFactory, load_rnnt_engine_with_factory, write_rnnt_layout,
 };
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_catch_unwind_preserves_ownership_across_panic() {
     let dir = tempfile::tempdir().unwrap();
     write_rnnt_layout(dir.path()).unwrap();
     let factory = FailingStreamFactory::new(false, true);
-    let engine = load_rnnt_engine_with_factory(dir.path(), 1, Box::new(factory.clone())).unwrap();
-    let mut slot = engine.pool.checkout().await.unwrap().into_owned();
+    let engine =
+        Arc::new(load_rnnt_engine_with_factory(dir.path(), 1, Box::new(factory.clone())).unwrap());
+    let slot = engine.pool.checkout().await.unwrap().into_owned();
     let mut state = engine.create_state(false);
     state.endpoint_mode = EndpointMode::Manual;
     state.endpoint_silence = EndpointSilence::new(1500).unwrap();
     state.commit_policy = CommitPolicy::OnFinalize;
     factory.arm(1);
-    let samples = vec![0.0; 16_000];
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        engine.process_chunk(&samples, &mut state, &mut slot)
-    }));
+    let worker = engine.clone();
+    let (mut decoder, result) = Decoder { state, slot }
+        .spawn(move |mut decoder| {
+            let result = decoder
+                .catch(|d| worker.process_chunk(&vec![0.0; 16_000], &mut d.state, &mut d.slot));
+            (decoder, result)
+        })
+        .await
+        .unwrap();
     assert!(result.is_err());
-    let mut fresh = engine.create_state(false);
-    transfer_session_settings(&mut state, &mut fresh);
+    assert_eq!(engine.pool.available(), 0);
+    decoder.reset(&engine);
+    let fresh = &mut decoder.state;
     assert_eq!(fresh.endpoint_mode, EndpointMode::Manual);
     assert_eq!(fresh.endpoint_silence.milliseconds(), 1500);
     assert_eq!(fresh.commit_policy, CommitPolicy::OnFinalize);
     assert!(fresh.audio_buffer.is_empty());
     factory.arm(usize::MAX);
     engine
-        .process_chunk(&samples, &mut fresh, &mut slot)
+        .process_chunk(&vec![0.0; 16_000], fresh, &mut decoder.slot)
         .unwrap();
-    drop(slot);
+    drop(decoder);
+    assert_eq!(engine.pool.available(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_cancelled_decode_retains_slot_until_worker_exits() {
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
+    for disconnect in [false, true] {
+        check_blocked_decode(&engine, disconnect).await;
+    }
+}
+
+async fn check_blocked_decode(engine: &Engine, disconnect: bool) {
+    let state = engine.create_state(false);
+    let slot = engine.pool.checkout().await.unwrap().into_owned();
+    let (release, gate) = std::sync::mpsc::channel();
+    let (start, ready) = tokio::sync::oneshot::channel();
+    let handle = Decoder { state, slot }.spawn(move |decoder| {
+        start.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+        drop(decoder);
+    });
+    ready.await.unwrap();
+    let control = StreamControl {
+        abort: &Arc::new(AtomicBool::new(false)),
+        partial: &Default::default(),
+        shutdown: &CancellationToken::new(),
+        disconnected: &CancellationToken::new(),
+        timeout_secs: 1,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
+    };
+    let pending = await_decode(handle, &control);
+    tokio::pin!(pending);
+    assert!(futures_util::poll!(&mut pending).is_pending());
+    let expected = if disconnect {
+        control.disconnected.cancel();
+        StreamAbort::Cancelled
+    } else {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        StreamAbort::Timeout
+    };
+    assert_eq!(pending.await.err(), Some(expected));
+    assert!(control.abort.load(Ordering::Relaxed));
+    assert_eq!(engine.pool.available(), 0);
+    tokio::time::resume();
+    release.send(()).unwrap();
+    let checkout = tokio::time::timeout(Duration::from_secs(2), engine.pool.checkout());
+    drop(checkout.await.unwrap().unwrap());
+    tokio::time::pause();
     assert_eq!(engine.pool.available(), 1);
 }
 
