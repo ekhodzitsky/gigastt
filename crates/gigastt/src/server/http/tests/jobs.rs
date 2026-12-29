@@ -27,16 +27,8 @@ fn jobs_state(engine: Arc<Engine>, limits: RuntimeLimits) -> Arc<AppState> {
 
 #[tokio::test]
 async fn test_submit_job_disabled_is_404() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let mut state = jobs_state(test_engine(), RuntimeLimits::default());
+    Arc::get_mut(&mut state).unwrap().jobs = None;
     let err = submit_job(State(state), Query(ExportParams::default()), short_wav())
         .await
         .expect_err("jobs disabled");
@@ -122,25 +114,13 @@ async fn test_submit_get_cancel_job_round_trip() {
 
 #[tokio::test]
 async fn test_get_job_result_returns_json_when_done() {
-    let limits = RuntimeLimits::default();
-    let store = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let state = jobs_state(test_engine(), RuntimeLimits::default());
+    let store = &state.jobs.as_ref().unwrap().store;
     let mut job = Job::queued(short_wav(), ExportParams::default());
     job.status = JobStatus::Done;
     job.result = Some(sample_export_result());
     let id = store.create(job).await.expect("create");
 
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let queue = JobQueue::new(store.clone(), 1, 0, shutdown.clone());
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(limits)),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown,
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: Some(JobServerState { store, queue }),
-    });
     let resp = get_job_result(State(state), Path(id))
         .await
         .expect("result");
@@ -171,13 +151,13 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
     let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
         .await
         .unwrap_err();
+    assert_queue_full(error).await;
+}
+
+async fn assert_queue_full(error: crate::server::http::error::ApiError) {
     let response = error.into_response();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(
-        response
-            .headers()
-            .contains_key(axum::http::header::RETRY_AFTER)
-    );
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
     let bytes = axum::body::to_bytes(response.into_body(), 1024)
         .await
         .unwrap();
@@ -280,18 +260,7 @@ async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
         let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
             .await
             .unwrap_err();
-        let response = error.into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(
-            response
-                .headers()
-                .contains_key(axum::http::header::RETRY_AFTER)
-        );
-        let bytes = axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["code"], "queue_full");
+        assert_queue_full(error).await;
     }
 }
 
