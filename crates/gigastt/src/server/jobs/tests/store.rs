@@ -1,15 +1,13 @@
 use super::*;
 
+fn upload(bytes: &'static [u8]) -> Job {
+    Job::queued(Bytes::from_static(bytes), ExportParams::default())
+}
+
 #[tokio::test]
 async fn test_in_memory_store_crud() {
     let store = InMemoryJobStore::new(test_limits());
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let id = store.create(upload(b"a")).await.unwrap();
     let job = store.get(&id).await.unwrap().unwrap();
     assert!(matches!(job.status, JobStatus::Queued));
     store
@@ -48,20 +46,9 @@ async fn test_store_capacity_limit() {
         ..test_limits()
     };
     let store = InMemoryJobStore::new(limits);
-    store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    store.create(upload(b"a")).await.unwrap();
     assert!(store.is_full().await);
-    let result = store
-        .create(Job::queued(
-            Bytes::from_static(b"b"),
-            ExportParams::default(),
-        ))
-        .await;
+    let result = store.create(upload(b"b")).await;
     assert!(result.is_err());
 }
 
@@ -129,59 +116,31 @@ async fn test_store_byte_budget_released_when_job_terminal() {
     assert!(!store.is_full().await);
 }
 
+async fn expired_job(max: usize) -> (InMemoryJobStore, String) {
+    let store = InMemoryJobStore::new(RuntimeLimits {
+        jobs_ttl_secs: 1,
+        jobs_max: max,
+        ..test_limits()
+    });
+    let id = store.create(upload(b"a")).await.unwrap();
+    store.transition(&id, JobTransition::Start).await.unwrap();
+    let done = JobTransition::Complete(ok_result().unwrap());
+    store.transition(&id, done).await.unwrap();
+    store.backdate(&id, 2.0).await;
+    (store, id)
+}
+
 #[tokio::test]
 async fn test_store_is_full_evicts_expired() {
-    let limits = RuntimeLimits {
-        jobs_ttl_secs: 1,
-        jobs_max: 1,
-        ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    store
-        .update(&id, Box::new(|j| j.status = JobStatus::Done))
-        .await
-        .unwrap();
-    store.backdate(&id, 2.0).await;
-    // is_full should evict the expired terminal job and report capacity.
+    let (store, id) = expired_job(1).await;
     assert!(!store.is_full().await);
+    assert!(store.get(&id).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn test_store_ttl_eviction() {
-    let limits = RuntimeLimits {
-        jobs_ttl_secs: 1,
-        jobs_max: 10,
-        ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    store
-        .update(&id, Box::new(|j| j.status = JobStatus::Done))
-        .await
-        .unwrap();
-    // Backdate the job by more than the 1-second TTL.
-    store.backdate(&id, 2.0).await;
-    // Creating a new job should evict the expired one.
-    store
-        .create(Job::queued(
-            Bytes::from_static(b"b"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let (store, id) = expired_job(10).await;
+    store.create(upload(b"b")).await.unwrap();
     assert!(store.get(&id).await.unwrap().is_none());
 }
 
@@ -243,13 +202,7 @@ async fn test_legacy_store_defaults_preserve_lifecycle_and_retry() {
     );
     let (tx, _rx) = job_event_channel();
     assert!(!store.subscribe("missing", tx).await.unwrap());
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let id = store.create(upload(b"audio")).await.unwrap();
     assert_eq!(store.next_queued().await.unwrap(), Some(id.clone()));
     assert_eq!(
         store.transition(&id, JobTransition::Start).await.unwrap(),
