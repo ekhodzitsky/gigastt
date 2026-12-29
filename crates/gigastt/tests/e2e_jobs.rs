@@ -136,52 +136,8 @@ async fn wait_for_job(client: &reqwest::Client, url: &str, polls: usize) -> serd
 #[tokio::test]
 async fn test_job_submit_poll_done_result() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let wav = common::generate_wav(2, 16000);
-
-    let submit = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/jobs failed")
-    })
-    .await
-    .expect("POST /v1/jobs timed out");
-
-    let job_id = accepted_job_id(submit).await;
-
-    // Poll until the job finishes.
-    let client = reqwest::Client::new();
-    let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
-    let final_status = wait_for_job(&client, &url, 120).await;
-
-    assert_eq!(
-        final_status["status"], "done",
-        "job should finish successfully: {final_status:?}"
-    );
-
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/result"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id}/result failed")
-    })
-    .await
-    .expect("GET /v1/jobs/{id}/result timed out");
-
-    assert_eq!(result.status(), 200);
-    let text = result
-        .text()
-        .await
-        .expect("result response should have text");
-    let result_body: serde_json::Value =
-        serde_json::from_str(&text).expect("result should be JSON");
-    assert!(
-        result_body["text"].is_string(),
-        "result should contain text, got: {result_body:?}"
-    );
+    let result = run_job_to_result(port, "", common::generate_wav(2, 16000), 120).await;
+    assert!(result["text"].is_string(), "missing text: {result}");
 
     let _ = shutdown.send(());
 }
@@ -319,22 +275,30 @@ async fn test_job_invalid_audio_fails_with_sanitized_error() {
 }
 
 /// Submit → poll → fetch the result, returning the parsed result body.
-async fn run_job_to_result(port: u16, query: &str, wav: Vec<u8>) -> serde_json::Value {
-    let client = reqwest::Client::new();
+async fn run_job_to_result(
+    port: u16,
+    query: &str,
+    audio: Vec<u8>,
+    polls: usize,
+) -> serde_json::Value {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
     let submit = client
         .post(format!("http://127.0.0.1:{port}/v1/jobs{query}"))
-        .body(wav)
+        .body(audio)
         .send()
         .await
         .expect("POST /v1/jobs failed");
     let job_id = accepted_job_id(submit).await;
 
     let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
-    let status = wait_for_job(&client, &url, 240).await;
+    let status = wait_for_job(&client, &url, polls).await;
     assert_eq!(status["status"], "done", "{status}");
 
     let result = client
-        .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/result"))
+        .get(format!("{url}/result"))
         .send()
         .await
         .expect("GET result failed");
@@ -354,7 +318,13 @@ async fn test_job_diarization_unavailable_is_reported() {
     let (_model_guard, dir) = common::model_dir_without_speaker();
     let (port, shutdown) = common::start_server_with_jobs(&dir, 1).await;
 
-    let asked = run_job_to_result(port, "?diarization=true", common::generate_wav(2, 16000)).await;
+    let asked = run_job_to_result(
+        port,
+        "?diarization=true",
+        common::generate_wav(2, 16000),
+        240,
+    )
+    .await;
     assert!(
         asked["text"].is_string(),
         "the transcript is still complete: {asked:?}"
@@ -365,7 +335,7 @@ async fn test_job_diarization_unavailable_is_reported() {
     );
     assert_eq!(asked["diarization"]["reason"], "no_speaker_model");
 
-    let plain = run_job_to_result(port, "", common::generate_wav(2, 16000)).await;
+    let plain = run_job_to_result(port, "", common::generate_wav(2, 16000), 240).await;
     assert!(
         plain.get("diarization").is_none(),
         "a job that never asked for diarization must keep the old response shape: {plain:?}"
