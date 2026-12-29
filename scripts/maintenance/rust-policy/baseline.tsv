@@ -778,9 +778,9 @@ crates/gigastt/src/server/ws/frames.rs | inline test | test_configure_initializa
 crates/gigastt/src/server/ws/frames.rs | inline test | test_stream_abort_sources_stop_in_flight_work | 1	1
 crates/gigastt/src/server/ws/mod.rs | arguments | handle_ws_inner | 1	7
 crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	536
-crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	71
+crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	70
 crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	170
-crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	63
+crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	51
 crates/gigastt/src/server/ws/mod.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_diagnostic_prefix_preserves_utf8_boundaries | 1	1
 crates/gigastt/src/server/ws/mod.rs | inline test | test_diagnostic_prefix_respects_byte_limit | 1	1
