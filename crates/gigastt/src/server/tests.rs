@@ -174,6 +174,45 @@ async fn wait_for_completed_job(client: &reqwest::Client, url: &str) {
 }
 
 #[tokio::test]
+async fn test_stalled_upload_cannot_hold_either_listener_past_drain() -> anyhow::Result<()> {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::timeout;
+
+    let (engine, _tmp) = mock_engine();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let metrics = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let mut config = ServerConfig::local(addr.port());
+    config.limits.shutdown_drain_secs = 1;
+    config.metrics_enabled = true;
+    config.metrics_listen = metrics;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(run_with_config_listener(engine, config, Some(rx), listener));
+    let mut client = TcpStream::connect(addr).await?;
+    // Wait for the extractor to start reading, then withhold the entire body.
+    let headers = b"POST /v1/transcribe HTTP/1.1\r\nHost: localhost\r\n\
+                    Content-Length: 80\r\nExpect: 100-continue\r\n\r\n";
+    client.write_all(headers).await?;
+    let mut interim = [0; 25];
+    timeout(Duration::from_secs(5), client.read_exact(&mut interim)).await??;
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert!(TcpStream::connect(metrics).await.is_ok());
+    tx.send(()).unwrap();
+    timeout(Duration::from_secs(2), server)
+        .await
+        .expect("one-second drain stalled")??;
+    drop(TcpListener::bind(addr).await?);
+    drop(TcpListener::bind(metrics).await?);
+    let mut response = String::new();
+    timeout(Duration::from_secs(1), client.read_to_string(&mut response)).await??;
+    assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+    assert!(response.contains("shutting_down"), "{response}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_run_with_shutdown_starts_and_stops() {
     let (engine, _tmp) = mock_engine();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -209,51 +248,90 @@ async fn test_run_with_config_listener_clamps_zero_timeout() {
         .expect("server should stop gracefully");
 }
 
-/// Exercises the non-blocking-boot orchestration end-to-end *without* a
-/// model: a `load` future that never resolves keeps the server in the
-/// bootstrap phase, so we can assert (a) `/health` answers `200` with
-/// `model:"loading"` over a real socket while "loading", and (b) a shutdown
-/// during loading returns `Ok` without ever standing up the full server.
+enum BootExit {
+    Abort,
+    Failure,
+    Shutdown,
+    Handoff,
+}
+
 #[tokio::test]
 async fn test_run_with_config_loading_bootstrap_then_shutdown() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use BootExit::*;
+    for exit in [Abort, Failure, Shutdown, Handoff] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), exercise_boot(exit))
+            .await
+            .expect("bootstrap retained the loader, signal receiver or listener");
+    }
+}
 
-    // Reserve an ephemeral port, then release it for the server to rebind.
-    let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = probe.local_addr().unwrap().port();
+async fn exercise_boot(exit: BootExit) {
+    use tokio::{net::TcpListener, sync::oneshot::channel};
+    let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = probe.local_addr().unwrap();
     drop(probe);
+    let (mut signal, shutdown) = channel();
+    let (mut gate, release) = channel();
+    let server = start_boot(addr, shutdown, release).await;
+    match exit {
+        BootExit::Abort => {
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            gate.closed().await;
+            signal.closed().await;
+        }
+        BootExit::Failure => {
+            assert!(gate.send(Err(anyhow::anyhow!("load failed"))).is_ok());
+            let err = server.await.unwrap().unwrap_err();
+            assert_eq!(err.to_string(), "load failed");
+            signal.closed().await;
+        }
+        BootExit::Shutdown => {
+            signal.send(()).unwrap();
+            server.await.unwrap().unwrap();
+            gate.closed().await;
+        }
+        BootExit::Handoff => {
+            let (engine, _tmp) = mock_engine();
+            assert!(gate.send(Ok(engine)).is_ok());
+            wait_for_handoff(addr).await;
+            signal.send(()).unwrap();
+            server.await.unwrap().unwrap();
+        }
+    }
+    drop(TcpListener::bind(addr).await.expect("port retained"));
+}
 
-    let config = ServerConfig::local(port);
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let load = std::future::pending::<Result<gigastt_core::inference::Engine>>();
-    let handle =
-        tokio::spawn(async move { run_with_config_loading(config, Some(shutdown_rx), load).await });
+async fn start_boot(
+    addr: std::net::SocketAddr,
+    shutdown: tokio::sync::oneshot::Receiver<()>,
+    release: tokio::sync::oneshot::Receiver<Result<gigastt_core::inference::Engine>>,
+) -> tokio::task::JoinHandle<Result<()>> {
+    let config = ServerConfig::local(addr.port());
+    let (started, loading) = tokio::sync::oneshot::channel();
+    let load = async move {
+        started.send(()).unwrap();
+        release.await.unwrap()
+    };
+    let server = tokio::spawn(run_with_config_loading(config, Some(shutdown), load));
+    loading.await.unwrap();
+    let health = reqwest::get(format!("http://{addr}/health")).await.unwrap();
+    assert_eq!(health.status(), 200);
+    let data: serde_json::Value = health.json().await.unwrap();
+    assert_eq!(data["model"], "loading");
+    server
+}
 
-    // Give it a beat to bind and start the bootstrap accept loop.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-
-    // /health is up during loading and reports the bootstrap placeholder.
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
-        .await
-        .expect("bootstrap listener should accept connections during load");
-    stream
-        .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
-        .await
-        .unwrap();
-    let mut buf = Vec::new();
-    stream.read_to_end(&mut buf).await.unwrap();
-    let resp = String::from_utf8_lossy(&buf);
-    assert!(resp.starts_with("HTTP/1.1 200 OK"), "got: {resp}");
-    assert!(resp.contains("\"model\":\"loading\""), "got: {resp}");
-
-    // A shutdown signal during loading must unwind cleanly.
-    let _ = shutdown_tx.send(());
-    let result = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
-        .await
-        .expect("loading server did not stop within the timeout")
-        .expect("join");
-    assert!(
-        result.is_ok(),
-        "loading server should stop gracefully: {result:?}"
-    );
+async fn wait_for_handoff(addr: std::net::SocketAddr) {
+    loop {
+        let ready = reqwest::get(format!("http://{addr}/ready")).await.unwrap();
+        match ready.status().as_u16() {
+            200 => return,
+            503 => assert_eq!(
+                ready.json::<serde_json::Value>().await.unwrap()["reason"],
+                "initializing"
+            ),
+            code => panic!("unexpected readiness status {code}"),
+        }
+    }
 }
