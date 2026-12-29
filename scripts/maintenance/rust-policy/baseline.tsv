@@ -734,7 +734,6 @@ crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_
 crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_startup_requires_jobs | 1	1
 crates/gigastt/src/server/metrics.rs | function lines | render_prometheus | 1	50
 crates/gigastt/src/server/middleware.rs | function lines | origin_middleware | 1	61
-crates/gigastt/src/server/middleware/tests.rs | function lines | test_origin_middleware_integration | 1	97
 crates/gigastt/src/server/openai/mod.rs | file lines | - | 1	494
 crates/gigastt/src/server/openai/mod.rs | function lines | apply_openai_form_field | 1	50
 crates/gigastt/src/server/openai/mod.rs | function lines | parse_openai_multipart_mode | 1	101
