@@ -24,6 +24,7 @@ async fn expect_final(stream: &mut WsStream, timeout_secs: u64) -> serde_json::V
             .expect("ws error");
         let text = msg.into_text().expect("expected text message");
         let value: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
+        assert!(value.get("native_delta").is_none());
         match value["type"].as_str().unwrap_or("") {
             "partial" => continue,
             "final" => return value,
@@ -70,11 +71,7 @@ async fn test_ws_commit_policies_preserve_legacy_text_through_window_slides() {
                 .await
                 .unwrap();
         }
-        sink.send(Message::Text(
-            serde_json::json!({"type":"stop"}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+        send_stop(&mut sink).await;
         let final_text = tokio::time::timeout(Duration::from_secs(60), async {
             let mut committed = String::new();
             let mut partials = 0;
@@ -220,11 +217,7 @@ async fn test_ws_accepts_legacy_protocol_configure() {
         ))
         .await
         .unwrap();
-        sink.send(Message::Text(
-            serde_json::json!({"type":"stop"}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+        send_stop(&mut sink).await;
         let message = tokio::time::timeout(Duration::from_secs(5), stream.next())
             .await
             .unwrap()
@@ -277,29 +270,8 @@ async fn test_ws_audio_produces_final() {
     // Send Stop
     send_stop(&mut sink).await;
 
-    // Drain any Partial messages; we only care about Final
-    loop {
-        let msg = tokio::time::timeout(Duration::from_secs(30), stream.next())
-            .await
-            .expect("timeout waiting for Final")
-            .expect("stream ended")
-            .expect("ws error");
-
-        let text = msg.into_text().expect("expected text message");
-        let v: serde_json::Value = serde_json::from_str(&text).expect("expected JSON");
-        assert!(v.get("native_delta").is_none());
-        match v["type"].as_str().unwrap_or("") {
-            "partial" => continue,
-            "final" => {
-                assert!(
-                    v["text"].is_string(),
-                    "Final message should have a text field"
-                );
-                break;
-            }
-            other => panic!("Unexpected message type: {other}, full: {text}"),
-        }
-    }
+    let final_msg = expect_final(&mut stream, 30).await;
+    assert!(final_msg["text"].is_string(), "Final must contain text");
 }
 
 // ---------------------------------------------------------------------------
@@ -487,43 +459,17 @@ async fn test_ws_concurrent_4_clients() {
     // pool size is 2 since v2.3, which would hang clients 3 and 4.
     let (port, _shutdown) = common::start_server_with_pool(&model_dir, 4).await;
 
-    let url = format!("ws://127.0.0.1:{port}/v1/ws");
-
     let mut handles = Vec::new();
     for i in 0..4usize {
-        let url = url.clone();
         handles.push(tokio::spawn(async move {
-            let (ws, _) = tokio_tungstenite::connect_async(&url)
-                .await
-                .unwrap_or_else(|e| panic!("Client {i} failed to connect: {e}"));
-            let (mut sink, mut stream) = ws.split();
-
-            // Should receive Ready
-            let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
-                .await
-                .expect("timeout waiting for Ready")
-                .expect("stream ended")
-                .expect("ws error");
-            let text = msg.into_text().unwrap();
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(v["type"], "ready", "Client {i} did not receive Ready");
-
-            // Send Stop
+            let (mut sink, mut stream, _) = common::ws_connect(port).await;
             send_stop(&mut sink).await;
-
-            // Should receive Final
             let msg = tokio::time::timeout(Duration::from_secs(10), stream.next())
                 .await
                 .expect("timeout waiting for Final")
                 .expect("stream ended")
                 .expect("ws error");
-            let text = msg.into_text().unwrap();
-            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(
-                v["type"], "final",
-                "Client {i} did not receive Final after Stop"
-            );
-
+            common::assert_msg_type(msg, "final");
             i
         }));
     }
@@ -1465,11 +1411,7 @@ async fn test_ws_endpoint_override_survives_reconfigure_and_file_output_unchange
                 .await
                 .unwrap();
         }
-        sink.send(Message::Text(
-            serde_json::json!({"type":"stop"}).to_string().into(),
-        ))
-        .await
-        .unwrap();
+        send_stop(&mut sink).await;
         let finals = tokio::time::timeout(Duration::from_secs(60), async {
             let mut finals = Vec::new();
             while let Some(msg) = stream.next().await {

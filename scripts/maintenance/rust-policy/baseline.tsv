@@ -853,12 +853,10 @@ crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_poo
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_sse_stream | 1	51
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_sse_stream_terminates_cleanly | 1	49
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_ws_emits_final_and_close | 1	58
-crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1530
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_audio_produces_final | 1	56
+crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1472
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_close_during_decode_releases_pool | 1	49
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_commit_policies_preserve_legacy_text_through_window_slides | 1	68
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_concurrent_4_clients | 1	55
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_survives_reconfigure_and_file_output_unchanged | 1	84
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_commit_policies_preserve_legacy_text_through_window_slides | 1	64
+crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_survives_reconfigure_and_file_output_unchanged | 1	80
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_final_punctuated_with_punctuator | 1	46
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_survives_diarization_reconfigure | 1	44
