@@ -5,6 +5,7 @@ use super::super::json_text;
 use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::SinkExt;
+use gigastt_core::inference::audio;
 use gigastt_core::inference::{
     CommitPolicy, EndpointSilence, Engine, SessionTriplet, StreamingState,
 };
@@ -136,6 +137,26 @@ pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) 
 /// Beyond this the connection is closed to prevent CPU / queue spam.
 const MAX_EMPTY_FRAMES_PER_SESSION: usize = 1_000;
 
+#[derive(Default)]
+pub(super) struct AudioInput {
+    rate: Option<u32>,
+    started: bool,
+    carry: Option<u8>,
+}
+
+impl AudioInput {
+    fn decode(&mut self, data: &[u8], peer: SocketAddr) -> Vec<f32> {
+        // One byte closes Configure even when the first sample spans two frames.
+        self.started = true;
+        let mut samples = Vec::new();
+        audio::parse_pcm16_with_carry_into(data, &mut self.carry, &mut samples);
+        if self.carry.is_some() {
+            tracing::warn!(%peer, bytes = data.len(), "Odd-length PCM stream, deferring 1 byte");
+        }
+        samples
+    }
+}
+
 /// Carry session settings and control handles across a reset, never decoder buffers.
 fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingState) {
     fresh.punctuation = old.punctuation;
@@ -147,21 +168,17 @@ fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingStat
     fresh.partial = old.partial.take();
 }
 
-/// Decode PCM16 off the reactor. Return the reservation even after an inference
-/// panic so the session can resume with fresh decoder state.
-#[allow(clippy::too_many_arguments, reason = "Reuse borrowed PCM buffers")]
+/// Run inference off the reactor, returning the reservation even after a panic.
+#[allow(clippy::too_many_arguments, reason = "Pass session borrows explicitly")]
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
     state_opt: &mut Option<StreamingState>,
     reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
-    audio_received: &mut bool,
+    input: &mut AudioInput,
     empty_frame_count: &mut usize,
-    client_sample_rate: u32,
-    pending_byte: &mut Option<u8>,
     peer: SocketAddr,
     data: axum::body::Bytes,
-    pcm_decode_buf: &mut Vec<f32>,
     metrics: Option<&Arc<super::super::metrics::MetricsRegistry>>,
     control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
@@ -178,34 +195,19 @@ pub(super) async fn handle_binary_frame(
             super::close_socket(sink, 1008, "policy violation").await;
             return Err(anyhow::anyhow!("Empty frame limit exceeded"));
         }
-        tracing::debug!(
-            "Empty binary frame from {peer}, skipping ({empty_frame_count}/{MAX_EMPTY_FRAMES_PER_SESSION})"
-        );
+        tracing::debug!(%peer, count = *empty_frame_count, "Skipping empty binary frame");
         return Ok(FrameOutcome::Continue);
     }
-    *audio_received = true;
-
-    // Delegate carry-byte logic to the extracted pure function so it
-    // can be property-tested independently of the async handler.
-    gigastt_core::inference::audio::parse_pcm16_with_carry_into(
-        &data,
-        pending_byte,
-        pcm_decode_buf,
-    );
-    if pending_byte.is_some() {
-        tracing::warn!(
-            "Odd-length PCM stream from {peer}: {} bytes, deferring 1 byte",
-            data.len()
-        );
-    }
+    let samples = input.decode(&data, peer);
+    let client_sample_rate = input.rate.unwrap_or(super::DEFAULT_SAMPLE_RATE);
     let samples_16k = if client_sample_rate == 16000 {
-        std::mem::take(pcm_decode_buf)
+        samples
     } else {
         let state_ref = state_opt
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("Streaming state lost"))?;
         gigastt_core::inference::audio::resample_with_cache(
-            std::mem::take(pcm_decode_buf),
+            samples,
             gigastt_core::inference::audio::SampleRate(client_sample_rate),
             gigastt_core::inference::audio::SampleRate(16000),
             &mut state_ref.resampler,
@@ -356,13 +358,11 @@ fn parse_stream_options(
 }
 
 /// Apply session overrides before the first audio frame.
-#[allow(clippy::too_many_arguments, reason = "Pair decoder with pool slot")]
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
     state_opt: &mut Option<StreamingState>,
-    client_sample_rate: &mut u32,
-    audio_received: bool,
+    input: &mut AudioInput,
     message: super::ClientMessage,
     peer: SocketAddr,
     control: &StreamControl<'_>,
@@ -382,7 +382,7 @@ pub(super) async fn handle_configure_message(
     else {
         return Ok(FrameOutcome::Continue);
     };
-    if audio_received {
+    if input.started {
         let error = ServerMessage::Error {
             message: "Configure must be sent before first audio frame".into(),
             code: "configure_too_late".into(),
@@ -424,7 +424,7 @@ pub(super) async fn handle_configure_message(
         };
     if let Some(rate) = sample_rate {
         if SUPPORTED_RATES.contains(&rate) {
-            *client_sample_rate = rate;
+            input.rate = Some(rate);
             tracing::info!("Client {peer} configured sample rate: {rate}Hz");
         } else {
             send_server_message(

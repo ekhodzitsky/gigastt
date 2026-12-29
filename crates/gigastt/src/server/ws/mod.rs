@@ -335,14 +335,8 @@ async fn handle_ws_inner(
     stream_state.partial = Some(partial.clone());
     let mut state_opt = Some(stream_state);
     let mut reservation = Some(reservation);
-    let mut client_sample_rate: u32 = DEFAULT_SAMPLE_RATE;
-    let mut audio_received = false;
-    let mut empty_frame_count: usize = 0;
-    // Carries the trailing odd byte across PCM16 frames so clients
-    // that split their streams on odd boundaries don't accumulate a
-    // 1-sample phase shift in the decoded audio.
-    let mut pending_byte: Option<u8> = None;
-    let mut pcm_decode_buf: Vec<f32> = Vec::new();
+    let mut input = frames::AudioInput::default();
+    let mut empty_frame_count = 0;
 
     let mut last_frame = tokio::time::Instant::now();
     let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
@@ -420,13 +414,10 @@ async fn handle_ws_inner(
                             engine,
                             &mut state_opt,
                             &mut reservation,
-                            &mut audio_received,
+                            &mut input,
                             &mut empty_frame_count,
-                            client_sample_rate,
-                            &mut pending_byte,
                             peer,
                             data,
-                            &mut pcm_decode_buf,
                             state.metrics_registry.as_ref(),
                             &control,
                         )
@@ -449,8 +440,7 @@ async fn handle_ws_inner(
                                 &mut sink,
                                 engine,
                                 &mut state_opt,
-                                &mut client_sample_rate,
-                                audio_received,
+                                &mut input,
                                 message,
                                 peer,
                                 &control,
