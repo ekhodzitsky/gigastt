@@ -9,8 +9,7 @@ use axum::extract::Path;
 use axum::response::IntoResponse;
 
 fn jobs_state(engine: Arc<Engine>, limits: RuntimeLimits) -> Arc<AppState> {
-    let store: Arc<dyn crate::server::jobs::JobStore> =
-        Arc::new(InMemoryJobStore::new(limits.clone()));
+    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits.clone()));
     let shutdown = tokio_util::sync::CancellationToken::new();
     let queue = JobQueue::new(store.clone(), 1, 0, shutdown.clone());
     Arc::new(AppState {
@@ -227,71 +226,33 @@ async fn test_cancel_completed_job_preserves_terminal_event() {
     ));
 }
 
-struct AdmissionStore {
-    inner: InMemoryJobStore,
-    advisory_full: bool,
-}
-
-impl JobStore for AdmissionStore {
-    fn create<'a>(
-        &'a self,
-        _job: Job,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<String>> {
-        Box::pin(async move {
-            assert!(
-                !self.advisory_full,
-                "legacy full stores must be rejected before create"
-            );
-            Err(crate::server::jobs::JobStoreFull.into())
-        })
-    }
-    fn get<'a>(
-        &'a self,
-        id: &str,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
-        self.inner.get(id)
-    }
-    fn update<'a>(
-        &'a self,
-        id: &str,
-        f: Box<dyn FnOnce(&mut Job) + Send>,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<()>> {
-        self.inner.update(id, f)
-    }
-    fn next_queued<'a>(
-        &'a self,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<Option<String>>> {
-        self.inner.next_queued()
-    }
-    fn requeue<'a>(
-        &'a self,
-        id: &str,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<()>> {
-        self.inner.requeue(id)
-    }
-    fn is_full<'a>(&'a self) -> crate::server::jobs::JobStoreFuture<'a, bool> {
-        Box::pin(async move { self.advisory_full })
-    }
-}
-
 #[tokio::test]
 async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
-    for advisory_full in [false, true] {
-        let mut state = jobs_state(test_engine(), RuntimeLimits::default());
-        Arc::get_mut(&mut state)
-            .unwrap()
-            .jobs
-            .as_mut()
-            .unwrap()
-            .store = Arc::new(AdmissionStore {
-            inner: InMemoryJobStore::new(RuntimeLimits::default()),
-            advisory_full,
-        });
-        let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
-            .await
-            .unwrap_err();
-        assert_queue_full(error).await;
-    }
+    use super::super::jobs_api::submit_job_for_using as submit;
+    let limits = RuntimeLimits {
+        jobs_max: 1,
+        ..RuntimeLimits::default()
+    };
+    let state = jobs_state(test_engine(), limits.clone());
+    let jobs = state.jobs.as_ref().unwrap();
+    let params = ExportParams::default();
+    // Another submit takes the last slot after the advisory check.
+    let race = |job| async move {
+        jobs.store
+            .create(Job::queued(short_wav(), ExportParams::default()))
+            .await?;
+        jobs.store.create(job).await
+    };
+    let error = submit(jobs, &limits, params.clone(), short_wav(), race)
+        .await
+        .unwrap_err();
+    assert_queue_full(error).await;
+    // A known-full store must reject before reaching create.
+    let unexpected = |_| async { panic!("create called on a full store") };
+    let error = submit(jobs, &limits, params, short_wav(), unexpected)
+        .await
+        .unwrap_err();
+    assert_queue_full(error).await;
 }
 
 #[tokio::test]
