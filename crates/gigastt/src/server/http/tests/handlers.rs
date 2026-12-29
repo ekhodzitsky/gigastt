@@ -273,7 +273,7 @@ async fn test_transcribe_segments_json() {
     }
 }
 
-fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
+pub(super) fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
     Arc::new(AppState {
         engine: engine_swap(engine),
         limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
