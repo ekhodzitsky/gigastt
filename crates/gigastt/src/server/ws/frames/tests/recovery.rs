@@ -35,3 +35,21 @@ async fn test_catch_unwind_preserves_ownership_across_panic() {
     drop(slot);
     assert_eq!(engine.pool.available(), 1);
 }
+
+#[cfg(feature = "diarization")]
+#[test]
+fn test_configured_vad_survives_reconfiguration_but_not_decoder_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
+    let mut first = engine.create_state(false);
+    let mut cfg = *engine.vad_config();
+    cfg.min_silence_ms = 1800;
+    first.vad_endpointer = Some(gigastt_core::vad::VadEndpointer::new(&cfg));
+    let mut next = engine.create_state(false);
+    reconfigure_before_audio(&mut first, &mut next);
+    assert!(next.vad_endpointer.is_some());
+    let mut recovered = engine.create_state(false);
+    transfer_session_settings(&mut next, &mut recovered);
+    assert!(recovered.vad_endpointer.is_none());
+}

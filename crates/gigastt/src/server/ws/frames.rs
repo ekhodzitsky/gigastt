@@ -307,11 +307,15 @@ pub(super) async fn handle_binary_frame(
     Ok(FrameOutcome::Continue)
 }
 
-/// Lazy speaker loading (and waiting on another loader) must stay off Tokio
-/// workers. Only the engine and the new state enter the blocking task: the
-/// session retains its old state and pool reservation. If cancelled, native
-/// loading may finish and populate the shared cache; its unused state is dropped
-/// when the detached task completes.
+#[cfg(feature = "diarization")]
+fn reconfigure_before_audio(old: &mut StreamingState, fresh: &mut StreamingState) {
+    transfer_session_settings(old, fresh);
+    // Before audio the endpointer carries only settings. Never move it on panic recovery.
+    fresh.vad_endpointer = old.vad_endpointer.take();
+}
+
+/// Keep lazy speaker loading off Tokio workers. Cancellation drops the unused
+/// result while the session retains its old state and pool reservation.
 #[cfg(feature = "diarization")]
 async fn initialize_stream_state<T: Send + 'static>(
     create: impl FnOnce() -> T + Send + 'static,
@@ -351,10 +355,7 @@ fn parse_stream_options(
     Ok((silence, Some(policy)))
 }
 
-/// Handle `{"type":"configure",…}`. Rejects configure-after-first-audio,
-/// validates sample rate against `SUPPORTED_RATES`, (with diarization
-/// feature) recreates the streaming state, and stores the per-session
-/// post-processing overrides (`punctuation` / `itn`) on it.
+/// Apply session overrides before the first audio frame.
 #[allow(clippy::too_many_arguments, reason = "Pair decoder with pool slot")]
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
@@ -452,7 +453,7 @@ pub(super) async fn handle_configure_message(
                 }
             };
         if let Some(old) = state_opt.as_mut() {
-            transfer_session_settings(old, &mut new_state);
+            reconfigure_before_audio(old, &mut new_state);
         }
         *state_opt = Some(new_state);
     }
@@ -504,9 +505,7 @@ pub(super) async fn handle_configure_message(
                 state.vad_endpointer = Some(gigastt_core::vad::VadEndpointer::new(&cfg));
                 tracing::info!("Client {peer} configured min_silence_ms: {ms}");
             } else {
-                tracing::debug!(
-                    "Client {peer} set min_silence_ms={ms} but server has no VAD; ignored"
-                );
+                tracing::debug!(%peer, ms, "Ignoring min_silence_ms without VAD");
             }
         }
     }
