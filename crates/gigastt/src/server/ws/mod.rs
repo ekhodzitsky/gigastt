@@ -40,10 +40,6 @@ const WS_MAX_MISSED_PONGS: u32 = 2;
 /// fire, small enough to fit in `Instant`'s representation.
 const FAR_FUTURE: std::time::Duration = std::time::Duration::from_secs(86_400 * 365 * 30);
 
-/// Whether a ping tick should close the socket: `true` once `unanswered_pings`
-/// has reached [`WS_MAX_MISSED_PONGS`]. Factored out of the session loop so the
-/// close-threshold and counter-reset edges can be unit-tested without driving a
-/// real socket and timers.
 fn keepalive_should_close(unanswered_pings: u32) -> bool {
     unanswered_pings >= WS_MAX_MISSED_PONGS
 }
@@ -144,14 +140,10 @@ pub(crate) async fn ws_handler(
 
 async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppState>) {
     let _ws_guard = super::metrics::WsMetricsGuard::new(state.metrics_registry.clone());
-    // Snapshot the live engine once for the whole session; a concurrent
-    // hot-reload swaps the `ArcSwap`, but this session keeps the engine (and
-    // pool) it checked out from until it ends.
+    // Keep this engine and its pool together across hot reloads.
     let engine = state.engine.load_full();
     let checkout_start = std::time::Instant::now();
-    // `select!` the pool checkout against the shutdown token so SIGTERM
-    // during pool saturation returns immediately instead of waiting the full
-    // checkout window. `biased;` keeps cancel priority over progress.
+    // Give shutdown priority even when a pool checkout is ready.
     let guard = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => {
@@ -202,22 +194,38 @@ async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppStat
             checkout_start.elapsed().as_secs_f64(),
         );
     }
-    let reservation = guard.into_owned();
-
     let limits = state.limits.load();
-    let result = handle_ws_inner(
+    let deadline = session_deadline(limits.max_session_secs);
+    let session = handle_ws_inner(
         socket,
         peer,
         &engine,
         &limits,
-        reservation,
-        state.shutdown.clone(),
-        state.metrics_registry.clone(),
-    )
-    .await;
-    if let Err(e) = result {
+        guard.into_owned(),
+        &state,
+        deadline,
+    );
+    if let Err(e) = drain_session(session, &state.shutdown, deadline).await {
         tracing::error!("WebSocket error from {peer}: {e}");
     }
+}
+
+// A blocked write cannot poll the session loop. Give Final and Close one shared
+// grace period below the minimum 1 s server drain, then drop the entire socket.
+async fn drain_session(
+    session: impl Future<Output = Result<()>>,
+    cancel: &tokio_util::sync::CancellationToken,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    tokio::pin!(session);
+    tokio::select! {
+        result = &mut session => return result,
+        _ = cancel.cancelled() => {}
+        _ = tokio::time::sleep_until(deadline) => {}
+    }
+    tokio::time::timeout(std::time::Duration::from_millis(500), session)
+        .await
+        .map_err(|_| anyhow::anyhow!("WebSocket session did not finish within 500 ms"))?
 }
 
 // The peer may already be gone. Close must not mask a failed final write.
@@ -295,8 +303,8 @@ async fn handle_ws_inner(
     engine: &Arc<Engine>,
     limits: &RuntimeLimits,
     reservation: gigastt_core::inference::OwnedReservation<SessionTriplet>,
-    cancel: tokio_util::sync::CancellationToken,
-    metrics: Option<Arc<super::metrics::MetricsRegistry>>,
+    state: &http::AppState,
+    session_deadline: tokio::time::Instant,
 ) -> Result<()> {
     let (mut sink, source) = socket.split();
     let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -339,8 +347,6 @@ async fn handle_ws_inner(
     let mut last_frame = tokio::time::Instant::now();
     let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
 
-    let session_deadline = session_deadline(limits.max_session_secs);
-
     let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
     let mut ping_interval =
         tokio::time::interval_at(tokio::time::Instant::now() + ping_period, ping_period);
@@ -350,14 +356,14 @@ async fn handle_ws_inner(
     let control = frames::StreamControl {
         abort: &abort,
         partial: &partial,
-        shutdown: &cancel,
+        shutdown: &state.shutdown,
         disconnected: &incoming.closed,
         timeout_secs: limits.inference_timeout_secs,
         deadline: session_deadline,
     };
     let result: Result<()> = loop {
         // Check shutdown and the cap even when frames are continuously ready.
-        if cancel.is_cancelled() {
+        if state.shutdown.is_cancelled() {
             tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
             // Attempt Close even when Final failed, then surface the original error.
             let final_result = flush_and_final(&mut sink, engine, &mut state_opt).await;
@@ -377,17 +383,9 @@ async fn handle_ws_inner(
         tokio::select! {
             biased;
 
-            // Cancellation is sticky. The pre-check above owns shutdown and runs first.
-            _ = cancel.cancelled() => continue,
-
-            _ = tokio::time::sleep_until(session_deadline) => {
-                tracing::warn!(
-                    peer = %peer,
-                    max_session_secs = limits.max_session_secs,
-                    "Session cap reached — closing WS"
-                );
-                break close_expired(&mut sink, engine, &mut state_opt).await;
-            }
+            // Re-enter the checks above so shutdown always has priority.
+            _ = state.shutdown.cancelled() => continue,
+            _ = tokio::time::sleep_until(session_deadline) => continue,
 
             _ = ping_interval.tick() => {
                 if let FrameOutcome::Break = keepalive_tick(&mut sink, peer, &mut unanswered_pings).await {
@@ -429,7 +427,7 @@ async fn handle_ws_inner(
                             peer,
                             data,
                             &mut pcm_decode_buf,
-                            metrics.as_ref(),
+                            state.metrics_registry.as_ref(),
                             &control,
                         )
                         .await

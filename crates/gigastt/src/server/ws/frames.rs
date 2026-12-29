@@ -633,10 +633,8 @@ async fn send_finish_error(
     Ok(())
 }
 
-/// Flush any pending streaming state and emit a `Final` frame (even an empty
-/// one) so e2e tests and clients can reliably assert that every session ends
-/// with a Final before the Close. Used by the cancel and session-cap branches
-/// of `handle_ws_inner`.
+/// On shutdown or expiry, send Final even for an empty stream. Report failures
+/// before best-effort Close because a stalled write can exhaust the drain deadline.
 pub(super) async fn flush_and_final(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
@@ -646,7 +644,9 @@ pub(super) async fn flush_and_final(
         Some(state) => engine.flush_truncated(state),
         None => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
     };
-    send_server_message(sink, &ServerMessage::Final(segment)).await
+    send_server_message(sink, &ServerMessage::Final(segment))
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "WebSocket Final write failed"))
 }
 
 #[cfg(test)]
