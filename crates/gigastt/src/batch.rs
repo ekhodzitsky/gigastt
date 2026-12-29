@@ -1,8 +1,4 @@
-//! Batch and watch-folder transcription helpers for the offline CLI.
-//!
-//! Model-free by design: the engine is injected as a [`TranscribeFn`] closure,
-//! so the traversal / rendering / retry / watch state machine is unit-tested
-//! without loading ONNX models.
+//! Offline batch and watch-folder transcription. Inject [`TranscribeFn`] for model-free tests.
 
 use anyhow::Context;
 use gigastt_core::export::{ExportFormat, RenderOpts};
@@ -20,9 +16,7 @@ pub use paths::{
 use storage::{Destinations, Directories};
 pub use watch::run_watch;
 
-/// Injectable transcription step: maps an audio file path to its result. The
-/// production closure checks out a pool triplet and calls
-/// `Engine::transcribe_file`; tests stub it out.
+/// Map an audio path to a transcript using the caller's engine or a test stub.
 pub type TranscribeFn = Arc<dyn Fn(PathBuf) -> anyhow::Result<TranscribeResult> + Send + Sync>;
 
 /// Shared knobs for one batch run.
@@ -31,7 +25,7 @@ pub struct BatchOptions {
     pub input_dir: PathBuf,
     /// Directory the rendered outputs are written into (created if absent).
     pub output_dir: PathBuf,
-    /// Formats rendered per input file (`{stem}.{ext}` per format).
+    /// At least one output format is required (`{stem}.{ext}` per format).
     pub formats: Vec<ExportFormat>,
     /// Subtitle / Markdown rendering options.
     pub render_opts: RenderOpts,
@@ -89,6 +83,7 @@ struct ProcessCtx {
 
 impl ProcessCtx {
     fn prepare(opts: &BatchOptions, transcribe: TranscribeFn) -> anyhow::Result<Self> {
+        paths::validate_formats(&opts.formats).map_err(anyhow::Error::msg)?;
         Ok(Self {
             dirs: Directories::prepare(opts)?,
             formats: opts.formats.clone(),

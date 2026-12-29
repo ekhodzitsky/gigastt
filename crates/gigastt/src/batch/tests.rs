@@ -128,6 +128,45 @@ fn test_parse_formats_rejects_unknown_and_empty() {
     assert!(parse_formats(" , ").is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn test_empty_formats_rejected_before_batch_and_watch_side_effects() {
+    use tokio_util::sync::CancellationToken;
+
+    let expected = "at least one export format is required";
+    let (tmp, input, output) = test_dirs();
+    let audio = input.join("call.wav");
+    let archive = tmp.path().join("archive");
+    std::fs::write(&audio, b"source").unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let transcribe: TranscribeFn = Arc::new(move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(sample_result())
+    });
+    for (delete_source, move_to) in [(false, None), (true, None), (false, Some(archive.clone()))] {
+        let mut batch = test_opts(&input, &output);
+        batch.formats.clear();
+        batch.delete_source = delete_source;
+        batch.move_to = move_to;
+        let task = run_batch(&batch, transcribe.clone(), CancellationToken::new());
+        assert_eq!(task.await.unwrap_err().to_string(), expected);
+
+        let watch = WatchOptions {
+            batch,
+            poll_interval: Duration::from_secs(1),
+            settle_polls: 1,
+        };
+        let task = run_watch(&watch, transcribe.clone(), CancellationToken::new());
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), expected);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(std::fs::read(&audio).unwrap(), b"source");
+        assert!(!output.exists() && !archive.exists());
+    }
+}
+
 #[tokio::test]
 async fn test_run_batch_writes_all_formats() {
     let (_tmp, input, output) = test_dirs();
@@ -227,10 +266,7 @@ async fn test_run_batch_retries_transient_failure() {
 
 #[tokio::test]
 async fn test_run_batch_cancelled_before_start_processes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("a.wav"));
     write_wav(&input.join("b.wav"));
 
@@ -254,10 +290,7 @@ async fn test_run_batch_empty_dir_is_ok() {
 
 #[tokio::test]
 async fn test_run_batch_drains_active_file_without_starting_another_after_cancel() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("a.wav"));
     write_wav(&input.join("b.wav"));
     let mut opts = test_opts(&input, &output);
@@ -306,10 +339,7 @@ async fn watch_until(
 
 #[tokio::test]
 async fn test_watch_processes_new_file_and_shuts_down() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     // Pre-existing backlog file: watch must leave it alone.
     write_wav(&input.join("old.wav"));
 
@@ -332,11 +362,8 @@ async fn test_watch_processes_new_file_and_shuts_down() {
 
 #[tokio::test]
 async fn test_watch_skips_move_to_directory() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
+    let (_tmp, input, output) = test_dirs();
     let done = input.join("done");
-    std::fs::create_dir(&input).unwrap();
     std::fs::create_dir(&done).unwrap();
 
     let opts = WatchOptions {

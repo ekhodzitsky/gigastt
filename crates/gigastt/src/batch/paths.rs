@@ -66,8 +66,13 @@ pub fn parse_formats(s: &str) -> Result<Vec<ExportFormat>, String> {
             out.push(fmt);
         }
     }
-    if out.is_empty() {
-        return Err("at least one export format is required".to_string());
-    }
+    validate_formats(&out)?;
     Ok(out)
+}
+
+pub(super) fn validate_formats(formats: &[ExportFormat]) -> Result<(), &'static str> {
+    if formats.is_empty() {
+        return Err("at least one export format is required");
+    }
+    Ok(())
 }
