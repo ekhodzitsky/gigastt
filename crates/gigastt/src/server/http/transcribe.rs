@@ -17,9 +17,7 @@ use gigastt_core::inference::{DiarizationOutcome, Engine, TranscriptSnapshot};
 use super::error::{
     ApiError, api_error, api_inference_timeout_error, api_pool_closed_error, api_timeout_error,
 };
-use super::export::{
-    ExportParams, hotwords_from_export_params, overrides_from_export_params, render_export_response,
-};
+use super::export::{ExportParams, render_export_response};
 use super::state::AppState;
 
 /// Transcription response.
@@ -118,46 +116,12 @@ fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> 
     }
 }
 
-/// REST and jobs reject conflicting channel modes before checking the raw codec.
-pub(in crate::server) fn resolve_file_input(
+pub(super) fn resolve_file_input(
     params: &ExportParams,
 ) -> Result<Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>, ApiError> {
-    if params.channels.as_deref() == Some("split") && params.diarization == Some(true) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "channels=split and diarization=true are mutually exclusive",
-            "conflicting_modes",
-        ));
-    }
-    resolve_raw_codec(params)
-}
-
-/// Without a codec the body is probed as a container.
-pub(super) fn resolve_raw_codec(
-    params: &ExportParams,
-) -> Result<Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>, ApiError> {
-    let Some(name) = params.codec.as_deref() else {
-        return Ok(None);
-    };
-    let codec =
-        gigastt_core::inference::audio::TelephonyCodec::from_name(name).ok_or_else(|| {
-            api_error(
-                StatusCode::BAD_REQUEST,
-                "Unsupported codec. Supported: pcmu (ulaw), pcma (alaw), g722",
-                "unsupported_codec",
-            )
-        })?;
-    let sample_rate = params.sample_rate.ok_or_else(|| {
-        api_error(
-            StatusCode::BAD_REQUEST,
-            "sample_rate is required when codec is set",
-            "invalid_sample_rate",
-        )
-    })?;
-    codec
-        .validate_sample_rate(sample_rate)
-        .map_err(|reason| api_error(StatusCode::BAD_REQUEST, &reason, "invalid_sample_rate"))?;
-    Ok(Some((codec, sample_rate)))
+    params
+        .raw_codec()
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, &e.message, e.code))
 }
 
 #[cfg(test)]
@@ -256,18 +220,18 @@ pub(super) async fn run_file_transcription(
             "variant_not_loaded",
         ));
     }
-    let overrides = overrides_from_export_params(params);
+    let overrides = params.overrides();
     if let Err(e) = engine.validate_overrides(&overrides) {
         return Err(api_error(StatusCode::CONFLICT, e.message(), e.code()));
     }
-    let hotwords = hotwords_from_export_params(params);
+    let hotwords = params.hotwords();
     if let Some(ref hw) = hotwords
         && let Err(e) = engine.validate_hotwords(hw)
     {
         return Err(api_error(StatusCode::BAD_REQUEST, e.message(), e.code()));
     }
 
-    params.export_format()?;
+    super::export::export_format(params)?;
 
     // Reserve before decoding to bound concurrent decodes by the batch pool size.
     let mut reservation =

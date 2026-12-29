@@ -21,9 +21,6 @@ pub use state::{AppState, EngineBuilder, JobServerState};
 
 // --- export / params ---
 pub use export::ExportParams;
-#[cfg(test)]
-pub(crate) use export::parse_hotwords_query;
-pub(crate) use export::{hotwords_from_export_params, overrides_from_export_params};
 
 // --- health / models / metrics ---
 pub(crate) use health::sample_batch_pool_gauges;
@@ -32,7 +29,7 @@ pub use health::{
 };
 
 // --- transcribe ---
-pub(super) use transcribe::resolve_file_input;
+use transcribe::resolve_file_input;
 pub use transcribe::{TranscribeResponse, transcribe};
 
 // --- stream ---

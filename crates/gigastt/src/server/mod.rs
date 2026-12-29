@@ -5,6 +5,7 @@
 mod bootstrap;
 mod checkout;
 pub mod config;
+mod file_input;
 mod file_transcribe;
 pub mod http;
 pub mod jobs;

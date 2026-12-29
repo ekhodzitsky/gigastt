@@ -120,7 +120,7 @@ where
         return Err(queue_full(limits));
     }
     super::resolve_file_input(&params)?;
-    params.export_format()?;
+    super::export::export_format(&params)?;
     let job = super::super::jobs::Job::queued(body, params);
     let created_at = job.created_at;
     let id = match create(job).await {

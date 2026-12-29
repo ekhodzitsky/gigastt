@@ -1,10 +1,10 @@
 use super::*;
+use crate::server::file_input::parse_hotwords_query;
 
 #[test]
 fn test_export_params_parse_codec_query() {
-    // The query string is how REST clients pass the pair; pin it through
-    // axum's Query extractor itself (the exact extraction path the
-    // handler uses).
+    // Exercise the actual query extractor so the codec and rate reach
+    // validation together, even for headerless audio.
     let uri: axum::http::Uri = "http://localhost/v1/transcribe?codec=pcmu&sample_rate=8000"
         .parse()
         .unwrap();
@@ -406,7 +406,7 @@ fn test_transcribe_knob_params_deserialize_from_query() {
 #[test]
 fn test_hotwords_query_param_parsing() {
     // Comma-separated phrases + optional boost deserialize from the query
-    // string and map to HotwordOverride via hotwords_from_export_params.
+    // string and map to HotwordOverride via ExportParams::hotwords.
     let uri: axum::http::Uri =
         "http://x/?hotwords=%D1%81%D0%B1%D0%B5%D1%80,%D1%82%D0%B8%D0%BD%D1%8C%D0%BA%D0%BE%D1%84%D1%84&hotwords_boost=3.5"
             .parse()
@@ -415,19 +415,19 @@ fn test_hotwords_query_param_parsing() {
     assert_eq!(params.hotwords.as_deref(), Some("сбер,тинькофф"));
     assert_eq!(params.hotwords_boost, Some(3.5));
 
-    let hw = hotwords_from_export_params(&params).expect("hotwords present");
+    let hw = params.hotwords().expect("hotwords present");
     assert_eq!(hw.phrases, vec!["сбер".to_string(), "тинькофф".to_string()]);
     assert_eq!(hw.boost, Some(3.5));
 
     // Absent hotwords → engine default (None), even if boost is set alone.
     let uri: axum::http::Uri = "http://x/?hotwords_boost=9".parse().unwrap();
     let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
-    assert!(hotwords_from_export_params(&params).is_none());
+    assert!(params.hotwords().is_none());
 
     // Empty key present → Some(empty) force-off.
     let uri: axum::http::Uri = "http://x/?hotwords=".parse().unwrap();
     let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
-    let hw = hotwords_from_export_params(&params).expect("key present means override");
+    let hw = params.hotwords().expect("key present means override");
     assert!(hw.phrases.is_empty());
 
     assert_eq!(

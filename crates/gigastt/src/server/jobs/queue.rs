@@ -1,9 +1,9 @@
 //! Job queue, workers, and shared helpers (broadcast / sanitize / retry).
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use std::sync::Arc;
 
-use super::super::http::ExportParams;
+use super::super::file_input::ExportParams;
 use super::events::JobEvent;
 use super::store::{JobStatus, JobStore, JobTransition, TransitionOutcome};
 

@@ -4,7 +4,7 @@
 //! channels / diarization / hotwords routing lives here so those paths
 //! cannot drift.
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::{
     Engine, HotwordOverride, OwnedReservation, SessionTriplet, TranscribeOverrides,

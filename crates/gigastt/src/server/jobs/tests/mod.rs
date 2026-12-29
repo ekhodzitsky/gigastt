@@ -1,11 +1,11 @@
 //! Unit tests for the job queue, store, and helpers.
 
 pub(super) use super::super::config::RuntimeLimits;
-pub(super) use super::super::http::ExportParams;
+pub(super) use super::super::file_input::ExportParams;
 pub(super) use super::queue::{is_retryable_error, sanitize_job_error};
 pub(super) use super::store::MAX_JOB_EVENT_SUBSCRIBERS;
 pub(super) use super::*;
-pub(super) use axum::body::Bytes;
+pub(super) use bytes::Bytes;
 pub(super) use parking_lot::Mutex;
 pub(super) use std::sync::Arc;
 

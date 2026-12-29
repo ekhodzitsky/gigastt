@@ -1562,6 +1562,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "axum",
+ "bytes",
  "clap",
  "flate2",
  "futures-util",

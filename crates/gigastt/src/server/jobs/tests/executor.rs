@@ -43,6 +43,34 @@ async fn test_real_executor_transcribes_short_wav() {
 }
 
 #[tokio::test]
+async fn test_executor_rejects_invalid_audio_before_checkout() {
+    let (engine, _tmp) = mock_engine();
+    let (store, executor) = setup(engine.clone());
+    let params = ExportParams {
+        codec: Some("pcmu".into()),
+        sample_rate: Some(4000),
+        ..Default::default()
+    };
+    let body = Bytes::from_static(&[0xff; 800]);
+    let id = store
+        .create(Job::queued(body.clone(), params.clone()))
+        .await
+        .unwrap();
+    store.transition(&id, JobTransition::Start).await.unwrap();
+    let error = executor
+        .execute(&id, store.clone(), body, params)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Invalid input: incompatible audio parameters"
+    );
+    assert!(!super::is_retryable_error(&error));
+    assert!(store.get(&id).await.unwrap().unwrap().abort.is_none());
+    assert_eq!(engine.pool_for_batch().available(), 1);
+}
+
+#[tokio::test]
 async fn test_real_executor_rejects_unknown_variant() {
     let (engine, _tmp) = mock_engine();
     let (store, executor) = setup(engine);

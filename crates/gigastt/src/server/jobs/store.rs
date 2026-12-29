@@ -1,6 +1,6 @@
 //! Job types and in-memory store for the async transcription queue.
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use parking_lot::Mutex;
 
 use super::super::config::RuntimeLimits;
-use super::super::http::ExportParams;
+use super::super::file_input::ExportParams;
 use super::events::{JobEvent, JobEventSender};
 
 /// Object-safe boxed future returned by [`JobStore`] methods.

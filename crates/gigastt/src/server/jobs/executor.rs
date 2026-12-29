@@ -1,7 +1,7 @@
 //! Production job executor (decode + inference + progress).
 
 use arc_swap::ArcSwap;
-use axum::body::Bytes;
+use bytes::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
 use gigastt_core::inference::{Engine, TranscribeResult};
@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::time::{Duration, timeout};
 
 use super::super::config::RuntimeLimits;
+use super::super::file_input::ExportParams;
 use super::super::file_transcribe::{FileTranscribeOpts, run_file_transcribe_blocking};
-use super::super::http::{ExportParams, resolve_file_input};
 use super::super::transcription_control::{WatchdogOutcome, await_transcription_watchdog};
 use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
@@ -56,7 +56,8 @@ pub(super) fn validate_file_zero_context_params(params: &ExportParams) -> anyhow
     if params.channels.as_deref() == Some("split")
         || params.diarization == Some(true)
         || params.vad == Some(true)
-        || super::super::http::hotwords_from_export_params(params)
+        || params
+            .hotwords()
             .is_some_and(|hotwords| !hotwords.phrases.is_empty())
     {
         return Err(gigastt_core::error::GigasttError::InvalidInput {
@@ -82,7 +83,8 @@ impl JobExecution for RealJobExecutor {
             validate_file_zero_context_params(&params)?;
         }
 
-        let raw_codec = resolve_file_input(&params)
+        let raw_codec = params
+            .raw_codec()
             .map_err(|_| anyhow::anyhow!("Invalid input: incompatible audio parameters"))?;
         let total_seconds = if let Some((codec, rate)) = raw_codec {
             // G.722 carries two 16 kHz samples per byte, including with the 8 kHz SDP clock.
@@ -102,15 +104,14 @@ impl JobExecution for RealJobExecutor {
                 .unwrap_or(0.0)
         };
 
-        // Validate per-request variant / knob overrides before holding a triplet.
         if !params.matches_variant(engine.variant()) {
             return Err(anyhow::anyhow!("Requested model variant is not loaded"));
         }
-        let overrides = super::super::http::overrides_from_export_params(&params);
+        let overrides = params.overrides();
         if let Err(e) = engine.validate_overrides(&overrides) {
             return Err(anyhow::anyhow!("Invalid input: {}", e.message()));
         }
-        let hotwords = super::super::http::hotwords_from_export_params(&params);
+        let hotwords = params.hotwords();
         if let Some(ref hw) = hotwords
             && let Err(e) = engine.validate_hotwords(hw)
         {

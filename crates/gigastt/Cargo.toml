@@ -82,6 +82,7 @@ gigastt-batch = { version = "2.24.0", path = "../gigastt-batch" }
 gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features = false, features = ["net", "async-pool", "file-decode"] }
 
 axum = { version = "0.8", features = ["ws", "multipart"] }
+bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros", "fs"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 futures-util = "0.3"
