@@ -361,3 +361,40 @@ async fn test_transcribe_empty_body_is_bad_request() {
     let resp = result.expect_err("empty body");
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test(start_paused = true)]
+async fn test_rest_and_stream_recover_after_checkout_cancellation() {
+    use crate::server::checkout::waiters;
+    use tokio::time::{Duration, advance};
+    for stream in [false, true] {
+        let engine = fresh_engine();
+        let pool = engine.pool_for_batch();
+        let state = bare_state(engine.clone());
+        let deadline = state.limits.load().pool_checkout_timeout_secs * 1000;
+        for ms in [deadline - 1, deadline, deadline + 1] {
+            let held = pool.checkout().await.unwrap();
+            let args = State(state.clone());
+            let mut request = Box::pin(async move {
+                if stream {
+                    transcribe_stream(args, Query(Default::default()), short_wav())
+                        .await
+                        .map(drop)
+                } else {
+                    transcribe(args, Query(Default::default()), short_wav())
+                        .await
+                        .map(drop)
+                }
+            });
+            assert!(futures_util::poll!(&mut request).is_pending());
+            assert_eq!(waiters(pool), 1);
+            advance(Duration::from_millis(ms)).await;
+            drop(held);
+            drop(request);
+            assert_eq!(waiters(pool), 0);
+            assert_eq!(pool.available(), 1);
+            transcribe(State(state.clone()), Query(Default::default()), short_wav())
+                .await
+                .unwrap();
+        }
+    }
+}

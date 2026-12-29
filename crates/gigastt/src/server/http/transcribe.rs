@@ -184,7 +184,7 @@ pub(super) async fn reserve_batch_slot(
     let checkout_start = std::time::Instant::now();
     let guard = match tokio::time::timeout(
         std::time::Duration::from_secs(limits.pool_checkout_timeout_secs),
-        engine.pool_for_batch().checkout(),
+        super::super::checkout::reserve(engine.pool_for_batch()),
     )
     .await
     {
@@ -209,7 +209,7 @@ pub(super) async fn reserve_batch_slot(
             checkout_start.elapsed().as_secs_f64(),
         );
     }
-    Ok(guard.into_owned())
+    Ok(guard)
 }
 
 /// Enforce the current upload limit even when a handler bypasses DefaultBodyLimit.
