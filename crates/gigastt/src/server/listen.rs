@@ -37,35 +37,39 @@ pub async fn run_with_config(
     run_with_config_listener(engine, config, shutdown, listener).await
 }
 
-/// Await the external shutdown source during the loading phase: the caller's
-/// oneshot when present, otherwise Ctrl-C / SIGTERM. Mirrors the signal handling
-/// in [`run_with_config_listener`] so a stuck first-run model download can still
-/// be interrupted before the engine is ready.
+/// Share signal registration between bootstrap and direct serving. Every exit
+/// returns to the caller so it can cancel workers and release its listeners.
 pub(super) async fn wait_for_shutdown(shutdown: Option<tokio::sync::oneshot::Receiver<()>>) {
     match shutdown {
         Some(rx) => {
-            let _ = rx.await;
+            if let Err(error) = rx.await {
+                tracing::warn!("Shutdown sender dropped before firing: {error}");
+            }
         }
         None => {
             #[cfg(unix)]
-            {
+            let result = {
                 use tokio::signal::unix::{SignalKind, signal};
                 match signal(SignalKind::terminate()) {
                     Ok(mut sigterm) => {
                         tokio::select! {
-                            _ = tokio::signal::ctrl_c() => {}
-                            _ = sigterm.recv() => {}
+                            result = tokio::signal::ctrl_c() => result,
+                            _ = sigterm.recv() => {
+                                tracing::info!("Received SIGTERM, starting graceful shutdown");
+                                Ok(())
+                            }
                         }
                     }
                     Err(e) => {
-                        tracing::error!("Failed to register SIGTERM handler during boot: {e}");
-                        let _ = tokio::signal::ctrl_c().await;
+                        tracing::error!("Failed to register SIGTERM handler: {e}");
+                        tokio::signal::ctrl_c().await
                     }
                 }
-            }
+            };
             #[cfg(not(unix))]
-            {
-                let _ = tokio::signal::ctrl_c().await;
+            let result = tokio::signal::ctrl_c().await;
+            if let Err(error) = result {
+                tracing::error!("Failed to wait for Ctrl-C, shutting down: {error}");
             }
         }
     }
@@ -603,40 +607,7 @@ async fn run_with_config_listener_and_job_context(
         let shutdown_root = shutdown_root.clone();
         let jobs_state = jobs_state.clone();
         async move {
-            match shutdown {
-                Some(rx) => {
-                    // A dropped sender also triggers shutdown (the usual
-                    // programmatic path), but a RecvError is worth surfacing
-                    // rather than swallowing silently.
-                    if let Err(e) = rx.await {
-                        tracing::warn!("Shutdown sender dropped before firing: {e}");
-                    }
-                }
-                None => {
-                    #[cfg(unix)]
-                    {
-                        use tokio::signal::unix::{SignalKind, signal};
-                        let mut sigterm = match signal(SignalKind::terminate()) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                tracing::error!("Failed to register SIGTERM handler: {e}");
-                                tokio::signal::ctrl_c().await.ok();
-                                return;
-                            }
-                        };
-                        tokio::select! {
-                            _ = tokio::signal::ctrl_c() => {},
-                            _ = sigterm.recv() => {
-                                tracing::info!("Received SIGTERM, starting graceful shutdown");
-                            }
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        tokio::signal::ctrl_c().await.ok();
-                    }
-                }
-            }
+            wait_for_shutdown(shutdown).await;
             tracing::info!("Shutting down server");
             // Cancel the per-handler token FIRST so WS / SSE tasks start
             // draining while axum is still completing the in-flight HTTP

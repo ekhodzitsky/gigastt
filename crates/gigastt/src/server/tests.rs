@@ -117,15 +117,21 @@ async fn test_run_with_config_listener_clamps_zero_timeout() {
     let (engine, _tmp) = mock_engine();
     let mut config = ServerConfig::local(0);
     config.limits.pool_checkout_timeout_secs = 0;
+    config.metrics_enabled = true;
+    config.metrics_listen = "127.0.0.1:0".parse().unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let handle = tokio::spawn(async move {
         run_with_config_listener(engine, config, Some(shutdown_rx), listener).await
     });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    let _ = shutdown_tx.send(());
-    let result = handle.await.expect("join");
-    assert!(result.is_ok(), "server should stop gracefully");
+    // A dropped sender must trigger the same cleanup, including the metrics listener.
+    drop(shutdown_tx);
+    tokio::time::timeout(std::time::Duration::from_secs(3), handle)
+        .await
+        .expect("shutdown left a listener running")
+        .expect("join")
+        .expect("server should stop gracefully");
 }
 
 /// Exercises the non-blocking-boot orchestration end-to-end *without* a
