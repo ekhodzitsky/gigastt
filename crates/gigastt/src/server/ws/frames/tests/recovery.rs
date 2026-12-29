@@ -121,3 +121,46 @@ async fn test_mixed_configure_errors_keep_wire_order_and_allow_replacement() {
         server.await.unwrap().unwrap();
     }).await.unwrap();
 }
+
+#[cfg(feature = "diarization")]
+#[tokio::test]
+async fn test_configure_initialization_keeps_reactor_responsive() {
+    let control = StreamControl {
+        abort: &Arc::new(AtomicBool::new(false)),
+        partial: &Default::default(),
+        shutdown: &CancellationToken::new(),
+        disconnected: &CancellationToken::new(),
+        timeout_secs: 0,
+        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+    };
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Arc::new(std::sync::Mutex::new(gate));
+    let loaded = Arc::new(std::sync::OnceLock::new());
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let create = || {
+        let gate = Arc::clone(&gate);
+        let loaded = Arc::clone(&loaded);
+        let attempts = Arc::clone(&attempts);
+        move || {
+            *loaded.get_or_init(|| {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                gate.lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .is_ok()
+            })
+        }
+    };
+    let timer = async {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let _ = release.send(());
+    };
+    let (first, second, ()) = tokio::join!(
+        initialize_stream_state(create(), &control),
+        initialize_stream_state(create(), &control),
+        timer,
+    );
+    assert!(first.unwrap().unwrap(), "loader blocked the reactor timer");
+    assert!(second.unwrap().unwrap());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}

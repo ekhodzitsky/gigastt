@@ -341,44 +341,54 @@ enum ConfigureError {
 }
 
 impl ConfigureError {
+    fn into_message(self) -> ServerMessage {
+        match self {
+            Self::TooLate => ServerMessage::Error {
+                code: "configure_too_late".into(),
+                message: "Configure must be sent before first audio frame".into(),
+                retry_after_ms: None,
+            },
+            Self::Protocol(ver) => ServerMessage::Error {
+                code: "unsupported_protocol_version".into(),
+                message: format!(
+                    "Unsupported protocol version: {ver}. Supported: {MIN_PROTOCOL_VERSION} through {PROTOCOL_VERSION}"
+                ),
+                retry_after_ms: None,
+            },
+            Self::Silence(message) => ServerMessage::Error {
+                code: "invalid_endpoint_silence_ms".into(),
+                message,
+                retry_after_ms: None,
+            },
+            Self::Commit => ServerMessage::Error {
+                code: "invalid_commit_policy".into(),
+                message: "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix"
+                    .into(),
+                retry_after_ms: None,
+            },
+            Self::Rate(hz) => ServerMessage::Error {
+                code: "invalid_sample_rate".into(),
+                message: format!("Unsupported sample rate: {hz}Hz. Supported: {SUPPORTED_RATES:?}"),
+                retry_after_ms: None,
+            },
+            Self::Mode(mode) => ServerMessage::Error {
+                code: "invalid_endpoint_mode".into(),
+                message: format!(
+                    "Unsupported endpoint_mode: {mode}. Supported: auto, assistant, manual"
+                ),
+                retry_after_ms: None,
+            },
+        }
+    }
+
     async fn send(self, sink: &mut WsSink) -> Result<FrameOutcome> {
-        let outcome = if matches!(self, Self::Protocol(_)) {
+        let fatal = matches!(self, Self::Protocol(_));
+        send_server_message(sink, &self.into_message()).await?;
+        Ok(if fatal {
             FrameOutcome::Break
         } else {
             FrameOutcome::Continue
-        };
-        let (code, message) = match self {
-            Self::TooLate => (
-                "configure_too_late",
-                "Configure must be sent before first audio frame".into(),
-            ),
-            Self::Protocol(ver) => (
-                "unsupported_protocol_version",
-                format!(
-                    "Unsupported protocol version: {ver}. Supported: {MIN_PROTOCOL_VERSION} through {PROTOCOL_VERSION}"
-                ),
-            ),
-            Self::Silence(reason) => ("invalid_endpoint_silence_ms", reason),
-            Self::Commit => (
-                "invalid_commit_policy",
-                "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix".into(),
-            ),
-            Self::Rate(rate) => (
-                "invalid_sample_rate",
-                format!("Unsupported sample rate: {rate}Hz. Supported: {SUPPORTED_RATES:?}"),
-            ),
-            Self::Mode(mode) => (
-                "invalid_endpoint_mode",
-                format!("Unsupported endpoint_mode: {mode}. Supported: auto, assistant, manual"),
-            ),
-        };
-        let error = ServerMessage::Error {
-            message,
-            code: code.into(),
-            retry_after_ms: None,
-        };
-        send_server_message(sink, &error).await?;
-        Ok(outcome)
+        })
     }
 }
 
@@ -652,57 +662,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio_util::sync::CancellationToken;
-
-    #[cfg(feature = "diarization")]
-    #[tokio::test]
-    async fn test_configure_initialization_keeps_reactor_responsive() {
-        // A current-thread runtime cannot service this timer if even the first
-        // loader or a waiter on its lock runs synchronously on the reactor.
-        let abort = Arc::new(AtomicBool::new(false));
-        let partial = gigastt_core::inference::TranscriptSnapshot::default();
-        let shutdown = CancellationToken::new();
-        let disconnected = CancellationToken::new();
-        let control = StreamControl {
-            abort: &abort,
-            partial: &partial,
-            shutdown: &shutdown,
-            disconnected: &disconnected,
-            timeout_secs: 0,
-            deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-        };
-        let (release, gate) = std::sync::mpsc::channel();
-        let gate = Arc::new(std::sync::Mutex::new(gate));
-        let loaded = Arc::new(std::sync::OnceLock::new());
-        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let create = || {
-            let gate = Arc::clone(&gate);
-            let loaded = Arc::clone(&loaded);
-            let attempts = Arc::clone(&attempts);
-            move || {
-                *loaded.get_or_init(|| {
-                    attempts.fetch_add(1, Ordering::Relaxed);
-                    // Bound the wait so the old synchronous implementation fails
-                    // deterministically instead of deadlocking the test runtime.
-                    gate.lock()
-                        .unwrap()
-                        .recv_timeout(std::time::Duration::from_secs(2))
-                        .is_ok()
-                })
-            }
-        };
-        let timer = async {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            let _ = release.send(());
-        };
-        let (first, second, ()) = tokio::join!(
-            initialize_stream_state(create(), &control),
-            initialize_stream_state(create(), &control),
-            timer,
-        );
-        assert!(first.unwrap().unwrap(), "loader blocked the reactor timer");
-        assert!(second.unwrap().unwrap());
-        assert_eq!(attempts.load(Ordering::Relaxed), 1);
-    }
 
     #[cfg(feature = "diarization")]
     #[tokio::test]
