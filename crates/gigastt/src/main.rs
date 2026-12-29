@@ -334,11 +334,11 @@ struct WatchArgs {
     #[command(flatten)]
     output: BatchOutputArgs,
 
-    /// Poll interval in milliseconds [default: 1000]. Polling with a
-    /// stability check keeps the watcher dependency-free and handles
-    /// files still being copied into the directory.
+    /// Positive poll interval in milliseconds. The stability check waits
+    /// for files still being copied into the directory.
     /// Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
-    #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000)]
+    #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000,
+        value_parser = clap::value_parser!(u64).range(1..))]
     poll_interval_ms: u64,
 
     /// Consecutive polls with an identical size+mtime required before a
