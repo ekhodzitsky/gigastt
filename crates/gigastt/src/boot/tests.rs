@@ -285,9 +285,8 @@ fn test_maybe_load_vad_missing_model_falls_back_to_none() {
     assert!(maybe_load_vad(true, dir.to_str().unwrap()).is_none());
 }
 
-#[test]
-fn test_engine_recipe_offline_defaults() {
-    let r = EngineRecipe::offline(
+fn offline_recipe(pool_size: usize) -> EngineRecipe {
+    EngineRecipe::offline(
         "/models".into(),
         None,
         PunctuationMode::Auto,
@@ -301,8 +300,13 @@ fn test_engine_recipe_offline_defaults() {
         None,
         "/vad".into(),
         None,
-        2,
-    );
+        pool_size,
+    )
+}
+
+#[test]
+fn test_engine_recipe_offline_defaults() {
+    let r = offline_recipe(2);
     assert_eq!(r.pool_size, 2);
     assert_eq!(r.pool_min_size, 1);
     assert_eq!(r.batch_pool_size, 0);
@@ -313,22 +317,17 @@ fn test_engine_recipe_offline_defaults() {
 
 #[test]
 fn test_engine_recipe_file_window_concurrency_clamps_zero() {
-    let r = EngineRecipe::offline(
-        "/models".into(),
-        None,
-        PunctuationMode::Auto,
-        "/punct".into(),
-        ItnMode::Auto,
-        None,
-        false,
-        None,
-        false,
-        None,
-        None,
-        "/vad".into(),
-        None,
-        1,
-    )
-    .with_file_window_concurrency(0);
+    let r = offline_recipe(1).with_file_window_concurrency(0);
     assert_eq!(r.file_window_concurrency, 1);
+}
+
+#[test]
+fn test_encoder_threads_count_reserved_slots_once() {
+    for (pool, batch, expected) in [(1, 0, 10), (1, 4, 10), (2, 0, 5), (2, 1, 5), (2, 4, 5)] {
+        let mut recipe = offline_recipe(pool);
+        recipe.batch_pool_size = batch;
+        assert_eq!(recipe.encoder_threads(10), expected);
+        recipe.encoder_intra_threads = Some(3);
+        assert_eq!(recipe.encoder_threads(10), 3);
+    }
 }

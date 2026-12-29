@@ -238,25 +238,23 @@ impl EngineRecipe {
         self.finish_build(resolved)
     }
 
+    fn encoder_threads(&self, logical_cpus: usize) -> usize {
+        // Batch slots are reserved within the requested pool before any memory clamp.
+        resolve_encoder_intra_threads(self.encoder_intra_threads, self.pool_size, logical_cpus)
+    }
+
     /// Attach post-processors and load ONNX sessions for a known resolved head.
     fn finish_build(&self, resolved: ModelVariant) -> anyhow::Result<inference::Engine> {
         let punctuator = maybe_load_punctuator(self.punctuation, &self.punct_model_dir, resolved);
         let hotwords = resolve_hotwords(self.hotwords_file.as_deref(), self.hotwords_default);
-        let total_slots = self.pool_size.saturating_add(self.batch_pool_size);
-        let resolved_intra_threads = resolve_encoder_intra_threads(
-            self.encoder_intra_threads,
-            total_slots,
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1),
-        );
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         let mut engine = inference::Engine::load_with_execution_provider(
             &self.model_dir,
             Some(resolved),
             self.pool_size,
             self.pool_min_size,
             self.batch_pool_size,
-            resolved_intra_threads,
+            self.encoder_threads(cpus),
             self.optimized_cache_dir
                 .as_deref()
                 .map(std::path::PathBuf::from),
