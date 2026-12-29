@@ -55,14 +55,13 @@ impl JobQueue {
     {
         let permits = self.semaphore.available_permits();
         for _ in 0..permits {
-            let worker = JobWorker {
+            let worker = Self {
                 store: self.store.clone(),
                 semaphore: self.semaphore.clone(),
                 max_retries: self.max_retries,
                 shutdown: self.shutdown.clone(),
-                executor: executor.clone(),
             };
-            tracker.spawn(worker.run());
+            tracker.spawn(worker.run(executor.clone()));
         }
     }
 
@@ -75,18 +74,8 @@ impl JobQueue {
             let _ = self.store.transition(&id, JobTransition::Cancel).await;
         }
     }
-}
 
-struct JobWorker<E> {
-    store: Arc<dyn JobStore>,
-    semaphore: Arc<tokio::sync::Semaphore>,
-    max_retries: u32,
-    shutdown: tokio_util::sync::CancellationToken,
-    executor: E,
-}
-
-impl<E: JobExecution + 'static> JobWorker<E> {
-    async fn run(self) {
+    async fn run(self, executor: impl JobExecution) {
         while !self.shutdown.is_cancelled() {
             let permit = match tokio::time::timeout(
                 std::time::Duration::from_secs(1),
@@ -107,42 +96,53 @@ impl<E: JobExecution + 'static> JobWorker<E> {
                 }
                 continue;
             };
-
             drop(ready);
-            if !matches!(
-                self.store.transition(&id, JobTransition::Start).await,
-                Ok(TransitionOutcome::Applied)
-            ) {
+            let Some(transition) = self.attempt(&id, &executor).await else {
                 continue;
-            }
-
-            let (body, params, attempts) = match self.store.get(&id).await {
-                Ok(Some(job)) if job.status == JobStatus::Processing => {
-                    (job.body, job.params, job.attempts)
-                }
-                _ => continue,
             };
-
-            let result = self
-                .executor
-                .execute(&id, self.store.clone(), body, params)
-                .await;
             drop(permit);
 
-            let transition = match result {
-                Ok(res) => JobTransition::Complete(res),
-                Err(e) if attempts <= self.max_retries && is_retryable_error(&e) => {
-                    JobTransition::Retry
-                }
-                Err(e) => JobTransition::Fail(sanitize_job_error(&e)),
-            };
-
-            // A cancelled or removed job may legitimately reject the result.
-            // A store error leaves the outcome unknown, so never replay the audio.
+            let retry = matches!(transition, JobTransition::Retry);
             if self.store.transition(&id, transition).await.is_err() {
                 tracing::error!(job_id = %id, "Failed to persist job outcome");
             }
+            // Shutdown may have drained the queue while the store published this retry.
+            // Only cancel queued work, never a new attempt already in flight.
+            if retry && self.shutdown.is_cancelled() {
+                self.cancel_all_queued().await;
+            }
         }
+    }
+
+    async fn attempt(&self, id: &str, executor: &impl JobExecution) -> Option<JobTransition> {
+        use JobTransition::*;
+        if self.shutdown.is_cancelled() {
+            return Some(Cancel);
+        }
+        if self.store.transition(id, Start).await.ok()? != TransitionOutcome::Applied {
+            return None;
+        }
+        let (body, params, attempts) = match self.store.get(id).await {
+            Ok(Some(job)) if job.status == JobStatus::Processing => {
+                (job.body, job.params, job.attempts)
+            }
+            _ => return None,
+        };
+        if self.shutdown.is_cancelled() {
+            return Some(Cancel);
+        }
+        let result = executor.execute(id, self.store.clone(), body, params).await;
+        Some(match result {
+            Ok(result) => Complete(result),
+            Err(e) if attempts <= self.max_retries && is_retryable_error(&e) => {
+                if self.shutdown.is_cancelled() {
+                    Cancel
+                } else {
+                    Retry
+                }
+            }
+            Err(e) => Fail(sanitize_job_error(&e)),
+        })
     }
 }
 
@@ -156,16 +156,9 @@ pub(crate) async fn broadcast_event(store: &dyn JobStore, id: &str, event: JobEv
 }
 
 pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
-    // Only a panic in the inference thread is transient: the triplet is
-    // recovered via catch_unwind and the same input may well succeed on a fresh
-    // worker, so it is worth another attempt.
-    //
-    // An `inference_timeout` is deliberately NOT retryable. A file that is too
-    // slow for the limit will be exactly as slow next time, so retrying it just
-    // burns (max_retries + 1) × the timeout on a job that can never pass while
-    // the rest of the queue waits behind it. Fail it once instead.
-    let s = format!("{e:#}");
-    s.contains("panicked")
+    // A recovered inference panic can succeed on retry. A deterministic timeout
+    // would just consume the same worker budget again.
+    format!("{e:#}").contains("panicked")
 }
 
 pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
