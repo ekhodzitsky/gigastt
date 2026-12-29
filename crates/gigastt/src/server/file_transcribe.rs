@@ -92,13 +92,13 @@ pub(crate) fn map_decode_error(e: anyhow::Error) -> GigasttError {
 const RAW_PCM_MAX_SAMPLES: usize = 30 * 16_000;
 
 #[derive(Debug)]
-pub(crate) enum PreparedRawAudio {
+enum PreparedRawAudio {
     Samples(Vec<f32>),
     Wav(Vec<u8>),
 }
 
 /// Preserve the former WAV precision without doubling long-clip retained storage.
-pub(crate) fn prepare_raw_audio(
+fn prepare_raw_audio(
     body: &[u8],
     codec: gigastt_core::inference::audio::TelephonyCodec,
     sample_rate: u32,

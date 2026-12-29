@@ -124,9 +124,6 @@ pub(super) fn resolve_file_input(
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, &e.message, e.code))
 }
 
-#[cfg(test)]
-pub(super) use super::super::file_transcribe::prepare_raw_audio;
-
 /// Check out a session triplet from the engine's batch pool with the configured
 /// timeout and record the pool metrics, returning an owned reservation whose
 /// lifetime is detached (`into_owned`) so it can travel through `spawn_blocking`.

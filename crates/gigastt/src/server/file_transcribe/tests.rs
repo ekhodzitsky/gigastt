@@ -330,6 +330,19 @@ fn test_file_transcribe_opts_default() {
 }
 
 #[test]
+fn test_prepare_raw_audio_produces_pcm16_precision_silence() {
+    use gigastt_core::inference::audio::TelephonyCodec;
+    let raw = [0xff; 8000]; // One second of μ-law silence at 8 kHz.
+    let PreparedRawAudio::Samples(samples) =
+        prepare_raw_audio(&raw, TelephonyCodec::Pcmu, 8000, None, None).unwrap()
+    else {
+        panic!("expected short PCM");
+    };
+    assert!((12_001..=16_000).contains(&samples.len()));
+    assert!(samples.iter().all(|s| s.abs() < 0.01));
+}
+
+#[test]
 fn test_prepare_raw_audio_rejects_empty_pcmu() {
     // Empty PCMU body is invalid for telephony decode.
     let err = prepare_raw_audio(

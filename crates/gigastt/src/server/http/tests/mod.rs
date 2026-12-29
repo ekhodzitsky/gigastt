@@ -8,7 +8,6 @@ pub(super) use super::error::{
 };
 pub(super) use super::export::render_export_response;
 pub(super) use super::stream::{StreamError, sse_data_payload};
-pub(super) use super::transcribe::prepare_raw_audio;
 pub(super) use super::*;
 
 pub(super) use arc_swap::ArcSwap;
