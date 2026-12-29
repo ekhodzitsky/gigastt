@@ -1,3 +1,4 @@
+//! One FIFO per pool for REST, SSE, Jobs and WebSockets, including waiter gauges.
 use gigastt_core::inference::{OwnedReservation, SessionPool, SessionTriplet};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -7,6 +8,7 @@ type Queue = tokio::sync::Mutex<()>;
 type Slot = OwnedReservation<SessionTriplet>;
 static QUEUES: Mutex<BTreeMap<usize, Weak<Queue>>> = Mutex::new(BTreeMap::new());
 
+/// Each pending reservation holds one strong queue reference, including the head.
 pub(super) fn waiters(pool: &SessionPool) -> usize {
     let queues = QUEUES.lock().unwrap_or_else(|e| e.into_inner());
     let key = std::ptr::from_ref(pool).addr();
@@ -23,7 +25,7 @@ fn queue(pool: &SessionPool) -> Arc<Queue> {
     queue
 }
 
-// Only the FIFO head retries. Dropping a request cannot lose a handoff.
+/// Callers pick the pool and cancel by dropping the wait. Only the head retries.
 pub(super) async fn reserve(pool: &SessionPool) -> anyhow::Result<Slot> {
     let _head = queue(pool).lock_owned().await;
     loop {

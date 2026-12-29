@@ -88,6 +88,7 @@ fn test_json_text_fallback_on_serialization_error() {
 }
 
 mod live;
+mod pool;
 #[cfg(target_os = "linux")]
 mod upload_admission;
 

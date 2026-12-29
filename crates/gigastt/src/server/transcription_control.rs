@@ -3,11 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// Sets a shared abort flag when dropped. Held in the REST handler's async
-/// scope so that a client disconnect — which drops the handler future before it
-/// returns — flips the flag, and the detached blocking decode observes it at the
-/// next decode step and releases its pooled triplet. On the normal return
-/// path the flag is set after the result is already in hand, so it is a no-op.
+/// Dropping a request or socket signals cancellation at the next decode step.
+/// The blocking worker owns any acquired slot until it exits. After normal
+/// completion, setting the flag has no effect.
 pub(crate) struct AbortOnDrop(pub Arc<AtomicBool>);
 
 impl Drop for AbortOnDrop {
