@@ -5,6 +5,28 @@ use tokio::time::{Instant, advance, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test(start_paused = true)]
+async fn test_shutdown_takes_priority_at_the_session_deadline() {
+    use super::super::{SessionEnd, session_deadline, session_end};
+
+    let deadline = session_deadline(1);
+    advance(Duration::from_millis(999)).await;
+    assert!(session_end(false, deadline).is_none());
+    assert!(matches!(
+        session_end(true, deadline),
+        Some(SessionEnd::Shutdown)
+    ));
+    advance(Duration::from_millis(1)).await;
+    assert!(matches!(
+        session_end(false, deadline),
+        Some(SessionEnd::Expired)
+    ));
+    assert!(matches!(
+        session_end(true, deadline),
+        Some(SessionEnd::Shutdown)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_only_inbound_frames_restart_idle_timeout() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(1);
     let idle = Duration::from_secs(35);

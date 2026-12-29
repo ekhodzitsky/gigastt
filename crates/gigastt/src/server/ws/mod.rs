@@ -44,12 +44,7 @@ fn keepalive_should_close(unanswered_pings: u32) -> bool {
     unanswered_pings >= WS_MAX_MISSED_PONGS
 }
 
-/// Wall-clock deadline for one session.
-///
-/// `0` parks the deadline [`FAR_FUTURE`] ahead (~30 years) so the cap never
-/// fires. `Duration::from_secs(u64::MAX / 2)` does not fit in `Instant` and
-/// panics on connect. A non-zero cap that itself does not fit is parked the
-/// same way instead of panicking.
+/// A disabled or unrepresentable session cap uses the same distant deadline.
 fn session_deadline(max_session_secs: u64) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();
     if max_session_secs == 0 {
@@ -276,23 +271,26 @@ async fn keepalive_tick(
     FrameOutcome::Continue
 }
 
-async fn close_expired(
-    sink: &mut frames::WsSink,
-    engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
-) -> Result<()> {
-    let final_result = flush_and_final(sink, engine, state_opt).await;
-    let _ = send_server_message(
-        sink,
-        &ServerMessage::Error {
-            message: "Maximum session duration exceeded".into(),
-            code: "max_session_duration_exceeded".into(),
-            retry_after_ms: None,
-        },
-    )
-    .await;
+enum SessionEnd {
+    Shutdown,
+    Expired,
+}
+
+fn session_end(shutdown: bool, deadline: tokio::time::Instant) -> Option<SessionEnd> {
+    if shutdown {
+        return Some(SessionEnd::Shutdown);
+    }
+    (tokio::time::Instant::now() >= deadline).then_some(SessionEnd::Expired)
+}
+
+async fn close_expired(sink: &mut frames::WsSink) {
+    let error = ServerMessage::Error {
+        message: "Maximum session duration exceeded".into(),
+        code: "max_session_duration_exceeded".into(),
+        retry_after_ms: None,
+    };
+    let _ = send_server_message(sink, &error).await;
     close_socket(sink, 1008, "max session duration").await;
-    final_result
 }
 
 /// Runs the WebSocket session loop. The reservation is consumed and returned
@@ -356,21 +354,19 @@ async fn handle_ws_inner(
     };
     let result: Result<()> = loop {
         // Check shutdown and the cap even when frames are continuously ready.
-        if state.shutdown.is_cancelled() {
-            tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
-            // Attempt Close even when Final failed, then surface the original error.
+        if let Some(end) = session_end(state.shutdown.is_cancelled(), session_deadline) {
+            if let SessionEnd::Expired = end {
+                tracing::warn!(%peer, max_session_secs = limits.max_session_secs, "Session cap reached — closing WS");
+            } else {
+                tracing::info!(%peer, "Shutdown signalled — flushing WS session");
+            }
+            // Both endings attempt Close even if Final failed.
             let final_result = flush_and_final(&mut sink, engine, &mut state_opt).await;
-            close_socket(&mut sink, 1001, "server shutdown").await;
+            match end {
+                SessionEnd::Shutdown => close_socket(&mut sink, 1001, "server shutdown").await,
+                SessionEnd::Expired => close_expired(&mut sink).await,
+            }
             break final_result;
-        }
-        if tokio::time::Instant::now() >= session_deadline {
-            tracing::warn!(
-                peer = %peer,
-                max_session_secs = limits.max_session_secs,
-                "Session cap reached — closing WS"
-            );
-            // Preserve the final write error after attempting the terminal frames.
-            break close_expired(&mut sink, engine, &mut state_opt).await;
         }
 
         tokio::select! {
