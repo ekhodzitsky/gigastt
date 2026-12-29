@@ -2,11 +2,12 @@
 
 use arc_swap::ArcSwap;
 use axum::body::Bytes;
+use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::super::config::RuntimeLimits;
-use super::super::http::ExportParams;
+use super::super::http::{ExportParams, resolve_file_input};
 use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
 use super::store::{JobStatus, JobStore};
@@ -78,18 +79,25 @@ impl JobExecution for RealJobExecutor {
             validate_file_zero_context_params(&params)?;
         }
 
-        // Probe headers only. A full pre-decode cost ~0.9 s and a transient
-        // ~73 MB on a 20-min 48 kHz file, with little effect on peak RSS.
-        // Unknown duration leaves percent at zero until completion.
-        let total_seconds = tokio::task::spawn_blocking({
-            let body = body.clone();
-            move || gigastt_core::inference::audio::probe_duration_bytes(body)
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("audio probe task panicked: {e}"))?
-        .ok()
-        .flatten()
-        .unwrap_or(0.0);
+        let raw_codec = resolve_file_input(&params)
+            .map_err(|_| anyhow::anyhow!("Invalid input: incompatible audio parameters"))?;
+        let total_seconds = if let Some((codec, rate)) = raw_codec {
+            // G.722 carries two 16 kHz samples per byte, including with the 8 kHz SDP clock.
+            let bytes_per_sec = match codec {
+                TelephonyCodec::G722 => 8000,
+                _ => rate,
+            };
+            body.len() as f64 / f64::from(bytes_per_sec)
+        } else {
+            // Only probe container headers. Unknown duration keeps progress at zero percent.
+            let bytes = body.clone();
+            tokio::task::spawn_blocking(move || probe_duration_bytes(bytes))
+                .await
+                .map_err(|e| anyhow::anyhow!("audio probe task panicked: {e}"))?
+                .ok()
+                .flatten()
+                .unwrap_or(0.0)
+        };
         let _ = store
             .update(id, Box::new(move |j| j.total_seconds = total_seconds))
             .await;
@@ -165,16 +173,12 @@ impl JobExecution for RealJobExecutor {
                 hotwords,
                 split_channels: params.channels.as_deref() == Some("split"),
                 diarization: params.diarization == Some(true),
-                raw_codec: None,
+                raw_codec,
                 abort: Some(abort.clone()),
                 partial: Some(partial),
                 progress: Some(progress.clone()),
                 progress_channels: Some(progress_channels),
-                // Same sink the synchronous endpoint uses, so an async job that
-                // produces no speaker labels can say why instead of returning a
-                // transcript with silently empty speaker fields. Only armed when
-                // diarization was actually requested; otherwise the engine
-                // records nothing and the response shape is untouched.
+                // Preserve the same speaker availability notice as synchronous requests.
                 diarization_outcome: diar_sink.clone(),
                 max_audio_secs: limits.max_audio_secs_opt(),
                 file_zero_context: self.file_zero_context,
@@ -189,11 +193,7 @@ impl JobExecution for RealJobExecutor {
                 )
             });
 
-            // The inference timeout is a no-progress watchdog (shared with the
-            // REST path): the deadline resets on each completed window, so a long
-            // file making steady progress never trips, while a genuinely stalled
-            // run still fails with the deterministic `inference_timeout` marker.
-            // A fired shutdown also flips `abort`, freeing the triplet mid-drain.
+            // The REST watchdog resets on progress and aborts in-flight work on shutdown.
             match super::super::transcription_control::await_transcription_watchdog(
                 handle,
                 &progress,

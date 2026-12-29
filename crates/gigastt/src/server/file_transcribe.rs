@@ -22,7 +22,6 @@ pub(crate) struct FileTranscribeOpts {
     pub diarization: bool,
     /// When set, decode the body as raw telephony with legacy PCM16 precision
     /// using bounded PCM for short clips and compact WAV for longer ones.
-    /// REST-only today; jobs do not expose `?codec=`.
     pub raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
     /// Cooperative-cancellation flag threaded into the engine's token/frame
     /// decode loop. Flipping it (client disconnect, `DELETE /v1/jobs/{id}`,
