@@ -28,49 +28,33 @@ fn spawn_workers(
     (queue, tracker)
 }
 
-#[tokio::test]
-async fn test_queue_runs_jobs_in_fifo_order() {
-    let limits = test_limits();
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
+#[tokio::test(start_paused = true)]
+async fn test_two_idle_workers_finish_a_burst_before_the_next_poll() {
+    use tokio::time::{Duration, sleep};
+
+    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
     let executor = MockExecutor {
         results: Arc::new(Mutex::new(vec![ok_result(), ok_result()])),
-        delay_ms: 0,
+        delay_ms: 50,
     };
     let _workers = spawn_workers(&store, 2, 0, executor);
 
-    let id1 = store
-        .create(Job::queued(
-            Bytes::from_static(b"1"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    let id2 = store
-        .create(Job::queued(
-            Bytes::from_static(b"2"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    // Wait for both to finish.
-    for _ in 0..50 {
-        let j1 = store.get(&id1).await.unwrap().unwrap();
-        let j2 = store.get(&id2).await.unwrap().unwrap();
-        if matches!(j1.status, JobStatus::Done) && matches!(j2.status, JobStatus::Done) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // Let both workers observe an empty queue before submitting either job.
+    sleep(Duration::from_millis(1)).await;
+    let mut ids = Vec::new();
+    for body in [b"1", b"2"] {
+        let job = Job::queued(Bytes::from_static(body), ExportParams::default());
+        ids.push(store.create(job).await.unwrap());
     }
 
-    assert!(matches!(
-        store.get(&id1).await.unwrap().unwrap().status,
-        JobStatus::Done
-    ));
-    assert!(matches!(
-        store.get(&id2).await.unwrap().unwrap().status,
-        JobStatus::Done
-    ));
+    // A single wakeup would serialize two 50 ms jobs. Polling takes 100 ms.
+    sleep(Duration::from_millis(75)).await;
+    for id in ids {
+        assert_eq!(
+            store.get(&id).await.unwrap().unwrap().status,
+            JobStatus::Done
+        );
+    }
 }
 
 #[tokio::test]
