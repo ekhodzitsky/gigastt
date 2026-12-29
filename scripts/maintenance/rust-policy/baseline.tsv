@@ -824,7 +824,7 @@ crates/gigastt/tests/common/mod.rs | function lines | generate_stereo_wav_split 
 crates/gigastt/tests/e2e_admin_reload.rs | function lines | test_reload_bad_dir_keeps_old_engine | 1	50
 crates/gigastt/tests/e2e_admin_reload.rs | function lines | test_reload_does_not_drop_inflight_ws | 1	67
 crates/gigastt/tests/e2e_admin_reload.rs | function lines | test_reload_happy_swap | 1	59
-crates/gigastt/tests/e2e_cli.rs | file lines | - | 1	711
+crates/gigastt/tests/e2e_cli.rs | file lines | - | 1	707
 crates/gigastt/tests/e2e_cli.rs | function lines | cli_download_json_happy_path_stdout_is_pure_ndjson | 1	52
 crates/gigastt/tests/e2e_cli.rs | function lines | cli_serve_boots_and_graceful_shutdown | 1	98
 crates/gigastt/tests/e2e_errors.rs | file lines | - | 1	494

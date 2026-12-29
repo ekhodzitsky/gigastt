@@ -1,8 +1,10 @@
 //! `download` / `quantize` / `cache-gc` command bodies.
 
+use anyhow::Context;
 use gigastt_core::model;
 #[cfg(feature = "quantize")]
 use gigastt_core::model::ModelVariant;
+use std::{io::Write, path::Path};
 
 /// Packaging: rebuild INT8 encoder from a local FP32 ONNX (no download).
 #[cfg(feature = "quantize")]
@@ -45,60 +47,58 @@ pub(crate) fn run_quantize(
     Ok(())
 }
 
-/// Prune optimized/CoreML caches and optionally content-hash-dedupe the model dir.
+fn report(line: std::fmt::Arguments<'_>) -> anyhow::Result<()> {
+    writeln!(std::io::stdout().lock(), "{line}").context("failed to write stdout")
+}
+
+/// Report each cache prune before proceeding. A failed write stops later stages.
 pub(crate) fn run_cache_gc(
     model_dir: String,
     dry_run: bool,
     dedupe: bool,
     optimized_cache_dir: Option<String>,
 ) -> anyhow::Result<()> {
-    let dir = std::path::Path::new(&model_dir);
+    let dir = Path::new(&model_dir);
     let prune = match optimized_cache_dir {
-        Some(cache_dir) => {
-            model::prune_optimized_cache_dir(std::path::Path::new(&cache_dir), dir, dry_run)?
-        }
+        Some(path) => model::prune_optimized_cache_dir(Path::new(&path), dir, dry_run)?,
         None => model::prune_optimized_cache(dir, dry_run)?,
     };
     let action = if dry_run { "would free" } else { "freed" };
-    println!(
-        "optimized_cache: kept {} graph(s), removed {} ({} {:.1} MiB)",
+    report(format_args!(
+        "optimized_cache: kept {} graph(s), removed {} ({action} {:.1} MiB)",
         prune.kept.len(),
         prune.removed.len(),
-        action,
         prune.freed_bytes as f64 / (1024.0 * 1024.0),
-    );
+    ))?;
     for p in &prune.removed {
-        println!("  - {}", p.display());
+        report(format_args!("  - {}", p.display()))?;
     }
     prune_coreml(dir, dry_run, action)?;
     if dedupe {
         let d = model::dedupe_model_dir(dir, dry_run)?;
-        println!(
-            "dedupe: {} group(s), {} hardlink(s), {} {:.1} MiB",
+        report(format_args!(
+            "dedupe: {} group(s), {} hardlink(s), {action} {:.1} MiB",
             d.groups,
             d.hardlinked,
-            action,
             d.freed_bytes as f64 / (1024.0 * 1024.0),
-        );
+        ))?;
     }
     Ok(())
 }
 
-fn prune_coreml(dir: &std::path::Path, dry_run: bool, action: &str) -> anyhow::Result<()> {
+fn prune_coreml(dir: &Path, dry_run: bool, action: &str) -> anyhow::Result<()> {
     let coreml = model::prune_coreml_cache(dir, dry_run)?;
-    println!(
-        "coreml_cache: kept {}, removed {} stale ({} {:.1} MiB)",
-        if coreml.kept.is_some() {
-            "current"
-        } else {
-            "none"
-        },
+    let kept = match coreml.kept {
+        Some(_) => "current",
+        None => "none",
+    };
+    report(format_args!(
+        "coreml_cache: kept {kept}, removed {} stale ({action} {:.1} MiB)",
         coreml.removed.len(),
-        action,
         coreml.freed_bytes as f64 / (1024.0 * 1024.0),
-    );
+    ))?;
     for p in &coreml.removed {
-        println!("  - {}", p.display());
+        report(format_args!("  - {}", p.display()))?;
     }
     Ok(())
 }

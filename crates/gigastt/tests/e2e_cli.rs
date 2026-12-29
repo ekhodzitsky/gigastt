@@ -14,6 +14,8 @@
 mod common;
 #[path = "e2e_cli/download_manifest.rs"]
 mod download_manifest;
+#[path = "e2e_cli/output.rs"]
+mod output;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -159,13 +161,7 @@ fn cli_transcribe_to_stdout_txt() {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn test_transcribe_closed_stdout_reports_write_error() {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let out = transcribe_command(FIXTURE).stdout(writer).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("failed to write stdout"), "{stderr}");
-    assert!(!stderr.contains("panicked"), "{stderr}");
+    output::expect_closed_stdout_error(transcribe_command(FIXTURE));
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
