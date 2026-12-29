@@ -334,6 +334,38 @@ fn checked_job_context_builder(
     })
 }
 
+/// The CLI supplies the engine recipe and policy. The server owns the workers
+/// and drains them with the same tracker as interactive sessions.
+fn start_jobs(
+    state: &http::AppState,
+    batch_pool_size: usize,
+    file_zero_context: bool,
+) -> Option<http::JobServerState> {
+    let limits = state.limits.load();
+    if !limits.jobs_enabled {
+        return None;
+    }
+    let store: Arc<dyn jobs::JobStore> =
+        Arc::new(jobs::InMemoryJobStore::new(limits.as_ref().clone()));
+    let concurrency = batch_pool_size.max(1);
+    let max_retries = limits.jobs_retry;
+    let shutdown = state.shutdown.clone();
+    let queue = jobs::JobQueue::new(store.clone(), concurrency, max_retries, shutdown);
+    let executor = jobs::RealJobExecutor::new(
+        state.engine.clone(),
+        state.limits.clone(),
+        state.shutdown.clone(),
+    )
+    .with_file_zero_context(file_zero_context);
+    queue.spawn(executor, &state.tracker);
+    tracing::info!(
+        concurrency,
+        max_retries,
+        "asynchronous /v1/jobs API enabled"
+    );
+    Some(http::JobServerState { store, queue })
+}
+
 async fn run_with_config_listener_and_job_context(
     engine: gigastt_core::inference::Engine,
     mut config: ServerConfig,
@@ -414,51 +446,18 @@ async fn run_with_config_listener_and_job_context(
     let _cancel_on_exit = shutdown_root.clone().drop_guard();
     let tracker = tokio_util::task::TaskTracker::new();
 
-    let engine_swap = Arc::new(ArcSwap::from_pointee(engine));
-    let limits_swap = Arc::new(ArcSwap::from_pointee(config.limits.clone()));
-
-    // Stand up the asynchronous job queue when the operator enabled it.
-    // We build it before `AppState` so the handlers can hold a clone.
-    let jobs_state = if config.limits.jobs_enabled {
-        let store: Arc<dyn jobs::JobStore> =
-            Arc::new(jobs::InMemoryJobStore::new(config.limits.clone()));
-        let concurrency = config.batch_pool_size.max(1);
-        let max_retries = config.limits.jobs_retry;
-        let queue = jobs::JobQueue::new(
-            store.clone(),
-            concurrency,
-            max_retries,
-            shutdown_root.clone(),
-        );
-        let executor = jobs::RealJobExecutor::new(
-            engine_swap.clone(),
-            limits_swap.clone(),
-            shutdown_root.clone(),
-        )
-        .with_file_zero_context(jobs_file_zero_context);
-        // Spawn onto the same TaskTracker as WS / SSE so `--shutdown-drain-secs`
-        // waits for in-flight jobs (not only interactive sessions).
-        queue.spawn(executor, &tracker);
-        tracing::info!(
-            concurrency,
-            max_retries,
-            "asynchronous /v1/jobs API enabled"
-        );
-        Some(http::JobServerState { store, queue })
-    } else {
-        None
-    };
-
-    let state = Arc::new(http::AppState {
-        engine: engine_swap,
+    let mut state = http::AppState {
+        engine: Arc::new(ArcSwap::from_pointee(engine)),
         engine_builder,
         reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        limits: limits_swap,
+        limits: Arc::new(ArcSwap::from_pointee(config.limits.clone())),
         metrics_registry,
         shutdown: shutdown_root.clone(),
         tracker: tracker.clone(),
-        jobs: jobs_state.clone(),
-    });
+        jobs: None,
+    };
+    state.jobs = start_jobs(&state, config.batch_pool_size, jobs_file_zero_context);
+    let state = Arc::new(state);
 
     // A reloadable listener needs the layer even when its initial limit is zero.
     let limiter = configured_limiter(&config.limits);
@@ -493,10 +492,8 @@ async fn run_with_config_listener_and_job_context(
         });
     }
 
-    // Keep the swap handle so shutdown closes the live engine even after a reload.
-    let shutdown_engine = state.engine.clone();
     let metrics_state = metrics_listener.map(|listener| (listener, state.clone()));
-    let app = router::application(&config, state, rate_limiter_swap);
+    let app = router::application(&config, state.clone(), rate_limiter_swap);
 
     tracing::info!("gigastt server listening on http://{addr}");
     tracing::info!("  WebSocket: ws://{addr}/v1/ws");
@@ -537,18 +534,17 @@ async fn run_with_config_listener_and_job_context(
 
     let shutdown_fut = {
         let shutdown_root = shutdown_root.clone();
-        let jobs_state = jobs_state.clone();
         async move {
             wait_for_shutdown(shutdown).await;
             tracing::info!("Shutting down server");
             // Start WS and SSE shutdown before axum finishes draining HTTP.
             shutdown_root.cancel();
             // Cancel only queued jobs. In-flight jobs have the drain window to finish.
-            if let Some(ref jobs) = jobs_state {
+            if let Some(ref jobs) = state.jobs {
                 jobs.queue.cancel_all_queued().await;
             }
             // Close the current pools after any hot reload so waiters get 503 immediately.
-            shutdown_engine.load_full().close_pools();
+            state.engine.load_full().close_pools();
         }
     };
 
