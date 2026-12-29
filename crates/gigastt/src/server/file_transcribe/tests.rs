@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn test_file_options_check_model_then_overrides_then_hotwords() {
+    use FileOptionError::{Hotwords, Override, Variant};
+    let dir = tempfile::tempdir().unwrap();
+    gigastt_core::test_support::write_rnnt_layout(dir.path()).unwrap();
+    let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
+    let check = |p: &ExportParams| FileTranscribeOpts::validated(p, &engine, None, None);
+    let mut params = ExportParams {
+        variant: Some("unknown".into()),
+        vad: Some(true),
+        hotwords: Some("а".repeat(65)),
+        ..Default::default()
+    };
+    assert!(matches!(check(&params), Err(Variant)));
+    params.variant = None;
+    assert!(matches!(check(&params), Err(Override(_))));
+    params.vad = None;
+    assert!(matches!(check(&params), Err(Hotwords(_))));
+    params.hotwords = None;
+    assert!(check(&params).is_ok());
+}
+
 fn channel_fixture(channels: u16, dual_mono: bool) -> Bytes {
     let frames = 1600u32;
     let data_bytes = frames * u32::from(channels) * 2;
