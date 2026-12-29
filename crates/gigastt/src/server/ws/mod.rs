@@ -329,11 +329,13 @@ async fn handle_ws_inner(
     };
     send_server_message(&mut sink, &ready).await?;
 
-    let mut stream_state = engine.create_state(false);
-    stream_state.abort = Some(abort.clone());
-    stream_state.partial = Some(partial.clone());
-    let mut state_opt = Some(stream_state);
-    let mut reservation = Some(admitted.reservation);
+    let mut state = engine.create_state(false);
+    state.abort = Some(abort.clone());
+    state.partial = Some(partial.clone());
+    let mut decoder = Some(frames::Decoder {
+        state,
+        slot: admitted.reservation,
+    });
     let mut input = frames::AudioInput::default();
 
     let mut last_frame = tokio::time::Instant::now();
@@ -362,7 +364,7 @@ async fn handle_ws_inner(
                 tracing::info!(%peer, "Shutdown signalled — flushing WS session");
             }
             // Both endings attempt Close even if Final failed.
-            let final_result = flush_and_final(&mut sink, engine, &mut state_opt).await;
+            let final_result = flush_and_final(&mut sink, engine, &mut decoder).await;
             match end {
                 SessionEnd::Shutdown => close_socket(&mut sink, 1001, "server shutdown").await,
                 SessionEnd::Expired => close_expired(&mut sink).await,
@@ -407,8 +409,7 @@ async fn handle_ws_inner(
                         handle_binary_frame(
                             &mut sink,
                             engine,
-                            &mut state_opt,
-                            &mut reservation,
+                            &mut decoder,
                             &mut input,
                             peer,
                             data,
@@ -422,8 +423,7 @@ async fn handle_ws_inner(
                             handle_stop_message(
                                 &mut sink,
                                 engine,
-                                &mut state_opt,
-                                &mut reservation,
+                                &mut decoder,
                                 peer,
                                 &control,
                             )
@@ -433,7 +433,7 @@ async fn handle_ws_inner(
                             handle_configure_message(
                                 &mut sink,
                                 engine,
-                                &mut state_opt,
+                                &mut decoder,
                                 &mut input,
                                 message,
                                 peer,

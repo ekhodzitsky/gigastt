@@ -176,13 +176,41 @@ fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingStat
     fresh.partial = old.partial.take();
 }
 
+pub(super) struct Decoder {
+    pub state: StreamingState,
+    pub slot: gigastt_core::inference::OwnedReservation<SessionTriplet>,
+}
+
+impl Decoder {
+    // A detached blocking task retains the slot until inference actually exits.
+    fn spawn<T: Send + 'static>(
+        self,
+        run: impl FnOnce(Self) -> T + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        let span = tracing::Span::current();
+        tokio::task::spawn_blocking(move || {
+            let _enter = span.enter();
+            run(self)
+        })
+    }
+
+    fn catch<T>(&mut self, decode: impl FnOnce(&mut Self) -> T) -> std::thread::Result<T> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(self)))
+    }
+
+    fn reset(&mut self, engine: &Engine) {
+        let mut fresh = engine.create_state(false);
+        transfer_session_settings(&mut self.state, &mut fresh);
+        self.state = fresh;
+    }
+}
+
 /// Run inference off the reactor, returning the reservation even after a panic.
 #[allow(clippy::too_many_arguments, reason = "Pass session borrows explicitly")]
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<StreamingState>,
-    reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
+    decoder: &mut Option<Decoder>,
     input: &mut AudioInput,
     peer: SocketAddr,
     data: axum::body::Bytes,
@@ -204,9 +232,10 @@ pub(super) async fn handle_binary_frame(
             return Err(error);
         }
     };
-    let mut state = state_opt
+    let mut work = decoder
         .take()
-        .ok_or_else(|| anyhow::anyhow!("Streaming state lost"))?;
+        .ok_or_else(|| anyhow::anyhow!("Streaming decoder lost"))?;
+    let state = &mut work.state;
     let client_sample_rate = input.rate.unwrap_or(super::DEFAULT_SAMPLE_RATE);
     let samples_16k = if client_sample_rate == 16000 {
         samples
@@ -221,21 +250,10 @@ pub(super) async fn handle_binary_frame(
         std::mem::take(&mut state.resample_output_buf)
     };
 
-    let reservation_owned = reservation.take().ok_or_else(|| {
-        tracing::error!("Reservation unexpectedly missing for {peer}");
-        anyhow::anyhow!("Reservation lost")
-    })?;
-
     let eng = engine.clone();
-    let span = tracing::Span::current();
-    let handle = tokio::task::spawn_blocking(move || {
-        let _enter = span.enter();
-        // Keep both resources outside catch_unwind so even a panic returns them.
-        let mut reservation = reservation_owned;
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            eng.process_chunk(&samples_16k, &mut state, &mut reservation)
-        }));
-        (r, state, reservation)
+    let handle = work.spawn(move |mut decoder| {
+        let result = decoder.catch(|d| eng.process_chunk(&samples_16k, &mut d.state, &mut d.slot));
+        (decoder, result)
     });
 
     let join_result = match await_decode(handle, control).await {
@@ -251,19 +269,17 @@ pub(super) async fn handle_binary_frame(
         }
     };
 
-    let (decoded, mut state, slot) = join_result.map_err(|error| {
+    let (mut work, decoded) = join_result.map_err(|error| {
         tracing::error!("spawn_blocking join error for {peer}: {error}");
         anyhow::anyhow!("Blocking task join failed")
     })?;
-    *reservation = Some(slot);
     let Ok(result) = decoded else {
         // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
         tracing::error!(
             "Panic in WS inference for {peer} — triplet recovered, streaming state reset"
         );
-        let mut fresh = engine.create_state(false);
-        transfer_session_settings(&mut state, &mut fresh);
-        *state_opt = Some(fresh);
+        work.reset(engine);
+        *decoder = Some(work);
         send_server_message(
             sink,
             &ServerMessage::Error {
@@ -275,7 +291,7 @@ pub(super) async fn handle_binary_frame(
         .await?;
         return Ok(FrameOutcome::Continue);
     };
-    *state_opt = Some(state);
+    *decoder = Some(work);
 
     match result {
         Ok(segments) => {
@@ -420,7 +436,7 @@ fn validate_configure(
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<StreamingState>,
+    decoder: &mut Option<Decoder>,
     input: &mut AudioInput,
     message: super::ClientMessage,
     peer: SocketAddr,
@@ -473,16 +489,16 @@ pub(super) async fn handle_configure_message(
                     return Ok(FrameOutcome::Break);
                 }
             };
-        if let Some(old) = state_opt.as_mut() {
-            reconfigure_before_audio(old, &mut new_state);
+        if let Some(work) = decoder.as_mut() {
+            reconfigure_before_audio(&mut work.state, &mut new_state);
+            work.state = new_state;
         }
-        *state_opt = Some(new_state);
     }
     #[cfg(not(feature = "diarization"))]
     let _ = (diarization, control);
 
     // Apply only explicit overrides so repeated Configure messages compose.
-    if let Some(state) = state_opt.as_mut() {
+    if let Some(state) = decoder.as_mut().map(|d| &mut d.state) {
         if let Some(duration) = endpoint_silence {
             state.endpoint_silence = duration;
         }
@@ -527,34 +543,17 @@ pub(super) async fn handle_configure_message(
 pub(super) async fn handle_stop_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<StreamingState>,
-    reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
+    decoder: &mut Option<Decoder>,
     peer: SocketAddr,
     control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
     tracing::info!("Stop received from {peer}, finalizing");
-    let Some(state) = state_opt.take() else {
+    let Some(work) = decoder.take() else {
         return Ok(FrameOutcome::Break);
     };
-    // Move ownership into the blocking task so the triplet returns to the
-    // pool even if `finish_stream` panics (mirrors `handle_binary_frame`).
     let eng = engine.clone();
-    let reservation_owned = reservation.take();
-    let span = tracing::Span::current();
-    let handle = tokio::task::spawn_blocking(move || {
-        let _enter = span.enter();
-        let mut state = state;
-        let mut reservation = reservation_owned;
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            match reservation.as_mut() {
-                // Final decode of audio buffered since the last strided decode
-                // so trailing words aren't lost. A missing triplet cannot
-                // establish that all pending audio was decoded.
-                Some(res) => eng.try_finish_stream(&mut state, res),
-                None => Err(gigastt_core::error::GigasttError::Cancelled),
-            }
-        }));
-        (r, reservation)
+    let handle = work.spawn(move |mut decoder| {
+        decoder.catch(|d| eng.try_finish_stream(&mut d.state, &mut d.slot))
     });
 
     let joined = match await_decode(handle, control).await {
@@ -565,18 +564,13 @@ pub(super) async fn handle_stop_message(
         }
     };
     let flush_seg = match joined {
-        Ok((Ok(Ok(seg)), reservation_back)) => {
-            drop(reservation_back);
-            seg
-        }
-        Ok((Ok(Err(error)), reservation_back)) => {
-            drop(reservation_back);
+        Ok(Ok(Ok(seg))) => seg,
+        Ok(Ok(Err(error))) => {
             tracing::error!("Final WS decode failed for {peer}: {error:#}");
             send_finish_error(sink, control.partial.get(), error.code()).await?;
             return Ok(FrameOutcome::Break);
         }
-        Ok((Err(_panic), reservation_back)) => {
-            drop(reservation_back);
+        Ok(Err(_panic)) => {
             tracing::error!("Panic in WS final decode for {peer} — triplet recovered");
             send_finish_error(sink, control.partial.get(), "inference_panic").await?;
             return Ok(FrameOutcome::Break);
@@ -644,10 +638,10 @@ async fn send_finish_error(
 pub(super) async fn flush_and_final(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
-    state_opt: &mut Option<StreamingState>,
+    decoder: &mut Option<Decoder>,
 ) -> Result<()> {
-    let segment = match state_opt.as_mut() {
-        Some(state) => engine.flush_truncated(state),
+    let segment = match decoder.as_mut() {
+        Some(work) => engine.flush_truncated(&mut work.state),
         None => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
     };
     send_server_message(sink, &ServerMessage::Final(segment))
