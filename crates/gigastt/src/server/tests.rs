@@ -99,6 +99,80 @@ fn mock_engine() -> (gigastt_core::inference::Engine, tempfile::TempDir) {
 }
 
 #[tokio::test]
+async fn test_failed_metrics_bind_with_jobs_releases_api_listener() {
+    use tokio::net::TcpListener;
+    let (engine, _tmp) = mock_engine();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = ServerConfig::local(addr.port());
+    config.limits.jobs_enabled = true;
+    config.metrics_enabled = true;
+    config.metrics_listen = addr;
+    let error = run_with_config_listener(engine, config, None, listener)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Failed to bind metrics listener")
+    );
+    drop(TcpListener::bind(addr).await.expect("API socket retained"));
+}
+
+#[tokio::test]
+async fn test_jobs_start_with_ready_server_and_drain_on_shutdown() {
+    use std::time::Duration;
+    for enabled in [false, true] {
+        let (engine, _tmp) = mock_engine();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut config = ServerConfig::local(addr.port());
+        config.limits.jobs_enabled = enabled;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(run_with_config_listener(engine, config, Some(rx), listener));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let ready = reqwest::get(format!("http://{addr}/ready")).await.unwrap();
+            assert_eq!(ready.status(), 200);
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/v1/jobs");
+            let response = client
+                .post(format!("{url}?codec=pcmu&sample_rate=8000"))
+                .body(vec![0xff; 800])
+                .send()
+                .await
+                .unwrap();
+            if enabled {
+                assert_eq!(response.status(), 202);
+                let body: serde_json::Value = response.json().await.unwrap();
+                let id = body["job_id"].as_str().unwrap();
+                wait_for_completed_job(&client, &format!("{url}/{id}")).await;
+            } else {
+                assert_eq!(response.status(), 404);
+            }
+            tx.send(()).unwrap();
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .expect("job processing or shutdown stalled");
+    }
+}
+
+async fn wait_for_completed_job(client: &reqwest::Client, url: &str) {
+    loop {
+        let response = client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        match body["status"].as_str().unwrap() {
+            "done" => return,
+            "queued" | "processing" => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await
+            }
+            status => panic!("unexpected job status: {status}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_run_with_shutdown_starts_and_stops() {
     let (engine, _tmp) = mock_engine();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
