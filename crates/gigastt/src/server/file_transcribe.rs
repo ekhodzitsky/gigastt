@@ -7,6 +7,7 @@
 use super::file_input::ExportParams;
 use bytes::Bytes;
 use gigastt_core::error::GigasttError;
+use gigastt_core::inference::audio::{self, TelephonyCodec};
 use gigastt_core::inference::{
     Engine, HotwordError, HotwordOverride, OverrideError, OwnedReservation, SessionTriplet,
     TranscribeOverrides, TranscribeRequest, TranscribeResult, TranscribeSource,
@@ -29,7 +30,7 @@ pub(super) struct FileTranscribeOpts {
     diarization: bool,
     /// When set, decode the body as raw telephony with legacy PCM16 precision
     /// using bounded PCM for short clips and compact WAV for longer ones.
-    raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
+    raw_codec: Option<(TelephonyCodec, u32)>,
     /// Cooperative-cancellation flag threaded into the engine's token/frame
     /// decode loop. Flipping it (client disconnect, `DELETE /v1/jobs/{id}`,
     /// shutdown, or the no-progress watchdog) ends the run at the next decode step.
@@ -62,7 +63,7 @@ impl FileTranscribeOpts {
     pub(super) fn validated(
         params: &ExportParams,
         engine: &Engine,
-        raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
+        raw_codec: Option<(TelephonyCodec, u32)>,
         max_audio_secs: Option<f64>,
     ) -> Result<Self, FileOptionError> {
         if let Some(name) = &params.variant
@@ -130,9 +131,7 @@ pub(crate) fn map_decode_error(e: anyhow::Error) -> GigasttError {
     }
 }
 
-// Limit direct PCM to 480,000 samples (1.92 MB of data, excluding spare capacity).
-// Longer clips retain PCM16
-// WAV (2 bytes/sample) and use the existing bounded window decoder.
+// Longer clips use compact PCM16 WAV and the bounded window decoder.
 const RAW_PCM_MAX_SAMPLES: usize = 30 * 16_000;
 
 #[derive(Debug)]
@@ -141,15 +140,21 @@ enum PreparedRawAudio {
     Wav(Vec<u8>),
 }
 
+fn check_abort(abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<(), GigasttError> {
+    if abort.is_some_and(|abort| abort()) {
+        return Err(GigasttError::Cancelled);
+    }
+    Ok(())
+}
+
 /// Preserve the former WAV precision without doubling long-clip retained storage.
 fn prepare_raw_audio(
     body: &[u8],
-    codec: gigastt_core::inference::audio::TelephonyCodec,
-    sample_rate: u32,
+    (codec, sample_rate): (TelephonyCodec, u32),
     max_audio_secs: Option<f64>,
     abort: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<PreparedRawAudio, GigasttError> {
-    let mut samples = gigastt_core::inference::audio::decode_telephony_raw_bounded_with_abort(
+    let mut samples = audio::decode_telephony_raw_bounded_with_abort(
         body,
         codec,
         sample_rate,
@@ -158,26 +163,18 @@ fn prepare_raw_audio(
     )
     .map_err(map_decode_error)?;
     if samples.len() > RAW_PCM_MAX_SAMPLES {
-        if abort.is_some_and(|abort| abort()) {
-            return Err(GigasttError::Cancelled);
-        }
+        check_abort(abort)?;
         // Encode original samples exactly once; quantizing before encoding
         // would apply the legacy 32767 multiplier twice.
-        let wav = gigastt_core::inference::audio::encode_wav_pcm16(&samples, 16000);
-        if abort.is_some_and(|abort| abort()) {
-            return Err(GigasttError::Cancelled);
-        }
+        let wav = audio::encode_wav_pcm16(&samples, 16000);
+        check_abort(abort)?;
         return Ok(PreparedRawAudio::Wav(wav));
     }
     for chunk in samples.chunks_mut(4096) {
-        if abort.is_some_and(|abort| abort()) {
-            return Err(GigasttError::Cancelled);
-        }
-        gigastt_core::inference::audio::quantize_wav_pcm16_in_place(chunk);
+        check_abort(abort)?;
+        audio::quantize_wav_pcm16_in_place(chunk);
     }
-    if abort.is_some_and(|abort| abort()) {
-        return Err(GigasttError::Cancelled);
-    }
+    check_abort(abort)?;
     Ok(PreparedRawAudio::Samples(samples))
 }
 
@@ -212,109 +209,92 @@ fn with_file_transcribe_request<T>(
     has_vad: bool,
     transcribe: impl FnOnce(TranscribeRequest<'_>) -> Result<T, GigasttError>,
 ) -> Result<T, GigasttError> {
-    let cancelled = || {
-        opts.abort
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Relaxed))
-    };
-    let check_abort = || {
-        if cancelled() {
-            Err(GigasttError::Cancelled)
-        } else {
-            Ok(())
-        }
-    };
-    check_abort()?;
-    let abort: Option<&(dyn Fn() -> bool + Sync)> = opts.abort.as_ref().map(|_| &cancelled as _);
-    // Check the boundary even for mono fallback and already prepared channels.
-    let transcribe = |request| {
-        check_abort()?;
+    let flag = opts.abort.as_deref();
+    let cancelled = || flag.is_some_and(|f| f.load(Ordering::Relaxed));
+    let abort: Option<&(dyn Fn() -> bool + Sync)> = flag.map(|_| &cancelled as _);
+    check_abort(abort)?;
+    // Keep the original Bytes (and upload admission) alive until inference exits.
+    let run = |source: TranscribeSource<'_>| {
+        let request = opts.request(source);
+        check_abort(abort)?;
         transcribe(request)
     };
     if let Some(channels) = &opts.progress_channels {
         channels.store(1, Ordering::Relaxed);
     }
-    // Keep upload admission alive even if raw-codec or channel decoding replaces
-    // the encoded buffer with prepared audio inside this detached worker.
-    let _upload_lifetime = body.clone();
-    if let Some((codec, rate)) = opts.raw_codec {
-        let prepared = prepare_raw_audio(&body, codec, rate, opts.max_audio_secs, abort)?;
+    if let Some(raw) = opts.raw_codec {
+        let prepared = prepare_raw_audio(&body, raw, opts.max_audio_secs, abort)?;
         if opts.split_channels {
             tracing::warn!(
                 "channels=split requested for raw mono audio; falling back to mono transcription"
             );
         }
         return match prepared {
-            PreparedRawAudio::Samples(samples) => {
-                transcribe(opts.request(TranscribeSource::Samples(&samples)))
-            }
-            PreparedRawAudio::Wav(wav) => {
-                transcribe(opts.request(TranscribeSource::Bytes(wav.into())))
-            }
+            PreparedRawAudio::Samples(samples) => run(TranscribeSource::Samples(&samples)),
+            PreparedRawAudio::Wav(wav) => run(TranscribeSource::Bytes(wav.into())),
         };
     }
+    check_abort(abort)?;
+    if !opts.split_channels {
+        return run(TranscribeSource::Bytes(body.clone()));
+    }
+    let use_vad = has_vad && opts.overrides.vad.unwrap_or(true);
+    let prepared = prepare_channels(&body, opts, use_vad, abort)?;
+    run(channel_source(&body, &prepared))
+}
 
-    check_abort()?;
-    if opts.split_channels {
-        // Deciding whether to split used to mean decoding every channel of the
-        // whole file and correlating two of them, which is what pinned this
-        // path to a duration ceiling. The scan answers it in one pass — from
-        // the header alone unless the file is exactly stereo.
-        let use_vad = has_vad && opts.overrides.vad.unwrap_or(true);
-        let prepared = if use_vad {
-            gigastt_core::inference::audio::prepare_channels_for_vad_with_abort(
+/// Scan once for the streaming path. VAD needs resident channels and reuses
+/// the scan's decoded samples whenever available.
+fn prepare_channels(
+    body: &Bytes,
+    opts: &FileTranscribeOpts,
+    use_vad: bool,
+    abort: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<audio::PreparedChannels, GigasttError> {
+    let limit = opts.max_audio_secs;
+    let mut prepared = if use_vad {
+        audio::prepare_channels_for_vad_with_abort(body.clone(), limit, abort)
+            .map_err(map_decode_error)?
+    } else {
+        audio::PreparedChannels {
+            scan: audio::scan_channels_with_abort(body.clone(), limit, abort)
+                .map_err(map_decode_error)?,
+            decoded: None,
+        }
+    };
+    if prepared.scan.mono_fallback_reason().is_some() {
+        return Ok(prepared);
+    }
+    if let Some(channels) = &opts.progress_channels {
+        channels.store(prepared.scan.channels as u64, Ordering::Relaxed);
+    }
+    if use_vad && prepared.decoded.is_none() {
+        prepared.decoded = Some(
+            audio::decode_audio_bytes_shared_channels_bounded_with_abort(
                 body.clone(),
-                opts.max_audio_secs,
+                limit,
                 abort,
             )
-            .map_err(map_decode_error)?
-        } else {
-            gigastt_core::inference::audio::PreparedChannels {
-                scan: gigastt_core::inference::audio::scan_channels_with_abort(
-                    body.clone(),
-                    opts.max_audio_secs,
-                    abort,
-                )
-                .map_err(map_decode_error)?,
-                decoded: None,
-            }
-        };
-        let scan = prepared.scan;
-        if let Some(channels) = &opts.progress_channels {
-            let count = if scan.mono_fallback_reason().is_some() {
-                1
-            } else {
-                scan.channels
-            };
-            channels.store(count as u64, Ordering::Relaxed);
-        }
-        if let Some(reason) = scan.mono_fallback_reason() {
-            tracing::warn!(
-                "channels=split requested but {reason} detected; falling back to mono transcription"
-            );
-            transcribe(opts.request(TranscribeSource::Bytes(body)))
-        } else if use_vad {
-            // The per-channel VAD pass still needs each channel resident, so a
-            // VAD-enabled server keeps the whole-buffer split (and its ceiling)
-            // until the VAD itself runs inside the window loop.
-            let channels = match prepared.decoded {
-                Some(channels) => channels,
-                None => gigastt_core::inference::audio::decode_audio_bytes_shared_channels_bounded_with_abort(
-                    body,
-                    opts.max_audio_secs,
-                    abort,
-                )
-                .map_err(map_decode_error)?,
-            };
-            transcribe(opts.request(TranscribeSource::Channels(&channels)))
-        } else {
-            transcribe(opts.request(TranscribeSource::ChannelStreams {
-                data: body,
-                channels: scan.channels,
-            }))
-        }
-    } else {
-        transcribe(opts.request(TranscribeSource::Bytes(body)))
+            .map_err(map_decode_error)?,
+        );
+    }
+    Ok(prepared)
+}
+
+fn channel_source<'a>(body: &Bytes, prepared: &'a audio::PreparedChannels) -> TranscribeSource<'a> {
+    let scan = &prepared.scan;
+    if let Some(reason) = scan.mono_fallback_reason() {
+        tracing::warn!(
+            "channels=split requested but {reason} detected; falling back to mono transcription"
+        );
+        return TranscribeSource::Bytes(body.clone());
+    }
+    match &prepared.decoded {
+        Some(channels) => TranscribeSource::Channels(channels),
+        None => TranscribeSource::ChannelStreams {
+            data: body.clone(),
+            channels: scan.channels,
+        },
     }
 }
 

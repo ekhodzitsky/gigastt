@@ -290,32 +290,38 @@ fn test_raw_routing_threshold_and_one_sample_over_preserve_precision() {
 }
 
 #[test]
+fn test_vad_channels_hold_upload_until_inference_returns() {
+    let owner: Arc<[u8]> = channel_fixture(2, false).as_ref().into();
+    let upload = Arc::downgrade(&owner);
+    let opts = FileTranscribeOpts {
+        split_channels: true,
+        ..Default::default()
+    };
+    with_file_transcribe_request(Bytes::from_owner(owner), &opts, true, |request| {
+        assert!(matches!(request.source, TranscribeSource::Channels(_)));
+        assert!(upload.upgrade().is_some());
+        Ok(())
+    })
+    .unwrap();
+    assert!(upload.upgrade().is_none());
+}
+
+#[test]
 fn test_raw_preparation_checks_cancellation_after_both_representations() {
-    use gigastt_core::inference::audio::TelephonyCodec;
     use std::sync::atomic::AtomicUsize;
+    let raw = (TelephonyCodec::Pcmu, 16000);
     for samples in [160, RAW_PCM_MAX_SAMPLES + 1] {
         let body = vec![0xff; samples];
         let checks = AtomicUsize::new(0);
-        prepare_raw_audio(
-            &body,
-            TelephonyCodec::Pcmu,
-            16000,
-            None,
-            Some(&|| {
-                checks.fetch_add(1, Ordering::Relaxed);
-                false
-            }),
-        )
-        .unwrap();
+        let count = || {
+            checks.fetch_add(1, Ordering::Relaxed);
+            false
+        };
+        prepare_raw_audio(&body, raw, None, Some(&count)).unwrap();
         let final_check = checks.load(Ordering::Relaxed) - 1;
         checks.store(0, Ordering::Relaxed);
-        let result = prepare_raw_audio(
-            &body,
-            TelephonyCodec::Pcmu,
-            16000,
-            None,
-            Some(&|| checks.fetch_add(1, Ordering::Relaxed) == final_check),
-        );
+        let cancel = || checks.fetch_add(1, Ordering::Relaxed) == final_check;
+        let result = prepare_raw_audio(&body, raw, None, Some(&cancel));
         assert!(matches!(result, Err(GigasttError::Cancelled)));
     }
 }
@@ -356,7 +362,7 @@ fn test_prepare_raw_audio_produces_pcm16_precision_silence() {
     use gigastt_core::inference::audio::TelephonyCodec;
     let raw = [0xff; 8000]; // One second of μ-law silence at 8 kHz.
     let PreparedRawAudio::Samples(samples) =
-        prepare_raw_audio(&raw, TelephonyCodec::Pcmu, 8000, None, None).unwrap()
+        prepare_raw_audio(&raw, (TelephonyCodec::Pcmu, 8000), None, None).unwrap()
     else {
         panic!("expected short PCM");
     };
@@ -367,14 +373,7 @@ fn test_prepare_raw_audio_produces_pcm16_precision_silence() {
 #[test]
 fn test_prepare_raw_audio_rejects_empty_pcmu() {
     // Empty PCMU body is invalid for telephony decode.
-    let err = prepare_raw_audio(
-        &[],
-        gigastt_core::inference::audio::TelephonyCodec::Pcmu,
-        8000,
-        None,
-        None,
-    )
-    .unwrap_err();
+    let err = prepare_raw_audio(&[], (TelephonyCodec::Pcmu, 8000), None, None).unwrap_err();
     match err {
         GigasttError::InvalidAudio { .. } => {}
         other => panic!("expected InvalidAudio, got {other:?}"),
