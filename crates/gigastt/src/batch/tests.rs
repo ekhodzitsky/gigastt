@@ -33,6 +33,20 @@ fn test_opts(input: &Path, output: &Path) -> BatchOptions {
     }
 }
 
+fn test_dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("in");
+    let output = tmp.path().join("out");
+    std::fs::create_dir(&input).unwrap();
+    (tmp, input, output)
+}
+
+async fn complete_batch(opts: &BatchOptions, transcribe: TranscribeFn) -> BatchSummary {
+    run_batch(opts, transcribe, tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap()
+}
+
 #[test]
 fn test_is_audio_file_accepts_supported_case_insensitive() {
     assert!(is_audio_file(Path::new("a.wav")));
@@ -116,20 +130,11 @@ fn test_parse_formats_rejects_unknown_and_empty() {
 
 #[tokio::test]
 async fn test_run_batch_writes_all_formats() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("one.wav"));
     write_wav(&input.join("two.mp3"));
 
-    let summary = run_batch(
-        &test_opts(&input, &output),
-        ok_transcribe(),
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let summary = complete_batch(&test_opts(&input, &output), ok_transcribe()).await;
 
     assert_eq!(summary.processed, 2);
     assert_eq!(summary.failed, 0);
@@ -144,10 +149,7 @@ async fn test_run_batch_writes_all_formats() {
 
 #[tokio::test]
 async fn test_run_batch_continues_after_failure() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("good.wav"));
     write_wav(&input.join("bad.wav"));
 
@@ -157,13 +159,7 @@ async fn test_run_batch_continues_after_failure() {
         }
         Ok(sample_result())
     });
-    let summary = run_batch(
-        &test_opts(&input, &output),
-        transcribe,
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let summary = complete_batch(&test_opts(&input, &output), transcribe).await;
 
     assert_eq!(summary.processed, 1);
     assert_eq!(summary.failed, 1);
@@ -175,11 +171,8 @@ async fn test_run_batch_continues_after_failure() {
 
 #[tokio::test]
 async fn test_run_batch_move_to_moves_source_after_success() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
+    let (_tmp, input, output) = test_dirs();
     let done = input.join("done");
-    std::fs::create_dir(&input).unwrap();
     write_wav(&input.join("a.wav"));
     // A backlog file already inside done/ must not be reprocessed.
     std::fs::create_dir(&done).unwrap();
@@ -187,13 +180,7 @@ async fn test_run_batch_move_to_moves_source_after_success() {
 
     let mut opts = test_opts(&input, &output);
     opts.move_to = Some(done.clone());
-    let summary = run_batch(
-        &opts,
-        ok_transcribe(),
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let summary = complete_batch(&opts, ok_transcribe()).await;
 
     assert_eq!(summary.processed, 1);
     assert!(!input.join("a.wav").exists());
@@ -204,21 +191,12 @@ async fn test_run_batch_move_to_moves_source_after_success() {
 
 #[tokio::test]
 async fn test_run_batch_delete_source_removes_file() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("a.wav"));
 
     let mut opts = test_opts(&input, &output);
     opts.delete_source = true;
-    let summary = run_batch(
-        &opts,
-        ok_transcribe(),
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let summary = complete_batch(&opts, ok_transcribe()).await;
 
     assert_eq!(summary.processed, 1);
     assert!(!input.join("a.wav").exists());
@@ -227,10 +205,7 @@ async fn test_run_batch_delete_source_removes_file() {
 
 #[tokio::test]
 async fn test_run_batch_retries_transient_failure() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     write_wav(&input.join("a.wav"));
 
     let calls = Arc::new(AtomicUsize::new(0));
@@ -243,13 +218,7 @@ async fn test_run_batch_retries_transient_failure() {
     });
     let mut opts = test_opts(&input, &output);
     opts.retries = 2;
-    let summary = run_batch(
-        &opts,
-        transcribe,
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let summary = complete_batch(&opts, transcribe).await;
 
     assert_eq!(summary.processed, 1);
     assert_eq!(summary.failed, 0);
@@ -278,16 +247,8 @@ async fn test_run_batch_cancelled_before_start_processes_nothing() {
 
 #[tokio::test]
 async fn test_run_batch_empty_dir_is_ok() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    std::fs::create_dir(&input).unwrap();
-    let summary = run_batch(
-        &test_opts(&input, &tmp.path().join("out")),
-        ok_transcribe(),
-        tokio_util::sync::CancellationToken::new(),
-    )
-    .await
-    .unwrap();
+    let (_tmp, input, output) = test_dirs();
+    let summary = complete_batch(&test_opts(&input, &output), ok_transcribe()).await;
     assert_eq!(summary, BatchSummary::default());
 }
 
