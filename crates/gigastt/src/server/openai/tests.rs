@@ -265,13 +265,7 @@ async fn test_parse_multipart_full_form() {
                         "file_len": req.file.len(),
                         "model": req.options.model,
                         "language": req.options.language,
-                        "format": match req.options.response_format {
-                            OpenAIResponseFormat::VerboseJson => "verbose_json",
-                            OpenAIResponseFormat::Json => "json",
-                            OpenAIResponseFormat::Text => "text",
-                            OpenAIResponseFormat::Srt => "srt",
-                            OpenAIResponseFormat::Vtt => "vtt",
-                        },
+                        "format": req.options.response_format.as_str(),
                         "words": req.options.include_words,
                         "segments": req.options.include_segments,
                     });
@@ -282,36 +276,20 @@ async fn test_parse_multipart_full_form() {
         }),
     );
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
     let file_bytes = b"RIFF....fake-wav-payload";
-    let body = multipart_body(
-        boundary,
+    let resp = post_form(
+        app,
         &[
             ("model", None, b"whisper-1"),
             ("language", None, b"ru"),
             ("response_format", None, b"verbose_json"),
             ("timestamp_granularities[]", None, b"word"),
             ("timestamp_granularities[]", None, b"segment"),
+            ("unknown", None, b"response_format"),
             ("file", Some("clip.wav"), file_bytes),
         ],
-    );
-
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
     assert_eq!(v["file_len"], file_bytes.len());
@@ -341,6 +319,13 @@ async fn assert_form_error(fields: &[(&str, Option<&str>, &[u8])], code: &str) {
         }),
     );
 
+    let resp = post_form(app, fields).await;
+    assert_eq!(resp.status(), 400);
+    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(v["code"], code);
+}
+
+async fn post_form(app: axum::Router, fields: &[(&str, Option<&str>, &[u8])]) -> reqwest::Response {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -349,7 +334,7 @@ async fn assert_form_error(fields: &[(&str, Option<&str>, &[u8])], code: &str) {
 
     let boundary = "----gigasttTestBoundary";
     let body = multipart_body(boundary, fields);
-    let resp = reqwest::Client::new()
+    reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/t"))
         .header(
             "content-type",
@@ -358,10 +343,7 @@ async fn assert_form_error(fields: &[(&str, Option<&str>, &[u8])], code: &str) {
         .body(body)
         .send()
         .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], code);
+        .unwrap()
 }
 
 #[tokio::test]
@@ -372,6 +354,20 @@ async fn test_parse_multipart_invalid_format() {
             ("file", Some("a.wav"), b"x"),
         ],
         "invalid_response_format",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_multipart_error_code_depends_on_field_not_value() {
+    let bad = b"response_format";
+    assert_form_error(&[("stream", None, bad)], "invalid_stream").await;
+    for field in ["timestamp_granularities", "timestamp_granularities[]"] {
+        assert_form_error(&[(field, None, bad)], "invalid_timestamp_granularity").await;
+    }
+    assert_form_error(
+        &[("stream", None, b"true"), ("response_format", None, b"srt")],
+        "invalid_stream_options",
     )
     .await;
 }

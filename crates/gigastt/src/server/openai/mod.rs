@@ -346,14 +346,13 @@ async fn parse_openai_multipart_mode(
             )));
         }
         if let Err(msg) = apply_openai_form_field(&mut options, &name, &data) {
-            let code = if msg.contains("response_format") {
-                "invalid_response_format"
-            } else if msg.contains("timestamp_granularity") {
-                "invalid_timestamp_granularity"
-            } else if msg.contains("stream") {
-                "invalid_stream"
-            } else {
-                "invalid_multipart"
+            let code = match name.as_str() {
+                "response_format" => "invalid_response_format",
+                "timestamp_granularities[]" | "timestamp_granularities" => {
+                    "invalid_timestamp_granularity"
+                }
+                "stream" => "invalid_stream",
+                _ => "invalid_multipart",
             };
             return Err(Box::new(openai_error(StatusCode::BAD_REQUEST, &msg, code)));
         }
