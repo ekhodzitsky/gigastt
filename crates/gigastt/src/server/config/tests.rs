@@ -243,7 +243,33 @@ fn test_reload_preserves_jobs_mode_and_rejects_conflicting_limits() {
         let error = reload(&config, !active).unwrap_err();
         assert!(error.to_string().contains("restart"));
     }
-    assert!(reload("rate_limit_per_minute = 1\nrate_limit_burst = 0", true).is_err());
+}
+
+#[test]
+fn test_public_rate_limit_validation_matches_reload() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut limits: crate::server::RuntimeLimits = crate::server::config::RuntimeLimits::default();
+    limits.validate_rate_limit().unwrap();
+    for (rpm, burst) in [(0, 0), (1, 0), (1, 1)] {
+        limits.rate_limit_per_minute = rpm;
+        limits.rate_limit_burst = burst;
+        let config = format!("rate_limit_per_minute = {rpm}\nrate_limit_burst = {burst}");
+        std::fs::write(file.path(), config).unwrap();
+        let direct = limits.validate_rate_limit();
+        let reload = load_reload_config(file.path(), true);
+        if rpm == 1 && burst == 0 {
+            let expected = "--rate-limit-burst must be > 0 when --rate-limit-per-minute is enabled";
+            assert_eq!(direct.unwrap_err().to_string(), expected);
+            assert_eq!(reload.unwrap_err().to_string(), expected);
+        } else {
+            direct.unwrap();
+            let loaded = reload.unwrap();
+            assert_eq!(
+                (loaded.rate_limit_per_minute, loaded.rate_limit_burst),
+                (rpm, burst)
+            );
+        }
+    }
 }
 
 #[test]

@@ -135,20 +135,10 @@ pub struct RuntimeLimits {
     /// The `Retry-After` hint echoes the same value. Server startup clamps
     /// zero to one second. Default: 30.
     pub pool_checkout_timeout_secs: u64,
-    /// Per-request **no-progress** inference watchdog (seconds). The deadline
-    /// resets every time a decode window completes, so a file that keeps making
-    /// progress never trips — only a run that stalls for this many seconds
-    /// without finishing a window returns a typed `inference_timeout` (504 on
-    /// REST, a job failure on `/v1/jobs`). On a trip the run's abort flag is
-    /// flipped, so the pooled triplet is released within one window instead of
-    /// staying wedged for the rest of the file. `0` disables the watchdog.
-    /// Default: 600.
-    ///
-    /// This was a *total* wall-clock cap in earlier releases; the flag name,
-    /// the default, and the `inference_timeout` error code are unchanged, and a
-    /// short file that genuinely hangs still trips at the same moment — but the
-    /// hidden ceiling on audio duration (roughly `timeout ÷ RTF`) is gone, so
-    /// long files are no longer capped by this limit.
+    /// Seconds without inference progress before cancellation (default 600,
+    /// `0` disables). Each completed decode window resets the deadline.
+    /// A stall triggers `inference_timeout` (REST 504 or a failed job) and
+    /// requests release of the pooled triplet at the next window boundary.
     pub inference_timeout_secs: u64,
     /// Opt-in maximum decoded audio length in seconds for file transcription.
     /// `0` (the default) means **unlimited**: a file of any length transcribes,
@@ -207,6 +197,15 @@ impl Default for RuntimeLimits {
 }
 
 impl RuntimeLimits {
+    /// Reject an empty burst only when per-IP rate limiting is enabled.
+    pub fn validate_rate_limit(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.rate_limit_per_minute == 0 || self.rate_limit_burst > 0,
+            "--rate-limit-burst must be > 0 when --rate-limit-per-minute is enabled"
+        );
+        Ok(())
+    }
+
     /// Normalize the checkout wait before handlers or admission copy limits.
     pub(crate) fn normalize_pool_checkout_timeout(&mut self) {
         if self.pool_checkout_timeout_secs == 0 {
