@@ -223,31 +223,31 @@ fn test_cli_transcribe_itn_override() {
     }
 }
 
-#[test]
-fn test_cli_transcribe_hotwords_flags() {
-    let cli = Cli::parse_from([
-        "gigastt",
-        "transcribe",
-        "a.wav",
-        "--hotwords-file",
-        "hw.txt",
-    ]);
-    match cli.command {
-        Commands::Transcribe(TranscribeArgs {
-            hotwords:
-                HotwordArgs {
-                    hotwords_file,
-                    hotwords_default,
-                    ..
-                },
-            ..
-        }) => {
-            assert_eq!(hotwords_file, Some("hw.txt".to_string()));
-            assert!(!hotwords_default);
+isolated_env_test!(test_cli_transcribe_hotwords_flags,
+    [("GIGASTT_HOTWORDS_FILE", Some("env.txt")), ("GIGASTT_HOTWORDS_DEFAULT", None),
+     ("GIGASTT_HOTWORDS_BOOST", Some("3.5"))] => {
+        for args in [
+            &["gigastt", "transcribe", "a.wav"][..],
+            &["gigastt", "transcribe-batch", "in", "out"],
+            &["gigastt", "watch", "in", "out"],
+        ] {
+            let parse = |flags: &[&str]| match Cli::parse_from(args.iter().chain(flags).copied()).command {
+                Commands::Transcribe(args) => args.hotwords,
+                Commands::TranscribeBatch(args) => args.engine.hotwords,
+                Commands::Watch(args) => args.engine.hotwords,
+                _ => panic!("unexpected command"),
+            };
+            let opts = parse(&["--hotwords-file", "hw.txt"]);
+            assert_eq!(opts.hotwords_file.as_deref(), Some("hw.txt"));
+            assert!(!opts.hotwords_default);
+            assert_eq!(opts.hotwords_boost, Some(3.5));
+            let combined = parse(&["--hotwords-default", "--hotwords-boost", "7"]);
+            assert_eq!(combined.hotwords_file.as_deref(), Some("env.txt"));
+            assert!(combined.hotwords_default);
+            assert_eq!(combined.hotwords_boost, Some(7.0));
         }
-        _ => panic!("expected Transcribe"),
-    }
-}
+    },
+);
 
 isolated_env_test!(test_cli_transcribe_vad_and_itn_flags,
     [("GIGASTT_VAD", None), ("GIGASTT_ITN", None), ("GIGASTT_VAD_THRESHOLD", None)] => {
