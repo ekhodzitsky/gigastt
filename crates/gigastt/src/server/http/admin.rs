@@ -7,7 +7,8 @@ use serde::Deserialize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::state::AppState;
+use super::error::api_error;
+use super::state::{AppState, EngineBuilder};
 
 /// Whether the reload endpoint should accept a request from `peer`.
 ///
@@ -46,6 +47,10 @@ fn wait_for_unique_arc<T>(arc: &Arc<T>, timeout: Duration) -> bool {
     true
 }
 
+async fn rebuild(builder: EngineBuilder) -> anyhow::Result<gigastt_core::inference::Engine> {
+    tokio::task::spawn_blocking(move || builder()).await?
+}
+
 /// POST /v1/admin/reload — rebuild the inference engine from the boot recipe and
 /// atomically swap it in without a restart.
 ///
@@ -65,46 +70,34 @@ pub async fn reload(
     Query(query): Query<ReloadQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    // Gotcha #2: enforce loopback here so reload stays local even when
-    // `origin_middleware` has been widened by `--bind-all` / `--cors-allow-any`
-    // or a caller omits the Origin header.
     if !peer_is_loopback(&peer) {
         tracing::warn!(peer = %peer, "Rejecting non-loopback model reload request");
-        return (
+        return api_error(
             StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Model reload is only available from loopback",
-                "code": "loopback_only",
-            })),
+            "Model reload is only available from loopback",
+            "loopback_only",
         )
-            .into_response();
+        .into_response();
     }
 
     let Some(builder) = state.engine_builder.clone() else {
-        return (
+        return api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "Model reload is not available on this server",
-                "code": "reload_unsupported",
-            })),
+            "Model reload is not available on this server",
+            "reload_unsupported",
         )
-            .into_response();
+        .into_response();
     };
 
     // Serialize reloads: the loser of the race gets 409 rather than queueing, so
     // an operator hammering the endpoint can't stack up concurrent rebuilds.
-    let _reload_guard = match state.reload_lock.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "A model reload is already in progress",
-                    "code": "reload_in_progress",
-                })),
-            )
-                .into_response();
-        }
+    let Ok(_reload_guard) = state.reload_lock.try_lock() else {
+        return api_error(
+            StatusCode::CONFLICT,
+            "A model reload is already in progress",
+            "reload_in_progress",
+        )
+        .into_response();
     };
 
     tracing::info!(
@@ -114,33 +107,17 @@ pub async fn reload(
     );
 
     // Build the new engine off the request path (ONNX session load is blocking).
-    let build = tokio::task::spawn_blocking(move || builder()).await;
-
-    let new_engine = match build {
-        Ok(Ok(engine)) => engine,
-        Ok(Err(e)) => {
-            // Keep the old engine untouched. Log the detail, return a sanitized
-            // message (no path / model leakage) matching the internal-error policy.
+    let new_engine = match rebuild(builder).await {
+        Ok(engine) => engine,
+        Err(e) => {
+            // Log details locally without exposing model paths in the response.
             tracing::error!("Model reload build failed: {e:#}");
-            return (
+            return api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "Model reload failed; the previous model is still serving",
-                    "code": "reload_failed",
-                })),
+                "Model reload failed; the previous model is still serving",
+                "reload_failed",
             )
-                .into_response();
-        }
-        Err(join_err) => {
-            tracing::error!("Model reload build task panicked: {join_err}");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "Model reload failed; the previous model is still serving",
-                    "code": "reload_failed",
-                })),
-            )
-                .into_response();
+            .into_response();
         }
     };
 
