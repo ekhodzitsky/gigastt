@@ -22,72 +22,35 @@ fn test_metric_path_label_bounds_cardinality() {
     assert_eq!(metric_path_label("/v1/models/"), "other");
 }
 
+async fn request_id(supplied: Option<&str>) -> String {
+    let app = axum::Router::new()
+        .route("/test", axum::routing::get(|| async { "ok" }))
+        .layer(axum::middleware::from_fn(request_id_middleware));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut request = reqwest::Client::new().get(format!("http://{addr}/test"));
+    if let Some(id) = supplied {
+        request = request.header("x-request-id", id);
+    }
+    let response = request.send().await.unwrap();
+    server.abort();
+    assert_eq!(response.status(), 200);
+    response.headers()["x-request-id"]
+        .to_str()
+        .unwrap()
+        .to_owned()
+}
+
 #[tokio::test]
 async fn test_request_id_middleware_generates_id() {
-    use axum::Router;
-    use axum::routing::get;
-
-    let app = Router::new()
-        .route("/test", get(|| async { "ok" }))
-        .layer(axum::middleware::from_fn(super::request_id_middleware));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(format!("http://127.0.0.1:{port}/test"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let rid = resp
-        .headers()
-        .get("x-request-id")
-        .expect("missing X-Request-Id");
-    let rid_str = rid.to_str().unwrap();
-    assert!(
-        uuid::Uuid::parse_str(rid_str).is_ok(),
-        "X-Request-Id must be valid UUID"
-    );
+    assert!(uuid::Uuid::parse_str(&request_id(None).await).is_ok());
 }
 
 #[tokio::test]
 async fn test_request_id_middleware_echoes_client_id() {
-    use axum::Router;
-    use axum::routing::get;
-
-    let app = Router::new()
-        .route("/test", get(|| async { "ok" }))
-        .layer(axum::middleware::from_fn(super::request_id_middleware));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-    let client_id = "my-custom-request-id-123";
-    let client = reqwest::Client::new();
-    let resp = client
-        .get(format!("http://127.0.0.1:{port}/test"))
-        .header("X-Request-Id", client_id)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        resp.headers()
-            .get("x-request-id")
-            .unwrap()
-            .to_str()
-            .unwrap(),
-        client_id
-    );
+    let id = "my-custom-request-id-123";
+    assert_eq!(request_id(Some(id)).await, id);
 }
 
 #[tokio::test]
