@@ -1099,18 +1099,7 @@ async fn test_transcribe_channels_split_with_diarization_returns_400() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
     let wav = common::generate_wav(1, 16000);
 
-    let resp = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .post(format!(
-                "http://127.0.0.1:{port}/v1/transcribe?channels=split&diarization=true"
-            ))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
+    let resp = send_transcribe(port, "channels=split&diarization=true", wav, 10).await;
 
     assert_eq!(resp.status(), 400);
     let text = resp.text().await.expect("expected text body");
