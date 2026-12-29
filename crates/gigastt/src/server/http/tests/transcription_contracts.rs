@@ -25,19 +25,6 @@ fn number_engine() -> (
     (Arc::new(engine), factory)
 }
 
-fn contract_state(engine: Arc<Engine>) -> Arc<AppState> {
-    Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    })
-}
-
 fn channel_fixture(channels: u16, dual: bool) -> Bytes {
     match (channels, dual) {
         (1, _) => Bytes::from(gigastt_core::test_support::pcm16_wav(&[500; 1600], 16000)),
@@ -63,7 +50,7 @@ async fn rest_result(state: Arc<AppState>, params: ExportParams, body: Bytes) ->
 #[tokio::test]
 async fn test_rest_and_job_split_modes_preserve_observable_request_override() {
     let (engine, _) = number_engine();
-    let state = contract_state(engine.clone());
+    let state = super::handlers::bare_state(engine.clone());
     for (channels, dual) in [(1, false), (2, true), (2, false)] {
         let body = channel_fixture(channels, dual);
         let params = ExportParams {
@@ -152,7 +139,7 @@ async fn test_rest_and_job_split_modes_preserve_observable_request_override() {
 #[tokio::test]
 async fn test_cancel_before_executor_registration_preserves_terminal_subscription() {
     let (engine, factory) = number_engine();
-    let state = contract_state(engine.clone());
+    let state = super::handlers::bare_state(engine.clone());
     factory.arm(1); // Any accidental recognition returns a distinguishable inference error.
     let body = channel_fixture(2, false);
     let params = ExportParams {

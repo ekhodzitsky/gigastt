@@ -10,10 +10,8 @@ use gigastt_core::runtime_api::{
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Each encoder window yields one word followed by enough blanks to finalize
-/// an utterance. Both native SSE and OpenAI consequently publish one event per
-/// window. The counter lets tests stop exactly when the next send hits a full
-/// response queue, without sleeps or assumptions about inference speed.
+/// One word and trailing blanks per window produce one native or OpenAI SSE
+/// event. Count windows to stop on a full response queue without sleeps.
 #[derive(Clone, Default)]
 struct TalkativeFactory {
     windows: Arc<AtomicUsize>,
@@ -126,16 +124,7 @@ async fn test_unread_file_stream_responses_release_pool_on_shutdown_or_disconnec
                 .unwrap(),
             );
             factory.windows.store(0, Ordering::Relaxed);
-            let state = Arc::new(AppState {
-                engine: engine_swap(engine.clone()),
-                limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-                metrics_registry: None,
-                engine_builder: None,
-                reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-                shutdown: tokio_util::sync::CancellationToken::new(),
-                tracker: tokio_util::task::TaskTracker::new(),
-                jobs: None,
-            });
+            let state = super::handlers::bare_state(engine.clone());
             let wav = gigastt_core::test_support::pcm16_wav(&vec![0; 16_000 * 50], 16_000);
             let (response, capacity) = if openai {
                 let mut body = b"--test\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\ntrue\r\n--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
@@ -253,16 +242,8 @@ async fn test_rest_watchdog_cancels_stalled_inference_and_recovers_capacity() {
         ..Default::default()
     };
     let retry_after_secs = limits.pool_checkout_timeout_secs;
-    let state = Arc::new(AppState {
-        engine: engine_swap(engine.clone()),
-        limits: Arc::new(ArcSwap::from_pointee(limits)),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = super::handlers::bare_state(engine.clone());
+    state.limits.store(Arc::new(limits));
     let app = crate::server::router::protected_v1_router(
         false,
         crate::server::upload::UploadAdmission::new(1, retry_after_secs),
@@ -345,19 +326,11 @@ async fn test_file_stream_timeout_closes_response_before_native_call_returns() {
             )
             .unwrap(),
         );
-        let state = Arc::new(AppState {
-            engine: engine_swap(engine.clone()),
-            limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits {
-                inference_timeout_secs: 1,
-                ..Default::default()
-            })),
-            metrics_registry: None,
-            engine_builder: None,
-            reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-            shutdown: tokio_util::sync::CancellationToken::new(),
-            tracker: tokio_util::task::TaskTracker::new(),
-            jobs: None,
-        });
+        let state = super::handlers::bare_state(engine.clone());
+        state.limits.store(Arc::new(RuntimeLimits {
+            inference_timeout_secs: 1,
+            ..Default::default()
+        }));
         *gate.blocked.lock().unwrap() = true;
         let wav = gigastt_core::test_support::pcm16_wav(&vec![0; 16000 * 2], 16000);
         let response = if openai {

@@ -23,16 +23,7 @@ async fn test_file_stream_tail_errors_never_emit_success() {
                         .unwrap(),
                     );
                     factory.arm(if prior { 2 } else { 1 });
-                    let state = Arc::new(AppState {
-                        engine: engine_swap(engine.clone()),
-                        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-                        metrics_registry: None,
-                        engine_builder: None,
-                        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-                        shutdown: tokio_util::sync::CancellationToken::new(),
-                        tracker: tokio_util::task::TaskTracker::new(),
-                        jobs: None,
-                    });
+                    let state = super::handlers::bare_state(engine.clone());
                     let wav = gigastt_core::test_support::pcm16_wav(
                         &vec![0; if prior { 17_600 } else { 1_600 }],
                         16_000,
