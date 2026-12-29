@@ -49,16 +49,10 @@ pub(crate) enum WatchdogOutcome<T> {
     TimedOut,
 }
 
-/// Await a blocking transcription `handle`, redefining `inference_timeout_secs`
-/// from a total wall-clock cap into a **no-progress watchdog**: the deadline
-/// resets every time `progress` advances (i.e. a window completes), so a long
-/// file that keeps making progress never trips, while a stalled run exhausts
-/// its no-progress budget. `timeout_secs == 0` disables the
-/// watchdog. Progress is sampled every 100 ms: with prompt runtime scheduling,
-/// a stall is detected between `timeout` and `timeout + 100 ms` after the last
-/// increment. Atomic counters carry no write timestamp, so the deadline uses
-/// the observation time. A fired `shutdown` also flips `abort`, so SIGTERM
-/// cancels the run at its next window instead of draining the whole file.
+/// Abort a stalled transcription after `timeout_secs` without progress.
+/// Zero disables the timeout. Shutdown still requests cancellation and
+/// waits for the task. Progress has no timestamp, so a completed window
+/// resets the budget when observed (up to 100 ms later with prompt scheduling).
 pub(crate) async fn await_transcription_watchdog<T>(
     mut handle: tokio::task::JoinHandle<T>,
     progress: &AtomicU64,
@@ -66,40 +60,29 @@ pub(crate) async fn await_transcription_watchdog<T>(
     timeout_secs: u64,
     shutdown: &tokio_util::sync::CancellationToken,
 ) -> WatchdogOutcome<T> {
-    let mut shutdown_fired = false;
-
-    if timeout_secs == 0 {
-        // No watchdog: still link shutdown -> abort so a drain cancels promptly.
-        loop {
-            tokio::select! {
-                joined = &mut handle => return WatchdogOutcome::Joined(joined),
-                _ = shutdown.cancelled(), if !shutdown_fired => {
-                    shutdown_fired = true;
-                    abort.store(true, Ordering::Relaxed);
-                }
-            }
-        }
-    }
-
     let timeout = std::time::Duration::from_secs(timeout_secs);
-    let mut last_progress = progress.load(Ordering::Relaxed);
-    let mut deadline = tokio::time::Instant::now() + timeout;
     let poll_interval = std::time::Duration::from_millis(100);
+    let mut last_progress = progress.load(Ordering::Relaxed);
+    let mut observed_at = tokio::time::Instant::now();
+    let mut shutdown_fired = false;
     loop {
-        let next_poll = deadline.min(tokio::time::Instant::now() + poll_interval);
+        // Bound the sleep before scheduling it. The full timeout might not fit an Instant.
+        let poll = async {
+            let remaining = timeout.saturating_sub(observed_at.elapsed());
+            tokio::time::sleep(remaining.min(poll_interval)).await;
+        };
         tokio::select! {
             joined = &mut handle => return WatchdogOutcome::Joined(joined),
             _ = shutdown.cancelled(), if !shutdown_fired => {
                 shutdown_fired = true;
                 abort.store(true, Ordering::Relaxed);
             }
-            _ = tokio::time::sleep_until(next_poll) => {
-                let cur = progress.load(Ordering::Relaxed);
-                if cur > last_progress {
-                    // A window completed since the last check: reset the deadline.
-                    last_progress = cur;
-                    deadline = tokio::time::Instant::now() + timeout;
-                } else if tokio::time::Instant::now() >= deadline {
+            _ = poll, if timeout_secs != 0 => {
+                let current = progress.load(Ordering::Relaxed);
+                if current > last_progress {
+                    last_progress = current;
+                    observed_at = tokio::time::Instant::now();
+                } else if observed_at.elapsed() >= timeout {
                     abort.store(true, Ordering::Relaxed);
                     return WatchdogOutcome::TimedOut;
                 }
