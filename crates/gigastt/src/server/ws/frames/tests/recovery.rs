@@ -53,3 +53,71 @@ fn test_configured_vad_survives_reconfiguration_but_not_decoder_recovery() {
     transfer_session_settings(&mut next, &mut recovered);
     assert!(recovered.vad_endpointer.is_none());
 }
+
+#[test]
+fn test_configure_rejects_whole_message_in_protocol_order() {
+    let check = |started, version: &str, silence| {
+        validate_configure(
+            started,
+            Some(version.into()),
+            Some(silence),
+            Some("invalid"),
+        )
+    };
+    assert!(matches!(check(true, "9", 0), Err(ConfigureError::TooLate)));
+    assert!(matches!(
+        check(false, "9", 0),
+        Err(ConfigureError::Protocol(_))
+    ));
+    assert!(matches!(
+        check(false, "1.1", 0),
+        Err(ConfigureError::Silence(_))
+    ));
+    assert!(matches!(
+        check(false, "1.2", 1500),
+        Err(ConfigureError::Commit)
+    ));
+}
+
+#[test]
+fn test_configure_absence_and_explicit_replacement_are_distinct() {
+    let (silence, policy) = validate_configure(false, None, None, None).unwrap();
+    assert!(silence.is_none() && policy.is_none());
+    let (silence, policy) =
+        validate_configure(false, None, Some(1500), Some("ON_FINALIZE")).unwrap();
+    assert_eq!(silence.unwrap().milliseconds(), 1500);
+    assert_eq!(policy, Some(CommitPolicy::OnFinalize));
+}
+
+#[tokio::test]
+async fn test_mixed_configure_errors_keep_wire_order_and_allow_replacement() {
+    use crate::server::{ServerConfig, run_with_config_listener};
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let serve = run_with_config_listener(engine, ServerConfig::local(port), Some(rx), listener);
+    let server = tokio::spawn(serve);
+    let url = format!("ws://127.0.0.1:{port}/v1/ws");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let bad = r#"{"type":"configure","sample_rate":7000,"endpoint_mode":"bad","min_silence_ms":800}"#;
+        let good = r#"{"type":"configure","sample_rate":16000,"endpoint_mode":"manual","commit_policy":"auto"}"#;
+        ws.send(Message::text(bad)).await.unwrap();
+        ws.send(Message::text(good)).await.unwrap();
+        ws.send(Message::Binary(vec![0].into())).await.unwrap();
+        ws.send(Message::text(bad)).await.unwrap();
+        ws.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
+        for expected in ["ready", "invalid_sample_rate", "invalid_endpoint_mode", "configure_too_late", "final"] {
+            let message = ws.next().await.unwrap().unwrap();
+            let value: serde_json::Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(value.get("code").unwrap_or(&value["type"]), expected);
+        }
+        tx.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }).await.unwrap();
+}
