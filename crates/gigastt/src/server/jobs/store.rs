@@ -9,6 +9,7 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use super::super::config::RuntimeLimits;
 use super::events::JobEventSender;
@@ -35,12 +36,6 @@ pub struct JobStatusResponse {
 
 /// Build a public status view from a stored job.
 pub(crate) fn job_status_response(job: &Job) -> JobStatusResponse {
-    let mut response = job_status_metadata(job);
-    response.partial = job.partial.as_ref().and_then(|partial| partial.get());
-    response
-}
-
-fn job_status_metadata(job: &Job) -> JobStatusResponse {
     // Decoded duration can differ slightly from the estimate after resampling.
     let percent = match job.status {
         JobStatus::Done => 100,
@@ -55,7 +50,7 @@ fn job_status_metadata(job: &Job) -> JobStatusResponse {
         processed_seconds: job.processed_seconds,
         percent,
         error: job.error.clone(),
-        partial: None,
+        partial: job.partial.as_ref().and_then(|partial| partial.get()),
     }
 }
 
@@ -154,7 +149,7 @@ pub trait JobStore: Send + Sync + 'static {
 }
 
 struct JobEntry {
-    job: Job,
+    job: Arc<Job>,
     #[cfg(v4_inference)]
     language_hint: Option<gigastt_core::inference::v4::LanguageHint>,
 }
@@ -162,7 +157,7 @@ struct JobEntry {
 impl JobEntry {
     fn legacy(job: Job) -> Self {
         Self {
-            job,
+            job: Arc::new(job),
             #[cfg(v4_inference)]
             language_hint: None,
         }
@@ -199,14 +194,10 @@ impl InMemoryJobStore {
             return;
         }
         let now = gigastt_core::inference::now_timestamp();
-        let expired: Vec<String> = jobs
-            .iter()
-            .filter(|(_, j)| j.job.status.is_terminal() && now - j.job.updated_at > ttl as f64)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            jobs.remove(&id);
-            queue.retain(|x| x != &id);
+        let previous = jobs.len();
+        jobs.retain(|_, j| !(j.job.status.is_terminal() && now - j.job.updated_at > ttl as f64));
+        if jobs.len() != previous {
+            queue.retain(|id| jobs.contains_key(id));
         }
     }
 
@@ -237,7 +228,7 @@ impl InMemoryJobStore {
         hint: gigastt_core::inference::v4::LanguageHint,
     ) -> anyhow::Result<String> {
         self.insert(JobEntry {
-            job,
+            job: Arc::new(job),
             language_hint: Some(hint),
         })
     }
@@ -265,8 +256,9 @@ impl JobStore for InMemoryJobStore {
     fn get<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let jobs = self.jobs.lock();
-            Ok(jobs.get(&id).map(|entry| entry.job.clone()))
+            // Pin one version and copy the transcript after releasing the store lock.
+            let snapshot = self.jobs.lock().get(&id).map(|entry| entry.job.clone());
+            Ok(snapshot.map(Arc::unwrap_or_clone))
         })
     }
 
@@ -276,17 +268,8 @@ impl JobStore for InMemoryJobStore {
     ) -> JobStoreFuture<'a, anyhow::Result<Option<JobStatusResponse>>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let snapshot = {
-                let jobs = self.jobs.lock();
-                jobs.get(&id)
-                    .map(|entry| (job_status_metadata(&entry.job), entry.job.partial.clone()))
-            };
-            // A snapshot can be updated by a blocking inference worker. Resolve
-            // its text after releasing the store lock, including after eviction.
-            Ok(snapshot.map(|(mut response, partial)| {
-                response.partial = partial.and_then(|partial| partial.get());
-                response
-            }))
+            let snapshot = self.jobs.lock().get(&id).map(|entry| entry.job.clone());
+            Ok(snapshot.as_deref().map(job_status_response))
         })
     }
 
@@ -301,7 +284,11 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(false);
             };
-            job.subscribe(tx);
+            if let Some(event) = job.terminal_event() {
+                let _ = tx.publish(event);
+            } else {
+                Arc::make_mut(job).subscribe(tx);
+            }
             Ok(true)
         })
     }
@@ -317,8 +304,11 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(TransitionOutcome::Missing);
             };
+            if job.status.is_terminal() {
+                return Ok(TransitionOutcome::Rejected(job.status));
+            }
             let retry = matches!(transition, JobTransition::Retry);
-            let outcome = job.transition(transition);
+            let outcome = Arc::make_mut(job).transition(transition);
             if retry && outcome == TransitionOutcome::Applied {
                 self.queue.lock().push_back(id);
                 self.ready.notify_one();
@@ -338,6 +328,7 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Err(anyhow::anyhow!("job not found"));
             };
+            let job = Arc::make_mut(job);
             f(job);
             job.updated_at = gigastt_core::inference::now_timestamp();
             Ok(())
@@ -385,7 +376,7 @@ impl InMemoryJobStore {
     pub async fn backdate(&self, id: &str, seconds: f64) {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(id) {
-            job.job.updated_at -= seconds;
+            Arc::make_mut(&mut job.job).updated_at -= seconds;
         }
     }
 }

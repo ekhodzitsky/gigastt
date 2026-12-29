@@ -129,7 +129,7 @@ impl Job {
         TransitionOutcome::Applied
     }
 
-    fn terminal_event(&self) -> Option<JobEvent> {
+    pub(super) fn terminal_event(&self) -> Option<JobEvent> {
         match self.status {
             JobStatus::Done => Some(JobEvent::Done),
             JobStatus::Failed => Some(JobEvent::Failed {
