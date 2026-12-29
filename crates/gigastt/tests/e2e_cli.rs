@@ -144,7 +144,9 @@ fn cli_serve_non_loopback_without_bind_all_fails() {
 
 fn transcribe_command(file: &str) -> Command {
     let mut cmd = Command::new(bin());
-    cmd.args(["transcribe", file, "--model-dir", &common::model_dir()])
+    cmd.env_remove("GIGASTT_OUTPUT")
+        .env_remove("GIGASTT_FORMAT")
+        .args(["transcribe", file, "--model-dir", &common::model_dir()])
         .args(["--punctuation", "off", "--itn", "off"]);
     cmd
 }
@@ -153,9 +155,10 @@ fn transcribe_command(file: &str) -> Command {
 #[test]
 fn cli_transcribe_to_stdout_txt() {
     let out = transcribe_command(FIXTURE).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert!(!out.stdout.is_empty(), "expected text on stdout");
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(!text.trim().is_empty());
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
@@ -167,25 +170,19 @@ fn test_transcribe_closed_stdout_reports_write_error() {
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_json_stdout() {
-    let out = transcribe_command(FIXTURE)
-        .args(["--log-level", "error", "--format", "json"])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe json failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    // `--log-level error` keeps stdout clean; slice from the first `{` so any
-    // stray line can't break the parse.
-    let body = String::from_utf8_lossy(&out.stdout);
-    let json = &body[body.find('{').expect("json object on stdout")..];
-    let parsed: serde_json::Value =
-        serde_json::from_str(json.trim()).expect("json output should be valid JSON");
-    assert!(
-        parsed.get("text").is_some(),
-        "json should carry a text field"
-    );
+    for stereo in [false, true] {
+        let mut cmd = transcribe_command(FIXTURE);
+        if stereo {
+            cmd.arg("--stereo-speakers");
+        }
+        let out = cmd.args(["--format", "json"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!parsed["text"].as_str().unwrap().is_empty());
+        if stereo {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("falling back to mono"));
+        }
+    }
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
@@ -197,21 +194,21 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
     let hw = tmp.path().join("hotwords.txt");
     std::fs::write(&hw, "гигачат\nсбербанк\t8.0\n# comment\n\n").unwrap();
     let outp = tmp.path().join("out.srt");
-    let out = transcribe_command(FIXTURE)
-        .args(["--format", "srt", "-o"])
-        .arg(&outp)
+    let mut cmd = transcribe_command(FIXTURE);
+    cmd.args(["--format", "srt"])
         .arg("--hotwords-file")
         .arg(&hw)
-        .args(["--hotwords-default", "--hotwords-boost", "6.0"])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe srt failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+        .args(["--hotwords-default", "--hotwords-boost", "6.0"]);
+    let stdout = cmd.output().unwrap();
+    assert!(stdout.status.success(), "{stdout:?}");
+    let out = cmd.arg("-o").arg(&outp).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     let body = std::fs::read_to_string(&outp).expect("srt output file");
     assert!(!body.trim().is_empty(), "srt file should not be empty");
+    assert_eq!(
+        String::from_utf8(stdout.stdout).unwrap().trim_end(),
+        body.trim_end()
+    );
 }
 
 fn assert_preflight_error(args: &[&str], expected: &[&str]) {
