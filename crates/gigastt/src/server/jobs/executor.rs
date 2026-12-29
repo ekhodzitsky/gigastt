@@ -4,7 +4,7 @@ use arc_swap::ArcSwap;
 use bytes::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
-use gigastt_core::inference::{Engine, TranscribeResult};
+use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet, TranscribeResult};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::time::{Duration, timeout};
@@ -30,8 +30,7 @@ pub struct RealJobExecutor {
 }
 
 impl RealJobExecutor {
-    /// Create an executor bound to the live engine, runtime limits, and the
-    /// server shutdown token.
+    /// Bind to the live engine, runtime limits and server shutdown token.
     pub fn new(
         engine: Arc<ArcSwap<Engine>>,
         limits: Arc<ArcSwap<RuntimeLimits>>,
@@ -48,6 +47,31 @@ impl RealJobExecutor {
     pub(crate) fn with_file_zero_context(mut self, enabled: bool) -> Self {
         self.file_zero_context = enabled;
         self
+    }
+
+    async fn reserve_batch(
+        &self,
+        engine: &Engine,
+        abort: &AtomicBool,
+        seconds: u64,
+    ) -> anyhow::Result<OwnedReservation<SessionTriplet>> {
+        let cancelled = async {
+            while !abort.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let slot = super::super::checkout::reserve(engine.pool_for_batch());
+        let result = tokio::select! {
+            biased;
+            _ = self.shutdown.cancelled() => return Err(GigasttError::Cancelled.into()),
+            _ = cancelled => return Err(GigasttError::Cancelled.into()),
+            result = timeout(Duration::from_secs(seconds), slot) => result,
+        };
+        // DELETE can race the handoff between polls of the abort flag.
+        if abort.load(Ordering::Relaxed) || self.shutdown.is_cancelled() {
+            return Err(GigasttError::Cancelled.into());
+        }
+        result.map_err(|_| anyhow::anyhow!("pool checkout timed out"))?
     }
 }
 
@@ -85,9 +109,10 @@ impl JobExecution for RealJobExecutor {
             validate_file_zero_context_params(&params)?;
         }
 
+        let invalid = |reason: &str| anyhow::anyhow!("Invalid input: {reason}");
         let raw_codec = params
             .raw_codec()
-            .map_err(|_| anyhow::anyhow!("Invalid input: incompatible audio parameters"))?;
+            .map_err(|_| invalid("incompatible audio parameters"))?;
         let total_seconds = if let Some((codec, rate)) = raw_codec {
             // G.722 carries two 16 kHz samples per byte, including with the 8 kHz SDP clock.
             let bytes_per_sec = match codec {
@@ -112,12 +137,8 @@ impl JobExecution for RealJobExecutor {
                     FileOptionError::Variant => {
                         anyhow::anyhow!("Requested model variant is not loaded")
                     }
-                    FileOptionError::Override(e) => {
-                        anyhow::anyhow!("Invalid input: {}", e.message())
-                    }
-                    FileOptionError::Hotwords(e) => {
-                        anyhow::anyhow!("Invalid input: {}", e.message())
-                    }
+                    FileOptionError::Override(e) => invalid(e.message()),
+                    FileOptionError::Hotwords(e) => invalid(e.message()),
                 })?;
 
         // DELETE and shutdown signal the same abort flag to the blocking decode.
@@ -152,29 +173,12 @@ impl JobExecution for RealJobExecutor {
         };
         let progress_handle = tokio::spawn(publisher.run(stopped));
 
-        // Only arm the outcome sink when the caller requested diarization.
-        let diar_sink =
-            (params.diarization == Some(true)).then(|| Arc::new(std::sync::OnceLock::new()));
+        let diar_sink = (params.diarization == Some(true)).then(Arc::default);
 
         // Capture early returns so every inference exit cancels and joins the publisher.
         let inference_result: anyhow::Result<TranscribeResult> = async {
-            let wait = Duration::from_secs(limits.pool_checkout_timeout_secs);
-            let cancelled = async {
-                while !abort.load(Ordering::Relaxed) {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            };
-            let result = tokio::select! {
-                biased;
-                _ = self.shutdown.cancelled() => return Err(GigasttError::Cancelled.into()),
-                _ = cancelled => return Err(GigasttError::Cancelled.into()),
-                result = timeout(wait, super::super::checkout::reserve(engine.pool_for_batch())) => result,
-            };
-            if abort.load(Ordering::Relaxed) || self.shutdown.is_cancelled() {
-                return Err(GigasttError::Cancelled.into());
-            }
-            let mut reservation =
-                result.map_err(|_| anyhow::anyhow!("pool checkout timed out"))??;
+            let wait = limits.pool_checkout_timeout_secs;
+            let mut reservation = self.reserve_batch(&engine, &abort, wait).await?;
             let seconds = limits.inference_timeout_secs;
             let span = tracing::Span::current();
             file_opts.abort = Some(abort.clone());
@@ -188,7 +192,6 @@ impl JobExecution for RealJobExecutor {
                 run_file_transcribe_blocking(&engine, body, &mut reservation, &file_opts)
             });
 
-            // The REST watchdog resets on progress and aborts in-flight work on shutdown.
             let shutdown = &self.shutdown;
             match await_transcription_watchdog(handle, &progress, &abort, seconds, shutdown).await {
                 WatchdogOutcome::Joined(r) => r
@@ -201,14 +204,11 @@ impl JobExecution for RealJobExecutor {
 
         drop(stop_progress);
         if let Err(error) = progress_handle.await {
-            tracing::warn!(
-                panicked = error.is_panic(),
-                "Job progress publisher stopped unexpectedly"
-            );
+            let panicked = error.is_panic();
+            tracing::warn!(panicked, "Job progress publisher stopped unexpectedly");
         }
 
-        // Store the outcome before the worker publishes the transcript.
-        // An empty sink leaves no stale value on failed runs.
+        // Save any diarization outcome before the worker publishes the transcript.
         if let Some(outcome) = diar_sink.as_ref().and_then(|s| s.get().copied()) {
             let _ = store
                 .update(id, Box::new(move |j| j.diarization = Some(outcome)))

@@ -115,8 +115,9 @@ fn test_jobs_file_zero_context_rejects_conflicting_modes_with_explicit_error() {
 
 #[tokio::test(start_paused = true)]
 async fn test_cancelled_checkout_preserves_the_slot() {
-    for release_first in [false, true] {
-        check_cancelled_checkout(release_first).await;
+    for release in [false, true] {
+        check_cancelled_checkout(release, false).await;
+        check_cancelled_checkout(release, true).await;
     }
 }
 
@@ -134,8 +135,8 @@ async fn start_raw_job(store: &InMemoryJobStore) -> (String, Bytes, ExportParams
     (id, body, params)
 }
 
-async fn check_cancelled_checkout(release_first: bool) {
-    use tokio::time::{Duration, timeout};
+async fn check_cancelled_checkout(release: bool, at_deadline: bool) {
+    use tokio::time::{Duration, advance, timeout};
     let (engine, _tmp) = mock_engine();
     let pool = engine.pool_for_batch();
     let mut held = Some(pool.checkout().await.unwrap());
@@ -148,13 +149,22 @@ async fn check_cancelled_checkout(release_first: bool) {
     assert!(futures_util::poll!(&mut task).is_pending());
     assert!(store.get(&id).await.unwrap().unwrap().abort.is_some());
     tokio::task::yield_now().await;
-    if release_first {
-        drop(held.take()); // A slot and cancellation become ready in the same poll.
+    if at_deadline {
+        // Restart the 20 ms abort poll just before checkout expires.
+        let deadline = Duration::from_secs(test_limits().pool_checkout_timeout_secs);
+        let gap = Duration::from_millis(2);
+        advance(deadline - gap).await;
+        assert!(futures_util::poll!(&mut task).is_pending());
+        advance(gap).await;
+    }
+    if release {
+        drop(held.take());
     }
     store.transition(&id, JobTransition::Cancel).await.unwrap();
     let result = timeout(Duration::from_millis(100), task).await.unwrap();
     let error = result.unwrap_err().downcast::<GigasttError>().unwrap();
     assert!(matches!(error, GigasttError::Cancelled));
+    assert_eq!(crate::server::checkout::waiters(pool), 0);
     let terminal = std::iter::from_fn(|| rx.try_recv().ok()).find(JobEvent::is_terminal);
     assert!(matches!(terminal, Some(JobEvent::Cancelled)));
     assert!(rx.is_closed() && rx.is_empty());

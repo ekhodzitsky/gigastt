@@ -723,7 +723,7 @@ crates/gigastt/src/server/http/v4.rs | arguments | run_v4_ctc_files_with_streami
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_gigaam_vad | 1	5
 crates/gigastt/src/server/http/v4.rs | arguments | run_v4_files_with_streaming | 1	5
 crates/gigastt/src/server/jobs/executor.rs | arguments | execute | 1	5
-crates/gigastt/src/server/jobs/executor.rs | function lines | execute | 1	146
+crates/gigastt/src/server/jobs/executor.rs | function lines | execute | 1	122
 crates/gigastt/src/server/jobs/queue.rs | arguments | execute | 1	5
 crates/gigastt/src/server/jobs/store.rs | file lines | - | 1	643
 crates/gigastt/src/server/jobs/store.rs | function lines | transition | 1	47
