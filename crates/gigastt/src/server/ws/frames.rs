@@ -133,19 +133,27 @@ pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) 
         .map_err(Into::into)
 }
 
-/// Maximum number of empty binary frames accepted per WebSocket session.
-/// Beyond this the connection is closed to prevent CPU / queue spam.
-const MAX_EMPTY_FRAMES_PER_SESSION: usize = 1_000;
+const MAX_EMPTY_FRAMES: usize = 1_000;
 
 #[derive(Default)]
 pub(super) struct AudioInput {
     rate: Option<u32>,
     started: bool,
+    empty_frames: usize,
     carry: Option<u8>,
 }
 
 impl AudioInput {
-    fn decode(&mut self, data: &[u8], peer: SocketAddr) -> Vec<f32> {
+    fn decode(&mut self, data: &[u8], peer: SocketAddr) -> Result<Option<Vec<f32>>> {
+        if data.is_empty() {
+            self.empty_frames += 1;
+            anyhow::ensure!(
+                self.empty_frames <= MAX_EMPTY_FRAMES,
+                "Empty frame limit exceeded"
+            );
+            tracing::debug!(%peer, count = self.empty_frames, "Skipping empty binary frame");
+            return Ok(None);
+        }
         // One byte closes Configure even when the first sample spans two frames.
         self.started = true;
         let mut samples = Vec::new();
@@ -153,7 +161,7 @@ impl AudioInput {
         if self.carry.is_some() {
             tracing::warn!(%peer, bytes = data.len(), "Odd-length PCM stream, deferring 1 byte");
         }
-        samples
+        Ok(Some(samples))
     }
 }
 
@@ -176,49 +184,43 @@ pub(super) async fn handle_binary_frame(
     state_opt: &mut Option<StreamingState>,
     reservation: &mut Option<gigastt_core::inference::OwnedReservation<SessionTriplet>>,
     input: &mut AudioInput,
-    empty_frame_count: &mut usize,
     peer: SocketAddr,
     data: axum::body::Bytes,
     metrics: Option<&Arc<super::super::metrics::MetricsRegistry>>,
     control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
-    if data.is_empty() {
-        *empty_frame_count += 1;
-        if *empty_frame_count > MAX_EMPTY_FRAMES_PER_SESSION {
+    let samples = match input.decode(&data, peer) {
+        Ok(Some(samples)) => samples,
+        Ok(None) => return Ok(FrameOutcome::Continue),
+        Err(error) => {
             tracing::warn!("Empty binary frame spam from {peer}, closing connection");
             let err = ServerMessage::Error {
-                message: "Empty frame limit exceeded".into(),
+                message: error.to_string(),
                 code: "policy_violation".into(),
                 retry_after_ms: None,
             };
             let _ = send_server_message(sink, &err).await;
             super::close_socket(sink, 1008, "policy violation").await;
-            return Err(anyhow::anyhow!("Empty frame limit exceeded"));
+            return Err(error);
         }
-        tracing::debug!(%peer, count = *empty_frame_count, "Skipping empty binary frame");
-        return Ok(FrameOutcome::Continue);
-    }
-    let samples = input.decode(&data, peer);
+    };
+    let mut state = state_opt
+        .take()
+        .ok_or_else(|| anyhow::anyhow!("Streaming state lost"))?;
     let client_sample_rate = input.rate.unwrap_or(super::DEFAULT_SAMPLE_RATE);
     let samples_16k = if client_sample_rate == 16000 {
         samples
     } else {
-        let state_ref = state_opt
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("Streaming state lost"))?;
-        gigastt_core::inference::audio::resample_with_cache(
+        audio::resample_with_cache(
             samples,
-            gigastt_core::inference::audio::SampleRate(client_sample_rate),
-            gigastt_core::inference::audio::SampleRate(16000),
-            &mut state_ref.resampler,
-            &mut state_ref.resample_output_buf,
+            audio::SampleRate(client_sample_rate),
+            audio::SampleRate(16000),
+            &mut state.resampler,
+            &mut state.resample_output_buf,
         )?;
-        std::mem::take(&mut state_ref.resample_output_buf)
+        std::mem::take(&mut state.resample_output_buf)
     };
 
-    let state = state_opt
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("Streaming state lost"))?;
     let reservation_owned = reservation.take().ok_or_else(|| {
         tracing::error!("Reservation unexpectedly missing for {peer}");
         anyhow::anyhow!("Reservation lost")
@@ -228,10 +230,7 @@ pub(super) async fn handle_binary_frame(
     let span = tracing::Span::current();
     let handle = tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
-        // Move ownership into the closure so state and reservation come back
-        // unconditionally, including after a panic inside `process_chunk`.
-        // Mirrors the pattern in src/server/http.rs.
-        let mut state = state;
+        // Keep both resources outside catch_unwind so even a panic returns them.
         let mut reservation = reservation_owned;
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             eng.process_chunk(&samples_16k, &mut state, &mut reservation)
@@ -650,6 +649,7 @@ pub(super) async fn flush_and_final(
 
 #[cfg(test)]
 mod tests {
+    mod audio;
     mod recovery;
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};

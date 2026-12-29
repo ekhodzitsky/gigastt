@@ -336,7 +336,6 @@ async fn handle_ws_inner(
     let mut state_opt = Some(stream_state);
     let mut reservation = Some(reservation);
     let mut input = frames::AudioInput::default();
-    let mut empty_frame_count = 0;
 
     let mut last_frame = tokio::time::Instant::now();
     let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
@@ -415,7 +414,6 @@ async fn handle_ws_inner(
                             &mut state_opt,
                             &mut reservation,
                             &mut input,
-                            &mut empty_frame_count,
                             peer,
                             data,
                             state.metrics_registry.as_ref(),
