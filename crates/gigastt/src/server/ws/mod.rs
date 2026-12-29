@@ -2,7 +2,6 @@
 
 use super::config::{DEFAULT_SAMPLE_RATE, RuntimeLimits, SUPPORTED_RATES, pool_retry_after_ms};
 use super::http;
-use super::json_text;
 use anyhow::Result;
 use axum::extract::State;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -22,19 +21,14 @@ use frames::{
     handle_stop_message, send_server_message,
 };
 
-/// Interval between server-initiated WebSocket pings. Keeps connections alive
-/// through idle-dropping proxies and detects half-open TCP sessions faster than
-/// the (much larger) idle timeout.
+/// Ping during silence so proxies keep the connection alive.
 const WS_PING_INTERVAL_SECS: u64 = 30;
 
 /// Close on the tick after this many unanswered pings (about 90 seconds).
 /// Any inbound frame resets the count.
 const WS_MAX_MISSED_PONGS: u32 = 2;
 
-/// Fallback deadline when the session cap is disabled or the requested
-/// duration overflows `Instant`. ≈30 years, same horizon tokio uses for
-/// `Instant::far_future()` (tokio-rs/tokio#3551) — large enough to never
-/// fire, small enough to fit in `Instant`'s representation.
+/// Same 30-year horizon as Tokio uses for unrepresentable deadlines.
 const FAR_FUTURE: std::time::Duration = std::time::Duration::from_secs(86_400 * 365 * 30);
 
 fn keepalive_should_close(unanswered_pings: u32) -> bool {
@@ -72,34 +66,29 @@ pub(crate) async fn ws_handler(
     State(state): State<Arc<http::AppState>>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    // Only the new reserved v4 subprotocol changes behavior here. An
-    // ordinary legacy request still negotiates and runs the same v3 path.
+    use axum::{http::StatusCode, response::IntoResponse};
+    let reject = |status: StatusCode, code: &str, error: &str| {
+        (
+            status,
+            axum::Json(serde_json::json!({ "code": code, "error": error })),
+        )
+            .into_response()
+    };
     if native_protocol_requested(&headers) {
-        use axum::response::IntoResponse;
-        return (
-            axum::http::StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({
-                "error":"Native v4 streaming is not provisioned on this listener",
-                "code":"native_v4_unsupported",
-            })),
-        )
-            .into_response();
+        return reject(
+            StatusCode::CONFLICT,
+            "native_v4_unsupported",
+            "Native v4 streaming is not provisioned on this listener",
+        );
     }
-    // Origin middleware ran already. Refuse new upgrades while draining.
     if state.shutdown.is_cancelled() {
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
         tracing::warn!(peer = %peer, "Rejecting WS upgrade after shutdown");
-        return (
+        return reject(
             StatusCode::SERVICE_UNAVAILABLE,
-            axum::response::Json(serde_json::json!({
-                "error": "Server shutting down",
-                "code": "shutting_down",
-            })),
-        )
-            .into_response();
+            "shutting_down",
+            "Server shutting down",
+        );
     }
-
     let request_id = headers
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
@@ -113,7 +102,7 @@ pub(crate) async fn ws_handler(
             use tracing::Instrument;
             let span = tracing::info_span!("ws_session", request_id = %request_id, peer = %peer);
             let tracker = state.tracker.clone();
-            let session = handle_ws(socket, peer, state);
+            let session = handle_ws(socket, peer, state, max_bytes);
             tracker.track_future(session).instrument(span)
         })
 }
@@ -134,65 +123,64 @@ impl AdmittedSession {
     }
 }
 
-async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppState>) {
+async fn handle_ws(
+    mut socket: WebSocket,
+    peer: SocketAddr,
+    state: Arc<http::AppState>,
+    max_bytes: usize,
+) {
     let _ws_guard = super::metrics::WsMetricsGuard::new(state.metrics_registry.clone());
-    let engine = state.engine.load_full();
     let checkout_start = std::time::Instant::now();
-    // Give shutdown priority even when a pool checkout is ready.
-    let admitted = tokio::select! {
+    let mut early = Vec::new();
+    let timeout = std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs);
+    let reserve = AdmittedSession::reserve(state.engine.load_full());
+    let checkout = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => {
-            tracing::info!(peer = %peer, "Shutdown requested before pool checkout");
-            let (mut sink, _) = socket.split();
-            close_socket(&mut sink, 1001, "server shutdown").await;
+            close_socket(&mut socket.split().0, 1001, "server shutdown").await;
             return;
         }
-        res = tokio::time::timeout(
-            std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs),
-            AdmittedSession::reserve(engine),
-        ) => match res {
-            Ok(Ok(guard)) => guard,
-            Ok(Err(_pool_closed)) => {
-                tracing::info!("WebSocket pool closed for {peer} — server is shutting down");
-                let (mut sink, _) = socket.split();
-                let err = ServerMessage::Error {
+        result = tokio::time::timeout(timeout, reserve) => result,
+        _ = incoming::before_ready(&mut socket, &mut early, max_bytes) => {
+            // Best-effort flush of the automatic Close reply after dropping checkout.
+            let _ = futures_util::FutureExt::now_or_never(socket.flush());
+            return;
+        }
+    };
+    if let Some(reg) = &state.metrics_registry
+        && !matches!(checkout, Ok(Err(_)))
+    {
+        let elapsed = checkout_start.elapsed().as_secs_f64();
+        reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], elapsed);
+    }
+    let admitted = match checkout {
+        Ok(Ok(guard)) => guard,
+        failure => {
+            let error = if failure.is_err() {
+                tracing::warn!("WebSocket pool checkout timeout for {peer}");
+                if let Some(reg) = &state.metrics_registry {
+                    reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
+                }
+                ServerMessage::Error {
+                    message: "Server busy, try again later".into(),
+                    code: "timeout".into(),
+                    retry_after_ms: Some(pool_retry_after_ms(&state.limits.load())),
+                }
+            } else {
+                ServerMessage::Error {
                     message: "Server is shutting down".into(),
                     code: "pool_closed".into(),
                     retry_after_ms: None,
-                };
-                let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                return;
-            }
-            Err(_) => {
-                tracing::warn!("WebSocket pool checkout timeout for {peer}");
-                if let Some(ref reg) = state.metrics_registry {
-                    reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
-                    reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], checkout_start.elapsed().as_secs_f64());
                 }
-                let (mut sink, _) = socket.split();
-                let limits = state.limits.load();
-                let err = ServerMessage::Error {
-                    message: "Server busy, try again later".into(),
-                    code: "timeout".into(),
-                    retry_after_ms: Some(pool_retry_after_ms(&limits)),
-                };
-                let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                return;
-            }
+            };
+            let _ = send_server_message(&mut socket.split().0, &error).await;
+            return;
         }
     };
-
-    if let Some(ref reg) = state.metrics_registry {
-        reg.histogram_record(
-            "gigastt_pool_checkout_duration_seconds",
-            &[],
-            checkout_start.elapsed().as_secs_f64(),
-        );
-    }
     let limits = state.limits.load();
     let deadline = session_deadline(limits.max_session_secs);
     let session = handle_ws_inner(
-        socket,
+        (socket, early),
         peer,
         admitted,
         &limits,
@@ -296,7 +284,7 @@ async fn close_expired(sink: &mut frames::WsSink) {
 /// Runs the WebSocket session loop. The reservation is consumed and returned
 /// to the pool automatically when the function returns (or on panic unwind).
 async fn handle_ws_inner(
-    socket: WebSocket,
+    (socket, early): (WebSocket, Vec<WsMessage>),
     peer: SocketAddr,
     admitted: AdmittedSession,
     limits: &RuntimeLimits,
@@ -306,6 +294,7 @@ async fn handle_ws_inner(
 ) -> Result<()> {
     let engine = &admitted.engine;
     let (mut sink, source) = socket.split();
+    let source = futures_util::stream::iter(early.into_iter().map(Ok)).chain(source);
     let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _abort_guard = super::transcription_control::AbortOnDrop(abort.clone());
     let mut incoming = incoming::Incoming::new(source, abort.clone());
@@ -342,8 +331,7 @@ async fn handle_ws_inner(
     let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
 
     let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
-    let mut ping_interval =
-        tokio::time::interval_at(tokio::time::Instant::now() + ping_period, ping_period);
+    let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut unanswered_pings: u32 = 0;
 
@@ -392,10 +380,7 @@ async fn handle_ws_inner(
                     Ok(Some(Err(e))) => break Err(e.into()),
                     Ok(None) => break Ok(()),
                     Err(_) => {
-                        tracing::info!(
-                            "Client {peer} idle timeout ({}s)",
-                            limits.idle_timeout_secs
-                        );
+                        tracing::info!(%peer, ?idle_timeout, "Client idle timeout");
                         close_idle(&mut sink).await;
                         break Ok(());
                     }
@@ -405,42 +390,16 @@ async fn handle_ws_inner(
                 unanswered_pings = 0;
 
                 let outcome = match msg {
-                    WsMessage::Binary(data) => {
-                        handle_binary_frame(
-                            &mut sink,
-                            engine,
-                            &mut decoder,
-                            &mut input,
-                            peer,
-                            data,
-                            metrics,
-                            &control,
-                        )
-                        .await
-                    }
+                    WsMessage::Binary(data) => handle_binary_frame(
+                        &mut sink, engine, &mut decoder, &mut input, peer, data, metrics, &control,
+                    ).await,
                     WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(ClientMessage::Stop) => {
-                            handle_stop_message(
-                                &mut sink,
-                                engine,
-                                &mut decoder,
-                                peer,
-                                &control,
-                            )
-                            .await
-                        }
-                        Ok(message) => {
-                            handle_configure_message(
-                                &mut sink,
-                                engine,
-                                &mut decoder,
-                                &mut input,
-                                message,
-                                peer,
-                                &control,
-                            )
-                            .await
-                        }
+                        Ok(ClientMessage::Stop) => handle_stop_message(
+                            &mut sink, engine, &mut decoder, peer, &control,
+                        ).await,
+                        Ok(message) => handle_configure_message(
+                            &mut sink, engine, &mut decoder, &mut input, message, peer, &control,
+                        ).await,
                         Err(_) => {
                             tracing::debug!(
                                 "Unrecognized text message from {peer}: {}",

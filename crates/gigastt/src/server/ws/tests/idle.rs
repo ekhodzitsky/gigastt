@@ -122,3 +122,40 @@ async fn test_waiting_session_keeps_its_engine_across_reload() {
     drop(new_session);
     assert_eq!(live.load().pool.available(), 1);
 }
+
+#[tokio::test]
+async fn test_close_before_ready_does_not_wait_for_pool_checkout() {
+    use crate::server::{ServerConfig, run_with_config_listener};
+    use futures_util::{SinkExt, StreamExt};
+    use gigastt_core::test_support::{load_rnnt_engine, write_rnnt_layout};
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let engine = load_rnnt_engine(dir.path(), 1).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = ServerConfig::local(addr.port());
+    config.limits.pool_checkout_timeout_secs = 15;
+    let configure = r#"{"type":"configure","sample_rate":16000}"#;
+    config.limits.ws_frame_max_bytes = configure.len() + 640;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(run_with_config_listener(engine, config, Some(rx), listener));
+    let url = format!("ws://{addr}/v1/ws");
+    let (mut holder, _) = connect_async(&url).await.unwrap();
+    assert!(holder.next().await.unwrap().unwrap().is_text());
+    let (mut waiting, _) = connect_async(&url).await.unwrap();
+    waiting.send(Message::text(configure)).await.unwrap();
+    waiting
+        .send(Message::Binary(vec![0; 640].into()))
+        .await
+        .unwrap();
+    waiting.close(None).await.unwrap();
+    let reply = timeout(Duration::from_secs(1), waiting.next())
+        .await
+        .unwrap();
+    assert!(matches!(reply, Some(Ok(Message::Close(_)))));
+    holder.close(None).await.unwrap();
+    tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
