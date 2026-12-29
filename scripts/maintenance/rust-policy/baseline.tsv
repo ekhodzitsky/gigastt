@@ -758,9 +758,9 @@ crates/gigastt/src/server/router.rs | inline test module | tests | 1	1
 crates/gigastt/src/server/router.rs | inline test | test_explicit_v4_profile_cannot_fall_through_to_legacy | 1	1
 crates/gigastt/src/server/router.rs | inline test | test_protected_v1_router_builds_with_and_without_jobs | 1	1
 crates/gigastt/src/server/tests.rs | function lines | test_run_with_config_loading_bootstrap_then_shutdown | 1	42
-crates/gigastt/src/server/tests/live.rs | function lines | assert_successful_stop_closes_normally | 1	76
+crates/gigastt/src/server/tests/live.rs | function lines | assert_successful_stop_closes_normally | 1	67
 crates/gigastt/src/server/tests/live.rs | function lines | test_live_ws_ready_audio_stop_final | 1	47
-crates/gigastt/src/server/tests/live.rs | function lines | test_live_ws_tail_error_preserves_partial_without_final | 1	96
+crates/gigastt/src/server/tests/live.rs | function lines | test_live_ws_tail_error_preserves_partial_without_final | 1	77
 crates/gigastt/src/server/tests/upload_admission.rs | function lines | test_upload_admission_bounds_server_memory_at_pool_saturation | 1	148
 crates/gigastt/src/server/transcription_control.rs | arguments | await_transcription_watchdog | 1	5
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_binary_frame | 1	8

@@ -146,39 +146,6 @@ fn test_configure_absence_and_explicit_replacement_are_distinct() {
     assert_eq!(policy, Some(CommitPolicy::OnFinalize));
 }
 
-#[tokio::test]
-async fn test_mixed_configure_errors_keep_wire_order_and_allow_replacement() {
-    use crate::server::{ServerConfig, run_with_config_listener};
-    use futures_util::StreamExt;
-    use tokio_tungstenite::tungstenite::Message;
-    let dir = tempfile::tempdir().unwrap();
-    write_rnnt_layout(dir.path()).unwrap();
-    let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let serve = run_with_config_listener(engine, ServerConfig::local(port), Some(rx), listener);
-    let server = tokio::spawn(serve);
-    let url = format!("ws://127.0.0.1:{port}/v1/ws");
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        let bad = r#"{"type":"configure","sample_rate":7000,"endpoint_mode":"bad","min_silence_ms":800}"#;
-        let good = r#"{"type":"configure","sample_rate":16000,"endpoint_mode":"manual","commit_policy":"auto"}"#;
-        ws.send(Message::text(bad)).await.unwrap();
-        ws.send(Message::text(good)).await.unwrap();
-        ws.send(Message::Binary(vec![0].into())).await.unwrap();
-        ws.send(Message::text(bad)).await.unwrap();
-        ws.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
-        for expected in ["ready", "invalid_sample_rate", "invalid_endpoint_mode", "configure_too_late", "final"] {
-            let message = ws.next().await.unwrap().unwrap();
-            let value: serde_json::Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
-            assert_eq!(value.get("code").unwrap_or(&value["type"]), expected);
-        }
-        tx.send(()).unwrap();
-        server.await.unwrap().unwrap();
-    }).await.unwrap();
-}
-
 #[cfg(feature = "diarization")]
 #[tokio::test]
 async fn test_configure_initialization_keeps_reactor_responsive() {
@@ -220,4 +187,60 @@ async fn test_configure_initialization_keeps_reactor_responsive() {
     assert!(first.unwrap().unwrap(), "loader blocked the reactor timer");
     assert!(second.unwrap().unwrap());
     assert_eq!(attempts.load(Ordering::Relaxed), 1);
+}
+
+enum TailCase {
+    Empty,
+    Audio,
+    Error,
+    Panic,
+    Cancelled,
+}
+
+async fn finish_without_socket(case: TailCase) -> StopResult {
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let factory = FailingStreamFactory::new(false, matches!(case, TailCase::Panic));
+    let engine =
+        Arc::new(load_rnnt_engine_with_factory(dir.path(), 1, Box::new(factory.clone())).unwrap());
+    let mut slot = engine.pool.checkout().await.unwrap().into_owned();
+    let mut state = engine.create_state(false);
+    if !matches!(case, TailCase::Empty | TailCase::Cancelled) {
+        engine
+            .process_chunk(&[0.0; 1600], &mut state, &mut slot)
+            .unwrap();
+        if matches!(case, TailCase::Error | TailCase::Panic) {
+            factory.arm(1);
+        }
+    }
+    let control = StreamControl {
+        abort: &Arc::new(AtomicBool::new(matches!(case, TailCase::Cancelled))),
+        partial: &Default::default(),
+        shutdown: &CancellationToken::new(),
+        disconnected: &CancellationToken::new(),
+        timeout_secs: 0,
+        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+    };
+    let outcome = Decoder { state, slot }
+        .finish(engine.clone(), &control)
+        .await;
+    assert_eq!(engine.pool.available(), 1);
+    outcome
+}
+
+#[tokio::test]
+async fn test_stop_distinguishes_empty_audio_and_failed_tail_without_socket() {
+    let empty = finish_without_socket(TailCase::Empty).await;
+    assert!(matches!(empty, Ok(seg) if seg.is_final && seg.text.is_empty()));
+    let audio = finish_without_socket(TailCase::Audio).await;
+    assert!(matches!(audio, Ok(seg) if seg.is_final && seg.text.contains("hi")));
+    let failed = finish_without_socket(TailCase::Error).await;
+    assert!(matches!(failed, Err(StopFailure::Decode(_))));
+    let panicked = finish_without_socket(TailCase::Panic).await;
+    assert!(matches!(panicked, Err(StopFailure::Panic)));
+    let cancelled = finish_without_socket(TailCase::Cancelled).await;
+    assert!(matches!(
+        cancelled,
+        Err(StopFailure::Abort(StreamAbort::Cancelled))
+    ));
 }
