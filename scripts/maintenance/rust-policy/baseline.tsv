@@ -766,10 +766,9 @@ crates/gigastt/src/server/transcription_control.rs | arguments | await_transcrip
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_binary_frame | 1	8
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_configure_message | 1	7
 crates/gigastt/src/server/ws/frames.rs | arguments | handle_stop_message | 1	5
-crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	773
+crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	772
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_binary_frame | 1	116
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_configure_message | 1	101
-crates/gigastt/src/server/ws/frames.rs | function lines | handle_stop_message | 1	66
 crates/gigastt/src/server/ws/frames.rs | function lines | test_configure_initialization_cancellation_drops_detached_result | 1	59
 crates/gigastt/src/server/ws/frames.rs | function lines | test_stream_abort_sources_stop_in_flight_work | 1	50
 crates/gigastt/src/server/ws/frames.rs | inline test module | tests | 1	1
@@ -887,7 +886,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	16699
+crates/gigastt | crate lines | - | 1	16698
 crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

@@ -8,6 +8,7 @@ use futures_util::SinkExt;
 use gigastt_core::inference::audio;
 use gigastt_core::inference::{
     CommitPolicy, EndpointMode, EndpointSilence, Engine, SessionTriplet, StreamingState,
+    TranscriptSegment,
 };
 use gigastt_core::protocol::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMessage};
 use std::net::SocketAddr;
@@ -15,9 +16,7 @@ use std::sync::Arc;
 
 /// Tell the session loop whether to read another frame.
 pub(super) enum FrameOutcome {
-    /// Continue consuming frames.
     Continue,
-    /// Clean break — client asked to stop (Stop message) or the socket closed.
     Break,
 }
 
@@ -106,7 +105,7 @@ async fn send_abort(
         // Restore committed text before clients stop reading at the error.
         let segment = match partial {
             Some(ServerMessage::Partial(segment)) => segment.into_truncated_final(),
-            _ => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
+            _ => TranscriptSegment::empty_truncated_final(),
         };
         send_server_message(sink, &ServerMessage::Final(segment)).await?;
     }
@@ -125,8 +124,7 @@ async fn send_abort(
     Ok(())
 }
 
-/// Send a serialized ServerMessage over the WebSocket sink. `?`-friendly so
-/// handlers can delegate error propagation without duplicating the sink dance.
+/// Serialize once and propagate write failures to the session loop.
 pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) -> Result<()> {
     sink.send(WsMessage::Text(json_text(msg).into()))
         .await
@@ -181,6 +179,15 @@ pub(super) struct Decoder {
     pub slot: gigastt_core::inference::OwnedReservation<SessionTriplet>,
 }
 
+enum StopFailure {
+    Abort(StreamAbort),
+    Decode(gigastt_core::error::GigasttError),
+    Panic,
+    Join(tokio::task::JoinError),
+}
+
+type StopResult = Result<TranscriptSegment, StopFailure>;
+
 impl Decoder {
     // A detached blocking task retains the slot until inference actually exits.
     fn spawn<T: Send + 'static>(
@@ -196,6 +203,23 @@ impl Decoder {
 
     fn catch<T>(&mut self, decode: impl FnOnce(&mut Self) -> T) -> std::thread::Result<T> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(self)))
+    }
+
+    // The worker owns the reservation until it exits, even after cancellation.
+    async fn finish(self, engine: Arc<Engine>, control: &StreamControl<'_>) -> StopResult {
+        let handle = self.spawn(move |mut decoder| {
+            decoder.catch(|d| engine.try_finish_stream(&mut d.state, &mut d.slot))
+        });
+        let tail = await_decode(handle, control)
+            .await
+            .map_err(StopFailure::Abort)?
+            .map_err(StopFailure::Join)?
+            .map_err(|_| StopFailure::Panic)?
+            .map_err(StopFailure::Decode)?;
+        if control.abort.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StopFailure::Abort(StreamAbort::Cancelled));
+        }
+        Ok(tail.unwrap_or_else(TranscriptSegment::empty_final))
     }
 
     fn reset(&mut self, engine: &Engine) {
@@ -535,11 +559,7 @@ pub(super) async fn handle_configure_message(
     Ok(FrameOutcome::Continue)
 }
 
-/// Handle `{"type":"stop"}`. Flushes the streaming state, sends a final
-/// segment (empty if there was nothing pending), and signals clean break.
-///
-/// The final ONNX decode runs in `spawn_blocking` + `catch_unwind`, matching
-/// the binary-frame path — never on the async reactor worker.
+/// Stop sends a single Final before attempting the normal Close handshake.
 pub(super) async fn handle_stop_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
@@ -551,50 +571,15 @@ pub(super) async fn handle_stop_message(
     let Some(work) = decoder.take() else {
         return Ok(FrameOutcome::Break);
     };
-    let eng = engine.clone();
-    let handle = work.spawn(move |mut decoder| {
-        decoder.catch(|d| eng.try_finish_stream(&mut d.state, &mut d.slot))
-    });
-
-    let joined = match await_decode(handle, control).await {
-        Ok(joined) => joined,
-        Err(reason) => {
-            send_abort(sink, control, reason).await?;
+    let segment = match work.finish(engine.clone(), control).await {
+        Ok(segment) => segment,
+        Err(failure) => {
+            send_finish_error(sink, control, peer, failure).await?;
             return Ok(FrameOutcome::Break);
         }
     };
-    let flush_seg = match joined {
-        Ok(Ok(Ok(seg))) => seg,
-        Ok(Ok(Err(error))) => {
-            tracing::error!("Final WS decode failed for {peer}: {error:#}");
-            send_finish_error(sink, control.partial.get(), error.code()).await?;
-            return Ok(FrameOutcome::Break);
-        }
-        Ok(Err(_panic)) => {
-            tracing::error!("Panic in WS final decode for {peer} — triplet recovered");
-            send_finish_error(sink, control.partial.get(), "inference_panic").await?;
-            return Ok(FrameOutcome::Break);
-        }
-        Err(error) => {
-            tracing::error!("Blocking task join error on WS stop for {peer}: {error}");
-            send_finish_error(sink, control.partial.get(), "inference_panic").await?;
-            return Ok(FrameOutcome::Break);
-        }
-    };
-
-    if control.abort.load(std::sync::atomic::Ordering::Relaxed) {
-        send_abort(sink, control, StreamAbort::Cancelled).await?;
-        return Ok(FrameOutcome::Break);
-    }
-    let final_msg = if let Some(seg) = flush_seg {
-        ServerMessage::Final(seg)
-    } else {
-        ServerMessage::Final(gigastt_core::inference::TranscriptSegment::empty_final())
-    };
-    send_server_message(sink, &final_msg).await?;
-    // The final has been sent and the inference reservation returned.
-    // Close only this successful Stop path, without delaying teardown for an
-    // unresponsive peer or changing the result if an old client closes first.
+    send_server_message(sink, &ServerMessage::Final(segment)).await?;
+    // A slow peer must not delay teardown indefinitely.
     let close = sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
         code: 1000,
         reason: "finished".into(),
@@ -610,27 +595,41 @@ pub(super) async fn handle_stop_message(
 /// A failed stop preserves readable text but never masquerades as a successful final.
 async fn send_finish_error(
     sink: &mut WsSink,
-    partial: Option<gigastt_core::inference::TranscriptSegment>,
-    code: &str,
+    control: &StreamControl<'_>,
+    peer: SocketAddr,
+    failure: StopFailure,
 ) -> Result<()> {
+    let code = match failure {
+        StopFailure::Abort(reason) => return send_abort(sink, control, reason).await,
+        StopFailure::Decode(error) => {
+            tracing::error!("Final WS decode failed for {peer}: {error:#}");
+            error.code()
+        }
+        StopFailure::Panic => {
+            tracing::error!("Panic in WS final decode for {peer} — triplet recovered");
+            "inference_panic"
+        }
+        StopFailure::Join(error) => {
+            tracing::error!("Blocking task join error on WS stop for {peer}: {error}");
+            "inference_panic"
+        }
+    };
+    let partial = control.partial.get();
     if let Some(partial) = partial.filter(|segment| !segment.text.is_empty()) {
         send_server_message(sink, &ServerMessage::Partial(partial)).await?;
     }
-    send_server_message(
-        sink,
-        &ServerMessage::Error {
-            code: code.into(),
-            message: "Failed to finish transcription.".into(),
-            retry_after_ms: None,
-        },
-    )
-    .await?;
+    let error = ServerMessage::Error {
+        code: code.into(),
+        message: "Failed to finish transcription.".into(),
+        retry_after_ms: None,
+    };
+    send_server_message(sink, &error).await?;
     sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
         code: 1011,
         reason: "final transcription failed".into(),
     })))
-    .await?;
-    Ok(())
+    .await
+    .map_err(Into::into)
 }
 
 /// On shutdown or expiry, send Final even for an empty stream. Report failures
@@ -642,7 +641,7 @@ pub(super) async fn flush_and_final(
 ) -> Result<()> {
     let segment = match decoder.as_mut() {
         Some(work) => engine.flush_truncated(&mut work.state),
-        None => gigastt_core::inference::TranscriptSegment::empty_truncated_final(),
+        None => TranscriptSegment::empty_truncated_final(),
     };
     send_server_message(sink, &ServerMessage::Final(segment))
         .await
