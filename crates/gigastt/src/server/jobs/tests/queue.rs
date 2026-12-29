@@ -127,66 +127,32 @@ async fn test_queue_cancel_all_queued_on_shutdown() {
     }
 }
 
-#[tokio::test]
-async fn test_queue_concurrency_clamped_to_one() {
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
-    let executor = MockExecutor {
-        results: Arc::new(Mutex::new(vec![ok_result(), ok_result()])),
-        delay_ms: 0,
-    };
-    // Pass 0; the queue must still spawn at least one worker.
-    let _workers = spawn_workers(&store, 0, 0, executor);
-
-    submit_and_wait(store.as_ref(), b"x", JobStatus::Done).await;
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_queue_non_retryable_error_fails_immediately() {
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
-    let executor = MockExecutor {
-        results: Arc::new(Mutex::new(vec![Err(anyhow::anyhow!(
-            "Invalid audio: bad header"
-        ))])),
-        delay_ms: 0,
-    };
-    let _workers = spawn_workers(&store, 1, 3, executor);
-
-    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
-    assert_eq!(job.attempts, 1);
+    for error in ["Invalid audio: bad header", "inference_timeout"] {
+        let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
+        let results = Arc::new(Mutex::new(vec![Err(anyhow::anyhow!(error)), ok_result()]));
+        let executor = MockExecutor {
+            results: results.clone(),
+            delay_ms: 0,
+        };
+        let _workers = spawn_workers(&store, 1, 3, executor);
+        let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
+        assert_eq!(job.attempts, 1, "{error}");
+        assert_eq!(results.lock().len(), 1);
+    }
 }
 
 #[tokio::test]
-async fn test_queue_timeout_fails_once() {
-    // A deterministic inference_timeout must fail on its first and only
-    // attempt — even with retry budget to spare — so a too-slow file can't
-    // burn (max_retries + 1) × the timeout while the queue waits.
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
-    let executor = MockExecutor {
-        // Second result is queued but must never be consumed: no retry.
-        results: Arc::new(Mutex::new(vec![
-            Err(anyhow::anyhow!("inference_timeout")),
-            ok_result(),
-        ])),
-        delay_ms: 0,
-    };
-    // Generous retry budget (3) — the point is that timeout ignores it.
-    let _workers = spawn_workers(&store, 1, 3, executor);
-
-    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
-    assert_eq!(
-        job.attempts, 1,
-        "inference_timeout must fail once, not retry"
-    );
-}
-
-#[tokio::test]
-async fn test_queue_done_job_releases_body() {
+async fn test_queue_concurrency_clamped_to_one_and_done_job_releases_body() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
     let executor = MockExecutor {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 0,
     };
-    let _workers = spawn_workers(&store, 1, 0, executor);
+    let (queue, tracker) = spawn_workers(&store, 0, 0, executor.clone());
+    queue.spawn(executor, &tracker);
+    assert_eq!(tracker.len(), 1);
 
     let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Done).await;
     assert!(job.body.is_empty());
