@@ -6,20 +6,14 @@ use gigastt::server::RuntimeLimits;
 
 #[test]
 fn test_is_loopback_host_recognises_common_forms() {
-    assert!(is_loopback_host("127.0.0.1"));
-    assert!(is_loopback_host("localhost"));
-    assert!(is_loopback_host("::1"));
-    assert!(is_loopback_host("[::1]"));
-    assert!(is_loopback_host("127.0.0.2")); // loopback /8
-    assert!(!is_loopback_host("0.0.0.0"));
-    assert!(!is_loopback_host("192.168.1.10"));
-    assert!(!is_loopback_host("example.com"));
-}
-
-#[test]
-fn test_ensure_bind_allowed_loopback_ok() {
-    ensure_bind_allowed("127.0.0.1", false).expect("loopback must be allowed");
-    ensure_bind_allowed("localhost", false).expect("localhost must be allowed");
+    for host in ["127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"] {
+        assert!(is_loopback_host(host), "{host}");
+        ensure_bind_allowed(host, false).unwrap();
+    }
+    let invalid = ["0.0.0.0", "192.168.1.10", "example.com", "[2001:db8::1]"];
+    for host in invalid {
+        assert!(!is_loopback_host(host), "{host}");
+    }
 }
 
 #[test]
@@ -34,12 +28,6 @@ fn test_ensure_metrics_bind_allowed_disabled_skips_gate() {
     let addr = "0.0.0.0:9090".parse().unwrap();
     ensure_metrics_bind_allowed(false, &addr, false)
         .expect("disabled metrics listener must skip the gate");
-}
-
-#[test]
-fn test_is_loopback_host_ipv6_bracketed() {
-    assert!(is_loopback_host("[::1]"));
-    assert!(!is_loopback_host("[2001:db8::1]"));
 }
 
 // Isolate CLI limits from the environment of the parent test runner.
