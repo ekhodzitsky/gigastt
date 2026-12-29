@@ -136,24 +136,7 @@ pub async fn reload(
         "Model reloaded and swapped (warmup next)"
     );
 
-    let soft = query.soft;
-    let soft_drained = tokio::task::spawn_blocking(move || {
-        if soft {
-            let ok = wait_for_unique_arc(&previous, Duration::from_secs(5));
-            if !ok {
-                tracing::warn!(
-                    holders = Arc::strong_count(&previous),
-                    "soft reload: previous engine still held after 5s; warming anyway"
-                );
-            }
-            ok
-        } else {
-            drop(previous);
-            true
-        }
-    })
-    .await
-    .unwrap_or(true);
+    let soft_drained = drain_previous(previous, query.soft, Duration::from_secs(5)).await;
 
     // Warm the live engine after swap (and after soft drain when requested).
     // A warmup failure is non-fatal (mirrors boot): the engine already fell
@@ -183,20 +166,28 @@ pub async fn reload(
         .into_response()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_wait_for_unique_arc_already_unique() {
-        let a = Arc::new(7u32);
-        assert!(wait_for_unique_arc(&a, Duration::from_millis(50)));
-    }
-
-    #[test]
-    fn test_wait_for_unique_arc_timeout_when_shared() {
-        let a = Arc::new(7u32);
-        let _b = Arc::clone(&a);
-        assert!(!wait_for_unique_arc(&a, Duration::from_millis(30)));
-    }
+async fn drain_previous<T: Send + Sync + 'static>(
+    previous: Arc<T>,
+    soft: bool,
+    timeout: Duration,
+) -> bool {
+    tokio::task::spawn_blocking(move || {
+        if !soft || wait_for_unique_arc(&previous, timeout) {
+            return true;
+        }
+        tracing::warn!(
+            holders = Arc::strong_count(&previous),
+            ?timeout,
+            "soft reload: previous engine still held; warming anyway"
+        );
+        false
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::error!(%err, soft, "Previous engine release task failed; warming anyway");
+        !soft
+    })
 }
+
+#[cfg(test)]
+mod tests;
