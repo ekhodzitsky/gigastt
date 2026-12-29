@@ -194,91 +194,26 @@ where
         .context("Invalid host:port")?;
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("gigastt bootstrapping on http://{addr} — loading model, /health is up");
-
-    // Normalize the external shutdown source into a cancellation token (observed
-    // during boot) plus a fresh oneshot forwarded to the real server, so a
-    // signal works in both phases without registering the OS handler twice.
-    let shutdown_token = tokio_util::sync::CancellationToken::new();
-    let (real_tx, real_rx) = tokio::sync::oneshot::channel();
-    {
-        let token = shutdown_token.clone();
-        tokio::spawn(async move {
-            wait_for_shutdown(shutdown).await;
-            token.cancel();
-            let _ = real_tx.send(());
-        });
-    }
-
-    // Load the engine concurrently with the bootstrap responder.
-    let mut load_task = tokio::spawn(load);
-
-    // The bootstrap accept loop owns the listener and returns it on cancellation,
-    // so the real server can reuse the same bound socket without a rebind window.
-    let boot_cancel = tokio_util::sync::CancellationToken::new();
-    let boot_task = {
-        let boot_cancel = boot_cancel.clone();
-        tokio::spawn(async move {
-            let version = env!("CARGO_PKG_VERSION");
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = boot_cancel.cancelled() => break,
-                    accepted = listener.accept() => match accepted {
-                        Ok((stream, _peer)) => {
-                            tokio::spawn(bootstrap::handle_bootstrap_conn(stream, version));
-                        }
-                        Err(e) => tracing::warn!("bootstrap accept error: {e}"),
-                    },
-                }
-            }
-            listener
-        })
+    // Keep a single signal subscription across both phases, scoped to this server.
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let _signal = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+        wait_for_shutdown(shutdown).await;
+        let _ = tx.send(());
+    }));
+    let Some(engine) = bootstrap::load_engine(&listener, load, &mut rx).await? else {
+        tracing::info!("Shutdown requested during model load — exiting before serving");
+        return Ok(());
     };
-
-    enum Outcome {
-        Shutdown,
-        // Boxed: the `Engine` payload is large, so keeping it inline would make
-        // the `Shutdown` variant pay for it too (clippy::large_enum_variant).
-        Loaded(
-            Box<
-                std::result::Result<
-                    Result<gigastt_core::inference::Engine>,
-                    tokio::task::JoinError,
-                >,
-            >,
-        ),
-    }
-
-    let outcome = tokio::select! {
-        biased;
-        _ = shutdown_token.cancelled() => Outcome::Shutdown,
-        res = &mut load_task => Outcome::Loaded(Box::new(res)),
-    };
-
-    // Stop accepting bootstrap connections and reclaim the bound listener.
-    boot_cancel.cancel();
-    let listener = boot_task.await.context("bootstrap task panicked")?;
-
-    match outcome {
-        Outcome::Shutdown => {
-            load_task.abort();
-            tracing::info!("Shutdown requested during model load — exiting before serving");
-            Ok(())
-        }
-        Outcome::Loaded(res) => {
-            let engine = (*res).context("engine load task panicked")??;
-            tracing::info!("Model ready — starting full server");
-            run_with_config_listener_and_job_context(
-                engine,
-                config,
-                Some(real_rx),
-                listener,
-                engine_builder,
-                jobs_file_zero_context,
-            )
-            .await
-        }
-    }
+    tracing::info!("Model ready — starting full server");
+    run_with_config_listener_and_job_context(
+        engine,
+        config,
+        Some(rx),
+        listener,
+        engine_builder,
+        jobs_file_zero_context,
+    )
+    .await
 }
 
 /// Start server with a full [`ServerConfig`], an optional shutdown signal,
@@ -492,7 +427,6 @@ async fn run_with_config_listener_and_job_context(
         });
     }
 
-    let metrics_state = metrics_listener.map(|listener| (listener, state.clone()));
     let app = router::application(&config, state.clone(), rate_limiter_swap);
 
     tracing::info!("gigastt server listening on http://{addr}");
@@ -512,75 +446,75 @@ async fn run_with_config_listener_and_job_context(
         );
     }
 
-    // Metrics share the shutdown token but bypass the primary origin and rate layers.
-    let metrics_server = if let Some((metrics_listener, metrics_state)) = metrics_state {
-        let metrics_app = Router::new()
-            .route("/metrics", get(http::metrics))
-            .with_state(metrics_state);
-        tracing::info!("  Metrics:   http://{}/metrics", config.metrics_listen);
-        let metrics_cancel = shutdown_root.clone();
-        Some(tokio::spawn(async move {
-            let serve = axum::serve(metrics_listener, metrics_app)
-                .with_graceful_shutdown(async move { metrics_cancel.cancelled().await });
-            if let Err(e) = serve.await {
-                tracing::warn!("metrics listener error: {e}");
+    // Axum spawns connection tasks. Stop a stuck body reader when the owner
+    // exits, but allow the request to finish throughout the drain window.
+    let stop = tokio_util::sync::CancellationToken::new();
+    let _stop_on_exit = stop.clone().drop_guard();
+    let app = app.layer(axum::middleware::from_fn(
+        move |req, next: axum::middleware::Next| {
+            let stop = stop.clone();
+            async move {
+                stop.run_until_cancelled(next.run(req))
+                    .await
+                    .ok_or_else(|| {
+                        let error = serde_json::json!({"error": "Server is shutting down", "code": "shutting_down"});
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(error))
+                    })
             }
-        }))
-    } else {
-        None
-    };
-
-    let shutdown_drain_secs = config.limits.shutdown_drain_secs.max(1);
-
-    let shutdown_fut = {
-        let shutdown_root = shutdown_root.clone();
-        async move {
-            wait_for_shutdown(shutdown).await;
-            tracing::info!("Shutting down server");
-            // Start WS and SSE shutdown before axum finishes draining HTTP.
-            shutdown_root.cancel();
-            // Cancel only queued jobs. In-flight jobs have the drain window to finish.
-            if let Some(ref jobs) = state.jobs {
-                jobs.queue.cancel_all_queued().await;
-            }
-            // Close the current pools after any hot reload so waiters get 503 immediately.
-            state.engine.load_full().close_pools();
-        }
-    };
-
-    axum::serve(
+        },
+    ));
+    let api = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_fut)
-    .await?;
+    .with_graceful_shutdown(shutdown_root.clone().cancelled_owned());
+    let metrics = async {
+        if let Some(listener) = metrics_listener {
+            let app = Router::new()
+                .route("/metrics", get(http::metrics))
+                .with_state(state.clone());
+            tracing::info!("  Metrics:   http://{}/metrics", config.metrics_listen);
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown_root.clone().cancelled_owned())
+                .await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
 
-    // Drain window: give WS / SSE / REST / job-worker tasks
-    // `shutdown_drain_secs` to finish cleanly. TaskTracker::wait() returns
-    // when every tracked future completes; we close() first so no new
-    // futures can be added after shutdown.
-    tracker.close();
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(shutdown_drain_secs),
-        tracker.wait(),
-    )
-    .await
-    {
-        Ok(()) => tracing::info!("Drain complete: all tracked WS/SSE/job tasks finished"),
-        Err(_) => tracing::warn!(
-            drain_secs = shutdown_drain_secs,
-            pending = tracker.len(),
-            "Drain window expired with tracked tasks still running — forcing exit"
-        ),
+    // Keep both listeners scoped to this future, including on caller cancellation.
+    let servers = async { tokio::try_join!(std::future::IntoFuture::into_future(api), metrics) };
+    tokio::pin!(servers);
+    tokio::select! {
+        result = &mut servers => return result.map(|_| ()).map_err(Into::into),
+        _ = wait_for_shutdown(shutdown) => tracing::info!("Shutting down server"),
     }
-
-    // The metrics listener drains on the same cancellation token; wait for it
-    // to finish so the process doesn't exit with the socket still bound.
-    if let Some(handle) = metrics_server {
-        let _ = handle.await;
+    let drain_secs = config.limits.shutdown_drain_secs.max(1);
+    let drain = async {
+        shutdown_root.cancel();
+        state.close_pools();
+        let jobs = async {
+            if let Some(jobs) = &state.jobs {
+                jobs.queue.cancel_all_queued().await;
+            }
+        };
+        let (listeners, ()) = tokio::join!(servers, jobs);
+        listeners?;
+        tracker.close();
+        tracker.wait().await;
+        tracing::info!("Drain complete: all tracked WS/SSE/job tasks finished");
+        Ok(())
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(drain_secs), drain).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!(
+                drain_secs,
+                pending = tracker.len(),
+                "Drain window expired with tracked tasks still running or listeners still draining"
+            );
+            Ok(())
+        }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]

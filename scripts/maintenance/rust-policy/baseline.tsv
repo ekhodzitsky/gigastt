@@ -685,7 +685,7 @@ crates/gigastt/src/server/bootstrap.rs | inline test | test_handle_bootstrap_con
 crates/gigastt/src/server/bootstrap.rs | inline test | test_request_path_parsing | 1	1
 crates/gigastt/src/server/file_transcribe/tests.rs | function lines | test_channel_routing_preserves_request_context | 1	103
 crates/gigastt/src/server/file_transcribe/tests.rs | function lines | test_raw_pcm_routing_preserves_legacy_samples_and_request_context | 1	74
-crates/gigastt/src/server/http/admin.rs | function lines | reload | 1	100
+crates/gigastt/src/server/http/admin.rs | function lines | reload | 1	96
 crates/gigastt/src/server/http/export.rs | function lines | render_export_response | 1	64
 crates/gigastt/src/server/http/health.rs | function lines | models | 1	44
 crates/gigastt/src/server/http/jobs_api.rs | arguments | submit_job_for_using | 1	5
@@ -729,9 +729,8 @@ crates/gigastt/src/server/jobs/tests/store.rs | function lines | test_legacy_sto
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_and_job_context | 1	6
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_listener_reloadable | 1	5
 crates/gigastt/src/server/listen.rs | arguments | run_with_config_loading_reloadable_and_job_context | 1	5
-crates/gigastt/src/server/listen.rs | file lines | - | 1	619
-crates/gigastt/src/server/listen.rs | function lines | run_with_config_listener_and_job_context | 1	216
-crates/gigastt/src/server/listen.rs | function lines | run_with_config_loading_reloadable_and_job_context | 1	105
+crates/gigastt/src/server/listen.rs | file lines | - | 1	553
+crates/gigastt/src/server/listen.rs | function lines | run_with_config_listener_and_job_context | 1	215
 crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_reload_checks_actual_engine | 1	1
 crates/gigastt/src/server/listen.rs | inline test | test_jobs_file_zero_context_startup_requires_jobs | 1	1
 crates/gigastt/src/server/metrics.rs | file lines | - | 1	411
@@ -878,7 +877,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	16632
+crates/gigastt | crate lines | - | 1	16617
 crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

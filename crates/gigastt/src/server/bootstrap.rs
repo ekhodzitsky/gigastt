@@ -15,12 +15,43 @@
 //! - `GET /ready`  → `503 {"status":"not_ready","reason":"initializing"}`
 //! - anything else → `503 {"error":"server is starting up","code":"initializing"}`
 
+use anyhow::{Context, Result};
+use gigastt_core::inference::Engine;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Read budget for the request line. Probes send a tiny request; we only need
 /// the first line, so a slow or oversized client is dropped rather than served.
 const READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Borrow the listener so dropping startup releases the port without a task join.
+pub(super) async fn load_engine(
+    listener: &tokio::net::TcpListener,
+    load: impl Future<Output = Result<Engine>> + Send + 'static,
+    shutdown: &mut tokio::sync::oneshot::Receiver<()>,
+) -> Result<Option<Engine>> {
+    let mut loader = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(load));
+    let mut probes = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut *shutdown => return Ok(None),
+            result = &mut loader => {
+                let engine = result.context("engine load task panicked")??;
+                // Let accepted probes finish their bounded reads across handoff.
+                probes.detach_all();
+                return Ok(Some(engine));
+            }
+            _ = probes.join_next(), if !probes.is_empty() => {}
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    probes.spawn(handle_bootstrap_conn(stream, env!("CARGO_PKG_VERSION")));
+                }
+                Err(e) => tracing::warn!("bootstrap accept error: {e}"),
+            },
+        }
+    }
+}
 
 /// Serve a single bootstrap response on `stream`, then let the connection close.
 ///
