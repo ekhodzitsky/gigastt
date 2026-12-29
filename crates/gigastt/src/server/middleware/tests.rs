@@ -1,5 +1,40 @@
 use super::*;
 
+#[tokio::test]
+async fn test_metrics_release_idle_engine_before_soft_reload() {
+    use crate::server::{ServerConfig, run_with_config_listener_reloadable};
+    use gigastt_core::test_support::{load_rnnt_engine, write_rnnt_layout};
+
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let builder: http::EngineBuilder = Arc::new(move || Ok(load_rnnt_engine(dir.path(), 1)?));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut config = ServerConfig::local(addr.port());
+    config.metrics_enabled = true;
+    config.metrics_listen = "127.0.0.1:0".parse().unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(run_with_config_listener_reloadable(
+        builder().unwrap(),
+        config,
+        Some(rx),
+        listener,
+        Some(builder),
+    ));
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/v1/admin/reload?soft=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(
+        resp.json::<serde_json::Value>().await.unwrap()["soft_drained"],
+        true
+    );
+    tx.send(()).unwrap();
+    server.await.unwrap().unwrap();
+}
+
 #[test]
 fn test_metric_path_label_bounds_cardinality() {
     // Known routes map to themselves.

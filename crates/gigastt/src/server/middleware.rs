@@ -24,11 +24,7 @@ fn metric_path_label(path: &str) -> &'static str {
     }
 }
 
-/// Instrumentation middleware: records HTTP request counters and a duration
-/// histogram under the `gigastt_http_*` namespace. Takes the whole
-/// `AppState` so we can reach `metrics_registry` — when the operator did
-/// not pass `--metrics` the registry is `None` and the middleware
-/// degrades to a single `Instant::now()` per request.
+/// Sample both pools and record HTTP request counts and durations when enabled.
 pub(crate) async fn http_metrics_middleware(
     State(state): State<Arc<http::AppState>>,
     req: axum::extract::Request,
@@ -39,17 +35,13 @@ pub(crate) async fn http_metrics_middleware(
     };
     let method = req.method().clone();
     let start = std::time::Instant::now();
-    // Sample pool availability on every request against the currently-live
-    // engine (a hot-reload may have swapped it).
-    let engine = state.engine.load_full();
-    registry.gauge_set(
-        "gigastt_pool_available",
-        &[],
-        engine.pool.available() as i64,
-    );
-    // Plus the dedicated batch pool, when one was split off, so its saturation
-    // is visible separately from the interactive pool.
-    http::sample_batch_pool_gauges(&registry, &engine);
+    // Soft reload waits for previous engine holders, including this middleware.
+    {
+        let engine = state.engine.load();
+        let available = engine.pool.available() as i64;
+        registry.gauge_set("gigastt_pool_available", &[], available);
+        http::sample_batch_pool_gauges(&registry, &engine);
+    }
     observe_http_request(&registry, req, next, method.as_str(), start).await
 }
 
