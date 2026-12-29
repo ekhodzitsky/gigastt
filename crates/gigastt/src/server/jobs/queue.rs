@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use std::sync::Arc;
+use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
 use super::super::file_input::ExportParams;
 use super::events::JobEvent;
@@ -24,6 +25,7 @@ pub trait JobExecution: Send + Sync {
 /// store, run the executor, and retry up to `max_retries` on transient failures.
 pub struct JobQueue {
     store: Arc<dyn JobStore>,
+    creates: TaskTracker,
     semaphore: Arc<tokio::sync::Semaphore>,
     max_retries: u32,
     shutdown: tokio_util::sync::CancellationToken,
@@ -39,24 +41,20 @@ impl JobQueue {
     ) -> Arc<Self> {
         Arc::new(Self {
             store,
+            creates: TaskTracker::new(),
             semaphore: Arc::new(tokio::sync::Semaphore::new(concurrency.max(1))),
             max_retries,
             shutdown,
         })
     }
 
-    /// Spawn worker tasks onto the server drain [`tokio_util::task::TaskTracker`] so graceful
-    /// shutdown waits for in-flight jobs (same lane as WS / SSE / REST).
-    /// Each worker owns a clone of `executor`. Call once after constructing
-    /// the queue.
-    pub fn spawn<E>(&self, executor: E, tracker: &tokio_util::task::TaskTracker)
-    where
-        E: JobExecution + Clone + Send + Sync + 'static,
-    {
+    /// Track in-flight jobs during shutdown. Call once per queue.
+    pub fn spawn<E: JobExecution + Clone + 'static>(&self, executor: E, tracker: &TaskTracker) {
         let permits = self.semaphore.available_permits();
         for _ in 0..permits {
             let worker = Self {
                 store: self.store.clone(),
+                creates: self.creates.clone(),
                 semaphore: self.semaphore.clone(),
                 max_retries: self.max_retries,
                 shutdown: self.shutdown.clone(),
@@ -65,12 +63,23 @@ impl JobQueue {
         }
     }
 
-    /// Mark all queued jobs as cancelled. Called during graceful shutdown.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
+    /// Register before checking shutdown so the drain cannot miss a store write.
+    pub(crate) fn begin_create(&self) -> Option<TaskTrackerToken> {
+        let guard = self.creates.token();
+        (!self.is_stopping()).then_some(guard)
+    }
+
+    /// During shutdown, finish admitted writes before draining queued work.
     pub async fn cancel_all_queued(&self) {
-        loop {
-            let Ok(Some(id)) = self.store.next_queued().await else {
-                break;
-            };
+        if self.is_stopping() {
+            self.creates.close();
+            self.creates.wait().await;
+        }
+        while let Ok(Some(id)) = self.store.next_queued().await {
             let _ = self.store.transition(&id, JobTransition::Cancel).await;
         }
     }

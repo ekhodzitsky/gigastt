@@ -10,9 +10,9 @@ use futures_util::stream::{Stream, unfold};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::super::config::{pool_retry_after_ms, pool_retry_after_secs};
+use super::super::config::{RuntimeLimits, pool_retry_after_ms, pool_retry_after_secs};
 use super::super::jobs::{
-    JobStatus, JobStore, JobStoreFull, JobTransition, TransitionOutcome, job_event_channel,
+    Job, JobStatus, JobStoreFull, JobTransition, TransitionOutcome, job_event_channel,
 };
 
 use super::error::{ApiError, api_error};
@@ -39,11 +39,7 @@ fn require_jobs(state: &AppState) -> Result<&JobServerState, ApiError> {
     })
 }
 
-/// Fetch a job by id, mapping store errors to the standard HTTP responses.
-async fn load_job(store: &dyn JobStore, id: &str) -> Result<super::super::jobs::Job, ApiError> {
-    map_job_read(store.get(id).await, id)
-}
-
+/// Map job status and result lookups to the same HTTP errors.
 fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, ApiError> {
     match result {
         Ok(Some(job)) => Ok(job),
@@ -63,13 +59,11 @@ fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, Api
     }
 }
 
-fn queue_full(limits: &super::super::config::RuntimeLimits) -> ApiError {
+fn queue_full(limits: &RuntimeLimits) -> ApiError {
+    let retry_after = pool_retry_after_secs(limits).to_string();
     (
         StatusCode::TOO_MANY_REQUESTS,
-        [(
-            header::RETRY_AFTER,
-            pool_retry_after_secs(limits).to_string(),
-        )],
+        [(header::RETRY_AFTER, retry_after)],
         Json(serde_json::json!({
             "error": "Job queue is full", "code": "queue_full",
             "retry_after_ms": pool_retry_after_ms(limits),
@@ -95,55 +89,51 @@ pub async fn submit_job(
 }
 pub(super) async fn submit_job_for(
     jobs: &JobServerState,
-    limits: &super::super::config::RuntimeLimits,
+    limits: &RuntimeLimits,
     params: ExportParams,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     submit_job_for_using(jobs, limits, params, body, |job| jobs.store.create(job)).await
 }
 
-pub(super) async fn submit_job_for_using<F, Fut>(
+pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<String>>>(
     jobs: &JobServerState,
-    limits: &super::super::config::RuntimeLimits,
+    limits: &RuntimeLimits,
     params: ExportParams,
     body: Bytes,
-    create: F,
-) -> Result<Response, ApiError>
-where
-    F: FnOnce(super::super::jobs::Job) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<String>>,
-{
+    create: impl FnOnce(Job) -> Fut,
+) -> Result<Response, ApiError> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let stopping = || api_error(unavailable, "Server is shutting down", "shutting_down");
+    if jobs.queue.is_stopping() {
+        return Err(stopping());
+    }
     super::transcribe::validate_audio_body(&body, limits)?;
-    // Preserve advisory backpressure for stores using the original error
-    // contract; typed create errors below cover concurrent admission races.
     if jobs.store.is_full().await {
         return Err(queue_full(limits));
     }
     super::resolve_file_input(&params)?;
     super::export::export_format(&params)?;
-    let job = super::super::jobs::Job::queued(body, params);
+    let _write = jobs.queue.begin_create().ok_or_else(stopping)?;
+    let job = Job::queued(body, params);
     let created_at = job.created_at;
-    let id = match create(job).await {
-        Ok(id) => id,
-        Err(e) if e.is::<JobStoreFull>() => return Err(queue_full(limits)),
-        Err(e) => {
-            tracing::error!("Failed to create job: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to enqueue job",
-                "internal",
-            ));
+    let job_id = create(job).await.map_err(|e| {
+        if e.is::<JobStoreFull>() {
+            return queue_full(limits);
         }
+        tracing::error!("Failed to create job: {e:#}");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to enqueue job",
+            "internal",
+        )
+    })?;
+    let response = JobSubmitResponse {
+        job_id,
+        status: "queued",
+        created_at,
     };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(JobSubmitResponse {
-            job_id: id,
-            status: "queued",
-            created_at,
-        }),
-    )
-        .into_response())
+    Ok((StatusCode::ACCEPTED, Json(response)).into_response())
 }
 
 /// GET /v1/jobs/{id} — poll job status and progress.
@@ -171,7 +161,7 @@ pub(super) async fn get_job_result_for(
     jobs: &JobServerState,
     id: String,
 ) -> Result<Response, ApiError> {
-    let job = load_job(&*jobs.store, &id).await?;
+    let job = map_job_read(jobs.store.get(&id).await, &id)?;
     if !matches!(job.status, JobStatus::Done) {
         return Err(api_error(
             StatusCode::CONFLICT,
