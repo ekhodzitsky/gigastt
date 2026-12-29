@@ -1,7 +1,7 @@
 //! Offline `transcribe` / `transcribe-batch` / `watch` command bodies.
 
 use crate::v4_cli::{V4Selection, batch_transcribe_fn};
-use crate::{SileroArgs, TranscribeBatchArgs, WatchArgs};
+use crate::{HotwordArgs, SileroArgs, TranscribeBatchArgs, WatchArgs};
 use anyhow::Context;
 use clap::Args;
 use gigastt::batch;
@@ -64,7 +64,7 @@ pub(crate) struct OfflineEngineArgs {
     pub(crate) itn: ItnMode,
 
     #[command(flatten)]
-    pub(crate) hotwords: crate::HotwordArgs,
+    pub(crate) hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence before decoding. Env: GIGASTT_VAD.
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
