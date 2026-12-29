@@ -259,35 +259,61 @@ fn test_cli_serve_hotwords_flags() {
         "--hotwords-boost",
         "8.5",
     ]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            hotwords_file,
-            hotwords_default,
-            hotwords_boost,
-            ..
-        }) => {
-            assert_eq!(hotwords_file, Some("/tmp/hw.txt".to_string()));
-            assert!(hotwords_default);
-            assert_eq!(hotwords_boost, Some(8.5));
-        }
-        _ => panic!("expected Serve"),
-    }
+    let Commands::Serve(args) = cli.command else {
+        panic!("expected Serve")
+    };
+    assert_eq!(args.hotwords.hotwords_file.as_deref(), Some("/tmp/hw.txt"));
+    assert!(args.hotwords.hotwords_default);
+    assert_eq!(args.hotwords.hotwords_boost, Some(8.5));
 }
 
 #[test]
 fn test_cli_serve_hotwords_default_off() {
     let cli = Cli::parse_from(["gigastt", "serve"]);
-    match cli.command {
-        Commands::Serve(ServeArgs {
-            hotwords_file,
-            hotwords_default,
-            hotwords_boost,
-            ..
-        }) => {
-            assert_eq!(hotwords_file, None);
-            assert!(!hotwords_default);
-            assert_eq!(hotwords_boost, None);
+    let Commands::Serve(args) = cli.command else {
+        panic!("expected Serve")
+    };
+    assert_eq!(args.hotwords.hotwords_file, None);
+    assert!(!args.hotwords.hotwords_default);
+    assert_eq!(args.hotwords.hotwords_boost, None);
+}
+
+#[test]
+fn test_nonfinite_speech_flags() {
+    for command in [
+        "serve",
+        "transcribe a.wav",
+        "transcribe-batch in out",
+        "watch in out",
+    ] {
+        let mut flags = vec!["vad-threshold", "hotwords-boost"];
+        if command == "serve" {
+            flags.push("stream-max-window-secs");
         }
-        _ => panic!("expected Serve"),
+        for flag in flags {
+            for value in ["NaN", "inf", "-inf", "1e999"] {
+                let input = format!("gigastt {command} --{flag}={value}");
+                let error = Cli::try_parse_from(input.split_whitespace())
+                    .err()
+                    .expect(&input);
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation,
+                    "{input}"
+                );
+            }
+        }
     }
 }
+
+isolated_env_test!(test_nonfinite_speech_env,
+    [("GIGASTT_VAD_THRESHOLD", Some("NaN"))] => {
+        assert!(Cli::try_parse_from(["gigastt", "watch", "in", "out"]).is_err());
+    },
+    [("GIGASTT_HOTWORDS_BOOST", Some("1e39"))] => {
+        assert!(Cli::try_parse_from(["gigastt", "transcribe", "a.wav"]).is_err());
+    },
+    [("GIGASTT_STREAM_MAX_WINDOW_SECS", Some("inf"))] => {
+        assert!(Cli::try_parse_from(["gigastt", "serve"]).is_err());
+    },
+);

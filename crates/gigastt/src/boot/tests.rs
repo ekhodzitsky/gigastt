@@ -135,7 +135,7 @@ fn test_parse_hotwords_file_lines_and_weights() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         tmp.path(),
-        b"# comment\n\nsynergy\nyoutube\t2.5\n  spaced  \nbadweight\tnope\n",
+        b"# comment\n\nsynergy\nyoutube\t2.5\n  spaced  \nbadweight\tnope\nnan\tNaN\ninf\t-inf\nhuge\t1e39\n",
     )
     .unwrap();
     let pairs = parse_hotwords_file(tmp.path().to_str().unwrap()).unwrap();
@@ -146,6 +146,9 @@ fn test_parse_hotwords_file_lines_and_weights() {
             ("youtube".to_string(), 2.5),
             ("spaced".to_string(), 1.0),
             ("badweight".to_string(), 1.0), // malformed weight → 1.0, phrase kept
+            ("nan".to_string(), 1.0),
+            ("inf".to_string(), 1.0),
+            ("huge".to_string(), 1.0),
         ]
     );
 }

@@ -137,7 +137,10 @@ pub fn parse_hotwords_file(path: &str) -> anyhow::Result<Vec<(String, f32)>> {
             continue;
         }
         let (phrase, weight) = match line.split_once('\t') {
-            Some((p, w)) => (p.trim(), w.trim().parse::<f32>().unwrap_or(1.0)),
+            Some((p, w)) => {
+                let weight = w.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+                (p.trim(), weight.unwrap_or(1.0))
+            }
             None => (line, 1.0),
         };
         if !phrase.is_empty() {

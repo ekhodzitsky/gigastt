@@ -105,42 +105,22 @@ isolated_env_test!(test_cli_serve_vad_flags,
             "--vad-model-dir",
             "/tmp/vad",
         ]);
-        match cli.command {
-            Commands::Serve(ServeArgs {
-                vad,
-                vad_threshold,
-                vad_min_silence_ms,
-                vad_model_dir,
-                ..
-            }) => {
-                assert!(vad);
-                assert_eq!(vad_threshold, Some(0.8));
-                assert_eq!(vad_min_silence_ms, Some(700));
-                assert_eq!(vad_model_dir, "/tmp/vad");
-            }
-            _ => panic!("expected Serve"),
-        }
+        let Commands::Serve(args) = cli.command else { panic!("expected Serve") };
+        assert!(args.vad);
+        assert_eq!(args.silero.vad_threshold, Some(0.8));
+        assert_eq!(args.silero.vad_min_silence_ms, Some(700));
+        assert_eq!(args.silero.vad_model_dir, "/tmp/vad");
     },
 );
 
 isolated_env_test!(test_cli_serve_vad_defaults_off,
     [("GIGASTT_VAD", None), ("GIGASTT_VAD_THRESHOLD", None), ("GIGASTT_VAD_MIN_SILENCE_MS", None)] => {
         let cli = Cli::parse_from(["gigastt", "serve"]);
-        match cli.command {
-            Commands::Serve(ServeArgs {
-                vad,
-                vad_threshold,
-                vad_min_silence_ms,
-                endpoint_mode,
-                ..
-            }) => {
-                assert!(!vad);
-                assert_eq!(vad_threshold, None);
-                assert_eq!(vad_min_silence_ms, None);
-                assert_eq!(endpoint_mode, "auto");
-            }
-            _ => panic!("expected Serve"),
-        }
+        let Commands::Serve(args) = cli.command else { panic!("expected Serve") };
+        assert!(!args.vad);
+        assert_eq!(args.silero.vad_threshold, None);
+        assert_eq!(args.silero.vad_min_silence_ms, None);
+        assert_eq!(args.endpoint_mode, "auto");
     },
 );
 

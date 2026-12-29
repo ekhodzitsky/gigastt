@@ -159,6 +159,14 @@ struct DownloadArgs {
     ane: bool,
 }
 
+fn finite<T: std::str::FromStr + Into<f64> + Copy>(input: &str) -> Result<T, &'static str> {
+    input
+        .parse::<T>()
+        .ok()
+        .filter(|v| (*v).into().is_finite())
+        .ok_or("expected a finite number")
+}
+
 #[derive(clap::Args)]
 struct HotwordArgs {
     /// Boost phrases from a file, one per line with an optional tab-separated weight.
@@ -174,7 +182,7 @@ struct HotwordArgs {
     /// Additive logit boost applied to hotword continuation tokens during
     /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
     /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
+    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST", value_parser = finite::<f32>)]
     hotwords_boost: Option<f32>,
 }
 
@@ -182,11 +190,11 @@ struct HotwordArgs {
 struct SileroArgs {
     /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
     /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
+    #[arg(long, env = "GIGASTT_VAD_THRESHOLD", value_parser = finite::<f32>)]
     vad_threshold: Option<f32>,
 
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
+    /// Trailing silence (ms) to end a speech region or streaming segment
+    /// with `--vad` [default: 500]. Env: GIGASTT_VAD_MIN_SILENCE_MS.
     #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
     vad_min_silence_ms: Option<u32>,
 

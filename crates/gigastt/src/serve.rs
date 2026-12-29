@@ -2,6 +2,7 @@
 
 pub(crate) mod help;
 
+use crate::{HotwordArgs, SileroArgs};
 use anyhow::Context;
 use clap::parser::ValueSource;
 use clap::{Args, ValueEnum};
@@ -132,23 +133,8 @@ pub(crate) struct ServeArgs {
         )]
     pub(crate) itn: ItnMode,
 
-    /// Contextual hotword biasing: path to a file of phrases to boost during
-    /// recognition (one phrase per line, optional `\t<weight>` suffix; blank
-    /// lines and `#` comments ignored). Off when unset. Env:
-    /// GIGASTT_HOTWORDS_FILE.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    pub(crate) hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
-    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    pub(crate) hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens during
-    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
-    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    pub(crate) hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    pub(crate) hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence in file transcription and
     /// finalize streaming segments on detected trailing silence. Off by
@@ -157,22 +143,8 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
     pub(crate) vad: bool,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
-    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    pub(crate) vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region / finalize a
-    /// streaming segment [default: 500]. No effect unless `--vad`. Env:
-    /// GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    pub(crate) vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
-    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
-    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    pub(crate) vad_model_dir: String,
+    #[command(flatten)]
+    pub(crate) silero: SileroArgs,
 
     /// Directory for the CPU encoder's ORT optimized-graph cache
     /// (`*_optimized.ort`). Defaults to `<model-dir>/optimized_cache`; set this
@@ -210,7 +182,7 @@ pub(crate) struct ServeArgs {
     /// longer than the window: raising this (e.g. 7.5) improves long-phrase
     /// streaming WER at a linear per-stride encoder-cost increase. Clamped to
     /// 2.4–30. Env: GIGASTT_STREAM_MAX_WINDOW_SECS.
-    #[arg(long, env = "GIGASTT_STREAM_MAX_WINDOW_SECS", default_value_t = 2.5)]
+    #[arg(long, env = "GIGASTT_STREAM_MAX_WINDOW_SECS", default_value_t = 2.5, value_parser = crate::finite::<f64>)]
     pub(crate) stream_max_window_secs: f64,
 
     /// At the window cap, commit only the prefix two consecutive decodes agree on.
@@ -417,8 +389,8 @@ fn configure(args: &mut ServeArgs, serve_m: &clap::ArgMatches) -> anyhow::Result
         !args.jobs_file_zero_context
             || (!args.vad
                 && args.file_window_concurrency <= 1
-                && args.hotwords_file.is_none()
-                && !args.hotwords_default),
+                && args.hotwords.hotwords_file.is_none()
+                && !args.hotwords.hotwords_default),
         "--jobs-file-zero-context requires VAD off, serial file windows and no configured hotwords"
     );
     let metrics_listen = args
@@ -472,13 +444,13 @@ fn engine_recipe(args: ServeArgs) -> EngineRecipe {
         punctuation: args.punctuation,
         punct_model_dir: args.punct_model_dir,
         itn: args.itn,
-        hotwords_file: args.hotwords_file,
-        hotwords_default: args.hotwords_default,
-        hotwords_boost: args.hotwords_boost,
+        hotwords_file: args.hotwords.hotwords_file,
+        hotwords_default: args.hotwords.hotwords_default,
+        hotwords_boost: args.hotwords.hotwords_boost,
         vad: args.vad,
-        vad_threshold: args.vad_threshold,
-        vad_min_silence_ms: args.vad_min_silence_ms,
-        vad_model_dir: args.vad_model_dir,
+        vad_threshold: args.silero.vad_threshold,
+        vad_min_silence_ms: args.silero.vad_min_silence_ms,
+        vad_model_dir: args.silero.vad_model_dir,
         encoder_intra_threads: args.encoder_intra_threads,
         pool_size: args.pool_size,
         pool_min_size: args.pool_min_size,
