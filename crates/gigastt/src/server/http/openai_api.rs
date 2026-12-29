@@ -2,7 +2,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Multipart, State};
-use axum::response::sse::{KeepAlive, Sse};
+use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::sync::Arc;
@@ -10,6 +10,9 @@ use std::sync::Arc;
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
+use super::stream::{
+    StreamError, late_decode_error, open_stream_chunks, reserve_stream, sse_data_payload,
+};
 use super::stream_watchdog::spawn_stream;
 use super::transcribe::run_file_transcription;
 
@@ -80,9 +83,9 @@ async fn openai_transcriptions_stream(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let limits = state.limits.load();
-    let (engine, reservation) = super::stream::reserve_stream(&state, &body, &limits).await?;
+    let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
     let (chunks, upload_lifetime, mut reservation) =
-        super::stream::open_stream_chunks(&state, body, reservation, &limits).await?;
+        open_stream_chunks(&state, body, reservation, &limits).await?;
 
     // Channel of pre-rendered SSE `data:` payloads (JSON events or `[DONE]`).
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
@@ -108,12 +111,11 @@ async fn openai_transcriptions_stream(
             {
                 return;
             }
-            let _ = send(super::stream::sse_data_payload(&Err(
-                super::stream::StreamError {
-                    code,
-                    message: message.into(),
-                },
-            )));
+            let error = StreamError {
+                code,
+                message: message.into(),
+            };
+            let _ = send(sse_data_payload(&Err(error)));
         };
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -132,7 +134,8 @@ async fn openai_transcriptions_stream(
                     Ok(None) => break,
                     Err(e) => {
                         tracing::error!("OpenAI SSE audio decode error: {e:#}");
-                        report_error(&mut asm, "invalid_audio", "Failed to decode audio file.");
+                        let (code, message) = late_decode_error(&e);
+                        report_error(&mut asm, code, message);
                         return;
                     }
                 };
@@ -208,10 +211,6 @@ async fn openai_transcriptions_stream(
         .map(|data| Ok::<_, std::convert::Infallible>(super::super::openai::sse_event_data(data)));
 
     Ok(Sse::new(stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(std::time::Duration::from_secs(15))
-                .text(""),
-        )
+        .keep_alive(super::stream::keep_alive())
         .into_response())
 }

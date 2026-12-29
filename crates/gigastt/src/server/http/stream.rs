@@ -15,10 +15,7 @@ use super::state::AppState;
 use super::stream_watchdog::spawn_stream;
 use super::transcribe::reserve_batch_slot;
 
-/// Samples per `process_chunk` call on file-stream paths (native SSE and
-/// OpenAI `stream=true`): one second at 16 kHz. Frame-aligned, and pinned
-/// because the streaming recognizer's state — and so the emitted segments —
-/// depend on the chunk cadence.
+/// Keep both file streams on the same one-second cadence at 16 kHz.
 pub(super) const STREAM_CHUNK_SAMPLES: usize = 16_000;
 
 /// Maximum time a file-stream producer waits for a reader to drain its queue.
@@ -74,11 +71,8 @@ pub(super) fn open_stream_chunks_blocking(
     body: Bytes,
     max_audio_secs: Option<f64>,
 ) -> Result<gigastt_core::inference::audio::AudioChunks, anyhow::Error> {
-    // Enforce an operator length limit up front where the container
-    // declares its duration (WAV / FLAC / M4A / OGG), so `--max-audio-secs`
-    // keeps answering a clean 413 instead of tripping mid-stream. The
-    // incremental budget inside the decode remains the backstop for
-    // containers that declare nothing.
+    // Reject declared durations with 413. The decoder enforces the same limit
+    // incrementally for containers with no declared duration.
     if let Some(limit) = max_audio_secs
         && let Ok(Some(declared)) =
             gigastt_core::inference::audio::probe_duration_bytes(body.clone())
@@ -177,19 +171,23 @@ pub(super) async fn open_stream_chunks(
     }
 }
 
-/// Per-segment error carried over the SSE channel: a stable machine-readable
-/// code plus a sanitized message, mirroring the WebSocket error contract so
-/// SSE clients get the same codes (`inference_error`, `inference_panic`,
-/// `inference_timeout`, …) instead of one generic string.
+/// After headers, both adapters report decode failures in the event stream.
+pub(super) fn late_decode_error(error: &anyhow::Error) -> (&'static str, &'static str) {
+    let typed = error.downcast_ref::<GigasttError>();
+    let message = match typed {
+        Some(GigasttError::AudioTooLong { .. }) => "Audio exceeds the configured duration limit.",
+        _ => "Failed to decode audio file. Check format.",
+    };
+    (typed.map_or("invalid_audio", |e| e.code()), message)
+}
+
+/// Stable machine-readable code and sanitized message shared by SSE adapters.
 pub(super) struct StreamError {
     pub(super) code: &'static str,
     pub(super) message: String,
 }
 
-/// Render one SSE segment-or-error result to the JSON payload string sent in
-/// the `data:` field. Pure (no I/O) so the per-variant error `code`, the
-/// `inference_panic` / `inference_timeout` events, and the partial/final
-/// framing can be unit-tested without a model.
+/// Render a transcript segment or terminal error for the SSE data field.
 pub(super) fn sse_data_payload(
     result: &Result<gigastt_core::inference::TranscriptSegment, StreamError>,
 ) -> String {
@@ -249,11 +247,7 @@ pub async fn transcribe_stream(
     let (chunks, upload_lifetime, mut reservation) =
         open_stream_chunks(&state, body, reservation, &limits).await?;
 
-    // Create mpsc channel for streaming segments from the inference task to SSE.
-    let (tx, rx) = tokio::sync::mpsc::channel::<
-        Result<gigastt_core::inference::TranscriptSegment, StreamError>,
-    >(16);
-
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
     let seconds = limits.inference_timeout_secs;
     let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
     let response_partial = partial.clone();
@@ -283,8 +277,6 @@ pub async fn transcribe_stream(
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 
-            // Fixed-size chunks (STREAM_CHUNK_SAMPLES), last one short — so the
-            // streaming state advances with a stable cadence.
             loop {
                 if watchdog.is_cancelled() {
                     tracing::info!("SSE transcription cancelled by shutdown");
@@ -299,16 +291,9 @@ pub async fn transcribe_stream(
                     Ok(Some(c)) => c,
                     Ok(None) => break,
                     Err(e) => {
-                        // A decode failure past the header (corrupt packet, or a
-                        // length budget tripping on a container that declared no
-                        // duration) can no longer be an HTTP status — the stream
-                        // is already open — so it ends the stream with the same
-                        // machine-readable code the status would have carried.
-                        let code = e
-                            .downcast_ref::<GigasttError>()
-                            .map_or("invalid_audio", |g| g.code());
                         tracing::error!("SSE audio decode error: {e:#}");
-                        report_error(code, "Failed to decode audio file. Check format.");
+                        let (code, message) = late_decode_error(&e);
+                        report_error(code, message);
                         return;
                     }
                 };
@@ -350,14 +335,10 @@ pub async fn transcribe_stream(
 
         if result.is_err() {
             tracing::error!("Panic in SSE inference task — triplet recovered");
-            // Mirror the WebSocket contract: surface a distinct `inference_panic`
-            // code instead of ending the stream silently.
             report_error("inference_panic", "Inference failed unexpectedly.");
         }
-        // reservation dropped here automatically returns the triplet to the pool
     });
 
-    // Convert receiver to SSE stream.
     let stream = response_watchdog
         .response(rx, move || {
             let mut items = Vec::new();
@@ -373,13 +354,14 @@ pub async fn transcribe_stream(
         })
         .map(|result| Ok(Event::default().data(sse_data_payload(&result))));
 
-    // Explicit keep-alive: send a comment (`: \n\n`) every 15 s so nginx / ALB
-    // do not close the connection during long transcriptions.
-    Ok(Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(std::time::Duration::from_secs(15))
-            .text(""),
-    ))
+    Ok(Sse::new(stream).keep_alive(keep_alive()))
+}
+
+/// Keep proxies from dropping either SSE response during long transcriptions.
+pub(super) fn keep_alive() -> KeepAlive {
+    KeepAlive::new()
+        .interval(std::time::Duration::from_secs(15))
+        .text("")
 }
 
 /// Map probe/open failures for file-stream endpoints to HTTP errors.
