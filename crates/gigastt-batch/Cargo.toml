@@ -1,0 +1,31 @@
+[package]
+name = "gigastt-batch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Batch transcription and watch-folder workflows for gigastt"
+keywords = ["stt", "speech-recognition", "gigastt", "batch"]
+categories = ["multimedia::audio", "filesystem"]
+
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+allow_attributes_without_reason = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[dependencies]
+gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features = false }
+anyhow = "1"
+tempfile = "3.27"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }

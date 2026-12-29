@@ -1565,6 +1565,7 @@ dependencies = [
  "clap",
  "flate2",
  "futures-util",
+ "gigastt-batch",
  "gigastt-core",
  "parking_lot",
  "proptest",
@@ -1582,6 +1583,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "gigastt-batch"
+version = "2.24.0"
+dependencies = [
+ "anyhow",
+ "gigastt-core",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
