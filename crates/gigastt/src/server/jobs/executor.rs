@@ -2,15 +2,18 @@
 
 use arc_swap::ArcSwap;
 use axum::body::Bytes;
+use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
-use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet};
+use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet, TranscribeResult};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::Semaphore;
-use tokio::time::Duration;
+use tokio::time::{Duration, timeout};
 
 use super::super::config::RuntimeLimits;
+use super::super::file_transcribe::{FileTranscribeOpts, run_file_transcribe_blocking};
 use super::super::http::{ExportParams, resolve_file_input};
+use super::super::transcription_control::{WatchdogOutcome, await_transcription_watchdog};
 use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
 use super::store::{JobStatus, JobStore};
@@ -101,7 +104,7 @@ impl JobExecution for RealJobExecutor {
         store: Arc<dyn JobStore>,
         body: Bytes,
         params: ExportParams,
-    ) -> anyhow::Result<gigastt_core::inference::TranscribeResult> {
+    ) -> anyhow::Result<TranscribeResult> {
         let engine = self.engine.load_full();
         let limits = self.limits.load();
 
@@ -128,9 +131,6 @@ impl JobExecution for RealJobExecutor {
                 .flatten()
                 .unwrap_or(0.0)
         };
-        let _ = store
-            .update(id, Box::new(move |j| j.total_seconds = total_seconds))
-            .await;
 
         // Validate per-request variant / knob overrides before holding a triplet.
         if !params.matches_variant(engine.variant()) {
@@ -152,22 +152,21 @@ impl JobExecution for RealJobExecutor {
         let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
         let progress = Arc::new(AtomicU64::new(0));
         let progress_channels = Arc::new(AtomicU64::new(1));
-        let _ = store
+        store
             .update(id, {
                 let abort = abort.clone();
                 let partial = partial.clone();
-                Box::new(move |j| {
-                    // Cancellation may have won the race between Start and registration.
-                    if matches!(j.status, JobStatus::Cancelled) {
-                        abort.store(true, Ordering::Relaxed);
-                    }
-                    if j.status == JobStatus::Processing {
+                Box::new(move |j| match j.status {
+                    JobStatus::Cancelled => abort.store(true, Ordering::Relaxed),
+                    JobStatus::Processing => {
+                        j.total_seconds = total_seconds;
                         j.abort = Some(abort);
                         j.partial = Some(partial);
                     }
+                    _ => {}
                 })
             })
-            .await;
+            .await?;
 
         // Dropping the sender also stops publication if the executor is dropped.
         let (stop_progress, stopped) = tokio::sync::oneshot::channel();
@@ -181,20 +180,31 @@ impl JobExecution for RealJobExecutor {
         let progress_handle = tokio::spawn(publisher.run(stopped));
 
         // Only arm the outcome sink when the caller requested diarization.
-        let diar_sink: Option<
-            Arc<std::sync::OnceLock<gigastt_core::inference::DiarizationOutcome>>,
-        > = (params.diarization == Some(true)).then(|| Arc::new(std::sync::OnceLock::new()));
+        let diar_sink =
+            (params.diarization == Some(true)).then(|| Arc::new(std::sync::OnceLock::new()));
 
         // Capture early returns so every inference exit cancels and joins the publisher.
-        let inference_result: anyhow::Result<gigastt_core::inference::TranscribeResult> = async {
+        let inference_result: anyhow::Result<TranscribeResult> = async {
             let wait = Duration::from_secs(limits.pool_checkout_timeout_secs);
-            let mut reservation = tokio::time::timeout(wait, self.reserve(&engine))
-                .await
-                .map_err(|_| anyhow::anyhow!("pool checkout timed out"))??;
-
-            let inference_timeout_secs = limits.inference_timeout_secs;
+            let cancelled = async {
+                while !abort.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let result = tokio::select! {
+                biased;
+                _ = self.shutdown.cancelled() => return Err(GigasttError::Cancelled.into()),
+                _ = cancelled => return Err(GigasttError::Cancelled.into()),
+                result = timeout(wait, self.reserve(&engine)) => result,
+            };
+            if abort.load(Ordering::Relaxed) || self.shutdown.is_cancelled() {
+                return Err(GigasttError::Cancelled.into());
+            }
+            let mut reservation =
+                result.map_err(|_| anyhow::anyhow!("pool checkout timed out"))??;
+            let seconds = limits.inference_timeout_secs;
             let span = tracing::Span::current();
-            let file_opts = super::super::file_transcribe::FileTranscribeOpts {
+            let file_opts = FileTranscribeOpts {
                 overrides,
                 hotwords,
                 split_channels: params.channels.as_deref() == Some("split"),
@@ -211,30 +221,16 @@ impl JobExecution for RealJobExecutor {
             };
             let handle = tokio::task::spawn_blocking(move || {
                 let _enter = span.enter();
-                super::super::file_transcribe::run_file_transcribe_blocking(
-                    &engine,
-                    body,
-                    &mut reservation,
-                    &file_opts,
-                )
+                run_file_transcribe_blocking(&engine, body, &mut reservation, &file_opts)
             });
 
             // The REST watchdog resets on progress and aborts in-flight work on shutdown.
-            match super::super::transcription_control::await_transcription_watchdog(
-                handle,
-                &progress,
-                &abort,
-                inference_timeout_secs,
-                &self.shutdown,
-            )
-            .await
-            {
-                super::super::transcription_control::WatchdogOutcome::Joined(r) => r
+            let shutdown = &self.shutdown;
+            match await_transcription_watchdog(handle, &progress, &abort, seconds, shutdown).await {
+                WatchdogOutcome::Joined(r) => r
                     .map_err(|e| anyhow::anyhow!("spawn_blocking join error: {e}"))?
                     .map_err(anyhow::Error::from),
-                super::super::transcription_control::WatchdogOutcome::TimedOut => {
-                    Err(anyhow::anyhow!("inference_timeout"))
-                }
+                WatchdogOutcome::TimedOut => Err(anyhow::anyhow!("inference_timeout")),
             }
         }
         .await;
@@ -269,7 +265,7 @@ struct ProgressPublisher {
 
 impl ProgressPublisher {
     async fn run(self, mut stopped: tokio::sync::oneshot::Receiver<()>) {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+        let mut interval = tokio::time::interval(Duration::from_millis(500));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut warned = false;
         loop {
