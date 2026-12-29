@@ -57,59 +57,74 @@ async fn test_two_idle_workers_finish_a_burst_before_the_next_poll() {
     }
 }
 
-#[tokio::test]
+fn one_job() -> Job {
+    Job::queued(Bytes::from_static(b"x"), ExportParams::default())
+}
+
+async fn wait_for_start(rx: &mut tokio::sync::mpsc::Receiver<JobEvent>) {
+    let event = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv())
+        .await
+        .expect("worker did not start");
+    assert!(matches!(event, Some(JobEvent::Progress { .. })));
+}
+
+#[tokio::test(start_paused = true)]
 async fn test_queue_cancellation_discards_result() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
     let executor = MockExecutor {
         results: Arc::new(Mutex::new(vec![ok_result()])),
         delay_ms: 300,
     };
+    let id = store.create(one_job()).await.unwrap();
+    let (tx, mut rx) = job_event_channel();
+    store.subscribe(&id, tx).await.unwrap();
     let _workers = spawn_workers(&store, 1, 0, executor);
-
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    // Wait until processing, then cancel while the executor is still running.
-    for _ in 0..50 {
-        let job = store.get(&id).await.unwrap().unwrap();
-        if matches!(job.status, JobStatus::Processing) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    wait_for_start(&mut rx).await;
     store.transition(&id, JobTransition::Cancel).await.unwrap();
-
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Cancelled));
+    assert_eq!(job.status, JobStatus::Cancelled);
     assert!(job.result.is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_queue_cancel_all_queued_on_shutdown() {
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
-    let token = tokio_util::sync::CancellationToken::new();
-    let queue = JobQueue::new(store.clone(), 1, 0, token.clone());
-    // Don't spawn workers so jobs stay queued.
-
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"x"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-
-    token.cancel();
-    queue.cancel_all_queued().await;
-
-    let job = store.get(&id).await.unwrap().unwrap();
-    assert!(matches!(job.status, JobStatus::Cancelled));
+    use JobStatus::{Cancelled, Done};
+    let retryable = Err(anyhow::anyhow!("worker panicked"));
+    for (result, expected) in [(retryable, Cancelled), (ok_result(), Done)] {
+        let store = Arc::new(InMemoryJobStore::new(test_limits()));
+        let token = tokio_util::sync::CancellationToken::new();
+        let queue = JobQueue::new(store.clone(), 1, 1, token.clone());
+        let tracker = tokio_util::task::TaskTracker::new();
+        let id = store.create(one_job()).await.unwrap();
+        let queued = store.create(one_job()).await.unwrap();
+        let (tx, mut rx) = job_event_channel();
+        store.subscribe(&id, tx).await.unwrap();
+        let executor = MockExecutor {
+            results: Arc::new(Mutex::new(vec![result])),
+            delay_ms: 50,
+        };
+        queue.spawn(executor, &tracker);
+        wait_for_start(&mut rx).await;
+        token.cancel();
+        queue.cancel_all_queued().await;
+        tracker.close();
+        tokio::time::timeout(std::time::Duration::from_secs(1), tracker.wait())
+            .await
+            .unwrap();
+        let job = store.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.status, expected);
+        assert_eq!(job.attempts, 1);
+        assert!(job.body.is_empty());
+        assert!(matches!(
+            (rx.try_recv().unwrap(), expected),
+            (JobEvent::Cancelled, Cancelled) | (JobEvent::Done, Done)
+        ));
+        assert!(rx.is_closed() && rx.is_empty());
+        let waiting = store.get(&queued).await.unwrap().unwrap();
+        assert_eq!(waiting.status, Cancelled);
+        assert_eq!(waiting.attempts, 0);
+    }
 }
 
 #[tokio::test]
