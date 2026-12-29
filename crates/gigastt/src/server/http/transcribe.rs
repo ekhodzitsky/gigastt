@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, OnceLock};
 
 use super::super::config::RuntimeLimits;
+use super::super::file_transcribe::{FileOptionError, FileTranscribeOpts};
 use super::super::metrics::MetricsRegistry;
 use gigastt_core::error::GigasttError;
 use gigastt_core::export::Segment;
@@ -209,24 +210,21 @@ pub(super) async fn run_file_transcription(
     // Keep a single engine snapshot across concurrent hot reloads.
     let engine = state.engine.load_full();
 
-    // Reject incompatible overrides before reserving a pool slot.
-    if !params.matches_variant(engine.variant()) {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Requested model variant is not loaded",
-            "variant_not_loaded",
-        ));
-    }
-    let overrides = params.overrides();
-    if let Err(e) = engine.validate_overrides(&overrides) {
-        return Err(api_error(StatusCode::CONFLICT, e.message(), e.code()));
-    }
-    let hotwords = params.hotwords();
-    if let Some(ref hw) = hotwords
-        && let Err(e) = engine.validate_hotwords(hw)
-    {
-        return Err(api_error(StatusCode::BAD_REQUEST, e.message(), e.code()));
-    }
+    let mut file_opts =
+        FileTranscribeOpts::validated(params, &engine, raw_codec, limits.max_audio_secs_opt())
+            .map_err(|error| match error {
+                FileOptionError::Variant => api_error(
+                    StatusCode::CONFLICT,
+                    "Requested model variant is not loaded",
+                    "variant_not_loaded",
+                ),
+                FileOptionError::Override(e) => {
+                    api_error(StatusCode::CONFLICT, e.message(), e.code())
+                }
+                FileOptionError::Hotwords(e) => {
+                    api_error(StatusCode::BAD_REQUEST, e.message(), e.code())
+                }
+            })?;
 
     super::export::export_format(params)?;
 
@@ -234,42 +232,20 @@ pub(super) async fn run_file_transcription(
     let mut reservation =
         reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
 
-    // Cooperative cancellation + real-progress plumbing, shared with the jobs
-    // path. `abort` lets a client disconnect, a fired shutdown, or the
-    // no-progress watchdog stop the detached ONNX run at its next window;
-    // `progress` carries per-window processed-sample counts back to the watchdog
-    // so a long file that keeps advancing never trips the timeout.
     let abort = Arc::new(AtomicBool::new(false));
     let partial = Arc::new(TranscriptSnapshot::default());
     let progress = Arc::new(AtomicU64::new(0));
+    file_opts.abort = Some(abort.clone());
+    file_opts.partial = Some(partial.clone());
+    file_opts.progress = Some(progress.clone());
+    file_opts.diarization_outcome = diar_sink;
 
-    let file_opts = super::super::file_transcribe::FileTranscribeOpts {
-        overrides,
-        hotwords,
-        split_channels: params.channels.as_deref() == Some("split"),
-        diarization: params.diarization == Some(true),
-        raw_codec,
-        abort: Some(abort.clone()),
-        partial: Some(partial.clone()),
-        progress: Some(progress.clone()),
-        progress_channels: None,
-        diarization_outcome: diar_sink,
-        max_audio_secs: limits.max_audio_secs_opt(),
-        file_zero_context: false,
-    };
-
-    // A client disconnect drops this handler future before it returns, dropping
-    // the guard and flipping `abort`; the detached blocking run then cancels at
-    // its next decode step and returns the triplet. On the normal return path the
-    // guard fires after the result is already in hand, so it is a harmless no-op.
+    // A disconnected request cancels its tracked worker at the next decode step.
     let _abort_guard = super::super::transcription_control::AbortOnDrop(abort.clone());
 
     let inference_start = std::time::Instant::now();
     let span = tracing::Span::current();
-    // Route through the shared TaskTracker (like the WS / SSE paths) so a
-    // SIGTERM drain can wait for an in-flight REST transcription up to
-    // `--shutdown-drain-secs`; a bare `tokio::task::spawn_blocking` is untracked
-    // and would be abandoned on shutdown, cutting the response mid-run.
+    // Shutdown waits for detached HTTP work through the same tracker as WS and SSE.
     let handle = state.tracker.spawn_blocking(move || {
         let _enter = span.enter();
         super::super::file_transcribe::run_file_transcribe_blocking(
@@ -280,13 +256,7 @@ pub(super) async fn run_file_transcription(
         )
     });
 
-    // The per-request inference timeout is now a no-progress watchdog: the
-    // deadline resets whenever a window completes, so a long file streaming
-    // steady progress never trips it, while a genuinely stalled run still trips
-    // at the same moment and returns a typed `inference_timeout` (504). On a
-    // trip — and on shutdown — the watchdog flips `abort`, so the detached run
-    // releases its triplet after the current runtime call instead of staying wedged for the
-    // whole file. `0` disables the watchdog (shutdown still cancels).
+    // Only a stall expires the watchdog. Completed windows reset its deadline.
     let inference_timeout_secs = limits.inference_timeout_secs;
     let outcome = super::super::transcription_control::await_transcription_watchdog(
         handle,

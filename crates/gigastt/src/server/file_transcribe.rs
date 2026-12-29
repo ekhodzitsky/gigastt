@@ -4,25 +4,32 @@
 //! channels / diarization / hotwords routing lives here so those paths
 //! cannot drift.
 
+use super::file_input::ExportParams;
 use bytes::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::{
-    Engine, HotwordOverride, OwnedReservation, SessionTriplet, TranscribeOverrides,
-    TranscribeRequest, TranscribeResult, TranscribeSource,
+    Engine, HotwordError, HotwordOverride, OverrideError, OwnedReservation, SessionTriplet,
+    TranscribeOverrides, TranscribeRequest, TranscribeResult, TranscribeSource,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+pub(super) enum FileOptionError {
+    Variant,
+    Override(OverrideError),
+    Hotwords(HotwordError),
+}
+
 /// Options for a single file-transcription run after request validation.
 #[derive(Clone, Default)]
-pub(crate) struct FileTranscribeOpts {
-    pub overrides: TranscribeOverrides,
-    pub hotwords: Option<HotwordOverride>,
-    pub split_channels: bool,
-    pub diarization: bool,
+pub(super) struct FileTranscribeOpts {
+    overrides: TranscribeOverrides,
+    hotwords: Option<HotwordOverride>,
+    split_channels: bool,
+    diarization: bool,
     /// When set, decode the body as raw telephony with legacy PCM16 precision
     /// using bounded PCM for short clips and compact WAV for longer ones.
-    pub raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
+    raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
     /// Cooperative-cancellation flag threaded into the engine's token/frame
     /// decode loop. Flipping it (client disconnect, `DELETE /v1/jobs/{id}`,
     /// shutdown, or the no-progress watchdog) ends the run at the next decode step.
@@ -46,11 +53,48 @@ pub(crate) struct FileTranscribeOpts {
     /// Opt-in operator length limit from `--max-audio-secs` (`None` = unlimited).
     /// Threaded into the engine's per-window decode and the `channels=split`
     /// decode; the whole-buffer decoders clamp it to their fixed safety ceiling.
-    pub max_audio_secs: Option<f64>,
+    max_audio_secs: Option<f64>,
     pub file_zero_context: bool,
 }
 
 impl FileTranscribeOpts {
+    /// Validate recognition settings after codec checks, before pool checkout.
+    pub(super) fn validated(
+        params: &ExportParams,
+        engine: &Engine,
+        raw_codec: Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>,
+        max_audio_secs: Option<f64>,
+    ) -> Result<Self, FileOptionError> {
+        if let Some(name) = &params.variant
+            && name.parse().ok() != Some(engine.variant())
+        {
+            return Err(FileOptionError::Variant);
+        }
+        let overrides = TranscribeOverrides {
+            punctuation: params.punctuation,
+            itn: params.itn,
+            vad: params.vad,
+        };
+        engine
+            .validate_overrides(&overrides)
+            .map_err(FileOptionError::Override)?;
+        let hotwords = params.hotwords();
+        if let Some(ref hw) = hotwords {
+            engine
+                .validate_hotwords(hw)
+                .map_err(FileOptionError::Hotwords)?;
+        }
+        Ok(Self {
+            overrides,
+            hotwords,
+            split_channels: params.channels.as_deref() == Some("split"),
+            diarization: params.diarization == Some(true),
+            raw_codec,
+            max_audio_secs,
+            ..Self::default()
+        })
+    }
+
     /// Shared engine request context for every audio-routing branch.
     fn request<'a>(&'a self, source: TranscribeSource<'a>) -> TranscribeRequest<'a> {
         // Channel speaker labels take precedence over offline diarization,

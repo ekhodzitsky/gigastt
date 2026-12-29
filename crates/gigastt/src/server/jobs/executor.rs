@@ -11,7 +11,9 @@ use tokio::time::{Duration, timeout};
 
 use super::super::config::RuntimeLimits;
 use super::super::file_input::ExportParams;
-use super::super::file_transcribe::{FileTranscribeOpts, run_file_transcribe_blocking};
+use super::super::file_transcribe::{
+    FileOptionError, FileTranscribeOpts, run_file_transcribe_blocking,
+};
 use super::super::transcription_control::{WatchdogOutcome, await_transcription_watchdog};
 use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
@@ -104,19 +106,19 @@ impl JobExecution for RealJobExecutor {
                 .unwrap_or(0.0)
         };
 
-        if !params.matches_variant(engine.variant()) {
-            return Err(anyhow::anyhow!("Requested model variant is not loaded"));
-        }
-        let overrides = params.overrides();
-        if let Err(e) = engine.validate_overrides(&overrides) {
-            return Err(anyhow::anyhow!("Invalid input: {}", e.message()));
-        }
-        let hotwords = params.hotwords();
-        if let Some(ref hw) = hotwords
-            && let Err(e) = engine.validate_hotwords(hw)
-        {
-            return Err(anyhow::anyhow!("Invalid input: {}", e.message()));
-        }
+        let mut file_opts =
+            FileTranscribeOpts::validated(&params, &engine, raw_codec, limits.max_audio_secs_opt())
+                .map_err(|error| match error {
+                    FileOptionError::Variant => {
+                        anyhow::anyhow!("Requested model variant is not loaded")
+                    }
+                    FileOptionError::Override(e) => {
+                        anyhow::anyhow!("Invalid input: {}", e.message())
+                    }
+                    FileOptionError::Hotwords(e) => {
+                        anyhow::anyhow!("Invalid input: {}", e.message())
+                    }
+                })?;
 
         // DELETE and shutdown signal the same abort flag to the blocking decode.
         let abort = Arc::new(AtomicBool::new(false));
@@ -175,21 +177,12 @@ impl JobExecution for RealJobExecutor {
                 result.map_err(|_| anyhow::anyhow!("pool checkout timed out"))??;
             let seconds = limits.inference_timeout_secs;
             let span = tracing::Span::current();
-            let file_opts = FileTranscribeOpts {
-                overrides,
-                hotwords,
-                split_channels: params.channels.as_deref() == Some("split"),
-                diarization: params.diarization == Some(true),
-                raw_codec,
-                abort: Some(abort.clone()),
-                partial: Some(partial),
-                progress: Some(progress.clone()),
-                progress_channels: Some(progress_channels),
-                // Preserve the same speaker availability notice as synchronous requests.
-                diarization_outcome: diar_sink.clone(),
-                max_audio_secs: limits.max_audio_secs_opt(),
-                file_zero_context: self.file_zero_context,
-            };
+            file_opts.abort = Some(abort.clone());
+            file_opts.partial = Some(partial);
+            file_opts.progress = Some(progress.clone());
+            file_opts.progress_channels = Some(progress_channels);
+            file_opts.diarization_outcome = diar_sink.clone();
+            file_opts.file_zero_context = self.file_zero_context;
             let handle = tokio::task::spawn_blocking(move || {
                 let _enter = span.enter();
                 run_file_transcribe_blocking(&engine, body, &mut reservation, &file_opts)

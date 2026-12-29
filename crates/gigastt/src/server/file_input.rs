@@ -1,6 +1,6 @@
 //! Shared input rules for synchronous files and queued jobs.
 
-use gigastt_core::inference::{HotwordOverride, TranscribeOverrides, audio::TelephonyCodec};
+use gigastt_core::inference::{HotwordOverride, audio::TelephonyCodec};
 use serde::Deserialize;
 
 /// Transcription options stored with a job or supplied for a single upload.
@@ -101,14 +101,6 @@ impl ExportParams {
         Ok(Some((codec, rate)))
     }
 
-    pub(super) fn overrides(&self) -> TranscribeOverrides {
-        TranscribeOverrides {
-            punctuation: self.punctuation,
-            itn: self.itn,
-            vad: self.vad,
-        }
-    }
-
     /// Missing hotwords inherit the engine biaser. An empty list disables it.
     pub(super) fn hotwords(&self) -> Option<HotwordOverride> {
         let phrases = self
@@ -120,12 +112,6 @@ impl ExportParams {
             .map(str::to_owned)
             .collect();
         Some(HotwordOverride::new(phrases, self.hotwords_boost))
-    }
-
-    pub(super) fn matches_variant(&self, loaded: gigastt_core::model::ModelVariant) -> bool {
-        self.variant
-            .as_deref()
-            .is_none_or(|name| name.parse().ok() == Some(loaded))
     }
 }
 
