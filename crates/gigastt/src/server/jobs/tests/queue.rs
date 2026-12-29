@@ -58,29 +58,6 @@ async fn test_two_idle_workers_finish_a_burst_before_the_next_poll() {
 }
 
 #[tokio::test]
-async fn test_queue_retry_then_fail() {
-    let limits = RuntimeLimits {
-        jobs_retry: 2,
-        ..test_limits()
-    };
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
-    let executor = MockExecutor {
-        // Panic is the retryable failure class (inference_timeout is not),
-        // so the retry path is exercised with a panic marker.
-        results: Arc::new(Mutex::new(vec![
-            Err(anyhow::anyhow!("worker thread panicked")),
-            Err(anyhow::anyhow!("worker thread panicked")),
-            Err(anyhow::anyhow!("worker thread panicked")),
-        ])),
-        delay_ms: 0,
-    };
-    let _workers = spawn_workers(&store, 1, 2, executor);
-
-    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
-    assert_eq!(job.attempts, 3);
-}
-
-#[tokio::test]
 async fn test_queue_cancellation_discards_result() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
     let executor = MockExecutor {
@@ -188,29 +165,6 @@ async fn test_queue_timeout_fails_once() {
 }
 
 #[tokio::test]
-async fn test_queue_retry_boundary_exhausted_after_max_retries() {
-    // max_retries=1 means one retry is allowed: attempts 1 (retry), 2 (fail).
-    let limits = RuntimeLimits {
-        jobs_retry: 1,
-        ..test_limits()
-    };
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
-    let executor = MockExecutor {
-        // Retry path is exercised with a panic marker (the retryable class);
-        // inference_timeout is deterministic and fails once.
-        results: Arc::new(Mutex::new(vec![
-            Err(anyhow::anyhow!("worker thread panicked")),
-            Err(anyhow::anyhow!("worker thread panicked")),
-        ])),
-        delay_ms: 0,
-    };
-    let _workers = spawn_workers(&store, 1, 1, executor);
-
-    let job = submit_and_wait(store.as_ref(), b"x", JobStatus::Failed).await;
-    assert_eq!(job.attempts, 2);
-}
-
-#[tokio::test]
 async fn test_queue_done_job_releases_body() {
     let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
     let executor = MockExecutor {
@@ -223,21 +177,18 @@ async fn test_queue_done_job_releases_body() {
     assert!(job.body.is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn test_queue_failed_job_releases_body_after_retries() {
-    // max_retries=1 → two attempts, then terminal Failed.
-    let limits = RuntimeLimits {
-        jobs_retry: 1,
-        ..test_limits()
-    };
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits));
-    let lens = Arc::new(Mutex::new(Vec::new()));
-    let executor = BodyLenRecorder { lens: lens.clone() };
-    let _workers = spawn_workers(&store, 1, 1, executor);
+    for retries in [0, 1, 2] {
+        let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(test_limits()));
+        let lens = Arc::new(Mutex::new(Vec::new()));
+        let executor = BodyLenRecorder { lens: lens.clone() };
+        let _workers = spawn_workers(&store, 1, retries, executor);
 
-    let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Failed).await;
-    // Both attempts received the full upload; the body is released only
-    // once the job reaches a terminal state.
-    assert_eq!(*lens.lock(), vec![11, 11]);
-    assert!(job.body.is_empty());
+        let job = submit_and_wait(store.as_ref(), b"audio-bytes", JobStatus::Failed).await;
+        assert_eq!(job.attempts, retries + 1);
+        // Every attempt must receive the full upload before terminal cleanup.
+        assert_eq!(*lens.lock(), vec![11; retries as usize + 1]);
+        assert!(job.body.is_empty());
+    }
 }
