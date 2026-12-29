@@ -828,7 +828,7 @@ crates/gigastt/tests/e2e_errors.rs | function lines | test_sse_stream_reserves_p
 crates/gigastt/tests/e2e_errors.rs | function lines | test_ws_idle_timeout | 1	59
 crates/gigastt/tests/e2e_errors.rs | function lines | test_ws_oversized_frame_rejected | 1	60
 crates/gigastt/tests/e2e_http_cov.rs | function lines | test_transcribe_pool_timeout_records_metrics | 1	49
-crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_cancel_processing_keeps_readable_partial | 1	69
+crates/gigastt/tests/e2e_jobs.rs | function lines | test_job_cancel_processing_keeps_readable_partial | 1	64
 crates/gigastt/tests/e2e_rest.rs | file lines | - | 1	1817
 crates/gigastt/tests/e2e_rest.rs | function lines | test_offline_source_contracts_preserve_numerical_output | 1	86
 crates/gigastt/tests/e2e_rest.rs | function lines | test_ready_returns_503_when_pool_exhausted | 1	46

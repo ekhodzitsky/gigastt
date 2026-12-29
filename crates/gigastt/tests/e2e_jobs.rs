@@ -7,7 +7,8 @@ mod common;
 
 use std::time::Duration;
 
-async fn accepted_job_id(response: reqwest::Response) -> String {
+async fn submit_job(client: &reqwest::Client, url: &str, body: Vec<u8>) -> String {
+    let response = client.post(url).body(body).send().await.expect("POST job");
     #[derive(serde::Deserialize)]
     struct Submission {
         job_id: String,
@@ -36,14 +37,9 @@ async fn test_job_cancel_processing_keeps_readable_partial() {
     .unwrap();
     let audio = clip.repeat(50);
     let body = gigastt::inference::audio::encode_wav_pcm16(&audio, 16000);
-    let response = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    let id = accepted_job_id(response).await;
-    let url = format!("http://127.0.0.1:{port}/v1/jobs/{id}");
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs");
+    let id = submit_job(&client, &jobs, body).await;
+    let url = format!("{jobs}/{id}");
     let first_word = tokio::time::timeout(Duration::from_secs(60), async {
         loop {
             let status: serde_json::Value =
@@ -149,13 +145,8 @@ async fn test_job_cancel_queued_frees_pool() {
     let client = reqwest::Client::new();
 
     // Submit a long WAV so the job stays queued for a moment.
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(common::generate_wav(30, 16000))
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    let job_id = accepted_job_id(submit).await;
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs");
+    let job_id = submit_job(&client, &jobs, common::generate_wav(30, 16000)).await;
 
     // Cancel immediately while still queued.
     let cancel = client
@@ -182,6 +173,47 @@ async fn test_job_cancel_queued_frees_pool() {
     let _ = shutdown.send(());
 }
 
+#[ignore = "requires model"]
+#[tokio::test]
+async fn test_cancel_waiting_job_frees_worker_while_pool_stays_busy() {
+    use tokio::time::timeout;
+    let limits = gigastt::server::RuntimeLimits {
+        jobs_enabled: true,
+        pool_checkout_timeout_secs: 30,
+        ..Default::default()
+    };
+    let (port, stop) =
+        common::start_server_with_pool_and_limits(&common::model_dir(), 1, limits).await;
+    let held = common::ws_connect(port).await;
+    let client = reqwest::Client::new();
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs");
+    let wait_for_worker = || async {
+        let audio = common::generate_wav(1, 16000);
+        let id = submit_job(&client, &jobs, audio).await;
+        let url = format!("{jobs}/{id}");
+        loop {
+            let status: serde_json::Value =
+                client.get(&url).send().await.unwrap().json().await.unwrap();
+            if status["status"] == "processing" {
+                return url;
+            }
+            assert_eq!(status["status"], "queued", "{status}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let limit = Duration::from_secs(5);
+    let first = timeout(limit, wait_for_worker()).await.unwrap();
+    assert_eq!(client.delete(&first).send().await.unwrap().status(), 204);
+    let next = timeout(limit, wait_for_worker()).await.unwrap();
+    drop(held);
+    assert_eq!(wait_for_job(&client, &next, 40).await["status"], "done");
+    assert_eq!(
+        wait_for_job(&client, &first, 1).await["status"],
+        "cancelled"
+    );
+    let _ = stop.send(());
+}
+
 /// SSE event stream emits progress and a terminal done event.
 #[ignore = "requires model"]
 #[tokio::test]
@@ -189,13 +221,8 @@ async fn test_job_sse_events() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
     let client = reqwest::Client::new();
 
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(common::generate_wav(10, 16000))
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    let job_id = accepted_job_id(submit).await;
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs");
+    let job_id = submit_job(&client, &jobs, common::generate_wav(10, 16000)).await;
 
     // Connect to the SSE stream before the job finishes.
     let resp = client
@@ -230,13 +257,8 @@ async fn test_job_invalid_audio_fails_with_sanitized_error() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
     let client = reqwest::Client::new();
 
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(b"not-a-wav-file".to_vec())
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    let job_id = accepted_job_id(submit).await;
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs");
+    let job_id = submit_job(&client, &jobs, b"not-a-wav-file".to_vec()).await;
 
     let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
     let final_status = wait_for_job(&client, &url, 60).await;
@@ -261,13 +283,8 @@ async fn run_job_to_result(
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs{query}"))
-        .body(audio)
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    let job_id = accepted_job_id(submit).await;
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs{query}");
+    let job_id = submit_job(&client, &jobs, audio).await;
 
     let url = format!("http://127.0.0.1:{port}/v1/jobs/{job_id}");
     let status = wait_for_job(&client, &url, polls).await;
