@@ -2,6 +2,7 @@ use super::*;
 use crate::server::jobs::RealJobExecutor;
 use arc_swap::ArcSwap;
 use gigastt_core::inference::Engine;
+use tokio_util::sync::CancellationToken;
 
 fn mock_engine() -> (Arc<Engine>, tempfile::TempDir) {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -10,20 +11,25 @@ fn mock_engine() -> (Arc<Engine>, tempfile::TempDir) {
     (Arc::new(engine), tmp)
 }
 
+fn setup(engine: Arc<Engine>) -> (Arc<InMemoryJobStore>, RealJobExecutor) {
+    let limits = test_limits();
+    let store = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let executor = RealJobExecutor::new(
+        Arc::new(ArcSwap::new(engine)),
+        Arc::new(ArcSwap::from_pointee(limits)),
+        CancellationToken::new(),
+    );
+    (store, executor)
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_real_executor_transcribes_short_wav() {
     let (engine, _tmp) = mock_engine();
-    let limits = test_limits();
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let (store, executor) = setup(engine);
     let body = Bytes::from(gigastt_core::test_support::pcm16_wav(&[0; 320], 16_000));
     let job = Job::queued(body.clone(), ExportParams::default());
     let id = store.create(job).await.expect("create");
 
-    let executor = RealJobExecutor::new(
-        Arc::new(ArcSwap::new(engine)),
-        Arc::new(ArcSwap::from_pointee(limits)),
-        tokio_util::sync::CancellationToken::new(),
-    );
     let start = tokio::time::Instant::now();
     let result = executor
         .execute(&id, store, body, ExportParams::default())
@@ -38,8 +44,7 @@ async fn test_real_executor_transcribes_short_wav() {
 #[tokio::test]
 async fn test_real_executor_rejects_unknown_variant() {
     let (engine, _tmp) = mock_engine();
-    let limits = test_limits();
-    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let (store, executor) = setup(engine);
     let params = ExportParams {
         variant: Some("does-not-exist".into()),
         ..ExportParams::default()
@@ -47,11 +52,6 @@ async fn test_real_executor_rejects_unknown_variant() {
     let job = Job::queued(Bytes::from(vec![1, 2, 3]), params.clone());
     let id = store.create(job).await.expect("create");
 
-    let executor = RealJobExecutor::new(
-        Arc::new(ArcSwap::new(engine)),
-        Arc::new(ArcSwap::from_pointee(limits)),
-        tokio_util::sync::CancellationToken::new(),
-    );
     let err = executor
         .execute(&id, store, Bytes::from(vec![1, 2, 3]), params)
         .await
@@ -82,4 +82,51 @@ fn test_jobs_file_zero_context_rejects_conflicting_modes_with_explicit_error() {
     assert!(validate_file_zero_context_params(&options).is_ok());
     options.hotwords = Some("тест".into());
     assert!(validate_file_zero_context_params(&options).is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_cancelled_checkout_preserves_the_slot() {
+    for release_first in [false, true] {
+        check_cancelled_checkout(release_first).await;
+    }
+}
+
+async fn check_cancelled_checkout(release_first: bool) {
+    use gigastt_core::error::GigasttError;
+    use tokio::time::{Duration, timeout};
+    let (engine, _tmp) = mock_engine();
+    let pool = engine.pool_for_batch();
+    let mut held = Some(pool.checkout().await.unwrap());
+    let (store, executor) = setup(engine.clone());
+    // Raw input skips the blocking header probe. First poll reaches checkout.
+    let params = ExportParams {
+        codec: Some("pcmu".into()),
+        sample_rate: Some(8000),
+        ..Default::default()
+    };
+    let body = Bytes::from_static(&[0xff; 800]);
+    let job = Job::queued(body.clone(), params.clone());
+    let id = store.create(job).await.unwrap();
+    store.transition(&id, JobTransition::Start).await.unwrap();
+    let (tx, mut rx) = job_event_channel();
+    store.subscribe(&id, tx).await.unwrap();
+    let task = executor.execute(&id, store.clone(), body, params);
+    tokio::pin!(task);
+    assert!(futures_util::poll!(&mut task).is_pending());
+    assert!(store.get(&id).await.unwrap().unwrap().abort.is_some());
+    tokio::task::yield_now().await;
+    if release_first {
+        drop(held.take()); // A slot and cancellation become ready in the same poll.
+    }
+    store.transition(&id, JobTransition::Cancel).await.unwrap();
+    let result = timeout(Duration::from_millis(100), task).await.unwrap();
+    let error = result.unwrap_err().downcast::<GigasttError>().unwrap();
+    assert!(matches!(error, GigasttError::Cancelled));
+    let terminal = std::iter::from_fn(|| rx.try_recv().ok()).find(JobEvent::is_terminal);
+    assert!(matches!(terminal, Some(JobEvent::Cancelled)));
+    assert!(rx.is_closed() && rx.is_empty());
+    drop(held);
+    let next = timeout(Duration::from_secs(1), pool.checkout()).await;
+    drop(next.expect("lost slot").unwrap());
+    assert_eq!(pool.available(), 1);
 }
