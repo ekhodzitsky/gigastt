@@ -20,6 +20,17 @@ fn configured_limiter(limits: &super::RuntimeLimits) -> Option<Arc<rate_limit::R
     })
 }
 
+/// Serialize reloads without making Tokio shutdown wait for a stalled filesystem.
+#[cfg(unix)]
+async fn read_limits(path: std::path::PathBuf, jobs: bool) -> Result<super::RuntimeLimits> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        // Shutdown may drop the receiver. The reader never owns live server state.
+        let _ = tx.send(super::config::load_reload_config(&path, jobs));
+    })?;
+    rx.await.context("configuration reader stopped")?
+}
+
 #[cfg(unix)]
 async fn watch_config(
     path: Option<std::path::PathBuf>,
@@ -37,24 +48,27 @@ async fn watch_config(
             tracing::info!("No config file specified, ignoring SIGHUP");
             continue;
         };
-        let jobs = limits.load().jobs_enabled;
-        match super::config::load_reload_config(path, jobs) {
-            Ok(next) => {
-                let old = limits.load();
-                if let Some(limiter) = &limiter
-                    && (old.rate_limit_per_minute != next.rate_limit_per_minute
-                        || old.rate_limit_burst != next.rate_limit_burst)
-                {
-                    limiter.store(configured_limiter(&next));
-                }
-                tracing::info!(
-                    path = %path.display(), idle_timeout_secs = next.idle_timeout_secs,
-                    rate_limit_per_minute = next.rate_limit_per_minute, "RuntimeLimits reloaded"
-                );
-                limits.store(Arc::new(next));
+        let read = read_limits(path.clone(), limits.load().jobs_enabled);
+        let next = match shutdown.run_until_cancelled(read).await {
+            Some(Err(e)) => {
+                tracing::error!("Failed to reload config on SIGHUP: {e:#}");
+                continue;
             }
-            Err(e) => tracing::error!("Failed to reload config on SIGHUP: {e:#}"),
+            Some(Ok(next)) if !shutdown.is_cancelled() => next,
+            _ => return,
+        };
+        let old = limits.load();
+        if let Some(limiter) = &limiter
+            && (old.rate_limit_per_minute != next.rate_limit_per_minute
+                || old.rate_limit_burst != next.rate_limit_burst)
+        {
+            limiter.store(configured_limiter(&next));
         }
+        tracing::info!(
+            path = %path.display(), idle_timeout_secs = next.idle_timeout_secs,
+            rate_limit_per_minute = next.rate_limit_per_minute, "RuntimeLimits reloaded"
+        );
+        limits.store(Arc::new(next));
     }
 }
 
@@ -395,13 +409,8 @@ async fn run_with_config_listener_and_job_context(
         );
     }
 
-    // Shutdown lane: `shutdown_root` is cancelled when the caller's
-    // oneshot fires (or Ctrl-C is received). Every WS / SSE handler gets a
-    // clone so a SIGTERM propagates without racing `axum::serve`'s own
-    // graceful shutdown.
+    // Signal detached tasks on shutdown, listener failure or a dropped server future.
     let shutdown_root = tokio_util::sync::CancellationToken::new();
-    // Also signal detached tasks if serving fails or the caller drops
-    // this future before graceful shutdown has run.
     let _cancel_on_exit = shutdown_root.clone().drop_guard();
     let tracker = tokio_util::task::TaskTracker::new();
 
@@ -442,7 +451,7 @@ async fn run_with_config_listener_and_job_context(
 
     let state = Arc::new(http::AppState {
         engine: engine_swap,
-        engine_builder: engine_builder.clone(),
+        engine_builder,
         reload_lock: Arc::new(tokio::sync::Mutex::new(())),
         limits: limits_swap,
         metrics_registry,
@@ -506,10 +515,7 @@ async fn run_with_config_listener_and_job_context(
         );
     }
 
-    // Prometheus `/metrics` on its own loopback listener (Prometheus
-    // convention): off the primary CORS allowlist + rate limiter, and exposed
-    // deliberately by the operator. Shuts down with the same cancellation
-    // token as the main server.
+    // Metrics share the shutdown token but bypass the primary origin and rate layers.
     let metrics_server = if let Some((metrics_listener, metrics_state)) = metrics_state {
         let metrics_app = Router::new()
             .route("/metrics", get(http::metrics))
@@ -535,22 +541,13 @@ async fn run_with_config_listener_and_job_context(
         async move {
             wait_for_shutdown(shutdown).await;
             tracing::info!("Shutting down server");
-            // Cancel the per-handler token FIRST so WS / SSE tasks start
-            // draining while axum is still completing the in-flight HTTP
-            // futures.
+            // Start WS and SSE shutdown before axum finishes draining HTTP.
             shutdown_root.cancel();
-            // Mark every queued job as cancelled so workers don't start new work
-            // during the drain window. In-flight jobs are allowed to finish within
-            // `shutdown_drain_secs` (their triplet is returned when they complete).
+            // Cancel only queued jobs. In-flight jobs have the drain window to finish.
             if let Some(ref jobs) = jobs_state {
                 jobs.queue.cancel_all_queued().await;
             }
-            // Wake every waiter still blocked on `pool.checkout()` with
-            // PoolError::Closed so they fall through to a 503 / `pool_closed`
-            // response instead of being stranded for the full checkout timeout.
-            // Load the engine that is live *now* (a hot-reload may have swapped
-            // it since boot) so we close the pool waiters are actually parked on.
-            // Idempotent — safe even if the pool was already closed.
+            // Close the current pools after any hot reload so waiters get 503 immediately.
             shutdown_engine.load_full().close_pools();
         }
     };
