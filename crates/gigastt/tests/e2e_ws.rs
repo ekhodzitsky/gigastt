@@ -347,18 +347,17 @@ async fn test_ws_configure_invalid_sample_rate() {
 
     configure_rate(&mut sink, 7000).await;
 
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
+    expect_config_error(&mut stream, "invalid_sample_rate").await;
+}
+
+async fn expect_config_error(stream: &mut WsStream, code: &str) {
+    let message = tokio::time::timeout(Duration::from_secs(5), stream.next())
         .await
         .expect("timeout waiting for Error")
         .expect("stream ended")
         .expect("ws error");
-
-    let v = common::assert_msg_type(msg, "error");
-    assert_eq!(
-        v["code"], "invalid_sample_rate",
-        "Expected code=invalid_sample_rate, got: {:?}",
-        v["code"]
-    );
+    let error = common::assert_msg_type(message, "error");
+    assert_eq!(error["code"], code, "{error}");
 }
 
 // ---------------------------------------------------------------------------
@@ -370,28 +369,13 @@ async fn test_ws_configure_invalid_sample_rate() {
 async fn test_ws_configure_after_audio() {
     let model_dir = common::model_dir();
     let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
-
-    // Send some audio first
-    let silence = common::generate_pcm16_silence(0.1, 48000);
-    sink.send(Message::Binary(silence.into())).await.unwrap();
-
-    // Now try to configure — should be rejected
-    configure_rate(&mut sink, 16000).await;
-
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout waiting for Error")
-        .expect("stream ended")
-        .expect("ws error");
-
-    let v = common::assert_msg_type(msg, "error");
-    assert_eq!(
-        v["code"], "configure_too_late",
-        "Expected code=configure_too_late, got: {:?}",
-        v["code"]
-    );
+    // Even a byte carried into the next frame closes the configuration window.
+    for audio in [vec![1], common::generate_pcm16_silence(0.1, 48000)] {
+        let (mut sink, mut stream, _) = common::ws_connect(port).await;
+        sink.send(Message::Binary(audio.into())).await.unwrap();
+        configure_rate(&mut sink, 16000).await;
+        expect_config_error(&mut stream, "configure_too_late").await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -491,13 +475,11 @@ async fn test_ws_empty_frame_spam_closes_connection() {
 
     let (mut sink, mut stream, _) = common::ws_connect(port).await;
 
-    // Send many empty binary frames to trigger the spam limit.
-    for _ in 0..1002 {
-        sink.send(tokio_tungstenite::tungstenite::Message::Binary(
-            vec![].into(),
-        ))
-        .await
-        .expect("send empty frame");
+    // The next empty frame after the session limit must trigger closure.
+    for _ in 0..1001 {
+        sink.send(Message::Binary(Default::default()))
+            .await
+            .unwrap();
     }
 
     // Server should close with an error or close frame.
@@ -808,10 +790,13 @@ async fn test_ws_empty_frames_below_cap_are_skipped() {
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
 
-    // A handful of empty binary frames — well under MAX_EMPTY_FRAMES_PER_SESSION.
-    for _ in 0..5 {
-        sink.send(Message::Binary(vec![].into())).await.unwrap();
+    // Empty frames up to the limit must still allow configuration.
+    for _ in 0..1000 {
+        sink.send(Message::Binary(Default::default()))
+            .await
+            .unwrap();
     }
+    configure_rate(&mut sink, 48000).await;
 
     // Real audio still flows afterwards, and Stop produces a Final.
     let silence = common::generate_pcm16_silence(0.2, 48000);
