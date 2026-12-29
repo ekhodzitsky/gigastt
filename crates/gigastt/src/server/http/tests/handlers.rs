@@ -268,13 +268,14 @@ async fn test_metrics_disabled_returns_404() {
 async fn test_metrics_enabled_returns_prometheus_text() {
     let registry = Arc::new(MetricsRegistry::new());
     registry.counter_inc("gigastt_http_requests_total", &[], 1);
-    let state = metrics_state(test_engine(), registry);
+    let state = metrics_state(fresh_engine(), registry);
     let resp = metrics(State(state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
         .await
         .unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(text.lines().any(|line| line == "gigastt_pool_available 1"));
     assert!(
         text.contains("gigastt_http_requests_total"),
         "prometheus body should include the recorded counter, got {text:?}"
