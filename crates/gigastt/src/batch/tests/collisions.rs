@@ -35,11 +35,8 @@ async fn test_batch_refuses_duplicate_destinations_before_transcribing() {
 
 #[tokio::test]
 async fn test_batch_preserves_existing_archive_and_both_sources() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
+    let (tmp, input, output) = test_dirs();
     let archive = tmp.path().join("archive");
-    std::fs::create_dir(&input).unwrap();
     std::fs::create_dir(&archive).unwrap();
     std::fs::write(input.join("call.wav"), b"source").unwrap();
     std::fs::write(archive.join("call.wav"), b"older archive").unwrap();
@@ -81,11 +78,8 @@ async fn run_competing_batches(a: &Path, b: &Path, output: &Path) -> (BatchSumma
 
 #[tokio::test]
 async fn test_concurrent_batches_cannot_clobber_outputs() {
-    let tmp = tempfile::tempdir().unwrap();
-    let a = tmp.path().join("a");
+    let (tmp, a, output) = test_dirs();
     let b = tmp.path().join("b");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&a).unwrap();
     std::fs::create_dir(&b).unwrap();
     std::fs::write(a.join("call.wav"), b"first").unwrap();
     std::fs::write(b.join("call.wav"), b"other").unwrap();
@@ -117,10 +111,7 @@ async fn test_concurrent_batches_cannot_clobber_outputs() {
 
 #[tokio::test]
 async fn test_multiformat_failure_preserves_source() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     let source = input.join("call.wav");
     std::fs::write(&source, b"audio").unwrap();
 
@@ -134,9 +125,7 @@ async fn test_multiformat_failure_preserves_source() {
         delete_source: true,
         ..test_opts(&input, &output)
     };
-    let result = run_batch(&opts, transcribe, CancellationToken::new())
-        .await
-        .unwrap();
+    let result = complete_batch(&opts, transcribe).await;
 
     assert_eq!(result.failed, 1);
     assert!(!output.join("call.txt").exists());
@@ -146,10 +135,7 @@ async fn test_multiformat_failure_preserves_source() {
 
 #[tokio::test]
 async fn test_batch_preserves_source_changed_by_producer_during_transcription() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (_tmp, input, output) = test_dirs();
     let source = input.join("call.wav");
     std::fs::write(&source, b"audio").unwrap();
     let transcribe: TranscribeFn = Arc::new(move |path| {
@@ -161,9 +147,7 @@ async fn test_batch_preserves_source_changed_by_producer_during_transcription() 
         ..test_opts(&input, &output)
     };
 
-    let result = run_batch(&opts, transcribe, CancellationToken::new())
-        .await
-        .unwrap();
+    let result = complete_batch(&opts, transcribe).await;
 
     assert_eq!(result.failed, 1);
     assert!(!output.join("call.txt").exists());
@@ -175,11 +159,8 @@ async fn test_batch_preserves_source_changed_by_producer_during_transcription() 
 
 #[tokio::test]
 async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
+    let (tmp, input, output) = test_dirs();
     let archive = tmp.path().join("archive");
-    std::fs::create_dir(&input).unwrap();
     std::fs::create_dir(&output).unwrap();
     std::fs::create_dir(&archive).unwrap();
     std::fs::write(output.join("call.txt"), b"previous transcript").unwrap();
@@ -218,10 +199,7 @@ async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_batch_does_not_replace_dangling_destination_symlink() {
-    let tmp = tempfile::tempdir().unwrap();
-    let input = tmp.path().join("in");
-    let output = tmp.path().join("out");
-    std::fs::create_dir(&input).unwrap();
+    let (tmp, input, output) = test_dirs();
     std::fs::create_dir(&output).unwrap();
     std::fs::write(input.join("call.wav"), b"audio").unwrap();
     let absent = tmp.path().join("absent");
