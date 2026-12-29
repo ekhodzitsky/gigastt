@@ -3,8 +3,11 @@
 use arc_swap::ArcSwap;
 use axum::body::Bytes;
 use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
+use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::Semaphore;
+use tokio::time::Duration;
 
 use super::super::config::RuntimeLimits;
 use super::super::http::{ExportParams, resolve_file_input};
@@ -16,11 +19,12 @@ use super::store::{JobStatus, JobStore};
 /// the batch pool, and emits timer-based progress events.
 #[derive(Clone)]
 pub struct RealJobExecutor {
-    engine: Arc<ArcSwap<gigastt_core::inference::Engine>>,
+    engine: Arc<ArcSwap<Engine>>,
     limits: Arc<ArcSwap<RuntimeLimits>>,
     /// Server shutdown signal. A fired token flips the per-run abort flag so an
     /// in-flight job releases its triplet at the next window during a drain.
     shutdown: tokio_util::sync::CancellationToken,
+    waiters: Arc<Semaphore>,
     file_zero_context: bool,
 }
 
@@ -28,16 +32,42 @@ impl RealJobExecutor {
     /// Create an executor bound to the live engine, runtime limits, and the
     /// server shutdown token.
     pub fn new(
-        engine: Arc<ArcSwap<gigastt_core::inference::Engine>>,
+        engine: Arc<ArcSwap<Engine>>,
         limits: Arc<ArcSwap<RuntimeLimits>>,
         shutdown: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
+            waiters: Arc::new(Semaphore::new(engine.load().pool_for_batch().total())),
             engine,
             limits,
             shutdown,
             file_zero_context: false,
         }
+    }
+
+    async fn reserve(
+        &self,
+        engine: &Arc<Engine>,
+    ) -> anyhow::Result<OwnedReservation<SessionTriplet>> {
+        // An earlier waiter can still be draining on a pre-reload engine.
+        let permit = loop {
+            if let Some(slot) = engine.pool_for_batch().try_checkout()? {
+                return Ok(slot.into_owned());
+            }
+            if let Ok(permit) = self.waiters.clone().try_acquire_owned() {
+                break permit;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        // Dropping checkout during handoff can lose a slot. Only the bounded
+        // waiter may outlive the caller, without retaining the upload or job.
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let slot = engine.pool_for_batch().checkout().await?;
+            anyhow::Ok(slot.into_owned())
+        })
+        .await?
     }
 
     pub(crate) fn with_file_zero_context(mut self, enabled: bool) -> Self {
@@ -157,14 +187,10 @@ impl JobExecution for RealJobExecutor {
 
         // Capture early returns so every inference exit cancels and joins the publisher.
         let inference_result: anyhow::Result<gigastt_core::inference::TranscribeResult> = async {
-            let guard = tokio::time::timeout(
-                std::time::Duration::from_secs(limits.pool_checkout_timeout_secs),
-                engine.pool_for_batch().checkout(),
-            )
-            .await
-            .map_err(|_| anyhow::anyhow!("pool checkout timed out"))?
-            .map_err(|_| anyhow::anyhow!("pool closed"))?;
-            let mut reservation = guard.into_owned();
+            let wait = Duration::from_secs(limits.pool_checkout_timeout_secs);
+            let mut reservation = tokio::time::timeout(wait, self.reserve(&engine))
+                .await
+                .map_err(|_| anyhow::anyhow!("pool checkout timed out"))??;
 
             let inference_timeout_secs = limits.inference_timeout_secs;
             let span = tracing::Span::current();
@@ -306,31 +332,4 @@ fn progress_fields(samples: u64, channels: u64, total: f64) -> (f64, u32) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::progress_fields;
-
-    #[test]
-    fn test_unknown_duration_progress_keeps_processed_work() {
-        assert_eq!(progress_fields(160_000, 1, 0.0), (10.0, 0));
-        assert_eq!(progress_fields(320_000, 2, 0.0), (10.0, 0));
-    }
-
-    #[test]
-    fn test_channel_completion_is_bounded_and_monotonic() {
-        let fields: Vec<_> = [0, 160_000, 320_000, 480_000, 640_000, 800_000]
-            .into_iter()
-            .map(|n| progress_fields(n, 2, 20.0))
-            .collect();
-        assert_eq!(
-            fields,
-            vec![
-                (0.0, 0),
-                (5.0, 25),
-                (10.0, 50),
-                (15.0, 75),
-                (20.0, 100),
-                (20.0, 100)
-            ]
-        );
-    }
-}
+mod tests;
