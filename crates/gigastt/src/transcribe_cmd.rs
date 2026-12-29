@@ -2,6 +2,7 @@
 
 use crate::v4_cli::{V4Selection, batch_transcribe_fn};
 use crate::{SileroArgs, TranscribeBatchArgs, WatchArgs};
+use anyhow::Context;
 use clap::Args;
 use gigastt::batch;
 use gigastt::boot::{
@@ -216,6 +217,8 @@ fn build_batch_options(
     concurrency: usize,
     out: BatchOutputArgs,
 ) -> anyhow::Result<batch::BatchOptions> {
+    std::fs::read_dir(&input_dir)
+        .with_context(|| format!("failed to read directory {input_dir}"))?;
     Ok(batch::BatchOptions {
         input_dir: input_dir.into(),
         output_dir: output_dir.into(),
@@ -259,27 +262,24 @@ pub(crate) fn validate_diarization_options(
     })
 }
 
-/// Load the selected directory engine once and return its request-slot count.
 async fn directory_transcribe_fn(
     eng: OfflineEngineArgs,
     selection: Option<V4Selection>,
-) -> anyhow::Result<(batch::TranscribeFn, usize)> {
+) -> anyhow::Result<batch::TranscribeFn> {
     if let Some(selection) = selection {
-        let transcribe =
-            batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await?;
-        return Ok((transcribe, 1));
+        return batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await;
     }
-    let pool_size = eng.pool_size;
     let engine = eng.into_recipe().load_offline_engine().await?;
-    Ok((make_transcribe_fn(engine), pool_size))
+    Ok(make_transcribe_fn(engine))
 }
 
 pub(crate) async fn run_transcribe_batch(
     args: TranscribeBatchArgs,
     selection: Option<V4Selection>,
 ) -> anyhow::Result<()> {
-    let (transcribe, pool_size) = directory_transcribe_fn(args.engine, selection).await?;
+    let pool_size = selection.as_ref().map_or(args.engine.pool_size, |_| 1);
     let opts = build_batch_options(args.input_dir, args.output_dir, pool_size, args.output)?;
+    let transcribe = directory_transcribe_fn(args.engine, selection).await?;
     let summary = batch::run_batch(&opts, transcribe, ctrl_c_token()).await?;
     tracing::info!(
         processed = summary.processed,
@@ -298,17 +298,17 @@ pub(crate) async fn run_transcribe_batch(
 }
 
 pub(crate) async fn run_watch(
-    args: WatchArgs,
+    mut args: WatchArgs,
     selection: Option<V4Selection>,
 ) -> anyhow::Result<()> {
-    let (transcribe, pool_size) = directory_transcribe_fn(args.engine, selection).await?;
-    let mut output = args.output;
-    output.retries.get_or_insert(2);
+    let pool_size = selection.as_ref().map_or(args.engine.pool_size, |_| 1);
+    args.output.retries.get_or_insert(2);
     let opts = batch::WatchOptions {
-        batch: build_batch_options(args.input_dir, args.output_dir, pool_size, output)?,
+        batch: build_batch_options(args.input_dir, args.output_dir, pool_size, args.output)?,
         poll_interval: std::time::Duration::from_millis(args.poll_interval_ms),
         settle_polls: args.settle_polls,
     };
+    let transcribe = directory_transcribe_fn(args.engine, selection).await?;
     let summary = batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
     tracing::info!(
         processed = summary.processed,

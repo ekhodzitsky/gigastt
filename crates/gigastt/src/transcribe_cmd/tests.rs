@@ -11,8 +11,8 @@ fn test_build_batch_options_defaults() {
         max_words_per_line: None,
         word_timestamps: false,
     };
-    let opts = build_batch_options("/in".into(), "/out".into(), 2, out).expect("opts");
-    assert_eq!(opts.input_dir, std::path::PathBuf::from("/in"));
+    let opts = build_batch_options(".".into(), "/out".into(), 2, out).expect("opts");
+    assert_eq!(opts.input_dir, std::path::PathBuf::from("."));
     assert_eq!(opts.output_dir, std::path::PathBuf::from("/out"));
     assert_eq!(opts.concurrency, 2);
     assert_eq!(opts.retries, 3);

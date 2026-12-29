@@ -218,52 +218,45 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
     assert!(!body.trim().is_empty(), "srt file should not be empty");
 }
 
+fn assert_preflight_error(args: &[&str], expected: &[&str]) {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("output.txt");
+    std::fs::write(&output, "keep").unwrap();
+    std::fs::create_dir(tmp.path().join("audio")).unwrap();
+    let out = Command::new(bin())
+        .current_dir(tmp.path())
+        .arg("--offline")
+        .args(args)
+        .args(["--model-dir=models", "--punctuation=off", "--itn=off"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(expected.iter().all(|s| stderr.contains(s)), "{stderr}");
+    assert!(!tmp.path().join("models").exists());
+    assert!(!tmp.path().join("out").exists());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "keep");
+}
+
 #[test]
 fn test_transcribe_invalid_paths_fail_before_model_setup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let models = tmp.path().join("models");
-    let missing = tmp.path().join("absent.wav");
-    let directory = tmp.path().join("audio");
-    std::fs::create_dir(&directory).unwrap();
-    for (input, reason) in [(&missing, "Cannot access"), (&directory, "is a directory")] {
-        let out = Command::new(bin())
-            .args(["--offline", "transcribe"])
-            .arg(input)
-            .arg("--model-dir")
-            .arg(&models)
-            .args(["--punctuation", "off", "--itn", "off"])
-            .output()
-            .expect("run");
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(stderr.contains(input.to_str().unwrap()), "{stderr}");
-        assert!(stderr.contains(reason), "{stderr}");
-        assert!(!models.exists(), "invalid input must not provision a model");
+    assert_preflight_error(&["transcribe", "no.wav"], &["Cannot access", "no.wav"]);
+    assert_preflight_error(&["transcribe", "audio"], &["is a directory", "audio"]);
+    for cmd in ["transcribe-batch", "watch"] {
+        for input in ["missing", "output.txt"] {
+            assert_preflight_error(&[cmd, input, "out"], &["failed to read directory", input]);
+        }
     }
 }
 
 #[test]
 fn test_transcribe_rejects_bad_format_before_model_setup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let models = tmp.path().join("models");
-    let output = tmp.path().join("output.txt");
-    std::fs::write(&output, "keep").unwrap();
-    let out = Command::new(bin())
-        .args(["--offline", "transcribe", FIXTURE])
-        .args(["--format", "bogus", "--model-dir"])
-        .arg(&models)
-        .arg("--output")
-        .arg(&output)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("unsupported export format: bogus"),
-        "{stderr}"
-    );
-    assert!(!models.exists());
-    assert_eq!(std::fs::read_to_string(output).unwrap(), "keep");
+    let reason = "unsupported export format: bogus";
+    let args = ["transcribe", FIXTURE, "--format=bogus", "-o", "output.txt"];
+    assert_preflight_error(&args, &[reason]);
+    for cmd in ["transcribe-batch", "watch"] {
+        assert_preflight_error(&[cmd, "audio", "out", "-f", "txt,bogus"], &[reason]);
+    }
 }
 
 // ─── no-model: quantize overwrite protection ────────────────────────────────
