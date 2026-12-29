@@ -1,10 +1,7 @@
 //! Exercise file handlers with controlled native stalls and unread responses.
 
+use super::stream_finalization::file_stream;
 use super::*;
-use axum::body::Body;
-use axum::extract::{FromRequest, Multipart};
-use axum::http::Request;
-use axum::response::IntoResponse;
 use gigastt_core::runtime_api::{
     Runtime, RuntimeError, RuntimeFactory, RuntimeSession, Shape, Tensor, TensorData,
 };
@@ -126,34 +123,8 @@ async fn test_unread_file_stream_responses_release_pool_on_shutdown_or_disconnec
             factory.windows.store(0, Ordering::Relaxed);
             let state = super::handlers::bare_state(engine.clone());
             let wav = gigastt_core::test_support::pcm16_wav(&vec![0; 16_000 * 50], 16_000);
-            let (response, capacity) = if openai {
-                let mut body = b"--test\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\ntrue\r\n--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
-                body.extend(wav);
-                body.extend(b"\r\n--test--\r\n");
-                let request = Request::post("/")
-                    .header("content-type", "multipart/form-data; boundary=test")
-                    .body(Body::from(body))
-                    .unwrap();
-                let multipart = Multipart::from_request(request, &()).await.unwrap();
-                (
-                    openai_transcriptions(State(state.clone()), multipart)
-                        .await
-                        .unwrap(),
-                    32,
-                )
-            } else {
-                (
-                    transcribe_stream(
-                        State(state.clone()),
-                        Query(Default::default()),
-                        Bytes::from(wav),
-                    )
-                    .await
-                    .unwrap()
-                    .into_response(),
-                    16,
-                )
-            };
+            let response = file_stream(state.clone(), wav, openai).await;
+            let capacity = if openai { 32 } else { 16 };
             assert_eq!(response.status(), StatusCode::OK);
             // Keep the body connected but unpolled, exactly at the transport's
             // backpressure boundary. One extra window attempts the blocked send.
@@ -333,28 +304,8 @@ async fn test_file_stream_timeout_closes_response_before_native_call_returns() {
         }));
         *gate.blocked.lock().unwrap() = true;
         let wav = gigastt_core::test_support::pcm16_wav(&vec![0; 16000 * 2], 16000);
-        let response = if openai {
-            let mut body = b"--test\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\ntrue\r\n--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"test.wav\"\r\nContent-Type: audio/wav\r\n\r\n".to_vec();
-            body.extend(wav);
-            body.extend(b"\r\n--test--\r\n");
-            let request = Request::post("/")
-                .header("content-type", "multipart/form-data; boundary=test")
-                .body(Body::from(body))
-                .unwrap();
-            let multipart = Multipart::from_request(request, &()).await.unwrap();
-            openai_transcriptions(State(state.clone()), multipart)
-                .await
-                .unwrap()
-        } else {
-            transcribe_stream(
-                State(state.clone()),
-                Query(Default::default()),
-                Bytes::from(wav),
-            )
-            .await
-            .unwrap()
-            .into_response()
-        };
+        let response = file_stream(state.clone(), wav, openai).await;
+        assert_eq!(response.status(), 200);
         let entered =
             tokio::time::timeout(std::time::Duration::from_secs(5), gate.entered.notified()).await;
         if entered.is_err() {
