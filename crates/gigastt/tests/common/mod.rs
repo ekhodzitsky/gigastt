@@ -5,8 +5,7 @@
 //! Set `GIGASTT_TEST_MODEL_DIR` to check a candidate bundle in isolation from
 //! the installed models; the default remains `~/.gigastt/models`.
 
-// Each test binary only uses a subset of these helpers.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "Each test binary uses a subset of these helpers")]
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -552,7 +551,6 @@ pub fn assert_msg_type(
 /// be installed on the machine. The returned `TempDir` must outlive the server.
 /// Unix only: it relies on symlinks to avoid copying ~225 MB INT8.
 #[cfg(unix)]
-#[allow(dead_code)]
 pub fn model_dir_without_speaker() -> (tempfile::TempDir, String) {
     let src = model_dir();
     let dir = tempfile::tempdir().expect("tempdir");

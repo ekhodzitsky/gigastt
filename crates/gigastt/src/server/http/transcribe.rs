@@ -123,7 +123,6 @@ fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> 
 /// as before. Validation is done up front so a malformed request fails with a
 /// 400 before a pool slot is reserved. Kept separate from the handler so the
 /// status codes are unit-testable without a model.
-#[allow(clippy::result_large_err)]
 pub(super) fn resolve_raw_codec(
     params: &ExportParams,
 ) -> Result<Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>, ApiError> {

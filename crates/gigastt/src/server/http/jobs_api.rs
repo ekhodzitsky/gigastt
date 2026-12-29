@@ -29,7 +29,6 @@ pub struct JobSubmitResponse {
 }
 
 /// Return the job server state or a 404 if the async job API is disabled.
-#[allow(clippy::result_large_err)]
 fn require_jobs(state: &AppState) -> Result<&JobServerState, ApiError> {
     state.jobs.as_ref().ok_or_else(|| {
         api_error(
@@ -45,7 +44,6 @@ async fn load_job(store: &dyn JobStore, id: &str) -> Result<super::super::jobs::
     map_job_read(store.get(id).await, id)
 }
 
-#[allow(clippy::result_large_err)]
 fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, ApiError> {
     match result {
         Ok(Some(job)) => Ok(job),
@@ -65,7 +63,6 @@ fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, Api
     }
 }
 
-#[allow(clippy::result_large_err)]
 fn queue_full(limits: &super::super::config::RuntimeLimits) -> ApiError {
     (
         StatusCode::TOO_MANY_REQUESTS,
