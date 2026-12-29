@@ -84,3 +84,41 @@ async fn test_drain_preserves_delayed_final_write_error() {
         .unwrap_err();
     assert_eq!(err.to_string(), "final write failed");
 }
+
+#[tokio::test(start_paused = true)]
+async fn test_waiting_session_keeps_its_engine_across_reload() {
+    use super::super::AdmittedSession;
+    use arc_swap::ArcSwap;
+    use gigastt_core::test_support::{load_rnnt_engine, write_rnnt_layout};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    write_rnnt_layout(dir.path()).unwrap();
+    let live = ArcSwap::from_pointee(load_rnnt_engine(dir.path(), 1).unwrap());
+    let old = live.load_full();
+    let held = old.pool.checkout().await.unwrap();
+    let waiting = AdmittedSession::reserve(live.load_full());
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+
+    live.store(Arc::new(load_rnnt_engine(dir.path(), 1).unwrap()));
+    let new_session = timeout(
+        Duration::from_secs(1),
+        AdmittedSession::reserve(live.load_full()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    drop(held);
+    let old_session = timeout(Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(&old_session.engine, &old));
+    assert_eq!(old.pool.available(), 0);
+    drop(old_session);
+    assert_eq!(old.pool.available(), 1);
+    assert_eq!(live.load().pool.available(), 0);
+    drop(new_session);
+    assert_eq!(live.load().pool.available(), 1);
+}
