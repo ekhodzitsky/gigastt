@@ -140,7 +140,7 @@ pub struct EngineRecipe {
 impl EngineRecipe {
     /// Offline defaults: single-slot floor, no batch pool, no quantize side
     /// effect, no endpoint mode override.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "Keep public API stable")]
     pub fn offline(
         model_dir: String,
         model_variant: Option<ModelVariant>,

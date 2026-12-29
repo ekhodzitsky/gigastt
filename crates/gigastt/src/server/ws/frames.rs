@@ -149,7 +149,7 @@ fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingStat
 
 /// Decode PCM16 off the reactor. Return the reservation even after an inference
 /// panic so the session can resume with fresh decoder state.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "Reuse borrowed PCM buffers")]
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
     engine: &Arc<Engine>,
@@ -355,7 +355,7 @@ fn parse_stream_options(
 /// validates sample rate against `SUPPORTED_RATES`, (with diarization
 /// feature) recreates the streaming state, and stores the per-session
 /// post-processing overrides (`punctuation` / `itn`) on it.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "Pair decoder with pool slot")]
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
     engine: &Arc<Engine>,

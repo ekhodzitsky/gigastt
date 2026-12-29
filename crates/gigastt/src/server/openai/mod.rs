@@ -267,7 +267,7 @@ pub fn finalize_openai_options(options: &mut OpenAITranscriptionOptions) -> Resu
 mod sse;
 pub use sse::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload, sse_event_data};
 // Event payload types stay on the public openai path for existing callers.
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Keep the original event type paths")]
 pub use sse::{OpenAITranscriptDelta, OpenAITranscriptDone};
 
 /// Parse an OpenAI-style multipart body into a typed request.

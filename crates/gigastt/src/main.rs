@@ -40,7 +40,7 @@ struct Cli {
     command: Commands,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant, reason = "One command per process")]
 #[derive(Subcommand)]
 enum Commands {
     /// Start a local HTTP and WebSocket server (downloads missing models)

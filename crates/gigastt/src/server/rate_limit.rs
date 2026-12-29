@@ -265,7 +265,7 @@ impl RateLimiter {
     }
 
     #[cfg(test)]
-    #[allow(clippy::len_without_is_empty)]
+    #[allow(clippy::len_without_is_empty, reason = "Count buckets in tests")]
     /// ```text
     /// { true }
     /// fn len(&self) -> usize
