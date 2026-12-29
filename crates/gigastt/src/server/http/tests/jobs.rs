@@ -36,12 +36,37 @@ async fn test_submit_job_disabled_is_404() {
 }
 
 #[tokio::test]
-async fn test_submit_job_empty_body_is_400() {
+async fn test_invalid_format_never_enqueues_or_masks_earlier_errors() {
     let state = jobs_state(test_engine(), RuntimeLimits::default());
-    let err = submit_job(State(state), Query(ExportParams::default()), Bytes::new())
-        .await
-        .expect_err("empty");
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    for (query, body, code) in [
+        ("", Bytes::new(), "empty_body"),
+        ("format=bogus", Bytes::new(), "empty_body"),
+        (
+            "channels=split&diarization=true",
+            short_wav(),
+            "conflicting_modes",
+        ),
+        (
+            "channels=split&diarization=true&format=bogus",
+            short_wav(),
+            "conflicting_modes",
+        ),
+        ("format=bogus", short_wav(), "invalid_format"),
+    ] {
+        let error = submit_job(State(state.clone()), job_query(query), body)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["code"], code);
+    }
+    let store = &state.jobs.as_ref().unwrap().store;
+    assert_eq!(store.next_queued().await.unwrap(), None);
+}
+
+fn job_query(query: &str) -> Query<ExportParams> {
+    Query::try_from_uri(&format!("/v1/jobs?{query}").parse().unwrap()).unwrap()
 }
 
 #[tokio::test]
@@ -60,17 +85,17 @@ async fn test_submit_job_payload_too_large() {
 }
 
 #[tokio::test]
-async fn test_submit_job_conflict_split_and_diarization() {
+async fn test_submit_job_accepts_export_formats_and_aliases() {
     let state = jobs_state(test_engine(), RuntimeLimits::default());
-    let params = ExportParams {
-        channels: Some("split".into()),
-        diarization: Some(true),
-        ..ExportParams::default()
-    };
-    let err = submit_job(State(state), Query(params), short_wav())
-        .await
-        .expect_err("conflict");
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+    for name in [
+        "json", "JSON", "txt", "text", "srt", "vtt", "md", "markdown",
+    ] {
+        let query = job_query(&format!("format={name}"));
+        let resp = submit_job(State(state.clone()), query, short_wav())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -141,17 +166,12 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
             ..RuntimeLimits::default()
         },
     );
-    submit_job(
-        State(state.clone()),
-        Query(ExportParams::default()),
-        short_wav(),
-    )
-    .await
-    .unwrap();
-    let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
-        .await
-        .unwrap_err();
-    assert_queue_full(error).await;
+    let submit = |query| submit_job(State(state.clone()), job_query(query), short_wav());
+    submit("").await.unwrap();
+    for query in ["", "format=bogus"] {
+        let error = submit(query).await.unwrap_err();
+        assert_queue_full(error).await;
+    }
 }
 
 async fn assert_queue_full(error: crate::server::http::error::ApiError) {
