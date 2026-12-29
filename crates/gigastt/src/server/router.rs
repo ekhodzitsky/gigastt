@@ -1,21 +1,42 @@
-//! Protected `/v1` route table (REST + WebSocket + optional jobs).
+//! Main HTTP listener routes and middleware. Metrics use their own listener.
 
 use super::upload::{UploadAdmission, UploadPermit};
+use super::{ServerConfig, config, http, middleware, rate_limit, ws};
+use arc_swap::ArcSwapOption;
 use axum::body::Bytes;
+use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
+use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::routing::{delete, get, options, post};
 use axum::{Extension, Router};
 use std::sync::Arc;
 
-use super::{ServerConfig, config, http, middleware, rate_limit, ws};
-use arc_swap::ArcSwapOption;
-use axum::middleware::{Next, from_fn, from_fn_with_state};
+type LiveLimiter = Arc<ArcSwapOption<rate_limit::RateLimiter>>;
+
+/// Assign request IDs to all routes. Health and readiness bypass origin restrictions.
+pub(super) fn application(
+    config: &ServerConfig,
+    state: Arc<http::AppState>,
+    limiter: Option<LiveLimiter>,
+) -> Router {
+    let policy = Arc::new(config.origin_policy.clone());
+    Router::new()
+        .route("/health", get(http::health))
+        .route("/ready", get(http::readiness))
+        .merge(protected_routes(config, &state, limiter))
+        .layer(DefaultBodyLimit::max(config.limits.body_limit_bytes))
+        .layer(from_fn(move |req, next| {
+            middleware::origin_middleware(policy.clone(), req, next)
+        }))
+        .layer(from_fn(middleware::request_id_middleware))
+        .with_state(state)
+}
 
 /// Build the protected API with boot-time upload limits and a reloadable limiter.
-pub(super) fn protected_routes(
+fn protected_routes(
     config: &ServerConfig,
     state: &Arc<http::AppState>,
-    limiter: Option<Arc<ArcSwapOption<rate_limit::RateLimiter>>>,
+    limiter: Option<LiveLimiter>,
 ) -> Router<Arc<http::AppState>> {
     let upload_capacity = state.engine.load().pool_for_batch().total();
     let admission = UploadAdmission::new(
@@ -165,11 +186,8 @@ pub(crate) fn protected_v1_router(
         protected
     };
     protected
-        .route_layer(axum::middleware::from_fn_with_state(
-            admission,
-            super::upload::admit,
-        ))
-        .route_layer(axum::middleware::from_fn(reject_v4_on_legacy))
+        .route_layer(from_fn_with_state(admission, super::upload::admit))
+        .route_layer(from_fn(reject_v4_on_legacy))
 }
 
 #[cfg(test)]

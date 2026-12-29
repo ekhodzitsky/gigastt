@@ -1,11 +1,10 @@
 //! Bound-listener serve, drain, and SIGHUP reload loop.
 
 use super::ServerConfig;
-use super::{bootstrap, http, jobs, metrics, middleware, rate_limit, router};
+use super::{bootstrap, http, jobs, metrics, rate_limit, router};
 use anyhow::{Context, Result};
 use arc_swap::ArcSwap;
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
 use axum::routing::get;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -470,16 +469,6 @@ async fn run_with_config_listener_and_job_context(
         });
     }
 
-    let policy = Arc::new(config.origin_policy.clone());
-
-    let origin_layer = {
-        let policy = policy.clone();
-        axum::middleware::from_fn(move |req, next| {
-            let policy = policy.clone();
-            async move { middleware::origin_middleware(policy, req, next).await }
-        })
-    };
-
     if let Some(evict_limiter) = rate_limiter_swap.clone() {
         let evict_cancel = shutdown_root.clone();
         tokio::spawn(async move {
@@ -500,29 +489,10 @@ async fn run_with_config_listener_and_job_context(
         });
     }
 
-    let protected = router::protected_routes(&config, &state, rate_limiter_swap);
-
-    // Clone the *swap handle* (not a snapshot) before `state` is consumed by
-    // `with_state` so the shutdown closure can close the pools of whichever
-    // engine is live at shutdown time. Capturing a pre-swap snapshot here would
-    // close the boot engine's pools even after a hot-reload swapped in a new
-    // one, stranding the new pool's waiters (they'd never get `PoolError::Closed`).
+    // Keep the swap handle so shutdown closes the live engine even after a reload.
     let shutdown_engine = state.engine.clone();
-
-    // Clone the state for the separate metrics listener before `state` is moved
-    // into the primary router's `with_state`. `None` when metrics are disabled.
     let metrics_state = metrics_listener.map(|listener| (listener, state.clone()));
-
-    let request_id_layer = axum::middleware::from_fn(middleware::request_id_middleware);
-
-    let app = Router::new()
-        .route("/health", get(http::health))
-        .route("/ready", get(http::readiness))
-        .merge(protected)
-        .layer(DefaultBodyLimit::max(config.limits.body_limit_bytes))
-        .layer(origin_layer)
-        .layer(request_id_layer)
-        .with_state(state);
+    let app = router::application(&config, state, rate_limiter_swap);
 
     tracing::info!("gigastt server listening on http://{addr}");
     tracing::info!("  WebSocket: ws://{addr}/v1/ws");
