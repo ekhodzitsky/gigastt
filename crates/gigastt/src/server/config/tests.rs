@@ -23,15 +23,8 @@ fn test_runtime_limits_default_jobs() {
 #[test]
 fn test_max_audio_secs_default_unlimited_and_opt_mapping() {
     let limits = RuntimeLimits::default();
-    assert_eq!(
-        limits.max_audio_secs, 0,
-        "default must be 0 = unlimited (owner's decision); files of any length transcribe"
-    );
-    assert_eq!(
-        limits.max_audio_secs_opt(),
-        None,
-        "0 maps to None (unlimited)"
-    );
+    assert_eq!(limits.max_audio_secs, 0, "audio is unlimited by default");
+    assert_eq!(limits.max_audio_secs_opt(), None);
     let capped = RuntimeLimits {
         max_audio_secs: 600,
         ..Default::default()
@@ -41,19 +34,9 @@ fn test_max_audio_secs_default_unlimited_and_opt_mapping() {
 
 #[test]
 fn test_runtime_limits_default_session_and_drain() {
-    // Locks in the documented defaults so a silent change
-    // can't quietly disable the shutdown drain or the session cap.
     let limits = RuntimeLimits::default();
-    assert_eq!(
-        limits.max_session_secs, 3600,
-        "default session cap must be 1 hour to stop silence-streamers from \
-         holding a triplet forever"
-    );
-    assert_eq!(
-        limits.shutdown_drain_secs, 10,
-        "default shutdown drain must be 10 s — comfortably inside the usual \
-         k8s terminationGracePeriodSeconds = 30"
-    );
+    assert_eq!(limits.max_session_secs, 3600, "one-hour session cap");
+    assert_eq!(limits.shutdown_drain_secs, 10, "drain within 30 s");
 }
 
 #[test]
@@ -184,6 +167,24 @@ fn test_origin_policy_null_origin_denied() {
 }
 
 #[test]
+fn test_pool_checkout_timeout_matches_after_reload() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    for (configured, expected, retry_ms) in [(0, 1, 1000), (1, 1, 1000), (17, 17, 17000)] {
+        let text = format!("pool_checkout_timeout_secs = {configured}");
+        std::fs::write(file.path(), text).unwrap();
+        let mut boot = load_config_file(file.path()).unwrap();
+        assert_eq!(boot.pool_checkout_timeout_secs, configured);
+        boot.normalize_pool_checkout_timeout();
+        let reload = load_reload_config(file.path(), false).unwrap();
+        for limits in [boot, reload] {
+            assert_eq!(limits.pool_checkout_timeout_secs, expected);
+            assert_eq!(pool_retry_after_secs(&limits), expected);
+            assert_eq!(pool_retry_after_ms(&limits), retry_ms);
+        }
+    }
+}
+
+#[test]
 fn test_pool_retry_after_ms_saturation() {
     for configured in [u64::from(u32::MAX), u64::MAX] {
         let mut limits = RuntimeLimits {
@@ -199,7 +200,6 @@ fn test_pool_retry_after_ms_saturation() {
 #[test]
 fn test_load_config_file_not_found() {
     let result = load_config_file(std::path::Path::new("/nonexistent/config.toml"));
-    assert!(result.is_err());
     let msg = result.unwrap_err().to_string();
     assert!(msg.contains("Failed to read config file"));
 }
@@ -209,7 +209,6 @@ fn test_load_config_file_bad_toml() {
     let tmp = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(tmp.path(), b"not valid toml {{{").unwrap();
     let result = load_config_file(tmp.path());
-    assert!(result.is_err());
     let msg = result.unwrap_err().to_string();
     assert!(msg.contains("Failed to parse config file"));
 }

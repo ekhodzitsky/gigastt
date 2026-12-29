@@ -210,9 +210,7 @@ impl RuntimeLimits {
     /// Normalize the checkout wait before handlers or admission copy limits.
     pub(crate) fn normalize_pool_checkout_timeout(&mut self) {
         if self.pool_checkout_timeout_secs == 0 {
-            tracing::warn!(
-                "pool_checkout_timeout_secs=0 would make the pool unusable; clamping to 1"
-            );
+            tracing::warn!("Clamping pool_checkout_timeout_secs=0 to 1 second");
             self.pool_checkout_timeout_secs = 1;
         }
     }
@@ -326,8 +324,9 @@ pub(super) fn load_reload_config(
         config.jobs_enabled == jobs_enabled,
         "changing jobs_enabled requires a restart"
     );
-    let limits = RuntimeLimits::from(config);
+    let mut limits = RuntimeLimits::from(config);
     limits.validate_rate_limit()?;
+    limits.normalize_pool_checkout_timeout();
     Ok(limits)
 }
 
