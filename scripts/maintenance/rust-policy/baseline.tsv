@@ -756,9 +756,7 @@ crates/gigastt/src/server/openai/mod.rs | file lines | - | 1	495
 crates/gigastt/src/server/openai/mod.rs | function lines | apply_openai_form_field | 1	50
 crates/gigastt/src/server/openai/mod.rs | function lines | parse_openai_multipart_mode | 1	102
 crates/gigastt/src/server/openai/mod.rs | function lines | render_openai_response | 1	41
-crates/gigastt/src/server/openai/tests.rs | file lines | - | 1	443
 crates/gigastt/src/server/openai/tests.rs | function lines | test_parse_multipart_full_form | 1	69
-crates/gigastt/src/server/openai/tests.rs | function lines | test_parse_multipart_invalid_format | 1	42
 crates/gigastt/src/server/rate_limit.rs | arguments | rate_limit_middleware | 1	5
 crates/gigastt/src/server/rate_limit.rs | file lines | - | 1	412
 crates/gigastt/src/server/router.rs | function lines | protected_v1_router | 1	82

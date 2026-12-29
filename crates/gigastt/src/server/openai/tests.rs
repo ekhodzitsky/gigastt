@@ -324,6 +324,10 @@ async fn test_parse_multipart_full_form() {
 
 #[tokio::test]
 async fn test_parse_multipart_missing_file() {
+    assert_form_error(&[("model", None, b"whisper-1")], "missing_file").await;
+}
+
+async fn assert_form_error(fields: &[(&str, Option<&str>, &[u8])], code: &str) {
     use axum::Router;
     use axum::routing::post;
 
@@ -344,7 +348,7 @@ async fn test_parse_multipart_missing_file() {
     });
 
     let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(boundary, &[("model", None, b"whisper-1")]);
+    let body = multipart_body(boundary, fields);
     let resp = reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/t"))
         .header(
@@ -357,87 +361,22 @@ async fn test_parse_multipart_missing_file() {
         .unwrap();
     assert_eq!(resp.status(), 400);
     let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "missing_file");
+    assert_eq!(v["code"], code);
 }
 
 #[tokio::test]
 async fn test_parse_multipart_invalid_format() {
-    use axum::Router;
-    use axum::routing::post;
-
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(_) => StatusCode::OK.into_response(),
-                Err(resp) => *resp,
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(
-        boundary,
+    assert_form_error(
         &[
             ("response_format", None, b"pdf"),
             ("file", Some("a.wav"), b"x"),
         ],
-    );
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "invalid_response_format");
+        "invalid_response_format",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn test_parse_multipart_empty_file() {
-    use axum::Router;
-    use axum::routing::post;
-
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(_) => StatusCode::OK.into_response(),
-                Err(resp) => *resp,
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(boundary, &[("file", Some("empty.wav"), b"")]);
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "empty_body");
+    assert_form_error(&[("file", Some("empty.wav"), b"")], "empty_body").await;
 }
