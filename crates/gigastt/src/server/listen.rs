@@ -20,6 +20,44 @@ fn configured_limiter(limits: &super::RuntimeLimits) -> Option<Arc<rate_limit::R
     })
 }
 
+#[cfg(unix)]
+async fn watch_config(
+    path: Option<std::path::PathBuf>,
+    limits: Arc<ArcSwap<super::RuntimeLimits>>,
+    limiter: Option<Arc<arc_swap::ArcSwapOption<rate_limit::RateLimiter>>>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut hup = match signal(SignalKind::hangup()) {
+        Ok(signal) => signal,
+        Err(e) => return tracing::error!("Failed to register SIGHUP handler: {e}"),
+    };
+    while let Some(Some(())) = shutdown.run_until_cancelled(hup.recv()).await {
+        let Some(path) = path.as_ref() else {
+            tracing::info!("No config file specified, ignoring SIGHUP");
+            continue;
+        };
+        let jobs = limits.load().jobs_enabled;
+        match super::config::load_reload_config(path, jobs) {
+            Ok(next) => {
+                let old = limits.load();
+                if let Some(limiter) = &limiter
+                    && (old.rate_limit_per_minute != next.rate_limit_per_minute
+                        || old.rate_limit_burst != next.rate_limit_burst)
+                {
+                    limiter.store(configured_limiter(&next));
+                }
+                tracing::info!(
+                    path = %path.display(), idle_timeout_secs = next.idle_timeout_secs,
+                    rate_limit_per_minute = next.rate_limit_per_minute, "RuntimeLimits reloaded"
+                );
+                limits.store(Arc::new(next));
+            }
+            Err(e) => tracing::error!("Failed to reload config on SIGHUP: {e:#}"),
+        }
+    }
+}
+
 /// Start server with a full [`ServerConfig`] and optional programmatic
 /// shutdown signal. This is the canonical entry point — the other `run_*`
 /// helpers construct a default `ServerConfig` and dispatch here.
@@ -419,55 +457,12 @@ async fn run_with_config_listener_and_job_context(
         .then(|| Arc::new(arc_swap::ArcSwapOption::from(limiter)));
 
     #[cfg(unix)]
-    {
-        let reload_state = state.clone();
-        let reload_path = config.config_path.clone();
-        let reload_shutdown = shutdown_root.clone();
-        let reload_limiter = rate_limiter_swap.clone();
-        tokio::spawn(async move {
-            use tokio::signal::unix::{SignalKind, signal};
-            let mut sig = match signal(SignalKind::hangup()) {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::error!("Failed to register SIGHUP handler: {e}");
-                    return;
-                }
-            };
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = reload_shutdown.cancelled() => break,
-                    _ = sig.recv() => {
-                        let Some(ref path) = reload_path else {
-                            tracing::info!("No config file specified, ignoring SIGHUP");
-                            continue;
-                        };
-                        let old = reload_state.limits.load();
-                        match super::config::load_reload_config(path, reload_state.jobs.is_some()) {
-                            Ok(new_limits) => {
-                                if let Some(ref rl) = reload_limiter
-                                    && (old.rate_limit_per_minute
-                                        != new_limits.rate_limit_per_minute
-                                        || old.rate_limit_burst != new_limits.rate_limit_burst)
-                                {
-                                    rl.store(configured_limiter(&new_limits));
-                                }
-                                tracing::info!(
-                                    path = %path.display(), idle_timeout_secs = new_limits.idle_timeout_secs,
-                                    rate_limit_per_minute = new_limits.rate_limit_per_minute,
-                                    "RuntimeLimits reloaded"
-                                );
-                                reload_state.limits.store(Arc::new(new_limits));
-                            }
-                            Err(e) => {
-                                tracing::error!("Failed to reload config on SIGHUP: {e:#}");
-                            }
-                        }
-                    }
-                }
-            }
-        });
-    }
+    tokio::spawn(watch_config(
+        config.config_path.clone(),
+        state.limits.clone(),
+        rate_limiter_swap.clone(),
+        shutdown_root.clone(),
+    ));
 
     if let Some(evict_limiter) = rate_limiter_swap.clone() {
         let evict_cancel = shutdown_root.clone();
