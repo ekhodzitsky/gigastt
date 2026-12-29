@@ -153,22 +153,26 @@ async fn test_get_job_result_returns_json_when_done() {
 
 #[tokio::test]
 async fn test_submit_job_capacity_returns_retryable_backpressure() {
-    let state = jobs_state(RuntimeLimits {
-        jobs_max: 1,
-        ..RuntimeLimits::default()
-    });
-    let submit = |query| submit_job(State(state.clone()), job_query(query), short_wav());
-    submit("").await.unwrap();
-    for query in ["", "format=bogus", "codec=bogus"] {
-        let error = submit(query).await.unwrap_err();
-        assert_queue_full(error).await;
+    for (jobs_max, jobs_max_bytes, size) in [(1, 64, 8), (10, 8, 8), (10, 8, 11)] {
+        let state = jobs_state(RuntimeLimits {
+            jobs_max,
+            jobs_max_bytes,
+            ..RuntimeLimits::default()
+        });
+        let body = Bytes::from(vec![0; size]);
+        let submit = |query| submit_job(State(state.clone()), job_query(query), body.clone());
+        assert_eq!(submit("").await.unwrap().status(), StatusCode::ACCEPTED);
+        for query in ["", "format=bogus", "codec=bogus"] {
+            assert_queue_full(submit(query).await.unwrap_err()).await;
+        }
     }
 }
 
 async fn assert_queue_full(error: crate::server::http::error::ApiError) {
     let response = error.into_response();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    let retry = response.headers()[header::RETRY_AFTER].to_str().unwrap();
+    assert!(retry.parse::<u64>().unwrap() > 0);
     let bytes = axum::body::to_bytes(response.into_body(), 1024)
         .await
         .unwrap();

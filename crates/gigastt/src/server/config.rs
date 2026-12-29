@@ -161,14 +161,10 @@ pub struct RuntimeLimits {
     /// Maximum number of jobs kept in memory (queued + finished). When full,
     /// POST /v1/jobs returns 429 + Retry-After. Default: 100.
     pub jobs_max: usize,
-    /// Maximum total bytes of buffered uploads held across all in-memory jobs
-    /// (queued + processing; a terminal job releases its body). The count cap
-    /// (`jobs_max`) alone can't bound RAM — each queued job holds its full
-    /// upload as `Bytes`, so `jobs_max` × `body_limit_bytes` (default 100 × 50
-    /// MiB ≈ 5 GiB) could sit in memory while the queue is "not full" by count.
-    /// A submission that would push the live total over this budget gets the
-    /// same 429 + `Retry-After` backpressure as a count-full queue. Default:
-    /// 512 MiB.
+    /// Soft admission threshold for queued and processing uploads (default 512 MiB).
+    /// When bytes already buffered reach this threshold, new jobs get 429 with
+    /// `Retry-After`. One upload can cross it, subject to `body_limit_bytes`.
+    /// Terminal jobs release their bytes but still count toward `jobs_max`.
     pub jobs_max_bytes: usize,
     /// Maximum retry attempts for a job that panics. Default: 3.
     pub jobs_retry: u32,
@@ -254,7 +250,7 @@ pub struct RuntimeLimitsConfig {
     pub jobs_ttl_secs: u64,
     /// Maximum number of jobs kept in memory.
     pub jobs_max: usize,
-    /// Maximum total bytes of buffered job uploads kept in memory.
+    /// Soft admission threshold in bytes. See [`RuntimeLimits::jobs_max_bytes`].
     pub jobs_max_bytes: usize,
     /// Maximum retry attempts for a panicking job.
     pub jobs_retry: u32,

@@ -240,10 +240,9 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_JOBS_MAX")]
     pub(crate) jobs_max: Option<usize>,
 
-    /// Maximum total bytes of buffered job uploads kept in memory across the
-    /// queue (queued + processing). Bounds RAM independently of --jobs-max,
-    /// which counts jobs but not their size; a submission over budget gets
-    /// 429 + Retry-After [default: 536870912 = 512 MiB].
+    /// Soft byte budget for queued and processing uploads. One upload can
+    /// exceed it. While buffered bytes meet or exceed the budget, new jobs
+    /// get 429 + Retry-After [default: 536870912 = 512 MiB].
     /// Env: GIGASTT_JOBS_MAX_BYTES.
     #[arg(long, env = "GIGASTT_JOBS_MAX_BYTES")]
     pub(crate) jobs_max_bytes: Option<usize>,
