@@ -831,7 +831,6 @@ crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_surv
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_final_punctuated_with_punctuator | 1	46
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_survives_diarization_reconfigure | 1	44
-crates/gigastt/tests/job_status_allocations.rs | function lines | benchmark_completed_status_polling | 1	63
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_rest_transcribe | 1	64
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_ws_streaming | 1	76
 crates/gigastt/tests/load_test.rs | function lines | test_load_burst_20_connections | 1	70
