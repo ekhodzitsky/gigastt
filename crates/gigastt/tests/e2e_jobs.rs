@@ -5,7 +5,6 @@
 
 mod common;
 
-use futures_util::StreamExt;
 use std::time::Duration;
 
 async fn accepted_job_id(response: reqwest::Response) -> String {
@@ -206,43 +205,20 @@ async fn test_job_sse_events() {
         .expect("GET /v1/jobs/{id}/events failed");
     assert_eq!(resp.status(), 200);
 
-    let mut stream = resp.bytes_stream();
-    let mut saw_progress = false;
-    let mut saw_done = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                let text = String::from_utf8_lossy(&chunk);
-                for line in text.lines() {
-                    let line = line.trim();
-                    if let Some(data) = line.strip_prefix("data:") {
-                        let data = data.trim();
-                        if data.is_empty() {
-                            continue;
-                        }
-                        let event: serde_json::Value =
-                            serde_json::from_str(data).expect("SSE data should be JSON");
-                        if event["type"] == "progress" {
-                            saw_progress = true;
-                        } else if event["type"] == "done" {
-                            saw_done = true;
-                        }
-                    }
-                }
-            }
-            Ok(Some(Err(e))) => panic!("SSE stream error: {e}"),
-            Ok(None) => break,
-            Err(_) => {}
-        }
-        if saw_done {
-            break;
-        }
-    }
-
-    assert!(saw_progress, "should receive at least one progress event");
-    assert!(saw_done, "should receive a terminal done event");
+    // SSE lines may cross transport chunks. Require a single terminal event and EOF.
+    let body = tokio::time::timeout(Duration::from_secs(30), resp.text())
+        .await
+        .expect("job event stream did not close")
+        .unwrap();
+    let events: Vec<serde_json::Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| serde_json::from_str(data).expect("SSE event JSON"))
+        .collect();
+    let (last, updates) = events.split_last().expect("no job events");
+    assert_eq!(last["type"], "done");
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|event| event["type"] == "progress"));
 
     let _ = shutdown.send(());
 }
