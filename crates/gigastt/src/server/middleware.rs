@@ -24,7 +24,7 @@ fn metric_path_label(path: &str) -> &'static str {
     }
 }
 
-/// Sample both pools and record HTTP request counts and durations when enabled.
+/// Record HTTP request counts and durations when enabled.
 pub(crate) async fn http_metrics_middleware(
     State(state): State<Arc<http::AppState>>,
     req: axum::extract::Request,
@@ -34,15 +34,7 @@ pub(crate) async fn http_metrics_middleware(
         return next.run(req).await;
     };
     let method = req.method().clone();
-    let start = std::time::Instant::now();
-    // Soft reload waits for previous engine holders, including this middleware.
-    {
-        let engine = state.engine.load();
-        let available = engine.pool.available() as i64;
-        registry.gauge_set("gigastt_pool_available", &[], available);
-        http::sample_batch_pool_gauges(&registry, &engine);
-    }
-    observe_http_request(&registry, req, next, method.as_str(), start).await
+    observe_http_request(&registry, req, next, method.as_str()).await
 }
 
 /// Request accounting for versioned servers, whose method label is bounded
@@ -60,7 +52,7 @@ pub(crate) async fn http_request_metrics(
         }
         _ => "other",
     };
-    observe_http_request(&registry, req, next, label, std::time::Instant::now()).await
+    observe_http_request(&registry, req, next, label).await
 }
 
 async fn observe_http_request(
@@ -68,8 +60,8 @@ async fn observe_http_request(
     req: axum::extract::Request,
     next: axum::middleware::Next,
     method: &str,
-    start: std::time::Instant,
 ) -> Response {
+    let start = std::time::Instant::now();
     let path = metric_path_label(req.uri().path());
     let response = next.run(req).await;
     let elapsed = start.elapsed().as_secs_f64();

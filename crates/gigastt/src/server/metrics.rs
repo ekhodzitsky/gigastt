@@ -1,24 +1,8 @@
-//! Minimal Prometheus text-exposition registry (replaces
-//! `metrics-exporter-prometheus`).
-//!
-//! We only need counters and histograms, keyed by a small set of fixed
-//! labels. Rolling our own drops ~40 transitive crates from `Cargo.lock`
-//! (the `metrics`/`metrics-util`/`indexmap`/`atomic-waker`/…  stack) and
-//! keeps the `/metrics` contract entirely in-tree. The emitted text
-//! matches the Prometheus 0.0.4 exposition format documented at
-//! <https://prometheus.io/docs/instrumenting/exposition_formats/>.
-//!
-//! ## Concurrency
-//! `RwLock<HashMap<..>>` is fine for our workload — counters/histograms
-//! are hit on every HTTP request (per-handler middleware), but the scrape
-//! endpoint is typically polled every 15 s so reader contention is low.
-//! When we need lock-free update later, swap `RwLock` for a sharded map.
-//!
-//! ## Default histogram buckets
-//! Matches `metrics-exporter-prometheus`'s defaults, which themselves come
-//! from the Prometheus Go client library. Tweakable per-metric via
-//! `register_histogram_with_buckets`.
+//! Prometheus 0.0.4 text exposition for the in-process HTTP, WS and pool registry.
+//! Request counters and histograms are updated per request, pool gauges on scrape.
 
+use arc_swap::ArcSwap;
+use gigastt_core::inference::Engine;
 use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -105,9 +89,7 @@ pub struct MetricsRegistry {
 }
 
 impl MetricsRegistry {
-    /// Create an empty registry. Families are declared lazily on first use
-    /// via `counter_inc` / `histogram_record` — separate `register_*`
-    /// methods exist for setting help text ahead of time.
+    /// Create a registry with lazy families and optional up-front help text.
     pub fn new() -> Self {
         Self::default()
     }
@@ -116,6 +98,26 @@ impl MetricsRegistry {
     pub fn register_gauge(&self, name: &str, help: &str) {
         let mut map = self.gauges.write();
         map.entry(Arc::from(name)).or_default().help = help.to_string();
+    }
+
+    /// Serialize scrapes across reloads so readers see one engine's complete set.
+    pub(super) fn sample_pools(&self, engines: &ArcSwap<Engine>) {
+        use super::checkout::waiters;
+        let mut gauges = self.gauges.write();
+        let engine = engines.load();
+        let batch = engine.batch_pool.as_ref();
+        let mut sample = |name: &str, value: Option<usize>| {
+            let family = gauges.entry(Arc::from(name)).or_default();
+            if let Some(value) = value {
+                family.values.insert(Vec::new(), value as i64);
+            } else {
+                family.values.remove(&Vec::new());
+            }
+        };
+        sample("gigastt_pool_available", Some(engine.pool.available()));
+        sample("gigastt_pool_waiters", Some(waiters(&engine.pool)));
+        sample("gigastt_batch_pool_available", batch.map(|p| p.available()));
+        sample("gigastt_batch_pool_waiters", batch.map(waiters));
     }
 
     /// Set a gauge to an absolute value.
@@ -351,27 +353,13 @@ impl Drop for WsMetricsGuard {
     }
 }
 
-/// Register the legacy server-wide families used by HTTP / WS / pool
-/// middleware, including the common request-level families.
+/// Register HTTP, WebSocket, pool and inference metrics.
 pub(crate) fn register_server_metrics() -> MetricsRegistry {
     let reg = register_http_metrics();
-    reg.register_gauge(
-        "gigastt_pool_available",
-        "Number of session triplets currently available in the pool",
-    );
-    reg.register_gauge(
-        "gigastt_pool_waiters",
-        "Number of tasks currently waiting for a pool checkout",
-    );
-    reg.register_gauge(
-        "gigastt_batch_pool_available",
-        "Number of session triplets currently available in the batch pool \
-             (only populated when --batch-pool-size > 0)",
-    );
-    reg.register_gauge(
-        "gigastt_batch_pool_waiters",
-        "Number of tasks currently waiting for a batch-pool checkout",
-    );
+    reg.register_gauge("gigastt_pool_available", "Available interactive sessions");
+    reg.register_gauge("gigastt_pool_waiters", "Tasks waiting for a pool checkout");
+    reg.register_gauge("gigastt_batch_pool_available", "Free batch sessions");
+    reg.register_gauge("gigastt_batch_pool_waiters", "Batch session waiters");
     reg.register_histogram(
         "gigastt_pool_checkout_duration_seconds",
         "Time spent waiting for a pool checkout",
@@ -397,14 +385,9 @@ pub(crate) fn register_server_metrics() -> MetricsRegistry {
 pub(crate) fn prometheus_response(registry: &MetricsRegistry) -> axum::response::Response {
     use axum::{http::header, response::IntoResponse};
 
-    (
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        registry.render_prometheus(),
-    )
-        .into_response()
+    let content_type = "text/plain; version=0.0.4; charset=utf-8";
+    let body = registry.render_prometheus();
+    ([(header::CONTENT_TYPE, content_type)], body).into_response()
 }
 
 #[cfg(test)]

@@ -6,16 +6,16 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::super::{checkout::waiters, metrics::MetricsRegistry};
-use gigastt_core::inference::Engine;
-
 use super::state::AppState;
 
 /// GET /metrics — Prometheus text-format exposition. Returns 404 when the
 /// server was started without `--metrics`.
 pub async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     match &state.metrics_registry {
-        Some(registry) => crate::server::metrics::prometheus_response(registry),
+        Some(registry) => {
+            registry.sample_pools(&state.engine);
+            crate::server::metrics::prometheus_response(registry)
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({
@@ -129,16 +129,6 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> 
     })
 }
 
-/// Report dedicated batch capacity separately so a healthy interactive
-/// pool does not mask batch saturation.
-pub(crate) fn sample_batch_pool_gauges(reg: &MetricsRegistry, engine: &Engine) {
-    if let Some(ref batch) = engine.batch_pool {
-        let available = batch.available();
-        reg.gauge_set("gigastt_batch_pool_available", &[], available as i64);
-        reg.gauge_set("gigastt_batch_pool_waiters", &[], waiters(batch) as i64);
-    }
-}
-
 /// GET /ready — readiness probe for k8s and orchestrators.
 pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let engine = state.engine.load_full();
@@ -155,11 +145,6 @@ pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
             .into_response();
     }
     let available = engine.pool.available();
-    if let Some(ref reg) = state.metrics_registry {
-        reg.gauge_set("gigastt_pool_available", &[], available as i64);
-        reg.gauge_set("gigastt_pool_waiters", &[], waiters(&engine.pool) as i64);
-        sample_batch_pool_gauges(reg, &engine);
-    }
     if available == 0 {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -188,15 +173,6 @@ pub async fn models(State(state): State<Arc<AppState>>) -> Json<ModelInfo> {
     let diarization = engine.has_speaker_encoder();
     #[cfg(not(feature = "diarization"))]
     let diarization = false;
-    if let Some(ref reg) = state.metrics_registry {
-        reg.gauge_set(
-            "gigastt_pool_available",
-            &[],
-            engine.pool.available() as i64,
-        );
-        reg.gauge_set("gigastt_pool_waiters", &[], waiters(&engine.pool) as i64);
-        sample_batch_pool_gauges(reg, &engine);
-    }
     let variant = engine.variant();
     Json(ModelInfo {
         id: variant.model_id().into(),

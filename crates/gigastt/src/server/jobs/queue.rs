@@ -2,11 +2,12 @@
 
 use bytes::Bytes;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
 use super::super::file_input::ExportParams;
 use super::events::JobEvent;
-use super::store::{JobStatus, JobStore, JobTransition, TransitionOutcome};
+use super::store::{Job, JobStatus, JobStore, JobTransition, TransitionOutcome};
 
 pub trait JobExecution: Send + Sync {
     /// Run one transcription attempt. The executor may update progress via the
@@ -26,7 +27,7 @@ pub trait JobExecution: Send + Sync {
 pub struct JobQueue {
     store: Arc<dyn JobStore>,
     creates: TaskTracker,
-    semaphore: Arc<tokio::sync::Semaphore>,
+    workers: AtomicUsize,
     max_retries: u32,
     shutdown: tokio_util::sync::CancellationToken,
 }
@@ -42,7 +43,7 @@ impl JobQueue {
         Arc::new(Self {
             store,
             creates: TaskTracker::new(),
-            semaphore: Arc::new(tokio::sync::Semaphore::new(concurrency.max(1))),
+            workers: concurrency.max(1).into(),
             max_retries,
             shutdown,
         })
@@ -50,12 +51,12 @@ impl JobQueue {
 
     /// Track in-flight jobs during shutdown. Call once per queue.
     pub fn spawn<E: JobExecution + Clone + 'static>(&self, executor: E, tracker: &TaskTracker) {
-        let permits = self.semaphore.available_permits();
-        for _ in 0..permits {
+        // Reserve each worker once, even if callers race to spawn.
+        for _ in 0..self.workers.swap(0, Ordering::Relaxed) {
             let worker = Self {
                 store: self.store.clone(),
                 creates: self.creates.clone(),
-                semaphore: self.semaphore.clone(),
+                workers: 0.into(),
                 max_retries: self.max_retries,
                 shutdown: self.shutdown.clone(),
             };
@@ -86,18 +87,8 @@ impl JobQueue {
 
     async fn run(self, executor: impl JobExecution) {
         while !self.shutdown.is_cancelled() {
-            let permit = match tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                self.semaphore.clone().acquire_owned(),
-            )
-            .await
-            {
-                Ok(Ok(p)) => p,
-                _ => continue,
-            };
             let ready = self.store.on_enqueue();
             let Some(id) = self.store.next_queued().await.unwrap_or(None) else {
-                drop(permit);
                 tokio::select! {
                     _ = ready => {},
                     _ = self.shutdown.cancelled() => break,
@@ -109,7 +100,6 @@ impl JobQueue {
             let Some(transition) = self.attempt(&id, &executor).await else {
                 continue;
             };
-            drop(permit);
 
             let retry = matches!(transition, JobTransition::Retry);
             if self.store.transition(&id, transition).await.is_err() {
@@ -123,21 +113,45 @@ impl JobQueue {
         }
     }
 
+    async fn claim(&self, id: &str) -> Result<Option<Job>, JobTransition> {
+        use JobTransition::*;
+        for _ in 0..2 {
+            if self.is_stopping() {
+                return Err(Cancel);
+            }
+            let uncertain = match self.store.transition(id, Start).await {
+                Ok(TransitionOutcome::Applied) => false,
+                Ok(_) => return Ok(None),
+                Err(_) => true,
+            };
+            // A dequeue is exclusive. Retry Start only if the write did not commit.
+            let read = match self.store.get(id).await {
+                Err(_) => self.store.get(id).await,
+                job => job,
+            };
+            match read {
+                Ok(Some(job)) if job.status == JobStatus::Processing => return Ok(Some(job)),
+                Ok(Some(job)) if uncertain && job.status == JobStatus::Queued => continue,
+                Ok(_) => return Ok(None),
+                Err(_) if uncertain => {
+                    tracing::error!(job_id = id, "Could not confirm job claim, cancelling");
+                    return Err(Cancel);
+                }
+                Err(_) => return Err(Fail("Job lookup failed.".into())),
+            }
+        }
+        tracing::error!(job_id = id, "Failed to claim job twice");
+        Err(Cancel)
+    }
+
     async fn attempt(&self, id: &str, executor: &impl JobExecution) -> Option<JobTransition> {
         use JobTransition::*;
-        if self.shutdown.is_cancelled() {
-            return Some(Cancel);
-        }
-        if self.store.transition(id, Start).await.ok()? != TransitionOutcome::Applied {
-            return None;
-        }
-        let (body, params, attempts) = match self.store.get(id).await {
-            Ok(Some(job)) if job.status == JobStatus::Processing => {
-                (job.body, job.params, job.attempts)
-            }
-            _ => return None,
+        let (body, params, attempts) = match self.claim(id).await {
+            Ok(Some(job)) => (job.body, job.params, job.attempts),
+            Ok(None) => return None,
+            Err(outcome) => return Some(outcome),
         };
-        if self.shutdown.is_cancelled() {
+        if self.is_stopping() {
             return Some(Cancel);
         }
         let result = executor.execute(id, self.store.clone(), body, params).await;

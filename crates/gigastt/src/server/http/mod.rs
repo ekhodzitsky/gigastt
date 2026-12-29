@@ -23,7 +23,6 @@ pub use state::{AppState, EngineBuilder, JobServerState};
 pub use export::ExportParams;
 
 // --- health / models / metrics ---
-pub(crate) use health::sample_batch_pool_gauges;
 pub use health::{
     HealthResponse, ModelInfo, ReadinessResponse, health, metrics, models, readiness,
 };
