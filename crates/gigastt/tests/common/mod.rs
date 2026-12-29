@@ -177,20 +177,7 @@ pub async fn start_server_with_pool(
     model_dir: &str,
     pool_size: usize,
 ) -> (u16, oneshot::Sender<()>) {
-    let (port, listener) = free_port().await;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
-    let engine = gigastt::inference::Engine::load_with_pool_size(model_dir, pool_size).unwrap();
-    let config = gigastt::server::ServerConfig::local(port);
-    tokio::spawn(gigastt::server::run_with_config_listener(
-        engine,
-        config,
-        Some(shutdown_rx),
-        listener,
-    ));
-
-    wait_for_ready(port, Duration::from_secs(30)).await;
-    (port, shutdown_tx)
+    start_server_with_pool_and_limits(model_dir, pool_size, Default::default()).await
 }
 
 /// Start the server with the Prometheus metrics listener enabled on its own
@@ -237,15 +224,8 @@ pub async fn start_server_with_limits(
 
     let engine = gigastt::inference::Engine::load(model_dir).unwrap();
     let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
         limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        batch_pool_size: 0,
+        ..gigastt::server::ServerConfig::local(port)
     };
     tokio::spawn(gigastt::server::run_with_config_listener(
         engine,
@@ -271,17 +251,8 @@ pub async fn start_server_with_pool_and_limits(
 
     let engine = gigastt::inference::Engine::load_with_pool_size(model_dir, pool_size).unwrap();
     let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
         limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        // Batch pool falls back to the interactive pool, so `pool_size` is the
-        // single effective slot the `/v1/transcribe` batch path draws from.
-        batch_pool_size: 0,
+        ..gigastt::server::ServerConfig::local(port)
     };
     tokio::spawn(gigastt::server::run_with_config_listener(
         engine,
@@ -311,15 +282,9 @@ pub async fn start_server_with_jobs(
         ..Default::default()
     };
     let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
         limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
         batch_pool_size: batch_pool_size.max(1),
+        ..gigastt::server::ServerConfig::local(port)
     };
     tokio::spawn(gigastt::server::run_with_config_listener(
         engine,

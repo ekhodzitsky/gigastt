@@ -815,7 +815,7 @@ crates/gigastt/tests/benchmark/admission.rs | arguments | validate_corpus | 1	5
 crates/gigastt/tests/benchmark/admission.rs | function lines | self_test | 1	45
 crates/gigastt/tests/benchmark/admission.rs | function lines | validate_baseline | 1	44
 crates/gigastt/tests/benchmark/admission.rs | function lines | validate_corpus | 1	45
-crates/gigastt/tests/common/mod.rs | file lines | - | 1	567
+crates/gigastt/tests/common/mod.rs | file lines | - | 1	532
 crates/gigastt/tests/common/mod.rs | function lines | generate_stereo_wav_split | 1	42
 crates/gigastt/tests/e2e_admin_reload.rs | function lines | test_reload_bad_dir_keeps_old_engine | 1	50
 crates/gigastt/tests/e2e_admin_reload.rs | function lines | test_reload_does_not_drop_inflight_ws | 1	67
