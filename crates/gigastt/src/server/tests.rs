@@ -62,6 +62,23 @@ fn test_rate_limit_interval_formula() {
 }
 
 #[test]
+fn test_job_workers_respect_loaded_capacity_and_configured_limit() {
+    use gigastt_core::test_support::load_rnnt_engine;
+    use listen::job_workers;
+    let (single, dir) = mock_engine();
+    let mut engine = load_rnnt_engine(dir.path(), 3).unwrap();
+    assert_eq!(job_workers(&engine, 0), 1);
+    assert_eq!(job_workers(&engine, 4), 1);
+    engine.batch_pool = Some(load_rnnt_engine(dir.path(), 2).unwrap().pool);
+    assert_eq!(job_workers(&engine, 0), 1);
+    assert_eq!(job_workers(&engine, 1), 1);
+    assert_eq!(job_workers(&engine, 2), 2);
+    assert_eq!(job_workers(&engine, 4), 2);
+    engine.batch_pool = Some(single.pool);
+    assert_eq!(job_workers(&engine, 4), 1);
+}
+
+#[test]
 fn test_pool_checkout_timeout_clamping() {
     let mut config = ServerConfig::local(0);
     config.limits.pool_checkout_timeout_secs = 0;

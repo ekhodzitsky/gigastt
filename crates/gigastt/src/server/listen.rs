@@ -269,8 +269,12 @@ fn checked_job_context_builder(
     })
 }
 
-/// The CLI supplies the engine recipe and policy. The server owns the workers
-/// and drains them with the same tracker as interactive sessions.
+pub(super) fn job_workers(engine: &gigastt_core::inference::Engine, requested: usize) -> usize {
+    // A prebuilt or degraded engine may have fewer reserved slots than requested.
+    let batch = engine.batch_pool.as_ref();
+    batch.map_or(1, |pool| requested.max(1).min(pool.total()))
+}
+
 fn start_jobs(
     state: &http::AppState,
     batch_pool_size: usize,
@@ -280,9 +284,8 @@ fn start_jobs(
     if !limits.jobs_enabled {
         return None;
     }
-    let store: Arc<dyn jobs::JobStore> =
-        Arc::new(jobs::InMemoryJobStore::new(limits.as_ref().clone()));
-    let concurrency = batch_pool_size.max(1);
+    let store = Arc::new(jobs::InMemoryJobStore::new(limits.as_ref().clone()));
+    let concurrency = job_workers(&state.engine.load(), batch_pool_size);
     let max_retries = limits.jobs_retry;
     let shutdown = state.shutdown.clone();
     let queue = jobs::JobQueue::new(store.clone(), concurrency, max_retries, shutdown);
@@ -293,11 +296,7 @@ fn start_jobs(
     )
     .with_file_zero_context(file_zero_context);
     queue.spawn(executor, &state.tracker);
-    tracing::info!(
-        concurrency,
-        max_retries,
-        "asynchronous /v1/jobs API enabled"
-    );
+    tracing::info!(concurrency, max_retries, "/v1/jobs enabled");
     Some(http::JobServerState { store, queue })
 }
 
