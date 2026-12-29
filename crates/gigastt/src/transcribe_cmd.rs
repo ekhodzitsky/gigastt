@@ -63,20 +63,8 @@ pub(crate) struct OfflineEngineArgs {
     )]
     pub(crate) itn: ItnMode,
 
-    /// Contextual hotword biasing: path to a file of phrases to boost (one
-    /// phrase per line, optional `\t<weight>` suffix). Env: GIGASTT_HOTWORDS_FILE.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    pub(crate) hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon.
-    /// Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    pub(crate) hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens [default: 5.0].
-    /// Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    pub(crate) hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    pub(crate) hotwords: crate::HotwordArgs,
 
     /// Voice activity detection: skip silence before decoding. Env: GIGASTT_VAD.
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
@@ -152,9 +140,9 @@ impl OfflineEngineArgs {
             self.punctuation,
             self.punct_model_dir,
             self.itn,
-            self.hotwords_file,
-            self.hotwords_default,
-            self.hotwords_boost,
+            self.hotwords.hotwords_file,
+            self.hotwords.hotwords_default,
+            self.hotwords.hotwords_boost,
             self.vad,
             self.silero.vad_threshold,
             self.silero.vad_min_silence_ms,

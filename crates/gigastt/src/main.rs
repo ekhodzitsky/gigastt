@@ -160,6 +160,25 @@ struct DownloadArgs {
 }
 
 #[derive(clap::Args)]
+struct HotwordArgs {
+    /// Boost phrases from a file, one per line with an optional tab-separated weight.
+    /// Blank lines and lines beginning with `#` are ignored.
+    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
+    hotwords_file: Option<String>,
+
+    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
+    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
+    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
+    hotwords_default: bool,
+
+    /// Additive logit boost applied to hotword continuation tokens during
+    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
+    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
+    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
+    hotwords_boost: Option<f32>,
+}
+
+#[derive(clap::Args)]
 struct SileroArgs {
     /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
     /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
@@ -219,21 +238,8 @@ struct TranscribeArgs {
     )]
     itn: ItnMode,
 
-    /// Boost phrases from a file, one per line with an optional tab-separated weight.
-    /// Blank lines and lines beginning with `#` are ignored.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
-    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens during
-    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
-    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence before decoding. Off by
     /// default; downloads the Silero VAD model (MIT) on first use. Env:

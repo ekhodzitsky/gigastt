@@ -234,8 +234,12 @@ fn test_cli_transcribe_hotwords_flags() {
     ]);
     match cli.command {
         Commands::Transcribe(TranscribeArgs {
-            hotwords_file,
-            hotwords_default,
+            hotwords:
+                HotwordArgs {
+                    hotwords_file,
+                    hotwords_default,
+                    ..
+                },
             ..
         }) => {
             assert_eq!(hotwords_file, Some("hw.txt".to_string()));
