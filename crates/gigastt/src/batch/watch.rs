@@ -126,11 +126,8 @@ impl Watcher {
             Ok(()) => {
                 self.summary.processed += 1;
                 entry.status = WatchStatus::Done;
-                tracing::info!(
-                    processed = self.summary.processed,
-                    "done {}",
-                    path.display()
-                );
+                let processed = self.summary.processed;
+                tracing::info!(processed, "done {}", path.display());
             }
             Err(e) => {
                 self.summary.failed += 1;
@@ -148,15 +145,16 @@ pub async fn run_watch(
     transcribe: TranscribeFn,
     shutdown: CancellationToken,
 ) -> anyhow::Result<WatchSummary> {
+    anyhow::ensure!(
+        !opts.poll_interval.is_zero(),
+        "poll_interval must be positive"
+    );
     let ctx = Arc::new(ProcessCtx::prepare(&opts.batch, transcribe)?);
     let mut watcher = Watcher::default();
     watcher.register_backlog(&ctx)?;
-    tracing::info!(
-        backlog = watcher.known.len(),
-        poll_ms = opts.poll_interval.as_millis() as u64,
-        "watching {}",
-        ctx.dirs.input.display()
-    );
+    let backlog = watcher.known.len();
+    let poll_ms = opts.poll_interval.as_millis() as u64;
+    tracing::info!(backlog, poll_ms, "watching {}", ctx.dirs.input.display());
     let mut ticker = tokio::time::interval(opts.poll_interval);
     while !shutdown.is_cancelled() {
         tokio::select! {

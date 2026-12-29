@@ -337,20 +337,35 @@ async fn watch_until(
     result.unwrap()
 }
 
+fn watch_options(input: &Path, output: &Path, poll_interval: Duration) -> WatchOptions {
+    let mut batch = test_opts(input, output);
+    batch.concurrency = 1;
+    WatchOptions {
+        batch,
+        poll_interval,
+        settle_polls: 1,
+    }
+}
+
+#[tokio::test]
+async fn test_watch_rejects_zero_interval_before_creating_output() {
+    let (_tmp, input, output) = test_dirs();
+    let opts = watch_options(&input, &output, Duration::ZERO);
+    let stop = tokio_util::sync::CancellationToken::new();
+    stop.cancel();
+    let err = run_watch(&opts, ok_transcribe(), stop).await.unwrap_err();
+    assert!(err.to_string().contains("poll_interval"));
+    assert!(!output.exists());
+}
+
 #[tokio::test]
 async fn test_watch_processes_new_file_and_shuts_down() {
     let (_tmp, input, output) = test_dirs();
     // Pre-existing backlog file: watch must leave it alone.
     write_wav(&input.join("old.wav"));
 
-    let opts = WatchOptions {
-        batch: BatchOptions {
-            concurrency: 1,
-            ..test_opts(&input, &output)
-        },
-        poll_interval: Duration::from_millis(10),
-        settle_polls: 2,
-    };
+    let mut opts = watch_options(&input, &output, Duration::from_millis(10));
+    opts.settle_polls = 2;
     let summary = watch_until(&opts, &output.join("new.txt"), 0, || {
         write_wav(&input.join("new.wav"));
     })
@@ -366,15 +381,8 @@ async fn test_watch_skips_move_to_directory() {
     let done = input.join("done");
     std::fs::create_dir(&done).unwrap();
 
-    let opts = WatchOptions {
-        batch: BatchOptions {
-            move_to: Some(done.clone()),
-            concurrency: 1,
-            ..test_opts(&input, &output)
-        },
-        poll_interval: Duration::from_millis(10),
-        settle_polls: 1,
-    };
+    let mut opts = watch_options(&input, &output, Duration::from_millis(10));
+    opts.batch.move_to = Some(done.clone());
     // Keep polling after the move to catch accidental reprocessing.
     let summary = watch_until(&opts, &done.join("a.wav"), 10, || {
         write_wav(&input.join("a.wav"));
