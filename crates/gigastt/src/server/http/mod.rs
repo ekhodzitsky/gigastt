@@ -32,6 +32,7 @@ pub use health::{
 };
 
 // --- transcribe ---
+pub(super) use transcribe::resolve_file_input;
 pub use transcribe::{TranscribeResponse, transcribe};
 
 // --- stream ---

@@ -119,14 +119,7 @@ where
     if jobs.store.is_full().await {
         return Err(queue_full(limits));
     }
-    if params.channels.as_deref() == Some("split") && params.diarization == Some(true) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "channels=split and diarization=true are mutually exclusive",
-            "conflicting_modes",
-        ));
-    }
-
+    super::resolve_file_input(&params)?;
     params.export_format()?;
     let job = super::super::jobs::Job::queued(body, params);
     let created_at = job.created_at;

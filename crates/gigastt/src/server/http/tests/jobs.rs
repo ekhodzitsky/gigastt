@@ -36,20 +36,30 @@ async fn test_submit_job_disabled_is_404() {
 }
 
 #[tokio::test]
-async fn test_invalid_format_never_enqueues_or_masks_earlier_errors() {
+async fn test_invalid_job_options_never_enqueue_or_mask_earlier_errors() {
     let state = jobs_state(test_engine(), RuntimeLimits::default());
+    let conflict = "channels=split&diarization=true";
     for (query, body, code) in [
         ("", Bytes::new(), "empty_body"),
         ("format=bogus", Bytes::new(), "empty_body"),
+        ("codec=bogus", Bytes::new(), "empty_body"),
+        (conflict, short_wav(), "conflicting_modes"),
         (
-            "channels=split&diarization=true",
+            &format!("{conflict}&format=bogus"),
             short_wav(),
             "conflicting_modes",
         ),
         (
-            "channels=split&diarization=true&format=bogus",
+            &format!("{conflict}&codec=bogus"),
             short_wav(),
             "conflicting_modes",
+        ),
+        ("codec=bad&format=bogus", short_wav(), "unsupported_codec"),
+        ("codec=pcmu", short_wav(), "invalid_sample_rate"),
+        (
+            "codec=g722&sample_rate=44100",
+            short_wav(),
+            "invalid_sample_rate",
         ),
         ("format=bogus", short_wav(), "invalid_format"),
     ] {
@@ -168,7 +178,7 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
     );
     let submit = |query| submit_job(State(state.clone()), job_query(query), short_wav());
     submit("").await.unwrap();
-    for query in ["", "format=bogus"] {
+    for query in ["", "format=bogus", "codec=bogus"] {
         let error = submit(query).await.unwrap_err();
         assert_queue_full(error).await;
     }

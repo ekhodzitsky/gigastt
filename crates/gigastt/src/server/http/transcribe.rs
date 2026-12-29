@@ -118,11 +118,21 @@ fn diarization_notice(outcome: DiarizationOutcome) -> Option<DiarizationNotice> 
     }
 }
 
-/// Resolve the `?codec=` / `?sample_rate=` query pair into a raw-decode recipe.
-/// `Ok(None)` means no `codec` was given and the body is probed as a container
-/// as before. Validation is done up front so a malformed request fails with a
-/// 400 before a pool slot is reserved. Kept separate from the handler so the
-/// status codes are unit-testable without a model.
+/// REST and jobs reject conflicting channel modes before checking the raw codec.
+pub(in crate::server) fn resolve_file_input(
+    params: &ExportParams,
+) -> Result<Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>, ApiError> {
+    if params.channels.as_deref() == Some("split") && params.diarization == Some(true) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "channels=split and diarization=true are mutually exclusive",
+            "conflicting_modes",
+        ));
+    }
+    resolve_raw_codec(params)
+}
+
+/// Without a codec the body is probed as a container.
 pub(super) fn resolve_raw_codec(
     params: &ExportParams,
 ) -> Result<Option<(gigastt_core::inference::audio::TelephonyCodec, u32)>, ApiError> {
@@ -233,17 +243,7 @@ pub(super) async fn run_file_transcription(
     let limits = state.limits.load();
     validate_audio_body(&body, &limits)?;
 
-    let split_channels = params.channels.as_deref() == Some("split");
-    let request_diarization = params.diarization == Some(true);
-    if split_channels && request_diarization {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "channels=split and diarization=true are mutually exclusive",
-            "conflicting_modes",
-        ));
-    }
-
-    let raw_codec = resolve_raw_codec(params)?;
+    let raw_codec = resolve_file_input(params)?;
 
     // Keep a single engine snapshot across concurrent hot reloads.
     let engine = state.engine.load_full();
@@ -285,8 +285,8 @@ pub(super) async fn run_file_transcription(
     let file_opts = super::super::file_transcribe::FileTranscribeOpts {
         overrides,
         hotwords,
-        split_channels,
-        diarization: request_diarization,
+        split_channels: params.channels.as_deref() == Some("split"),
+        diarization: params.diarization == Some(true),
         raw_codec,
         abort: Some(abort.clone()),
         partial: Some(partial.clone()),
