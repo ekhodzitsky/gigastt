@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::super::metrics::MetricsRegistry;
+use super::super::{checkout::waiters, metrics::MetricsRegistry};
 use gigastt_core::inference::Engine;
 
 use super::state::AppState;
@@ -129,19 +129,13 @@ pub async fn health(State(state): State<Arc<AppState>>) -> Json<HealthResponse> 
     })
 }
 
-/// Sample the dedicated batch pool's availability / waiters when one exists
-/// (`--batch-pool-size > 0`). The batch pool has its own FIFO queue, so it can
-/// be saturated while the interactive pool reads healthy; exporting it under
-/// distinct gauges keeps batch-pool exhaustion observable instead of hidden.
-/// No-op when no batch pool was split off.
+/// Report dedicated batch capacity separately so a healthy interactive
+/// pool does not mask batch saturation.
 pub(crate) fn sample_batch_pool_gauges(reg: &MetricsRegistry, engine: &Engine) {
     if let Some(ref batch) = engine.batch_pool {
-        reg.gauge_set(
-            "gigastt_batch_pool_available",
-            &[],
-            batch.available() as i64,
-        );
-        reg.gauge_set("gigastt_batch_pool_waiters", &[], batch.waiters() as i64);
+        let available = batch.available();
+        reg.gauge_set("gigastt_batch_pool_available", &[], available as i64);
+        reg.gauge_set("gigastt_batch_pool_waiters", &[], waiters(batch) as i64);
     }
 }
 
@@ -163,7 +157,7 @@ pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
     let available = engine.pool.available();
     if let Some(ref reg) = state.metrics_registry {
         reg.gauge_set("gigastt_pool_available", &[], available as i64);
-        reg.gauge_set("gigastt_pool_waiters", &[], engine.pool.waiters() as i64);
+        reg.gauge_set("gigastt_pool_waiters", &[], waiters(&engine.pool) as i64);
         sample_batch_pool_gauges(reg, &engine);
     }
     if available == 0 {
@@ -200,7 +194,7 @@ pub async fn models(State(state): State<Arc<AppState>>) -> Json<ModelInfo> {
             &[],
             engine.pool.available() as i64,
         );
-        reg.gauge_set("gigastt_pool_waiters", &[], engine.pool.waiters() as i64);
+        reg.gauge_set("gigastt_pool_waiters", &[], waiters(&engine.pool) as i64);
         sample_batch_pool_gauges(reg, &engine);
     }
     let variant = engine.variant();

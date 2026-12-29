@@ -4,10 +4,9 @@ use arc_swap::ArcSwap;
 use axum::body::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::{TelephonyCodec, probe_duration_bytes};
-use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet, TranscribeResult};
+use gigastt_core::inference::{Engine, TranscribeResult};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tokio::sync::Semaphore;
 use tokio::time::{Duration, timeout};
 
 use super::super::config::RuntimeLimits;
@@ -18,16 +17,13 @@ use super::events::JobEvent;
 use super::queue::{JobExecution, broadcast_event};
 use super::store::{JobStatus, JobStore};
 
-/// Production executor: decodes audio to size the job, runs inference against
-/// the batch pool, and emits timer-based progress events.
+/// Batch inference executor with timer-based progress.
 #[derive(Clone)]
 pub struct RealJobExecutor {
     engine: Arc<ArcSwap<Engine>>,
     limits: Arc<ArcSwap<RuntimeLimits>>,
-    /// Server shutdown signal. A fired token flips the per-run abort flag so an
-    /// in-flight job releases its triplet at the next window during a drain.
+    /// Abort in-flight inference at the next window during shutdown.
     shutdown: tokio_util::sync::CancellationToken,
-    waiters: Arc<Semaphore>,
     file_zero_context: bool,
 }
 
@@ -40,37 +36,11 @@ impl RealJobExecutor {
         shutdown: tokio_util::sync::CancellationToken,
     ) -> Self {
         Self {
-            waiters: Arc::new(Semaphore::new(engine.load().pool_for_batch().total())),
             engine,
             limits,
             shutdown,
             file_zero_context: false,
         }
-    }
-
-    async fn reserve(
-        &self,
-        engine: &Arc<Engine>,
-    ) -> anyhow::Result<OwnedReservation<SessionTriplet>> {
-        // An earlier waiter can still be draining on a pre-reload engine.
-        let permit = loop {
-            if let Some(slot) = engine.pool_for_batch().try_checkout()? {
-                return Ok(slot.into_owned());
-            }
-            if let Ok(permit) = self.waiters.clone().try_acquire_owned() {
-                break permit;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        // Dropping checkout during handoff can lose a slot. Only the bounded
-        // waiter may outlive the caller, without retaining the upload or job.
-        let engine = engine.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            let slot = engine.pool_for_batch().checkout().await?;
-            anyhow::Ok(slot.into_owned())
-        })
-        .await?
     }
 
     pub(crate) fn with_file_zero_context(mut self, enabled: bool) -> Self {
@@ -195,7 +165,7 @@ impl JobExecution for RealJobExecutor {
                 biased;
                 _ = self.shutdown.cancelled() => return Err(GigasttError::Cancelled.into()),
                 _ = cancelled => return Err(GigasttError::Cancelled.into()),
-                result = timeout(wait, self.reserve(&engine)) => result,
+                result = timeout(wait, super::super::checkout::reserve(engine.pool_for_batch())) => result,
             };
             if abort.load(Ordering::Relaxed) || self.shutdown.is_cancelled() {
                 return Err(GigasttError::Cancelled.into());

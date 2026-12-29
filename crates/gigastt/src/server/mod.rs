@@ -3,6 +3,7 @@
 //! Single port serves both REST API (health, transcribe, SSE) and WebSocket.
 
 mod bootstrap;
+mod checkout;
 pub mod config;
 mod file_transcribe;
 pub mod http;
