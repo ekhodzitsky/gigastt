@@ -111,9 +111,15 @@ impl ExportParams {
 
     /// Missing hotwords inherit the engine biaser. An empty list disables it.
     pub(super) fn hotwords(&self) -> Option<HotwordOverride> {
-        self.hotwords
-            .as_ref()
-            .map(|raw| HotwordOverride::new(parse_hotwords_query(raw), self.hotwords_boost))
+        let phrases = self
+            .hotwords
+            .as_deref()?
+            .split(',')
+            .map(str::trim)
+            .filter(|phrase| !phrase.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Some(HotwordOverride::new(phrases, self.hotwords_boost))
     }
 
     pub(super) fn matches_variant(&self, loaded: gigastt_core::model::ModelVariant) -> bool {
@@ -123,13 +129,5 @@ impl ExportParams {
     }
 }
 
-/// Split a comma-separated `?hotwords=` value into trimmed non-empty phrases.
-/// Empty input (or only empty segments) yields an empty list, which the engine
-/// treats as force-off for this request.
-pub(super) fn parse_hotwords_query(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect()
-}
+#[cfg(test)]
+mod tests;

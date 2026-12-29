@@ -702,7 +702,6 @@ crates/gigastt/src/server/http/stream_watchdog.rs | inline test | test_disabled_
 crates/gigastt/src/server/http/stream_watchdog.rs | inline test | test_output_backpressure_suspends_inference_deadline_then_resumes | 1	1
 crates/gigastt/src/server/http/stream_watchdog.rs | inline test | test_terminal_success_prevents_timeout_after_final_is_queued | 1	1
 crates/gigastt/src/server/http/tests/error.rs | function lines | test_override_conflict_error_mapping | 1	48
-crates/gigastt/src/server/http/tests/export.rs | file lines | - | 1	439
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | file lines | - | 1	426
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | test_file_stream_timeout_closes_response_before_native_call_returns | 1	85
 crates/gigastt/src/server/http/tests/stream_backpressure.rs | function lines | test_rest_watchdog_cancels_stalled_inference_and_recovers_capacity | 1	97
@@ -888,7 +887,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | function lines | t
 scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test_speaker_revision_probe | 1	1
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
-crates/gigastt | crate lines | - | 1	16714
+crates/gigastt | crate lines | - | 1	16712
 crates/gigastt-core | crate lines | - | 1	43158
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1

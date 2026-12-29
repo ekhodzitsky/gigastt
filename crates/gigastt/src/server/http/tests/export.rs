@@ -1,15 +1,12 @@
 use super::*;
-use crate::server::file_input::parse_hotwords_query;
+
+fn query_params(url: &str) -> ExportParams {
+    Query::try_from_uri(&url.parse().unwrap()).unwrap().0
+}
 
 #[test]
 fn test_export_params_parse_codec_query() {
-    // Exercise the actual query extractor so the codec and rate reach
-    // validation together, even for headerless audio.
-    let uri: axum::http::Uri = "http://localhost/v1/transcribe?codec=pcmu&sample_rate=8000"
-        .parse()
-        .unwrap();
-    let axum::extract::Query(params) =
-        axum::extract::Query::<ExportParams>::try_from_uri(&uri).expect("codec query must parse");
+    let params = query_params("http://localhost/v1/transcribe?codec=pcmu&sample_rate=8000");
     assert_eq!(params.codec.as_deref(), Some("pcmu"));
     assert_eq!(params.sample_rate, Some(8000));
 }
@@ -345,12 +342,9 @@ async fn test_render_export_segments_ignored_for_srt() {
 
 #[test]
 fn test_export_params_deserialize_from_query() {
-    // The query-param shape drives format negotiation; confirm axum's Query
-    // extractor maps every field so the handler sees the caller's choices.
-    let uri: axum::http::Uri = "http://x/?format=srt&download=out.srt&max_chars_per_line=20&max_words_per_line=3&word_timestamps=true&segments=true&channels=split&diarization=true"
-        .parse()
-        .unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
+    let params = query_params(
+        "http://x/?format=srt&download=out.srt&max_chars_per_line=20&max_words_per_line=3&word_timestamps=true&segments=true&channels=split&diarization=true",
+    );
     assert_eq!(params.format.as_deref(), Some("srt"));
     assert_eq!(params.download.as_deref(), Some("out.srt"));
     assert_eq!(params.max_chars_per_line, Some(20));
@@ -363,14 +357,10 @@ fn test_export_params_deserialize_from_query() {
 
 #[test]
 fn test_export_params_default_empty_query() {
-    // No query params -> all None, which the handler maps to JSON defaults.
-    let uri: axum::http::Uri = "http://x/".parse().unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
+    let params = query_params("http://x/");
     assert!(params.format.is_none());
     assert!(params.download.is_none());
     assert!(params.max_chars_per_line.is_none());
-    // The per-request knob overrides default to absent so the handler falls
-    // back to the engine's boot policy (byte-unchanged response).
     assert!(params.punctuation.is_none());
     assert!(params.itn.is_none());
     assert!(params.vad.is_none());
@@ -381,23 +371,13 @@ fn test_export_params_default_empty_query() {
 
 #[test]
 fn test_transcribe_knob_params_deserialize_from_query() {
-    // `?punctuation=false&itn=false&vad=false&variant=rnnt` maps to
-    // `Some(false)`/`Some("rnnt")`, letting the handler override the boot
-    // policy per request.
-    let uri: axum::http::Uri = "http://x/?punctuation=false&itn=false&vad=false&variant=rnnt"
-        .parse()
-        .unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
+    let params = query_params("http://x/?punctuation=false&itn=false&vad=false&variant=rnnt");
     assert_eq!(params.punctuation, Some(false));
     assert_eq!(params.itn, Some(false));
     assert_eq!(params.vad, Some(false));
     assert_eq!(params.variant.as_deref(), Some("rnnt"));
 
-    // The `true` direction deserializes symmetrically.
-    let uri: axum::http::Uri = "http://x/?punctuation=true&itn=true&vad=true"
-        .parse()
-        .unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
+    let params = query_params("http://x/?punctuation=true&itn=true&vad=true");
     assert_eq!(params.punctuation, Some(true));
     assert_eq!(params.itn, Some(true));
     assert_eq!(params.vad, Some(true));
@@ -405,35 +385,15 @@ fn test_transcribe_knob_params_deserialize_from_query() {
 
 #[test]
 fn test_hotwords_query_param_parsing() {
-    // Comma-separated phrases + optional boost deserialize from the query
-    // string and map to HotwordOverride via ExportParams::hotwords.
-    let uri: axum::http::Uri =
-        "http://x/?hotwords=%D1%81%D0%B1%D0%B5%D1%80,%D1%82%D0%B8%D0%BD%D1%8C%D0%BA%D0%BE%D1%84%D1%84&hotwords_boost=3.5"
-            .parse()
-            .unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
+    let params = query_params(
+        "http://x/?hotwords=%D1%81%D0%B1%D0%B5%D1%80,%D1%82%D0%B8%D0%BD%D1%8C%D0%BA%D0%BE%D1%84%D1%84&hotwords_boost=3.5",
+    );
     assert_eq!(params.hotwords.as_deref(), Some("сбер,тинькофф"));
     assert_eq!(params.hotwords_boost, Some(3.5));
 
-    let hw = params.hotwords().expect("hotwords present");
-    assert_eq!(hw.phrases, vec!["сбер".to_string(), "тинькофф".to_string()]);
-    assert_eq!(hw.boost, Some(3.5));
-
-    // Absent hotwords → engine default (None), even if boost is set alone.
-    let uri: axum::http::Uri = "http://x/?hotwords_boost=9".parse().unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
-    assert!(params.hotwords().is_none());
-
-    // Empty key present → Some(empty) force-off.
-    let uri: axum::http::Uri = "http://x/?hotwords=".parse().unwrap();
-    let Query(params): Query<ExportParams> = Query::try_from_uri(&uri).unwrap();
-    let hw = params.hotwords().expect("key present means override");
-    assert!(hw.phrases.is_empty());
-
-    assert_eq!(
-        parse_hotwords_query(" сбер , , тинькофф "),
-        vec!["сбер".to_string(), "тинькофф".to_string()]
-    );
-    assert!(parse_hotwords_query("").is_empty());
-    assert!(parse_hotwords_query(",,,").is_empty());
+    let params = query_params("http://x/?hotwords_boost=9");
+    assert_eq!(params.hotwords_boost, Some(9.0));
+    assert!(params.hotwords.is_none());
+    let params = query_params("http://x/?hotwords=");
+    assert_eq!(params.hotwords.as_deref(), Some(""));
 }
