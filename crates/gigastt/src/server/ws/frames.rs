@@ -7,7 +7,7 @@ use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::SinkExt;
 use gigastt_core::inference::audio;
 use gigastt_core::inference::{
-    CommitPolicy, EndpointSilence, Engine, SessionTriplet, StreamingState,
+    CommitPolicy, EndpointMode, EndpointSilence, Engine, SessionTriplet, StreamingState,
 };
 use gigastt_core::protocol::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ServerMessage};
 use std::net::SocketAddr;
@@ -330,30 +330,80 @@ async fn initialize_stream_state<T: Send + 'static>(
     await_decode(handle, control).await
 }
 
-struct ConfigureError {
-    code: &'static str,
-    message: String,
+#[derive(Debug)]
+enum ConfigureError {
+    TooLate,
+    Protocol(String),
+    Silence(String),
+    Commit,
+    Rate(u32),
+    Mode(String),
 }
 
-fn parse_stream_options(
+impl ConfigureError {
+    async fn send(self, sink: &mut WsSink) -> Result<FrameOutcome> {
+        let outcome = if matches!(self, Self::Protocol(_)) {
+            FrameOutcome::Break
+        } else {
+            FrameOutcome::Continue
+        };
+        let (code, message) = match self {
+            Self::TooLate => (
+                "configure_too_late",
+                "Configure must be sent before first audio frame".into(),
+            ),
+            Self::Protocol(ver) => (
+                "unsupported_protocol_version",
+                format!(
+                    "Unsupported protocol version: {ver}. Supported: {MIN_PROTOCOL_VERSION} through {PROTOCOL_VERSION}"
+                ),
+            ),
+            Self::Silence(reason) => ("invalid_endpoint_silence_ms", reason),
+            Self::Commit => (
+                "invalid_commit_policy",
+                "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix".into(),
+            ),
+            Self::Rate(rate) => (
+                "invalid_sample_rate",
+                format!("Unsupported sample rate: {rate}Hz. Supported: {SUPPORTED_RATES:?}"),
+            ),
+            Self::Mode(mode) => (
+                "invalid_endpoint_mode",
+                format!("Unsupported endpoint_mode: {mode}. Supported: auto, assistant, manual"),
+            ),
+        };
+        let error = ServerMessage::Error {
+            message,
+            code: code.into(),
+            retry_after_ms: None,
+        };
+        send_server_message(sink, &error).await?;
+        Ok(outcome)
+    }
+}
+
+fn validate_configure(
+    started: bool,
+    version: Option<String>,
     silence_ms: Option<u32>,
     policy: Option<&str>,
 ) -> Result<(Option<EndpointSilence>, Option<CommitPolicy>), ConfigureError> {
+    if started {
+        return Err(ConfigureError::TooLate);
+    }
+    if let Some(ver) = version
+        && ![MIN_PROTOCOL_VERSION, "1.1", "1.2", PROTOCOL_VERSION].contains(&ver.as_str())
+    {
+        return Err(ConfigureError::Protocol(ver));
+    }
     let silence = silence_ms
         .map(EndpointSilence::new)
         .transpose()
-        .map_err(|error| ConfigureError {
-            code: "invalid_endpoint_silence_ms",
-            message: error.to_string(),
-        })?;
-    let Some(token) = policy else {
-        return Ok((silence, None));
-    };
-    let policy = CommitPolicy::parse_token(token).ok_or_else(|| ConfigureError {
-        code: "invalid_commit_policy",
-        message: "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix".into(),
-    })?;
-    Ok((silence, Some(policy)))
+        .map_err(|error| ConfigureError::Silence(error.to_string()))?;
+    let policy = policy
+        .map(|token| CommitPolicy::parse_token(token).ok_or(ConfigureError::Commit))
+        .transpose()?;
+    Ok((silence, policy))
 }
 
 /// Apply session overrides before the first audio frame.
@@ -381,62 +431,24 @@ pub(super) async fn handle_configure_message(
     else {
         return Ok(FrameOutcome::Continue);
     };
-    if input.started {
-        let error = ServerMessage::Error {
-            message: "Configure must be sent before first audio frame".into(),
-            code: "configure_too_late".into(),
-            retry_after_ms: None,
-        };
-        send_server_message(sink, &error).await?;
-        return Ok(FrameOutcome::Continue);
-    }
-    if let Some(ref ver) = protocol_version
-        && ![MIN_PROTOCOL_VERSION, "1.1", "1.2", PROTOCOL_VERSION].contains(&ver.as_str())
-    {
-        send_server_message(
-            sink,
-            &ServerMessage::Error {
-                message: format!(
-                    "Unsupported protocol version: {ver}. Supported: {} through {}",
-                    MIN_PROTOCOL_VERSION, PROTOCOL_VERSION
-                ),
-                code: "unsupported_protocol_version".into(),
-                retry_after_ms: None,
-            },
-        )
-        .await?;
-        return Ok(FrameOutcome::Break);
-    }
-    // Validate before changing any session fields or recreating its state.
-    let (endpoint_silence, commit_policy) =
-        match parse_stream_options(endpoint_silence_ms, commit_policy.as_deref()) {
-            Ok(options) => options,
-            Err(error) => {
-                let error = ServerMessage::Error {
-                    code: error.code.into(),
-                    message: error.message,
-                    retry_after_ms: None,
-                };
-                send_server_message(sink, &error).await?;
-                return Ok(FrameOutcome::Continue);
-            }
-        };
+    let (endpoint_silence, commit_policy) = match validate_configure(
+        input.started,
+        protocol_version,
+        endpoint_silence_ms,
+        commit_policy.as_deref(),
+    ) {
+        Ok(options) => options,
+        Err(error) => return error.send(sink).await,
+    };
+    // Legacy field errors are local. Bad rates allow other overrides, while
+    // a bad endpoint mode retains earlier changes and skips the VAD threshold.
+    let mode = endpoint_mode.map(|token| EndpointMode::parse_token(&token).ok_or(token));
     if let Some(rate) = sample_rate {
         if SUPPORTED_RATES.contains(&rate) {
             input.rate = Some(rate);
             tracing::info!("Client {peer} configured sample rate: {rate}Hz");
         } else {
-            send_server_message(
-                sink,
-                &ServerMessage::Error {
-                    message: format!(
-                        "Unsupported sample rate: {rate}Hz. Supported: {SUPPORTED_RATES:?}"
-                    ),
-                    code: "invalid_sample_rate".into(),
-                    retry_after_ms: None,
-                },
-            )
-            .await?;
+            ConfigureError::Rate(rate).send(sink).await?;
         }
     }
     #[cfg(feature = "diarization")]
@@ -475,27 +487,13 @@ pub(super) async fn handle_configure_message(
             tracing::info!("Client {peer} configured itn: {i}");
             state.itn = Some(i);
         }
-        if let Some(ref mode_s) = endpoint_mode {
-            match gigastt_core::inference::EndpointMode::parse_token(mode_s) {
-                Some(mode) => {
-                    tracing::info!("Client {peer} configured endpoint_mode: {mode_s}");
-                    state.endpoint_mode = mode;
-                }
-                None => {
-                    send_server_message(
-                        sink,
-                        &ServerMessage::Error {
-                            message: format!(
-                                "Unsupported endpoint_mode: {mode_s}. Supported: auto, assistant, manual"
-                            ),
-                            code: "invalid_endpoint_mode".into(),
-                            retry_after_ms: None,
-                        },
-                    )
-                    .await?;
-                    return Ok(FrameOutcome::Continue);
-                }
+        match mode {
+            Some(Ok(mode)) => {
+                tracing::info!(%peer, ?mode, "Configured endpoint mode");
+                state.endpoint_mode = mode;
             }
+            Some(Err(token)) => return ConfigureError::Mode(token).send(sink).await,
+            None => {}
         }
         if let Some(ms) = min_silence_ms {
             if engine.has_vad() {
