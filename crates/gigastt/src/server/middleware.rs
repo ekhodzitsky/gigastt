@@ -33,34 +33,27 @@ pub(crate) async fn http_metrics_middleware(
     let Some(registry) = state.metrics_registry.clone() else {
         return next.run(req).await;
     };
-    let method = req.method().clone();
-    observe_http_request(&registry, req, next, method.as_str()).await
+    http_request_metrics(State(registry), req, next).await
 }
 
-/// Request accounting for versioned servers, whose method label is bounded
-/// even when callers send arbitrary HTTP extension methods.
-#[cfg(v4_inference)]
+/// Both listeners collapse arbitrary HTTP extension methods into one label.
 pub(crate) async fn http_request_metrics(
     State(registry): State<Arc<super::metrics::MetricsRegistry>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let method = req.method().clone();
-    let label = match method.as_str() {
-        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => {
-            method.as_str()
-        }
+    let method = match req.method().as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        "CONNECT" => "CONNECT",
+        "OPTIONS" => "OPTIONS",
+        "TRACE" => "TRACE",
+        "PATCH" => "PATCH",
         _ => "other",
     };
-    observe_http_request(&registry, req, next, label).await
-}
-
-async fn observe_http_request(
-    registry: &super::metrics::MetricsRegistry,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-    method: &str,
-) -> Response {
     let start = std::time::Instant::now();
     let path = metric_path_label(req.uri().path());
     let response = next.run(req).await;
