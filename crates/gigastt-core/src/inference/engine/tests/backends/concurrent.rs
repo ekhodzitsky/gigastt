@@ -59,8 +59,8 @@ pub(super) fn deterministic() {
     };
     let padded = input();
     // Single-threaded reference output.
-    let reference = bridge::predict_f32(&model.0, "mel", &padded, &[1, N_MELS, N], "encoded")
-        .expect("reference predict");
+    let reference =
+        bridge::predict_f32(&model.0, &padded, &[1, N_MELS, N]).expect("reference predict");
 
     let mut handles = Vec::with_capacity(THREADS);
     for _ in 0..THREADS {
@@ -69,9 +69,8 @@ pub(super) fn deterministic() {
         handles.push(std::thread::spawn(move || {
             let mut outs = Vec::with_capacity(PER_THREAD);
             for _ in 0..PER_THREAD {
-                let (out, shape) =
-                    bridge::predict_f32(&model.0, "mel", &padded, &[1, N_MELS, N], "encoded")
-                        .expect("concurrent predict");
+                let (out, shape) = bridge::predict_f32(&model.0, &padded, &[1, N_MELS, N])
+                    .expect("concurrent predict");
                 outs.push((out, shape));
             }
             outs
