@@ -169,6 +169,91 @@ func TestDialSendsConfigureAndReceivesReady(t *testing.T) {
 	<-c.Done()
 }
 
+func TestUnsupportedRateRejectsHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		attempt int
+	}{{"initial", 1}, {"reconnect", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			disconnected := make(chan error, 1)
+			m := newMockServer(t, func(conn *websocket.Conn, n int) {
+				expectConfigure(t, conn)
+				r := readyPayload()
+				if n < tc.attempt {
+					writeJSON(t, conn, r)
+					return // Drop the connection and change rates on reconnect.
+				}
+				r["supported_rates"] = []int{48000}
+				writeJSON(t, conn, r)
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, err := conn.ReadMessage()
+				disconnected <- err
+			})
+			var ready atomic.Int32
+			closed := make(chan error, 1)
+			client, err := Dial(context.Background(), m.url, WithSampleRate(16000),
+				WithReconnect(time.Millisecond, time.Millisecond, 2),
+				WithHandlers(Handlers{
+					OnReady: func(Ready) { ready.Add(1) },
+					OnClose: func(err error) { closed <- err },
+				}))
+			if client != nil {
+				defer client.Close()
+			}
+			if tc.attempt == 2 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = waitFor(t, closed, "incompatible reconnect")
+			}
+			var se *ServerError
+			if !errors.As(err, &se) || se.Code != ErrCodeInvalidSampleRate || se.RetryAfterMs != nil {
+				t.Fatalf("expected permanent invalid_sample_rate, got %v", err)
+			}
+			if int(ready.Load()) != tc.attempt-1 || int(m.conns.Load()) != tc.attempt {
+				t.Fatalf("ready=%d connections=%d", ready.Load(), m.conns.Load())
+			}
+			err = waitFor(t, disconnected, "client disconnect")
+			var timeout interface{ Timeout() bool }
+			if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+				t.Fatalf("expected prompt client disconnect, got %v", err)
+			}
+		})
+	}
+}
+
+func TestLegacySampleRateCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rate  uint32
+		rates []int
+	}{
+		{"default", 0, []int{48000}},
+		{"omitted", 22050, nil},
+		{"empty", 22050, []int{}},
+		{"custom", 22050, []int{48000, 22050}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+				expectConfigure(t, conn)
+				r := readyPayload()
+				if tc.rates == nil {
+					delete(r, "supported_rates")
+				} else {
+					r["supported_rates"] = tc.rates
+				}
+				writeJSON(t, conn, r)
+				_, _, _ = conn.ReadMessage()
+			})
+			client, err := Dial(context.Background(), m.url, WithSampleRate(tc.rate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+		})
+	}
+}
+
 func TestPartialAndFinalDispatch(t *testing.T) {
 	m := newMockServer(t, func(conn *websocket.Conn, n int) {
 		expectConfigure(t, conn)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -75,9 +76,9 @@ func defaultConfig() config {
 // Option configures a Client.
 type Option func(*config)
 
-// WithSampleRate negotiates the input audio sample rate in Hz (one of the
-// server's supported_rates, e.g. 16000). When unset, the server default
-// (48000) applies.
+// WithSampleRate requests PCM input in Hz. Zero uses the server default.
+// If a nonempty supported_rates list excludes the requested rate, Dial or
+// reconnect fails with invalid_sample_rate before OnReady.
 func WithSampleRate(hz uint32) Option {
 	return func(c *config) { c.sampleRate = hz }
 }
@@ -472,6 +473,13 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 			}
 			if native := c.cfg.nativeV4; native != nil && (!matchesNativeV4(r, *native) || (native.multilingual && !validMultilingualReadyWire(raw))) {
 				return fail(nativeV4Mismatch())
+			}
+			if hz := c.cfg.sampleRate; c.cfg.nativeV4 == nil && hz != 0 &&
+				len(r.SupportedRates) > 0 && !slices.Contains(r.SupportedRates, hz) {
+				return fail(&ServerError{
+					Code:    ErrCodeInvalidSampleRate,
+					Message: fmt.Sprintf("requested %d Hz, server supports %v Hz", hz, r.SupportedRates),
+				})
 			}
 			// Clear the handshake deadline; the session has no read deadline.
 			if err := conn.SetReadDeadline(time.Time{}); err != nil {
