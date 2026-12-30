@@ -157,26 +157,18 @@ fn test_resample_with_cache_empty_clears_buffer() {
 #[test]
 fn test_resample_with_cache_zero_rate_clears_buffer() {
     let mut cache: Option<rubato::Async<f32>> = None;
-    let mut out = vec![9.0];
-    resample_with_cache(
-        vec![1.0, 2.0],
-        SampleRate(0),
-        SampleRate(16000),
-        &mut cache,
-        &mut out,
-    )
-    .unwrap();
-    assert!(out.is_empty());
-    let mut out2 = vec![9.0];
-    resample_with_cache(
-        vec![1.0, 2.0],
-        SampleRate(16000),
-        SampleRate(0),
-        &mut cache,
-        &mut out2,
-    )
-    .unwrap();
-    assert!(out2.is_empty());
+    for (from, to) in [(0, 16_000), (16_000, 0)] {
+        let mut out = vec![9.0];
+        resample_with_cache(
+            vec![1.0, 2.0],
+            SampleRate(from),
+            SampleRate(to),
+            &mut cache,
+            &mut out,
+        )
+        .unwrap();
+        assert!(out.is_empty());
+    }
 }
 
 #[test]
@@ -193,6 +185,17 @@ fn test_resample_with_cache_same_rate_passthrough() {
     )
     .unwrap();
     assert_eq!(out, input, "same rate must pass through unchanged");
+
+    // Passthrough preserves the original bits, even for non-finite samples.
+    let special = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0];
+    let rate = SampleRate(16_000);
+    resample_with_cache(special.to_vec(), rate, rate, &mut cache, &mut out).unwrap();
+    for samples in [out, resample(&special, rate, rate).unwrap()] {
+        assert_eq!(samples.len(), special.len());
+        for (sample, original) in samples.iter().zip(special) {
+            assert_eq!(sample.to_bits(), original.to_bits());
+        }
+    }
     assert!(
         cache.is_none(),
         "no resampler created for same-rate passthrough"
@@ -229,6 +232,46 @@ fn test_resample_with_cache_sanitizes_non_finite() {
     }
 }
 
+#[derive(Default)]
+struct CachedDownsampler {
+    cache: Option<rubato::Async<f32>>,
+    out: Vec<f32>,
+}
+
+impl CachedDownsampler {
+    fn feed(&mut self, input: Vec<f32>) -> &[f32] {
+        resample_with_cache(
+            input,
+            SampleRate(48_000),
+            SampleRate(16_000),
+            &mut self.cache,
+            &mut self.out,
+        )
+        .unwrap();
+        assert!(self.cache.is_some());
+        &self.out
+    }
+
+    fn capacity(&self) -> usize {
+        self.cache.as_ref().unwrap().input_frames_max()
+    }
+}
+
+fn stream_growing_frames(signal: &[f32]) -> Vec<f32> {
+    // Start at 10 ms and add 10 ms per frame, crossing the initial capacity.
+    let mut session = CachedDownsampler::default();
+    let mut remaining = signal;
+    let mut streamed = Vec::new();
+    let mut chunk = 480;
+    while !remaining.is_empty() {
+        let (frame, rest) = remaining.split_at(chunk.min(remaining.len()));
+        streamed.extend_from_slice(session.feed(frame.to_vec()));
+        remaining = rest;
+        chunk += 480;
+    }
+    streamed
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_resample_with_cache_growing_chunks_match_one_shot() {
@@ -247,30 +290,12 @@ fn test_resample_with_cache_growing_chunks_match_one_shot() {
     // Reference: one-shot resample of the whole signal in a single call.
     let reference = resample(&signal, SampleRate(48_000), SampleRate(16_000)).unwrap();
 
-    // Stream the same signal in strictly growing frames (10 ms @ 48 kHz,
-    // +10 ms per frame). Every growth step used to recreate the resampler,
-    // resetting its FIR history and fractional phase at each seam.
-    let mut cache: Option<rubato::Async<f32>> = None;
-    let mut out = Vec::new();
-    let mut streamed = Vec::new();
-    let mut pos = 0usize;
-    let mut chunk = 480usize;
-    while pos < signal.len() {
-        let end = (pos + chunk).min(signal.len());
-        resample_with_cache(
-            signal[pos..end].to_vec(),
-            SampleRate(48_000),
-            SampleRate(16_000),
-            &mut cache,
-            &mut out,
-        )
-        .unwrap();
-        streamed.extend_from_slice(&out);
-        pos = end;
-        chunk += 480;
-    }
+    let streamed = stream_growing_frames(&signal);
     assert!(streamed.iter().all(|s| s.is_finite()));
+    assert_no_seams(&reference, &streamed);
+}
 
+fn assert_no_seams(reference: &[f32], streamed: &[f32]) {
     // A recreated resampler drops the output-delay tail (~85 samples at
     // 3:1) per recreation, so the streamed length collapses vs one-shot.
     let len_diff = reference.len().abs_diff(streamed.len());
@@ -305,93 +330,39 @@ fn test_resample_with_cache_growing_chunks_match_one_shot() {
 #[test]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_resample_with_cache_growth_keeps_instance() {
-    let mut cache: Option<rubato::Async<f32>> = None;
-    let mut out = Vec::new();
-    let feed = |cache: &mut Option<rubato::Async<f32>>, out: &mut Vec<f32>, n: usize, seed: f32| {
-        let input: Vec<f32> = (0..n).map(|i| (i as f32 * seed).sin()).collect();
-        resample_with_cache(input, SampleRate(48_000), SampleRate(16_000), cache, out).unwrap();
-    };
-
-    // First frame fixes the resampler capacity.
-    feed(&mut cache, &mut out, 480, 0.01);
-    let capacity = cache.as_ref().unwrap().input_frames_max();
+    let mut session = CachedDownsampler::default();
+    let tone = |n: usize, seed: f32| (0..n).map(|i| (i as f32 * seed).sin()).collect();
+    session.feed(tone(480, 0.01));
+    let capacity = session.capacity();
     assert!(capacity >= 480);
 
-    // Growing frames must NOT change the capacity: a change means the
-    // resampler was recreated and its FIR state was lost.
-    feed(&mut cache, &mut out, 960, 0.02);
-    assert_eq!(
-        cache.as_ref().unwrap().input_frames_max(),
-        capacity,
-        "resampler recreated on frame growth"
-    );
-    feed(&mut cache, &mut out, 2_000, 0.03);
-    assert_eq!(cache.as_ref().unwrap().input_frames_max(), capacity);
-
-    // A frame larger than the initial capacity must also survive without
-    // recreation (fed through in capacity-sized pieces).
-    feed(&mut cache, &mut out, capacity + 1_001, 0.01);
-    assert_eq!(
-        cache.as_ref().unwrap().input_frames_max(),
-        capacity,
-        "oversized frame must be split, not trigger recreation"
-    );
-    assert!(out.iter().all(|s| s.is_finite()));
-
-    // A frame one sample over capacity splits into a full piece plus a
-    // 1-sample remainder (which defers its output via the fractional
-    // phase); this must succeed and keep the instance.
-    feed(&mut cache, &mut out, capacity + 1, 0.02);
-    assert_eq!(cache.as_ref().unwrap().input_frames_max(), capacity);
-    assert!(out.iter().all(|s| s.is_finite()));
+    // Oversized frames must preserve FIR history even with a one-sample remainder.
+    for (n, seed) in [
+        (960, 0.02),
+        (2000, 0.03),
+        (capacity + 1001, 0.01),
+        (capacity + 1, 0.02),
+    ] {
+        let output = session.feed(tone(n, seed));
+        assert!(output.iter().all(|s| s.is_finite()));
+        assert_eq!(
+            session.capacity(),
+            capacity,
+            "resampler recreated for {n} samples"
+        );
+    }
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_resample_with_cache_reuses_across_chunk_sizes() {
-    let mut cache: Option<rubato::Async<f32>> = None;
-    let mut out = Vec::new();
-    // First call creates the resampler.
-    let input1: Vec<f32> = (0..480).map(|i| (i as f32 * 0.01).sin()).collect();
-    resample_with_cache(
-        input1,
-        SampleRate(48000),
-        SampleRate(16000),
-        &mut cache,
-        &mut out,
-    )
-    .unwrap();
-    assert!(cache.is_some());
-    let len_first = out.len();
-    assert!(len_first > 0);
-
-    // Second call with the SAME chunk size reuses the cached resampler.
-    let input2: Vec<f32> = (0..480).map(|i| (i as f32 * 0.02).cos()).collect();
-    resample_with_cache(
-        input2,
-        SampleRate(48000),
-        SampleRate(16000),
-        &mut cache,
-        &mut out,
-    )
-    .unwrap();
-    assert!(cache.is_some());
-    assert!(!out.is_empty());
-
-    // Third call with a DIFFERENT chunk size resizes in place — the
-    // resampler is never recreated, so its FIR state survives.
-    let input3: Vec<f32> = (0..960).map(|i| (i as f32 * 0.01).sin()).collect();
-    resample_with_cache(
-        input3,
-        SampleRate(48000),
-        SampleRate(16000),
-        &mut cache,
-        &mut out,
-    )
-    .unwrap();
-    assert!(cache.is_some());
-    assert!(!out.is_empty());
-    for &s in &out {
-        assert!(s.is_finite());
+    let mut session = CachedDownsampler::default();
+    let first = (0..480).map(|i| (i as f32 * 0.01).sin()).collect();
+    let same = (0..480).map(|i| (i as f32 * 0.02).cos()).collect();
+    let larger = (0..960).map(|i| (i as f32 * 0.01).sin()).collect();
+    for input in [first, same, larger] {
+        let output = session.feed(input);
+        assert!(!output.is_empty());
+        assert!(output.iter().all(|s| s.is_finite()));
     }
 }

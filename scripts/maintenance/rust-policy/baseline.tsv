@@ -96,8 +96,6 @@ crates/gigastt-core/src/inference/audio/pcm_source/open.rs | arguments | from_ms
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	86
 crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | open | 1	42
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
-crates/gigastt-core/src/inference/audio/resample.rs | function lines | resample | 1	52
-crates/gigastt-core/src/inference/audio/resample.rs | function lines | resample_with_cache | 1	67
 crates/gigastt-core/src/inference/audio/stream/file_windows_tests.rs | function lines | zzz_streaming_decode_peak_instrument | 1	71
 crates/gigastt-core/src/inference/audio/stream/file_windows_tests.rs | inline test | test_file_windows_16k_geometry_matches_decode_words | 1	1
 crates/gigastt-core/src/inference/audio/stream/file_windows_tests.rs | inline test | test_file_windows_48k_stereo_matches_slice_over_drain | 1	1
@@ -114,9 +112,6 @@ crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | eager_o
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_decode_audio_bytes_truncated_opus_headers_only_still_errors | 1	44
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opura_stereo_multiframe_matches_unsplit_packets | 1	56
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opus_container_rate_tag_does_not_change_decoded_pcm | 1	95
-crates/gigastt-core/src/inference/audio/tests/resample.rs | function lines | test_resample_with_cache_growing_chunks_match_one_shot | 1	70
-crates/gigastt-core/src/inference/audio/tests/resample.rs | function lines | test_resample_with_cache_growth_keeps_instance | 1	41
-crates/gigastt-core/src/inference/audio/tests/resample.rs | function lines | test_resample_with_cache_reuses_across_chunk_sizes | 1	47
 crates/gigastt-core/src/inference/audio/tests/stream.rs | file lines | - | 1	784
 crates/gigastt-core/src/inference/audio/tests/stream.rs | function lines | benchmark_split_channel_decode | 1	59
 crates/gigastt-core/src/inference/audio/tests/stream.rs | function lines | test_dual_mono_detector_matches_batch_correlation | 1	67
@@ -559,7 +554,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	37761
+crates/gigastt-core | crate lines | - | 1	37749
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
