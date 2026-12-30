@@ -1,6 +1,9 @@
-use super::ServeArgs;
 use super::bind::is_loopback_host;
-use super::{build_limits, ensure_bind_allowed, ensure_metrics_bind_allowed, take_server_config};
+use super::startup::{
+    build_limits, jobs_override, make_engine_builder, take_server_config,
+    validate_stream_ctc_recipe,
+};
+use super::{ServeArgs, ensure_bind_allowed, ensure_metrics_bind_allowed};
 use crate::test_env::isolated_env_test;
 use gigastt::server::RuntimeLimits;
 
@@ -100,7 +103,7 @@ fn jobs_enabled(toml: &str, flag: Option<&str>) -> bool {
     let argv = ["gigastt", "serve"].into_iter().chain(flag);
     let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
     let serve = matches.subcommand_matches("serve").unwrap();
-    let jobs = super::jobs_override(serve, serve.get_flag("enable_jobs"));
+    let jobs = jobs_override(serve, serve.get_flag("enable_jobs"));
     limits_from_file(toml, jobs).unwrap().jobs_enabled
 }
 
@@ -266,7 +269,7 @@ fn ctc_recipe() -> gigastt::boot::EngineRecipe {
 #[test]
 fn test_stream_ctc_envelope_and_default_off() {
     let r = ctc_recipe();
-    assert!(super::validate_stream_ctc_recipe(&r, Some("/ctc")).is_ok());
+    assert!(validate_stream_ctc_recipe(&r, Some("/ctc")).is_ok());
     let mut invalid = Vec::new();
     let mut v = r.clone();
     v.pool_size = 2;
@@ -305,10 +308,10 @@ fn test_stream_ctc_envelope_and_default_off() {
     v.file_window_concurrency = 2;
     invalid.push(v);
     for r in invalid {
-        assert!(super::validate_stream_ctc_recipe(&r, Some("/ctc")).is_err());
-        assert!(super::validate_stream_ctc_recipe(&r, None).is_ok());
+        assert!(validate_stream_ctc_recipe(&r, Some("/ctc")).is_err());
+        assert!(validate_stream_ctc_recipe(&r, None).is_ok());
     }
-    assert!(super::validate_stream_ctc_recipe(&r, Some("")).is_err());
+    assert!(validate_stream_ctc_recipe(&r, Some("")).is_err());
 }
 
 #[test]
@@ -316,7 +319,7 @@ fn test_stream_ctc_boot_and_reload_fail_closed_on_missing_sidecar() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("not-downloaded");
     let path = path.to_str().unwrap();
-    let builder = super::make_engine_builder(ctc_recipe(), Some(path.into()));
+    let builder = make_engine_builder(ctc_recipe(), Some(path.into()));
     let reload = builder.clone();
     for build in [builder, reload] {
         let error = match build() {
