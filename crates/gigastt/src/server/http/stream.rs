@@ -59,10 +59,11 @@ pub(super) async fn send_stream_item<T>(
     delivered
 }
 
-/// Per-request text commitment for the native SSE endpoint.
+/// Native SSE mixes channels and does not provide speaker labels.
 #[derive(Default, serde::Deserialize)]
 pub struct StreamQuery {
     commit_policy: Option<String>,
+    channels: Option<String>,
 }
 
 /// Probe the container (optional duration ceiling) and open a lazy
@@ -240,17 +241,17 @@ pub async fn transcribe_stream(
     Query(query): Query<StreamQuery>,
     body: Bytes,
 ) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
-    let commit_policy = query
-        .commit_policy
-        .as_deref()
-        .map_or(Some(CommitPolicy::Auto), CommitPolicy::parse_token)
-        .ok_or_else(|| {
-            api_error(
-                StatusCode::BAD_REQUEST,
-                "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix",
-                "invalid_commit_policy",
-            )
-        })?;
+    let bad_request = StatusCode::BAD_REQUEST;
+    let policy = query.commit_policy.as_deref().unwrap_or("auto");
+    let Some(commit_policy) = CommitPolicy::parse_token(policy) else {
+        let msg = "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix";
+        return Err(api_error(bad_request, msg, "invalid_commit_policy"));
+    };
+    if query.channels.as_deref().is_some_and(|v| v != "mono") {
+        let msg =
+            "SSE supports mono only. Use /v1/transcribe?channels=split for separate speakers.";
+        return Err(api_error(bad_request, msg, "invalid_channels"));
+    }
     let limits = state.limits.load();
     let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
     let (chunks, upload_lifetime, mut reservation) =
