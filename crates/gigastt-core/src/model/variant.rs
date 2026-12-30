@@ -6,11 +6,7 @@ use std::path::Path;
 /// Multilingual CTC head ships from its own repo (see [`ModelVariant::hf_repo`]).
 pub(super) const HF_REPO: &str = "istupakov/gigaam-v3-onnx";
 
-/// Base URL of the pinned GitHub Release hosting the **pre-quantized** INT8
-/// model bundle (INT8 encoder + decoder + joiner + vocab, per variant). Lets
-/// integrators skip the ~844 MB FP32 encoder download AND the ~2-minute
-/// on-device quantization (and need no `protoc`). The release tag pins the
-/// revision; bump it together with the INT8 checksums when re-quantizing.
+/// Release of ready-to-use RNN-T bundles. Bump together with the INT8 pins.
 #[cfg(feature = "net")]
 pub(super) const PREQUANT_RELEASE_BASE: &str =
     "https://github.com/ekhodzitsky/gigastt/releases/download/models-v3-2026-10-09";
@@ -30,14 +26,8 @@ pub(super) const ANE_RELEASE_BASE: &str =
 #[cfg(feature = "ane")]
 pub const ANE_BUCKETS: &[usize] = &[512, 768, 1536, 3000];
 
-/// Per-bucket SHA-256 of the deterministic `.mlpackage.tar` published by
-/// `release-ane.yml`. Each digest is simultaneously the content-identity
-/// fingerprint and the download pin for that bucket's `.tar`.
-///
-/// Pinned to the `ane-v3-2026-06-24` release (built by `release-ane.yml`). On a
-/// re-release, refill each entry from the printed `SHA256SUMS.txt` and bump
-/// [`ANE_RELEASE_BASE`]'s tag in the same change. An empty string means "not
-/// published yet" and makes `ensure_ane_packages` bail for that bucket.
+/// SHA-256 per ANE bucket from release-ane.yml's SHA256SUMS.txt. Update
+/// with ANE_RELEASE_BASE. An empty digest rejects unpublished buckets.
 #[cfg(all(feature = "net", feature = "ane"))]
 pub(super) const ANE_TAR_CHECKSUMS: &[(usize, &str)] = &[
     (
@@ -201,28 +191,28 @@ impl ModelVariant {
         }
     }
 
-    /// Files downloaded from HuggingFace for this variant. RNN-T heads ship
-    /// encoder (FP32) + decoder + joiner + vocab, and the INT8 encoder is
-    /// generated locally. The Multilingual CTC head is encoder-only and ships a
-    /// ready-made INT8 encoder upstream, so it downloads that INT8 encoder + vocab
-    /// directly (no FP32 download, no on-device quantization).
+    /// HuggingFace downloads use FP32 encoders for RNN-T and INT8 for CTC.
     pub fn download_files(self) -> Vec<&'static str> {
-        match self {
-            ModelVariant::Rnnt | ModelVariant::E2eRnnt => vec![
-                self.encoder_file(),
-                self.decoder_file(),
-                self.joint_file(),
-                self.vocab_file(),
-            ],
-            ModelVariant::MlCtc | ModelVariant::MlCtcLarge => {
-                vec![self.encoder_int8_file(), self.vocab_file()]
-            }
+        if self.is_ctc() {
+            self.prequantized_files()
+        } else {
+            self.files_with_encoder(self.encoder_file())
         }
     }
 
-    /// HuggingFace repo hosting this variant's ONNX files. The RNN-T heads live
-    /// in the shared v3 repo; the Multilingual CTC head ships from istupakov's
-    /// dedicated `gigaam-multilingual-ctc-onnx` repo.
+    fn files_with_encoder(self, encoder: &'static str) -> Vec<&'static str> {
+        if self.is_ctc() {
+            return vec![encoder, self.vocab_file()];
+        }
+        vec![
+            encoder,
+            self.decoder_file(),
+            self.joint_file(),
+            self.vocab_file(),
+        ]
+    }
+
+    /// HuggingFace repository for the original model files.
     pub fn hf_repo(self) -> &'static str {
         match self {
             ModelVariant::Rnnt | ModelVariant::E2eRnnt => HF_REPO,
@@ -234,23 +224,28 @@ impl ModelVariant {
     /// Pinned SHA-256 checksum for a downloaded file, or `None` when no checksum
     /// is pinned for it. Verified against the canonical HuggingFace copies.
     pub fn checksum(self, filename: &str) -> Option<&'static str> {
-        let table = match self {
-            ModelVariant::Rnnt => RNNT_CHECKSUMS,
-            ModelVariant::E2eRnnt => E2E_RNNT_CHECKSUMS,
-            ModelVariant::MlCtc => ML_CTC_CHECKSUMS,
-            ModelVariant::MlCtcLarge => ML_CTC_LARGE_CHECKSUMS,
+        let pins = match self {
+            Self::Rnnt => RNNT_CHECKSUMS,
+            Self::E2eRnnt => E2E_RNNT_CHECKSUMS,
+            Self::MlCtc | Self::MlCtcLarge => {
+                return if filename == self.encoder_int8_file() {
+                    Some(self.encoder_int8_checksum())
+                } else {
+                    (filename == self.vocab_file()).then_some(ML_VOCAB_SHA256)
+                };
+            }
         };
-        table
-            .iter()
-            .find(|(name, _)| *name == filename)
-            .and_then(|(_, hash)| *hash)
+        [
+            (self.encoder_file(), pins.encoder),
+            (self.decoder_file(), pins.decoder),
+            (self.joint_file(), pins.joint),
+            (self.vocab_file(), pins.vocab),
+        ]
+        .into_iter()
+        .find_map(|(file, hash)| (file == filename).then_some(hash))
     }
 
-    /// SHA-256 of the pre-quantized INT8 encoder for this variant. For the RNN-T
-    /// heads this is gigastt's own quantizer output, published in the pinned
-    /// GitHub Release (`PREQUANT_RELEASE_BASE`); bump it together with the release
-    /// tag on re-quantization. For the Multilingual CTC head it is istupakov's
-    /// upstream INT8 encoder, downloaded directly from HuggingFace.
+    /// SHA-256 of the INT8 encoder from the pinned RNN-T release or upstream CTC repo.
     pub fn encoder_int8_checksum(self) -> &'static str {
         match self {
             ModelVariant::Rnnt => {
@@ -259,35 +254,18 @@ impl ModelVariant {
             ModelVariant::E2eRnnt => {
                 "16805903b102d8b27bb0253de044f25e33a8a5bf07fce0c4da4ac1a5a7544091"
             }
-            // Downloaded pre-quantized from istupakov's HuggingFace repo (not our
-            // GitHub Release); this is the SHA-256 of `multilingual_ctc.int8.onnx`.
             ModelVariant::MlCtc => {
                 "e08e27ae5669b39f0c378fae101bbbb9a80505f74f9b66719c309bf5b894a480"
             }
-            // SHA-256 of `multilingual_large_ctc.int8.onnx`, from
-            // istupakov/gigaam-multilingual-large-ctc-onnx.
             ModelVariant::MlCtcLarge => {
                 "b2ad9c38fc04197ba758105d33f7404fd13d977958722e0f49e3f3e22521f1c6"
             }
         }
     }
 
-    /// Files in the pre-quantized bundle published on GitHub Releases: the INT8
-    /// encoder (no FP32 download, no on-device quantization) plus the decoder,
-    /// joiner, and vocab. The engine runs from these alone — it prefers the INT8
-    /// encoder when present.
+    /// Ready-to-use bundle with the INT8 encoder, vocabulary and any RNN-T heads.
     pub fn prequantized_files(self) -> Vec<&'static str> {
-        match self {
-            ModelVariant::Rnnt | ModelVariant::E2eRnnt => vec![
-                self.encoder_int8_file(),
-                self.decoder_file(),
-                self.joint_file(),
-                self.vocab_file(),
-            ],
-            ModelVariant::MlCtc | ModelVariant::MlCtcLarge => {
-                vec![self.encoder_int8_file(), self.vocab_file()]
-            }
-        }
+        self.files_with_encoder(self.encoder_int8_file())
     }
 
     /// Pinned SHA-256 for a pre-quantized bundle file. The INT8 encoder uses
@@ -313,9 +291,7 @@ impl ModelVariant {
         })
     }
 
-    /// Stable model identifier surfaced by the REST API (`/health`,
-    /// `/v1/models`). Distinguishes the two heads so a client can tell which
-    /// one is actually loaded instead of always seeing the e2e id.
+    /// Stable model identifier for REST `/health` and `/v1/models`.
     pub fn model_id(self) -> &'static str {
         match self {
             ModelVariant::Rnnt => "gigaam-v3-rnnt",
@@ -325,8 +301,7 @@ impl ModelVariant {
         }
     }
 
-    /// Short variant token (`rnnt` / `e2e_rnnt`) — the value accepted by
-    /// `--model-variant` and echoed in the REST `variant` field.
+    /// Variant token shared by `--model-variant` and REST.
     pub fn as_str(self) -> &'static str {
         match self {
             ModelVariant::Rnnt => "rnnt",
@@ -370,76 +345,31 @@ impl std::str::FromStr for ModelVariant {
     }
 }
 
-/// SHA-256 checksums for the plain `rnnt` head's downloaded files.
+/// Match the files by role so a basename has only one definition.
+struct RnntChecksums {
+    encoder: &'static str,
+    decoder: &'static str,
+    joint: &'static str,
+    vocab: &'static str,
+}
+
 /// Computed from the canonical HuggingFace copies at `HF_REPO` on 2026-06-19.
-const RNNT_CHECKSUMS: &[(&str, Option<&str>)] = &[
-    (
-        "v3_rnnt_encoder.onnx",
-        Some("7ae7509c3f1128369564df0b00e2ee4950adf539de2392ac5c800a5bc04c7132"),
-    ),
-    (
-        "v3_rnnt_decoder.onnx",
-        Some("443c3b7bd42b453611618135d6b1e7d9467e5dd97c8a68501da4aa355750c0da"),
-    ),
-    (
-        "v3_rnnt_joint.onnx",
-        Some("fd1d02f45c2ad3d6b67cc149811ad794ab4b020ed49a0a9e2790a8619d1cddd8"),
-    ),
-    (
-        "v3_vocab.txt",
-        Some("a9143c30844d3c0bee3e9e927e4084774eb1b9eeaafc473b2c4521e4911a7c07"),
-    ),
-];
+const RNNT_CHECKSUMS: &RnntChecksums = &RnntChecksums {
+    encoder: "7ae7509c3f1128369564df0b00e2ee4950adf539de2392ac5c800a5bc04c7132",
+    decoder: "443c3b7bd42b453611618135d6b1e7d9467e5dd97c8a68501da4aa355750c0da",
+    joint: "fd1d02f45c2ad3d6b67cc149811ad794ab4b020ed49a0a9e2790a8619d1cddd8",
+    vocab: "a9143c30844d3c0bee3e9e927e4084774eb1b9eeaafc473b2c4521e4911a7c07",
+};
 
-/// SHA-256 checksums for the `e2e_rnnt` head's downloaded files.
-const E2E_RNNT_CHECKSUMS: &[(&str, Option<&str>)] = &[
-    (
-        "v3_e2e_rnnt_encoder.onnx",
-        Some("cd60b3764a832e8560ae6d3ad0b10adc1a42ffae412b9476f25620aae4f4a508"),
-    ),
-    (
-        "v3_e2e_rnnt_decoder.onnx",
-        Some("7b0a16d67fd2cb37061decc93c69e364a9ab27afee3c57495d55b1c974cf7231"),
-    ),
-    (
-        "v3_e2e_rnnt_joint.onnx",
-        Some("602ff7017a93311aad34df1437c8d7f49911353c13d6eae7a6ee7b041339465c"),
-    ),
-    (
-        "v3_e2e_rnnt_vocab.txt",
-        Some("39abae20e692998290c574e606f11a9edef2902a1995463fcff63d1490cf22b7"),
-    ),
-];
+const E2E_RNNT_CHECKSUMS: &RnntChecksums = &RnntChecksums {
+    encoder: "cd60b3764a832e8560ae6d3ad0b10adc1a42ffae412b9476f25620aae4f4a508",
+    decoder: "7b0a16d67fd2cb37061decc93c69e364a9ab27afee3c57495d55b1c974cf7231",
+    joint: "602ff7017a93311aad34df1437c8d7f49911353c13d6eae7a6ee7b041339465c",
+    vocab: "39abae20e692998290c574e606f11a9edef2902a1995463fcff63d1490cf22b7",
+};
 
-/// SHA-256 checksums for the GigaAM Multilingual CTC head's downloaded files
-/// (the pre-quantized INT8 encoder + vocab; it is encoder-only). Computed from
-/// the canonical copies at `istupakov/gigaam-multilingual-ctc-onnx` on
-/// 2026-07-17.
-const ML_CTC_CHECKSUMS: &[(&str, Option<&str>)] = &[
-    (
-        "multilingual_ctc.int8.onnx",
-        Some("e08e27ae5669b39f0c378fae101bbbb9a80505f74f9b66719c309bf5b894a480"),
-    ),
-    (
-        "multilingual_vocab.txt",
-        Some("4d130287892e1099fedfb3f93c4b4cf8a263151158801680b28977d1be4133f4"),
-    ),
-];
-
-/// SHA-256 checksums for the GigaAM Multilingual CTC *large* (600M) head's
-/// downloaded files (pre-quantized INT8 encoder + the shared vocab, which is
-/// byte-identical to the 220M head's). Computed from the canonical copies at
-/// `istupakov/gigaam-multilingual-large-ctc-onnx` on 2026-07-17.
-const ML_CTC_LARGE_CHECKSUMS: &[(&str, Option<&str>)] = &[
-    (
-        "multilingual_large_ctc.int8.onnx",
-        Some("b2ad9c38fc04197ba758105d33f7404fd13d977958722e0f49e3f3e22521f1c6"),
-    ),
-    (
-        "multilingual_vocab.txt",
-        Some("4d130287892e1099fedfb3f93c4b4cf8a263151158801680b28977d1be4133f4"),
-    ),
-];
+/// Shared by both multilingual CTC heads, verified on 2026-07-17.
+const ML_VOCAB_SHA256: &str = "4d130287892e1099fedfb3f93c4b4cf8a263151158801680b28977d1be4133f4";
 
 #[cfg(all(feature = "net", feature = "diarization"))]
 pub(super) const SPEAKER_HF_REPO: &str = "onnx-community/wespeaker-voxceleb-resnet34-LM";

@@ -46,9 +46,6 @@ crates/gigastt-core/src/model/download/ane.rs | function lines | ensure_ane_pack
 crates/gigastt-core/src/model/download/ane.rs | function lines | extract_ane_tar_atomic | 1	45
 crates/gigastt-core/src/model/download/fetch.rs | arguments | stream_to_partial_then_finalize_with_sink | 1	5
 crates/gigastt-core/src/model/download/fetch.rs | function lines | stream_to_partial_then_finalize_with_sink | 1	85
-crates/gigastt-core/src/model/gigaam_vad.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/model/gigaam_vad.rs | inline test | test_gigaam_vad_rejects_missing_wrong_and_symlink_graph | 1	1
-crates/gigastt-core/src/model/manifest.rs | function lines | from_raw | 1	42
 crates/gigastt-core/src/model/tests/ane.rs | function lines | test_fetch_offline_models_script_pins_match_crate_constants | 1	51
 crates/gigastt-core/src/model/tests/download.rs | file lines | - | 1	1198
 crates/gigastt-core/src/model/tests/download.rs | function lines | test_ensure_model_variant_standalone_pack_validation | 1	48
@@ -56,7 +53,6 @@ crates/gigastt-core/src/model/tests/download.rs | function lines | test_stream_t
 crates/gigastt-core/src/model/tests/download.rs | function lines | test_stream_to_partial_then_finalize_stream_error_removes_partial | 1	47
 crates/gigastt-core/src/model/tests/download.rs | function lines | test_versioned_markers_refuse_all_legacy_download_paths_without_fetch | 1	56
 crates/gigastt-core/src/model/tests/progress.rs | function lines | test_progress_event_ndjson_schema | 1	52
-crates/gigastt-core/src/model/variant.rs | file lines | - | 1	456
 crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	894
 crates/gigastt-core/src/model/versioned.rs | function lines | select | 1	44
 crates/gigastt-core/src/model/versioned.rs | function lines | validate_profile | 1	64
@@ -424,7 +420,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35823
+crates/gigastt-core | crate lines | - | 1	35731
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

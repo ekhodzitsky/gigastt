@@ -36,6 +36,15 @@ pub enum ModelPrecision {
     Fp32,
 }
 
+impl ModelPrecision {
+    fn validate(self, architecture: ModelVariant) -> Result<()> {
+        if self == Self::Fp32 && architecture != ModelVariant::E2eRnnt {
+            bail!("precision 'fp32' is supported only for architecture 'e2e_rnnt'");
+        }
+        Ok(())
+    }
+}
+
 /// Validated encoder selection, shared by preflight and engine loading.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedEncoder {
@@ -101,9 +110,7 @@ impl ModelManifest {
             .parse()
             .map_err(|e: String| anyhow::anyhow!("invalid architecture: {e}"))?;
 
-        if raw.precision == ModelPrecision::Fp32 && architecture != ModelVariant::E2eRnnt {
-            bail!("precision 'fp32' is supported only for architecture 'e2e_rnnt'");
-        }
+        raw.precision.validate(architecture)?;
 
         let encoder = normalize_required_basename("encoder", &raw.files.encoder)?;
         let vocab = normalize_required_basename("vocab", &raw.files.vocab)?;
@@ -112,17 +119,13 @@ impl ModelManifest {
         let joint = normalize_optional_basename("joint", raw.files.joint)?;
 
         if !architecture.is_ctc() {
-            if decoder.is_none() {
-                bail!(
-                    "manifest files.decoder is required for architecture '{}'",
-                    architecture.as_str()
-                );
-            }
-            if joint.is_none() {
-                bail!(
-                    "manifest files.joint is required for architecture '{}'",
-                    architecture.as_str()
-                );
+            for (field, file) in [("decoder", &decoder), ("joint", &joint)] {
+                if file.is_none() {
+                    bail!(
+                        "manifest files.{field} is required for architecture '{}'",
+                        architecture.as_str()
+                    );
+                }
             }
         }
 
@@ -141,21 +144,18 @@ impl ModelManifest {
     /// Legacy path hint: prefer a declared existing INT8 file.
     /// Engine loading uses the separately parsed precision configuration.
     pub fn preferred_encoder_path(&self, dir: &Path) -> PathBuf {
-        if let Some(ref int8_name) = self.files.encoder_int8 {
-            let int8 = dir.join(int8_name);
-            if int8.exists() {
-                return int8;
-            }
-        }
-        dir.join(&self.files.encoder)
+        self.existing_int8(dir)
+            .unwrap_or_else(|| dir.join(&self.files.encoder))
     }
 
     /// True when a declared INT8 file exists (legacy path hint).
     pub fn prefers_int8(&self, dir: &Path) -> bool {
-        self.files
-            .encoder_int8
-            .as_ref()
-            .is_some_and(|name| dir.join(name).exists())
+        self.existing_int8(dir).is_some()
+    }
+
+    fn existing_int8(&self, dir: &Path) -> Option<PathBuf> {
+        let path = dir.join(self.files.encoder_int8.as_ref()?);
+        path.exists().then_some(path)
     }
 
     /// Decoder path when configured (non-empty); `None` for CTC / empty.
@@ -232,9 +232,7 @@ impl ConfiguredManifest {
                 true,
             ),
             ModelPrecision::Fp32 => {
-                if self.manifest.architecture != ModelVariant::E2eRnnt {
-                    bail!("precision 'fp32' is supported only for architecture 'e2e_rnnt'");
-                }
+                self.precision.validate(self.manifest.architecture)?;
                 (self.manifest.files.encoder.as_str(), false)
             }
         };
