@@ -5,24 +5,26 @@
 use super::read_artifact_bytes;
 use super::{
     CHECKPOINT_SHA256, MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, MODEL_REVISION, PackArtifact,
-    PackFamily, PackHead, PackMode, PackProvenance, SCHEMA_VERSION, SOURCE_REPOSITORY,
-    SOURCE_REVISION, TensorElement, TranscriptStyle, hash_field, hash_provenance,
-    read_manifest_text, valid_basename, valid_digest, verify_artifact,
+    PackFamily, PackHead, PackMode, PackProvenance, SCHEMA_VERSION, TensorElement, TranscriptStyle,
+    both_styles, pack_identity, read_manifest_text,
 };
-use crate::{
-    model::ModelPrecision,
-    sha256::{Sha256, hex_lower},
-};
+#[cfg(test)]
+use super::{SOURCE_REPOSITORY, SOURCE_REVISION};
+use crate::model::ModelPrecision;
 use anyhow::{Context, Result, ensure};
+#[cfg(test)]
+use artifacts::STREAMING_ROLES;
 use serde::Deserialize;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 
 #[path = "streaming_abi.rs"]
 mod abi;
+mod artifacts;
 pub use abi::{V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES};
+use artifacts::{STREAMING_PINS, StreamingPin};
 
 /// Only the three qualified native future contexts are available.
 pub const V4_STREAMING_CONTEXTS_MS: &[u16] = &[160, 320, 640];
@@ -30,6 +32,13 @@ pub const V4_STREAMING_CONTEXTS_MS: &[u16] = &[160, 320, 640];
 pub const V4_STREAMING_LEFT_CONTEXT_FRAMES: usize = 32;
 /// Qualified fixed streaming timestamp interval (seconds per encoder frame).
 pub const V4_STREAMING_FRAME_SHIFT_SECONDS: f64 = 0.04;
+
+/// Both v4 streaming heads use the same encoder cache geometry.
+pub(super) fn valid_cache_context(future: &[u16], left: usize, schema: &str) -> bool {
+    future == V4_STREAMING_CONTEXTS_MS
+        && left == V4_STREAMING_LEFT_CONTEXT_FRAMES
+        && schema == "v4_zapformer_cache_v1"
+}
 
 /// Explicit native future-context selection. Changing it resets the stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,87 +166,6 @@ impl StreamingArtifactRole {
     }
 }
 
-const STREAMING_ROLES: [StreamingArtifactRole; 11] = [
-    StreamingArtifactRole::Frontend,
-    StreamingArtifactRole::Step,
-    StreamingArtifactRole::RawDecoder,
-    StreamingArtifactRole::RawJoint,
-    StreamingArtifactRole::RawTokenizer,
-    StreamingArtifactRole::E2eDecoder,
-    StreamingArtifactRole::E2eJoint,
-    StreamingArtifactRole::E2eTokenizer,
-    StreamingArtifactRole::OfficialStateManifest,
-    StreamingArtifactRole::OfficialManifestAlias,
-    StreamingArtifactRole::OfficialSavedConfig,
-];
-#[derive(Clone, Copy)]
-struct StreamingPin<'a> {
-    role: StreamingArtifactRole,
-    bytes: u64,
-    sha256: &'a str,
-}
-
-// Exact qualified official dynamic CPU FP32 batch-one exports from the pinned
-// checkpoint. The original JSON manifests and YAML are also verified as bytes;
-// their whole/advance graph locators are not imported or executed by this ABI.
-const STREAMING_PINS: [StreamingPin<'static>; 11] = [
-    StreamingPin {
-        role: StreamingArtifactRole::Frontend,
-        bytes: 3_228_802,
-        sha256: "5fd2b06f0a83b1206d88b2a32c5785bcdf261005cc176aa65b74c4d94ca3ac84",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::Step,
-        bytes: 948_135_265,
-        sha256: "75e57be63d3ed747d5e25985c86fbba406ad94b7dda7240659fa299598c3fac4",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::E2eDecoder,
-        bytes: 4_599_970,
-        sha256: "087ea392f825547ecc707e37f091d31ab211ec3ca2ee23dd86298d07621d4545",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::E2eJoint,
-        bytes: 2_712_938,
-        sha256: "4964b0a350f35c78da1d100705b83fe05dfdf95e8535b970192985385f366ed7",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::RawDecoder,
-        bytes: 4_599_970,
-        sha256: "2881cef81aa7f1e559293306bdbc2059be209065f6ce4ac45140b1c818cc8879",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::RawJoint,
-        bytes: 2_712_938,
-        sha256: "38815775659e398cf9b0d977b92707557f2dcaea73c482233b7d5c6fb86fe95f",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::E2eTokenizer,
-        bytes: 14_686,
-        sha256: "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::RawTokenizer,
-        bytes: 15_374,
-        sha256: "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::OfficialStateManifest,
-        bytes: 6_328,
-        sha256: "879597716d08ec7ad2631a87e5c5e18fc265cfc7fb33c729cb32223e69cfb372",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::OfficialManifestAlias,
-        bytes: 6_328,
-        sha256: "879597716d08ec7ad2631a87e5c5e18fc265cfc7fb33c729cb32223e69cfb372",
-    },
-    StreamingPin {
-        role: StreamingArtifactRole::OfficialSavedConfig,
-        bytes: 1_789,
-        sha256: "f7d32c94c7de7fe0e414232cf80caf0f16aaf3ff3581980cc73760737aa9185a",
-    },
-];
-
 /// Strict explicit streaming descriptor. The full-context descriptor parser
 /// is intentionally a different type and rejects this manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -305,58 +233,29 @@ impl StreamingPackDescriptor {
             "only the explicit CPU FP32 v4 cached streaming profile is qualified"
         );
         ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
+            both_styles(&self.styles),
             "streaming pack requires both distinct raw and e2e styles"
         );
         ensure!(
-            self.future_context_ms == V4_STREAMING_CONTEXTS_MS
-                && self.left_context_frames == V4_STREAMING_LEFT_CONTEXT_FRAMES
-                && self.state_schema == "v4_zapformer_cache_v1",
+            valid_cache_context(
+                &self.future_context_ms,
+                self.left_context_frames,
+                &self.state_schema
+            ),
             "unsupported v4 streaming context or state schema"
         );
-        let p = &self.provenance;
         ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL_REPOSITORY
-                && p.model_revision == MODEL_REVISION
-                && p.checkpoint_sha256 == CHECKPOINT_SHA256
-                && p.license == "MIT",
+            self.provenance
+                .matches(MODEL_REPOSITORY, MODEL_REVISION, CHECKPOINT_SHA256),
             "unqualified v4 streaming source/checkpoint provenance"
         );
         ensure!(
             self.external_data.is_empty(),
             "external ONNX data is not qualified by the streaming profile"
         );
-        ensure!(
-            self.artifacts.len() == STREAMING_ROLES.len(),
-            "streaming pack must declare exactly eleven artifact roles"
-        );
-        let mut names = BTreeSet::new();
-        for role in STREAMING_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .with_context(|| format!("missing streaming artifact role {}", role.as_str()))?;
-            ensure!(
-                valid_basename(&artifact.file),
-                "streaming artifact {} must use a safe basename",
-                role.as_str()
-            );
-            ensure!(
-                names.insert(artifact.file.to_ascii_lowercase()),
-                "duplicate streaming artifact basename"
-            );
-            ensure!(
-                artifact.bytes > 0 && valid_digest(&artifact.sha256),
-                "invalid size or SHA-256 for streaming artifact {}",
-                role.as_str()
-            );
-        }
-        Ok(())
+        self.validate_artifacts()
     }
+
     /// Verify fixed release pins and actual bytes of all eleven local roles.
     /// No network, runtime creation, legacy fallback or caller trust roots.
     pub fn validate_in_dir(&self, dir: &Path) -> Result<QualifiedV4StreamingPack> {
@@ -372,29 +271,7 @@ impl StreamingPackDescriptor {
             .canonicalize()
             .context("streaming model pack directory is unavailable")?;
         ensure!(dir.is_dir(), "streaming model pack path is not a directory");
-        for role in STREAMING_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .context("missing required streaming artifact")?;
-            let pin = pins
-                .iter()
-                .find(|p| p.role == role)
-                .context("missing qualified streaming artifact pin")?;
-            ensure!(
-                artifact.bytes == pin.bytes && artifact.sha256 == pin.sha256,
-                "artifact {} is not qualified by the v4 streaming profile",
-                role.as_str()
-            );
-        }
-        for role in STREAMING_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .context("missing required streaming artifact")?;
-            verify_artifact(&dir.join(&artifact.file), artifact)
-                .with_context(|| format!("invalid {} streaming artifact", role.as_str()))?;
-        }
+        self.verify_artifacts(&dir, pins)?;
         Ok(QualifiedV4StreamingPack {
             descriptor: self.clone(),
             dir,
@@ -402,15 +279,11 @@ impl StreamingPackDescriptor {
         })
     }
     fn content_identity(&self) -> String {
-        let mut hash = Sha256::new();
-        hash_field(&mut hash,b"gigastt/versioned-pack/schema-1/gigaam-v4/rnnt/raw+e2e/streaming/fp32/cpu/v4-rnnt-streaming-split-v1/160+320+640/left32/v4-zapformer-cache-v1");
-        hash_provenance(&mut hash, &self.provenance);
-        for (role, artifact) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &artifact.bytes.to_le_bytes());
-            hash_field(&mut hash, artifact.sha256.as_bytes());
-        }
-        hex_lower(&hash.finalize())
+        pack_identity(
+            b"gigastt/versioned-pack/schema-1/gigaam-v4/rnnt/raw+e2e/streaming/fp32/cpu/v4-rnnt-streaming-split-v1/160+320+640/left32/v4-zapformer-cache-v1",
+            &self.provenance,
+            self.artifacts.iter().map(|(role, artifact)| (role.as_str(), artifact)),
+        )
     }
 }
 
@@ -487,5 +360,4 @@ impl VerifiedV4StreamingGraph {
 }
 
 #[cfg(test)]
-#[path = "streaming_tests.rs"]
 mod tests;

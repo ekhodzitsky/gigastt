@@ -35,15 +35,6 @@ crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | namespac
 crates/gigastt-core/src/lexicon.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotword_pairs_unit_weight | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotwords_non_empty_and_unique | 1	1
-crates/gigastt-core/src/model/versioned.rs | file lines | - | 1	894
-crates/gigastt-core/src/model/versioned.rs | function lines | select | 1	44
-crates/gigastt-core/src/model/versioned.rs | function lines | validate_profile | 1	64
-crates/gigastt-core/src/model/versioned/ctc.rs | function lines | validate_profile | 1	54
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | function lines | validate_profile | 1	53
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test | test_v4_ctc_streaming_descriptor_rejects_wrong_profile_and_role_pins | 1	1
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test | test_v4_ctc_streaming_pack_exact_and_file_vocabulary | 1	1
-crates/gigastt-core/src/model/versioned/ctc_streaming.rs | inline test | test_v4_ctc_streaming_vocabulary_geometry | 1	1
 crates/gigastt-core/src/model/versioned/multilingual.rs | file lines | - | 1	487
 crates/gigastt-core/src/model/versioned/multilingual.rs | function lines | multilingual_v2_abi | 1	47
 crates/gigastt-core/src/model/versioned/multilingual.rs | function lines | parse_external_index | 1	60
@@ -54,19 +45,6 @@ crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_stream_abi_distinct_language_and_cache_roles | 1	1
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_descriptor_rejects_family_role_mode_and_index_conflicts | 1	1
 crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_exact_local_pack | 1	1
-crates/gigastt-core/src/model/versioned/streaming.rs | file lines | - | 1	491
-crates/gigastt-core/src/model/versioned/streaming.rs | function lines | validate_profile | 1	67
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | function lines | test_streaming_descriptor_is_separate_exact_profile | 1	52
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_descriptor_is_separate_exact_profile | 1	1
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_rejects_role_swaps_and_partial_manifest | 1	1
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_rejects_symlink_artifact | 1	1
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_pack_verifies_all_roles_and_rechecks_consumption | 1	1
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_streaming_profile_cache_and_outlet_contract | 1	1
-crates/gigastt-core/src/model/versioned/streaming_tests.rs | inline test | test_v4_streaming_pack_exact_local_bytes | 1	1
-crates/gigastt-core/src/model/versioned/tests.rs | file lines | - | 1	458
-crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_descriptor_rejects_unsupported_declared_contracts | 1	50
-crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_checks_all_artifact_bytes_and_selected_paths | 1	49
-crates/gigastt-core/src/model/versioned/tests.rs | function lines | test_versioned_pack_selection_rejects_unqualified_mode_precision_provider_and_batch | 1	49
 crates/gigastt-core/src/protocol/native_v4.rs | arguments | with_evidence_confidence | 1	5
 crates/gigastt-core/src/punctuation/mod.rs | arguments | label_word_range | 1	5
 crates/gigastt-core/src/punctuation/mod.rs | file lines | - | 1	440
@@ -402,7 +380,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35727
+crates/gigastt-core | crate lines | - | 1	35681
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

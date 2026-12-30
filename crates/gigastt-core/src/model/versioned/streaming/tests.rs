@@ -1,4 +1,5 @@
 use super::*;
+use crate::sha256::{Sha256, hex_lower};
 
 fn document(pins: &[StreamingPin<'_>]) -> String {
     let mut text = format!(
@@ -27,6 +28,23 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
         "2de9bb278f846885bd839415488d73e8aa61c2b177ce2804424491f5fa594694"
     );
     assert!(super::super::VersionedPackDescriptor::parse(&doc).is_err());
+    reject_profile_changes(&doc);
+    let missing = STREAMING_PINS
+        .iter()
+        .copied()
+        .filter(|p| p.role != StreamingArtifactRole::OfficialSavedConfig)
+        .collect::<Vec<_>>();
+    assert!(StreamingPackDescriptor::parse(&document(&missing)).is_err());
+    assert!(
+        StreamingPackDescriptor::parse(&format!(
+            "{doc}\n[artifacts.whole]\nfile=\"whole.onnx\"\nbytes=1\nsha256=\"{}\"\n",
+            "a".repeat(64)
+        ))
+        .is_err()
+    );
+}
+
+fn reject_profile_changes(doc: &str) {
     let contexts = "future_context_ms = [160, 320, 640]";
     for (old, new) in [
         ("schema_version = 1", "schema_version = 2"),
@@ -55,19 +73,6 @@ fn test_streaming_descriptor_is_separate_exact_profile() {
             "accepted {new}"
         );
     }
-    let missing = STREAMING_PINS
-        .iter()
-        .copied()
-        .filter(|p| p.role != StreamingArtifactRole::OfficialSavedConfig)
-        .collect::<Vec<_>>();
-    assert!(StreamingPackDescriptor::parse(&document(&missing)).is_err());
-    assert!(
-        StreamingPackDescriptor::parse(&format!(
-            "{doc}\n[artifacts.whole]\nfile=\"whole.onnx\"\nbytes=1\nsha256=\"{}\"\n",
-            "a".repeat(64)
-        ))
-        .is_err()
-    );
 }
 
 #[test]

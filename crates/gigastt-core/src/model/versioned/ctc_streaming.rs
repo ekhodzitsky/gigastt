@@ -1,15 +1,15 @@
 //! Pinned official dynamic FP32 CTC streaming profile.
+use super::ctc::{CHECKPOINT_SHA256, MODEL_REVISION};
+use super::streaming::valid_cache_context;
 use super::{
     MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, PackArtifact, PackFamily, PackHead, PackMode,
-    PackProvenance, SCHEMA_VERSION, SOURCE_REPOSITORY, SOURCE_REVISION, StreamingArtifactRole,
-    StreamingTensorSpec, TensorElement, TranscriptStyle, V4_STREAMING_CONTEXTS_MS,
-    V4_STREAMING_LEFT_CONTEXT_FRAMES, ctc_classes, hash_field, read_artifact_bytes,
+    PackProvenance, SCHEMA_VERSION, StreamingArtifactRole, StreamingTensorSpec, TensorElement,
+    TranscriptStyle, both_styles, ctc_classes, pack_identity, read_artifact_bytes,
     read_manifest_text, valid_basename, verify_artifact,
 };
-use crate::{
-    model::ModelPrecision,
-    sha256::{Sha256, hex_lower},
-};
+#[cfg(test)]
+use super::{SOURCE_REPOSITORY, SOURCE_REVISION};
+use crate::model::ModelPrecision;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -160,32 +160,30 @@ impl CtcStreamingPackDescriptor {
                 && self.precision == ModelPrecision::Fp32
                 && self.provider == "cpu"
                 && self.abi == "v4_ctc_streaming_split_v1"
-                && self.future_context_ms == V4_STREAMING_CONTEXTS_MS
-                && self.left_context_frames == V4_STREAMING_LEFT_CONTEXT_FRAMES
-                && self.state_schema == "v4_zapformer_cache_v1",
+                && valid_cache_context(
+                    &self.future_context_ms,
+                    self.left_context_frames,
+                    &self.state_schema
+                ),
             "unsupported v4 CTC streaming profile"
         );
         ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
+            both_styles(&self.styles),
             "v4 CTC streaming requires both styles"
         );
-        let p = &self.provenance;
         ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL_REPOSITORY
-                && p.model_revision == "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b"
-                && p.checkpoint_sha256
-                    == "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed"
-                && p.license == "MIT",
+            self.provenance
+                .matches(MODEL_REPOSITORY, MODEL_REVISION, CHECKPOINT_SHA256),
             "unqualified v4 CTC streaming provenance"
         );
         ensure!(
             self.external_data.is_empty() && self.artifacts.len() == PINS.len(),
             "v4 CTC streaming requires exactly seven roles without external data"
         );
+        self.validate_artifacts()
+    }
+
+    fn validate_artifacts(&self) -> Result<()> {
         let mut paths = BTreeSet::new();
         for (role, bytes, digest) in PINS {
             let a = self
@@ -223,25 +221,11 @@ impl CtcStreamingPackDescriptor {
         })
     }
     fn content_identity(&self) -> String {
-        let mut hash = Sha256::new();
-        hash_field(&mut hash, b"gigastt/versioned-pack/schema-1/gigaam-v4/ctc/raw+e2e/streaming/fp32/cpu/v4-ctc-streaming-split-v1/160+320+640/left32/v4-zapformer-cache-v1");
-        let p = &self.provenance;
-        for value in [
-            &p.source_repository,
-            &p.source_revision,
-            &p.model_repository,
-            &p.model_revision,
-            &p.checkpoint_sha256,
-            &p.license,
-        ] {
-            hash_field(&mut hash, value.as_bytes());
-        }
-        for (role, a) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &a.bytes.to_le_bytes());
-            hash_field(&mut hash, a.sha256.as_bytes());
-        }
-        hex_lower(&hash.finalize())
+        pack_identity(
+            b"gigastt/versioned-pack/schema-1/gigaam-v4/ctc/raw+e2e/streaming/fp32/cpu/v4-ctc-streaming-split-v1/160+320+640/left32/v4-zapformer-cache-v1",
+            &self.provenance,
+            self.artifacts.iter().map(|(role, artifact)| (role.as_str(), artifact)),
+        )
     }
 }
 
@@ -321,70 +305,4 @@ impl VerifiedV4CtcStreamingGraph {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn descriptor() -> String {
-        let mut text = format!(
-            "schema_version=1\nfamily=\"gigaam_v4\"\nhead=\"ctc\"\nstyles=[\"raw\",\"e2e\"]\nmode=\"streaming\"\nprecision=\"fp32\"\nprovider=\"cpu\"\nabi=\"v4_ctc_streaming_split_v1\"\nfuture_context_ms=[160,320,640]\nleft_context_frames=32\nstate_schema=\"v4_zapformer_cache_v1\"\n[provenance]\nsource_repository=\"{SOURCE_REPOSITORY}\"\nsource_revision=\"{SOURCE_REVISION}\"\nmodel_repository=\"{MODEL_REPOSITORY}\"\nmodel_revision=\"5b81216afa29c8b5a1a3e64c424c8416e18c1e5b\"\ncheckpoint_sha256=\"f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed\"\nlicense=\"MIT\"\n"
-        );
-        for (role, size, hash) in PINS {
-            let role = role.as_str();
-            text.push_str(&format!(
-                "[artifacts.{role}]\nfile=\"{role}.bin\"\nbytes={size}\nsha256=\"{hash}\"\n"
-            ));
-        }
-        text
-    }
-    #[test]
-    fn test_v4_ctc_streaming_descriptor_rejects_wrong_profile_and_role_pins() {
-        let text = descriptor();
-        let d = CtcStreamingPackDescriptor::parse(&text).unwrap();
-        assert_eq!(d.content_identity().len(), 64);
-        for (old, new) in [
-            ("head=\"ctc\"", "head=\"rnnt\""),
-            ("mode=\"streaming\"", "mode=\"full_context\""),
-            ("provider=\"cpu\"", "provider=\"cuda\""),
-            ("160,320,640", "160,240,640"),
-            ("raw_ctc.bin", "../raw_ctc.bin"),
-            ("raw_ctc.bin", "e2e_ctc.bin"),
-            (PINS[2].2, PINS[3].2),
-        ] {
-            assert!(
-                CtcStreamingPackDescriptor::parse(&text.replace(old, new)).is_err(),
-                "accepted {new}"
-            );
-        }
-        let temp = tempfile::tempdir().unwrap();
-        assert!(d.validate_in_dir(temp.path()).is_err());
-    }
-
-    #[test]
-    fn test_v4_ctc_streaming_vocabulary_geometry() {
-        for style in [TranscriptStyle::Raw, TranscriptStyle::E2e] {
-            let chars = vocabulary(style);
-            assert_eq!(chars.len() + 1, ctc_classes(style));
-            assert_eq!(chars[0], ' ');
-            assert_eq!(
-                chars.iter().copied().collect::<BTreeSet<_>>().len(),
-                chars.len()
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "requires exact local independently qualified CTC packs"]
-    fn test_v4_ctc_streaming_pack_exact_and_file_vocabulary() {
-        let stream = PathBuf::from(std::env::var("GIGASTT_V4_CTC_STREAMING_PACK").unwrap());
-        let file = PathBuf::from(std::env::var("GIGASTT_V4_CTC_PACK").unwrap());
-        let stream = QualifiedV4CtcStreamingPack::load(&stream).unwrap();
-        let file = super::super::QualifiedV4CtcPack::load(&file).unwrap();
-        assert_ne!(stream.identity(), file.identity());
-        for style in [TranscriptStyle::Raw, TranscriptStyle::E2e] {
-            assert_eq!(
-                stream.vocabulary(style).unwrap(),
-                file.vocabulary(style).unwrap()
-            );
-        }
-    }
-}
+mod tests;
