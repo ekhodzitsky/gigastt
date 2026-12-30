@@ -379,8 +379,8 @@ components:
           type: boolean
           description: >-
             Present and true only when a session cap or shutdown cut the
-            utterance. The final still carries the recognized text. Omitted
-            when false. Not a failed empty session.
+            utterance. The final keeps decoded text but may omit trailing
+            speech even with endpoint_reason "stop". Omitted when false.
         timestamp:
           type: number
           format: double

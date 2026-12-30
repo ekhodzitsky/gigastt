@@ -119,7 +119,7 @@ so long monologues stay one utterance for voice assistants.
 | `timestamp` | number | Unix time (seconds) when the segment was produced |
 | `is_final` | boolean | Mirrors the `type` discriminator (`true` in `final`) |
 | `speech_final` | boolean | Present and `true` only on true utterance ends; omitted on partials |
-| `truncated` | boolean | Present and `true` only when a session cap or shutdown cut the utterance. The `final` still carries the recognized text (`committed == text`). Omitted when false. This is not a failed empty session |
+| `truncated` | boolean | Present and `true` only when a session cap or shutdown cut the utterance. The `final` keeps decoded text (`committed == text`) but may omit trailing speech even with `endpoint_reason: "stop"`. Omitted when false. See [recovery](#session-and-frame-limits). |
 | `endpoint_reason` | string | Optional on finals: `vad` \| `blank` \| `stop` |
 | `confidence` | number | Segment-level confidence: the duration-weighted mean of `words[].confidence` (plain mean when all word durations are zero). Omitted when the segment has no words. It is an average of per-word softmax scores — not a calibrated probability |
 | `words[]` | object[] | Per-word detail; may be empty on flushed/empty finals |
@@ -304,17 +304,17 @@ Defaults; every limit is a CLI flag with a matching `GIGASTT_*` env var
 |---|---|---|
 | `--pool-size` | 2 | Concurrent inference sessions (edge / low-RAM: use `1`); the next connect waits up to 30 s, then `timeout` + `retry_after_ms` (WS) or 503 + `Retry-After` (REST). Pool > 1 costs RAM and can cost ~10–20% single-job RTF |
 | `--idle-timeout-secs` | 300 | No frames for 5 min → `idle_timeout` + close 1001. Streaming silence (quiet PCM) keeps the session alive — silence is still audio |
-| `--max-session-secs` | 3600 | Wall-clock cap → `max_session_duration_exceeded` + flushed `final` + close 1008. `0` disables |
+| `--max-session-secs` | 3600 | Wall-clock cap → truncated `final` → `max_session_duration_exceeded` → close 1008. `0` disables |
 | `--ws-frame-max-bytes` | 512 KiB | Larger frame → close 1009 |
 | `--inference-timeout-secs` | 600 | One hung inference run → `inference_timeout`, session ends |
 
-**Long sessions (interviews over an hour):** the 1-hour cap is the default, not
-a hard limit — raise `--max-session-secs` (or set `0`) and keep frames flowing
-so the idle timeout never trips. Reconnecting on the cap is also safe: the
-server flushes a `final` before closing, so nothing recognized is lost. See
-[troubleshooting](troubleshooting.md) for the failure scenarios these limits
-produce. In-process embedding is covered in [quickstarts](quickstarts.md);
-ONNX Runtime linking trade-offs are in [embedding-packaging](embedding-packaging.md).
+**Long sessions.** Keep audio for the current utterance. Send `stop` at a pause
+well before the cap and wait for the terminal `final`. If `truncated: true`,
+trailing words may be missing. Reconnect, wait for `ready`, repeat your
+`configure`, replay the interrupted utterance and send `stop`. Replace the
+incomplete text with the completed result to avoid duplicating words.
+See [troubleshooting](troubleshooting.md), [in-process quickstarts](quickstarts.md)
+and [ONNX Runtime linking](embedding-packaging.md).
 
 ## REST
 
