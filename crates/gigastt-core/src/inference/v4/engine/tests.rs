@@ -318,7 +318,7 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
         scores[7] = 0.1;
         Ok(vec![f32s(&[1, 8, 1, 1025], scores)])
     });
-    let mut state = decode::GreedyState::default();
+    let mut state = decode::GreedyState::new(1024);
     let result = rnnt(&correct, &invalid_score, None).block(&encoded, &mut state, None);
     assert!(matches!(result, Err(GigasttError::Inference { .. })));
     assert_eq!(state.frame_offset, 0);
@@ -356,7 +356,7 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
         }
         Ok(vec![logits(labels)])
     });
-    let mut state = decode::GreedyState::default();
+    let mut state = decode::GreedyState::new(1024);
     let head = rnnt(&predict, &join, None);
     let first = head.block(&encoded, &mut state, None).unwrap();
     assert!(first.tokens.is_empty());

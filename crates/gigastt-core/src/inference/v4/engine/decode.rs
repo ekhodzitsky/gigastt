@@ -220,13 +220,6 @@ pub(in crate::inference::v4) struct GreedyState {
     pub(in crate::inference::v4) prediction: Option<Prediction>,
     pub(in crate::inference::v4) frame_offset: usize,
 }
-impl Default for GreedyState {
-    fn default() -> Self {
-        // Fresh author prediction uses a zero embedding. The exact qualified
-        // ONNX decoder's blank embedding row is zero.
-        Self::new(BLANK)
-    }
-}
 impl GreedyState {
     fn commit(&mut self, token: usize) -> Result<(), GigasttError> {
         self.label = token;
@@ -239,6 +232,7 @@ impl GreedyState {
         Ok(())
     }
 
+    // The qualified predictor has a zero embedding at the blank label.
     pub(in crate::inference::v4) fn new(blank: usize) -> Self {
         Self {
             label: blank,
@@ -278,6 +272,9 @@ impl Rnnt<'_> {
             head: self,
             encoded,
             cancel,
+            predictor_calls: 0,
+            joint_calls: 0,
+            output: Trajectory::default(),
         };
         match self.multilingual {
             None => greedy_profile::<CLASSES, MAX_SYMBOLS>(block, state),
@@ -287,24 +284,31 @@ impl Rnnt<'_> {
     }
 }
 
+// Call limits reset for each block. The prediction cache lives in GreedyState.
 struct BlockScorer<'a> {
     head: &'a Rnnt<'a>,
     cancel: Option<&'a AtomicBool>,
     encoded: &'a Encoded,
+    predictor_calls: usize,
+    joint_calls: usize,
+    output: Trajectory,
 }
 
-fn join_scores<const CLASSES: usize>(
-    session: &dyn RuntimeSession,
-    window: Tensor,
-    prediction: &Prediction,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    let input = f32_tensor(&[1, HIDDEN, 1], prediction.values.clone())?;
-    let outputs = run_session(session, &[window, input], cancel)?;
-    let [joint]: [Tensor; 1] = outputs
-        .try_into()
-        .map_err(|_| inference_error(anyhow!("expected one v4 joiner output")))?;
-    f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax").map_err(inference_error)
+impl BlockScorer<'_> {
+    fn scores<const CLASSES: usize>(
+        &mut self,
+        prediction: &Prediction,
+        pos: usize,
+    ) -> Result<Vec<f32>, GigasttError> {
+        let window = self.encoded.window(pos)?;
+        let input = f32_tensor(&[1, HIDDEN, 1], prediction.values.clone())?;
+        let outputs = run_session(self.head.join, &[window, input], self.cancel)?;
+        self.joint_calls += 1;
+        let [joint]: [Tensor; 1] = outputs
+            .try_into()
+            .map_err(|_| inference_error(anyhow!("expected one v4 joiner output")))?;
+        f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax").map_err(inference_error)
+    }
 }
 
 fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize, usize, f64)>> {
@@ -323,40 +327,36 @@ fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize,
 }
 
 fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
-    block: BlockScorer<'_>,
+    mut block: BlockScorer<'_>,
     state: &mut GreedyState,
 ) -> Result<Trajectory, GigasttError> {
-    let encoded = block.encoded;
-    let cancel = block.cancel;
-    let cap = encoded.valid * (MAX_SYMBOLS + 1);
+    let cap = block.encoded.valid * (MAX_SYMBOLS + 1);
     let mut pos = 0;
     let mut repeat = 0;
-    let mut output = Trajectory::default();
-    let mut predictor_calls = 0;
-    let mut joint_calls = 0;
-    while pos < encoded.valid {
-        check_cancel(cancel)?;
+    while pos < block.encoded.valid {
+        check_cancel(block.cancel)?;
         let prediction = if let Some(cached) = &state.prediction {
             cached
         } else {
-            if predictor_calls >= cap {
+            if block.predictor_calls >= cap {
                 return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
             }
-            let p = predictor(block.head.predict, state, cancel)?;
-            predictor_calls += 1;
+            let p = predictor(block.head.predict, state, block.cancel)?;
+            block.predictor_calls += 1;
             #[cfg(test)]
-            output.trace.predict(state.label, pos, &p);
+            block.output.trace.predict(state.label, pos, &p);
             state.prediction.insert(p)
         };
-        if joint_calls >= cap {
+        if block.joint_calls >= cap {
             return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
         }
-        let logp =
-            join_scores::<CLASSES>(block.head.join, encoded.window(pos)?, prediction, cancel)?;
-        joint_calls += 1;
-        let count = WINDOW.min(encoded.valid - pos);
+        let logp = block.scores::<CLASSES>(prediction, pos)?;
+        let count = WINDOW.min(block.encoded.valid - pos);
         #[cfg(test)]
-        output.trace.join([pos, state.label, repeat, count], &logp);
+        block
+            .output
+            .trace
+            .join([pos, state.label, repeat, count], &logp);
         let rows = &logp.as_chunks::<CLASSES>().0[..count];
         let Some((delta, token, confidence)) = first_nonblank(rows).map_err(inference_error)?
         else {
@@ -366,7 +366,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
         };
         pos += delta;
         repeat = if delta == 0 { repeat + 1 } else { 1 };
-        output.tokens.push(V4Token {
+        block.output.tokens.push(V4Token {
             id: token,
             frame: state.frame_offset + pos,
             confidence,
@@ -377,7 +377,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
             repeat = 0;
         }
     }
-    check_cancel(cancel)?;
-    state.frame_offset += encoded.valid;
-    Ok(output)
+    check_cancel(block.cancel)?;
+    state.frame_offset += block.encoded.valid;
+    Ok(block.output)
 }
