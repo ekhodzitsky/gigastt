@@ -340,9 +340,8 @@ crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_block
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_multilingual | 1	5
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_multilingual_block | 1	6
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_profile | 1	5
-crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | predictor | 1	5
-crates/gigastt-core/src/inference/v4/engine/decode.rs | file lines | - | 1	431
-crates/gigastt-core/src/inference/v4/engine/decode.rs | function lines | greedy_profile | 1	115
+crates/gigastt-core/src/inference/v4/engine/decode.rs | file lines | - | 1	426
+crates/gigastt-core/src/inference/v4/engine/decode.rs | function lines | greedy_profile | 1	100
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes | 2	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes_with_gigaam_vad | 1	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes_with_limit | 1	5
@@ -841,7 +840,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	43051
+crates/gigastt-core | crate lines | - | 1	43046
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

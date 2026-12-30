@@ -201,6 +201,7 @@ pub(in crate::inference::v4) struct Trace {
     pub log_probs: Vec<f32>,
 }
 
+#[derive(Default)]
 pub(in crate::inference::v4) struct Trajectory {
     pub tokens: Vec<V4Token>,
     #[cfg(test)]
@@ -209,16 +210,14 @@ pub(in crate::inference::v4) struct Trajectory {
 
 fn predictor(
     session: &dyn RuntimeSession,
-    label: usize,
-    h: &[f32],
-    c: &[f32],
+    state: &GreedyState,
     cancel: Option<&AtomicBool>,
 ) -> Result<Prediction, GigasttError> {
-    let label = i64::try_from(label).map_err(|err| inference_error(err.into()))?;
+    let label = i64::try_from(state.label).map_err(|err| inference_error(err.into()))?;
     let inputs = [
         i64_tensor(&[1, 1], vec![label])?,
-        f32_tensor(&[1, 1, HIDDEN], h.to_vec())?,
-        f32_tensor(&[1, 1, HIDDEN], c.to_vec())?,
+        f32_tensor(&[1, 1, HIDDEN], state.h.clone())?,
+        f32_tensor(&[1, 1, HIDDEN], state.c.clone())?,
     ];
     let outputs = run_session(session, &inputs, cancel)?;
     let [pred, h, c]: [Tensor; 3] = outputs
@@ -259,6 +258,17 @@ impl Default for GreedyState {
     }
 }
 impl GreedyState {
+    fn commit(&mut self, token: usize) -> Result<(), GigasttError> {
+        self.label = token;
+        let prediction = self
+            .prediction
+            .take()
+            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 committed prediction")))?;
+        self.h = prediction.h;
+        self.c = prediction.c;
+        Ok(())
+    }
+
     pub(in crate::inference::v4) fn new(blank: usize) -> Self {
         Self {
             label: blank,
@@ -326,43 +336,37 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     let mut pos = 0;
     let mut repeat = 0;
     // Per-block counters; recurrent state, cached prediction and absolute offset remain session owned.
-    let GreedyState {
-        label,
-        h,
-        c,
-        prediction,
-        frame_offset,
-    } = state;
-    let mut tokens = Vec::new();
+    let mut output = Trajectory::default();
+    #[cfg(test)]
+    let trace = &mut output.trace;
     let mut predictor_calls = 0;
     let mut joint_calls = 0;
-    #[cfg(test)]
-    let mut trace = Trace::default();
     while pos < encoded.valid {
         check_cancel(cancel)?;
-        if prediction.is_none() {
+        if state.prediction.is_none() {
             if predictor_calls >= cap {
                 return Err(inference_error(anyhow::anyhow!(
                     "v4 predictor call cap exceeded"
                 )));
             }
-            let p = predictor(predict, *label, h, c, cancel)?;
+            let p = predictor(predict, state, cancel)?;
             predictor_calls += 1;
             #[cfg(test)]
             {
-                trace.predictor_inputs.push([*label, pos]);
+                trace.predictor_inputs.push([state.label, pos]);
                 trace.prediction.extend_from_slice(&p.values);
                 trace.h.extend_from_slice(&p.h);
                 trace.c.extend_from_slice(&p.c);
             }
-            *prediction = Some(p);
+            state.prediction = Some(p);
         }
         if joint_calls >= cap {
             return Err(inference_error(anyhow::anyhow!(
                 "v4 joiner call cap exceeded"
             )));
         }
-        let p = prediction
+        let p = state
+            .prediction
             .as_ref()
             .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 cached prediction")))?;
         let inputs = [
@@ -379,7 +383,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
         let count = WINDOW.min(encoded.valid - pos);
         #[cfg(test)]
         {
-            trace.joint_inputs.push([pos, *label, repeat, count]);
+            trace.joint_inputs.push([pos, state.label, repeat, count]);
             trace.log_probs.extend_from_slice(&logp);
         }
         let nonblank = logp
@@ -405,27 +409,18 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
                 "invalid selected v4 log-softmax confidence"
             )));
         }
-        tokens.push(V4Token {
+        output.tokens.push(V4Token {
             id: token,
-            frame: *frame_offset + pos,
+            frame: state.frame_offset + pos,
             confidence,
         });
-        *label = token;
-        let p = prediction
-            .take()
-            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 committed prediction")))?;
-        *h = p.h;
-        *c = p.c;
+        state.commit(token)?;
         if repeat >= MAX_SYMBOLS {
             pos += 1;
             repeat = 0;
         }
     }
     check_cancel(cancel)?;
-    *frame_offset += encoded.valid;
-    Ok(Trajectory {
-        tokens,
-        #[cfg(test)]
-        trace,
-    })
+    state.frame_offset += encoded.valid;
+    Ok(output)
 }
