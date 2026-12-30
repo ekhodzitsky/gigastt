@@ -270,19 +270,22 @@ pub(crate) async fn run_transcribe_batch(
 ) -> anyhow::Result<()> {
     let pool_size = selection.as_ref().map_or(args.engine.pool_size, |_| 1);
     let opts = build_batch_options(args.input_dir, args.output_dir, pool_size, args.output)?;
+    // The runner rechecks after creating any missing archive directories.
+    if let Some(archive) = &opts.move_to
+        && let Ok(dir) = archive.canonicalize()
+        && opts.input_dir.canonicalize()?.starts_with(dir)
+    {
+        anyhow::bail!("--move-to must not equal or contain the input directory");
+    }
     let transcribe = directory_transcribe_fn(args.engine, selection).await?;
     let summary = batch::run_batch(&opts, transcribe, ctrl_c_token()).await?;
-    tracing::info!(
-        processed = summary.processed,
-        failed = summary.failed,
-        skipped = summary.skipped,
-        "batch finished"
-    );
+    let (processed, failed, skipped) = (summary.processed, summary.failed, summary.skipped);
+    tracing::info!(processed, failed, skipped, "batch finished");
     if summary.interrupted {
         // Same contract as `download`: SIGINT exits 130.
         std::process::exit(130);
     }
-    if summary.failed > 0 {
+    if failed > 0 {
         std::process::exit(1);
     }
     Ok(())
@@ -301,13 +304,10 @@ pub(crate) async fn run_watch(
     };
     opts.validated_input_dir()?;
     let transcribe = directory_transcribe_fn(args.engine, selection).await?;
-    let summary = batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
-    tracing::info!(
-        processed = summary.processed,
-        failed = summary.failed,
-        "watch stopped"
-    );
-    if summary.failed > 0 {
+    let batch::WatchSummary { processed, failed } =
+        batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
+    tracing::info!(processed, failed, "watch stopped");
+    if failed > 0 {
         std::process::exit(1);
     }
     Ok(())

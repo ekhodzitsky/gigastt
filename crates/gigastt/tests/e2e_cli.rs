@@ -135,8 +135,6 @@ fn cli_serve_non_loopback_without_bind_all_fails() {
     );
 }
 
-// ─── model-gated: transcribe ────────────────────────────────────────────────
-
 fn transcribe_command(file: &str) -> Command {
     let mut cmd = Command::new(bin());
     cmd.env_remove("GIGASTT_OUTPUT")
@@ -184,14 +182,12 @@ fn cli_transcribe_json_stdout() {
 #[test]
 fn cli_transcribe_to_file_srt_with_hotwords() {
     let tmp = tempfile::tempdir().unwrap();
-    // Exercise parse_hotwords_file: a plain phrase, a weighted phrase, a comment
-    // and a blank line (the latter two must be ignored).
+    // Plain and weighted phrases, plus an ignored comment and blank line.
     let hw = tmp.path().join("hotwords.txt");
     std::fs::write(&hw, "гигачат\nсбербанк\t8.0\n# comment\n\n").unwrap();
     let outp = tmp.path().join("out.srt");
     let mut cmd = transcribe_command(FIXTURE);
-    cmd.args(["--format", "srt"])
-        .arg("--hotwords-file")
+    cmd.args(["--format", "srt", "--hotwords-file"])
         .arg(&hw)
         .args(["--hotwords-default", "--hotwords-boost", "6.0"]);
     let stdout = cmd.output().unwrap();
@@ -240,6 +236,10 @@ fn test_transcribe_invalid_paths_fail_before_model_setup() {
     for path in ["audio", "out/", "out/t.txt", "output.txt/t.txt"] {
         let args = ["transcribe", FIXTURE, "--output", path];
         assert_preflight_error(&args, 1, &["--output", path]);
+    }
+    for archive in ["audio", ".", "audio/.."] {
+        let args = ["transcribe-batch", "audio", "out", "--move-to", archive];
+        assert_preflight_error(&args, 1, &["--move-to must not equal or contain"]);
     }
     for cmd in ["transcribe-batch", "watch"] {
         for input in ["missing", "output.txt"] {
