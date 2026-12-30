@@ -112,12 +112,12 @@ fn transcribe_stereo(
     file: &str,
     guard: &mut SessionTriplet,
 ) -> anyhow::Result<TranscribeResult> {
-    let channels = audio::load_audio_channels(file)?;
-    let reason = match channels.len() {
-        0 => "no channels",
-        1 => "mono audio",
-        2 if audio::is_dual_mono(&channels) => "dual-mono audio",
-        2 => return Ok(engine.transcribe_channels(&channels, guard)?),
+    // Keep decoded channels only for this match so mono fallback can reopen the file without them.
+    let reason = match audio::load_audio_channels(file)?.as_slice() {
+        [] => "no channels",
+        [_] => "mono audio",
+        pair @ [_, _] if audio::is_dual_mono(pair) => "dual-mono audio",
+        pair @ [_, _] => return Ok(engine.transcribe_channels(pair, guard)?),
         _ => "more than two channels",
     };
     tracing::warn!(
