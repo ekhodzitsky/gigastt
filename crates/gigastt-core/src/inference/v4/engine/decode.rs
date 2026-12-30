@@ -223,10 +223,9 @@ pub(in crate::inference::v4) struct GreedyState {
 impl GreedyState {
     fn commit(&mut self, token: usize) -> Result<(), GigasttError> {
         self.label = token;
-        let prediction = self
-            .prediction
-            .take()
-            .ok_or_else(|| inference_error(anyhow!("missing v4 committed prediction")))?;
+        let Some(prediction) = self.prediction.take() else {
+            return Err(inference_error(anyhow!("missing v4 committed prediction")));
+        };
         self.h = prediction.h;
         self.c = prediction.c;
         Ok(())
@@ -297,9 +296,26 @@ struct BlockScorer<'a> {
 impl BlockScorer<'_> {
     fn scores<const CLASSES: usize>(
         &mut self,
-        prediction: &Prediction,
+        state: &mut GreedyState,
         pos: usize,
+        cap: usize,
     ) -> Result<Vec<f32>, GigasttError> {
+        check_cancel(self.cancel)?;
+        let prediction = if let Some(cached) = &state.prediction {
+            cached
+        } else {
+            if self.predictor_calls >= cap {
+                return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
+            }
+            let p = predictor(self.head.predict, state, self.cancel)?;
+            self.predictor_calls += 1;
+            #[cfg(test)]
+            self.output.trace.predict(state.label, pos, &p);
+            state.prediction.insert(p)
+        };
+        if self.joint_calls >= cap {
+            return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
+        }
         let window = self.encoded.window(pos)?;
         let input = f32_tensor(&[1, HIDDEN, 1], prediction.values.clone())?;
         let outputs = run_session(self.head.join, &[window, input], self.cancel)?;
@@ -334,23 +350,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     let mut pos = 0;
     let mut repeat = 0;
     while pos < block.encoded.valid {
-        check_cancel(block.cancel)?;
-        let prediction = if let Some(cached) = &state.prediction {
-            cached
-        } else {
-            if block.predictor_calls >= cap {
-                return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
-            }
-            let p = predictor(block.head.predict, state, block.cancel)?;
-            block.predictor_calls += 1;
-            #[cfg(test)]
-            block.output.trace.predict(state.label, pos, &p);
-            state.prediction.insert(p)
-        };
-        if block.joint_calls >= cap {
-            return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
-        }
-        let logp = block.scores::<CLASSES>(prediction, pos)?;
+        let logp = block.scores::<CLASSES>(state, pos, cap)?;
         let count = WINDOW.min(block.encoded.valid - pos);
         #[cfg(test)]
         block
