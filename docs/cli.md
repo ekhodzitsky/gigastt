@@ -352,7 +352,7 @@ gigastt transcribe [OPTIONS] <FILE>
     gigastt transcribe call.ulaw --codec pcmu --sample-rate 8000
 
 gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
-  Recursively transcribe every audio file (WAV, MP3, M4A, OGG, FLAC, WebM) under
+  Recursively transcribe audio files (WAV, MP3, M4A, OGG, .opus, FLAC, WebM) under
   INPUT_DIR, writing one `<stem>.<ext>` file per format into OUTPUT_DIR.
   Files are processed in parallel (--pool-size workers). Files already inside
   a --move-to directory are excluded from the scan. Batch rejects duplicate
@@ -403,7 +403,7 @@ gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
   or append after handoff. Polling cannot detect paused writes. Wait for the
   "watching" log before publishing. Earlier files are skipped. Ctrl-C drains
   active work. Conflicts keep the source. Never batch-process staging files.
-  Same options as transcribe-batch, plus:
+  Same file extensions (including .opus) and options as transcribe-batch, plus:
   --poll-interval-ms <MS>     Poll interval [default: 1000].
                               Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
   --settle-polls <N>          Identical polls required before scheduling a file

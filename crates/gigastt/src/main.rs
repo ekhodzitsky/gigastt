@@ -311,7 +311,7 @@ struct TranscribeArgs {
 
 #[derive(clap::Args)]
 struct TranscribeBatchArgs {
-    /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, FLAC, WebM)
+    /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, OPUS, FLAC, WebM)
     input_dir: String,
 
     /// Directory the `<stem>.<ext>` transcripts are written into
@@ -326,8 +326,8 @@ struct TranscribeBatchArgs {
 
 #[derive(clap::Args)]
 struct WatchArgs {
-    /// Publish closed files by atomic rename. With --delete-source or --move-to,
-    /// create INPUT_DIR/.ready first and publish only there. Startup backlog is skipped.
+    /// Atomically rename closed audio files (including .opus) into this directory.
+    /// For --delete-source or --move-to, create and use INPUT_DIR/.ready only. Startup backlog is skipped.
     input_dir: String,
 
     /// Directory the `<stem>.<ext>` transcripts are written into

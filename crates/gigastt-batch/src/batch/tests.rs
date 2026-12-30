@@ -49,40 +49,29 @@ async fn complete_batch(opts: &BatchOptions, transcribe: TranscribeFn) -> BatchS
 
 #[test]
 fn test_is_audio_file_accepts_supported_case_insensitive() {
-    assert!(is_audio_file(Path::new("a.wav")));
-    assert!(is_audio_file(Path::new("a.MP3")));
-    assert!(is_audio_file(Path::new("a.m4a")));
-    assert!(is_audio_file(Path::new("a.OGG")));
-    assert!(is_audio_file(Path::new("a.flac")));
-    // A folder of browser recordings is a plausible batch input, and every
-    // one of them carries this extension.
-    assert!(is_audio_file(Path::new("a.webm")));
+    for ext in ["wav", "MP3", "m4a", "OGG", "flac", "webm", "opus", "OpUs"] {
+        assert!(is_audio_file(Path::new(&format!("a.{ext}"))), "{ext}");
+    }
 }
 
 #[test]
 fn test_is_audio_file_rejects_other_extensions() {
-    assert!(!is_audio_file(Path::new("a.txt")));
-    assert!(!is_audio_file(Path::new("a.json")));
-    assert!(!is_audio_file(Path::new("a")));
-    assert!(!is_audio_file(Path::new(".wav")));
+    for name in ["a.txt", "a.json", "a", ".wav", "a.opus.part", "a.ulaw"] {
+        assert!(!is_audio_file(Path::new(name)), "{name}");
+    }
 }
 
 #[test]
 fn test_collect_audio_files_recurses_and_sorts() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write_wav(&root.join("b.wav"));
-    write_wav(&root.join("a.mp3"));
-    std::fs::write(root.join("notes.txt"), b"x").unwrap();
     std::fs::create_dir(root.join("sub")).unwrap();
-    write_wav(&root.join("sub").join("c.flac"));
-
-    let files = collect_audio_files(root).unwrap();
-    let names: Vec<_> = files
-        .iter()
-        .map(|p| p.file_name().unwrap().to_str().unwrap().to_string())
-        .collect();
-    assert_eq!(names, vec!["a.mp3", "b.wav", "c.flac"]);
+    let expected = ["a.mp3", "b.wav", "sub/c.flac", "sub/d.OpUs"].map(|name| root.join(name));
+    for path in expected.iter().rev() {
+        write_wav(path);
+    }
+    std::fs::write(root.join("notes.txt"), b"x").unwrap();
+    assert_eq!(collect_audio_files(root).unwrap(), expected);
 }
 
 #[test]
@@ -170,15 +159,16 @@ async fn test_empty_formats_rejected_before_batch_and_watch_side_effects() {
 #[tokio::test]
 async fn test_run_batch_writes_all_formats() {
     let (_tmp, input, output) = test_dirs();
-    write_wav(&input.join("one.wav"));
-    write_wav(&input.join("two.mp3"));
+    for name in ["one.wav", "two.mp3", "voice.opus"] {
+        write_wav(&input.join(name));
+    }
 
     let summary = complete_batch(&test_opts(&input, &output), ok_transcribe()).await;
 
-    assert_eq!(summary.processed, 2);
+    assert_eq!(summary.processed, 3);
     assert_eq!(summary.failed, 0);
     assert!(!summary.interrupted);
-    for stem in ["one", "two"] {
+    for stem in ["one", "two", "voice"] {
         let txt = std::fs::read_to_string(output.join(format!("{stem}.txt"))).unwrap();
         assert_eq!(txt, "привет мир");
         let json = std::fs::read_to_string(output.join(format!("{stem}.json"))).unwrap();
