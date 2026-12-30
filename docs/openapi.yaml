@@ -836,6 +836,8 @@ paths:
                 $ref: "#/components/schemas/JobSubmitResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/OverrideConflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "429":

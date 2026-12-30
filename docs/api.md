@@ -636,11 +636,11 @@ curl -X POST http://127.0.0.1:9876/v1/jobs \
 # {"job_id":"...","status":"queued","created_at":1712700000.5}
 ```
 
-The endpoint is disabled by default. Enable it with `--enable-jobs` or
-`GIGASTT_ENABLE_JOBS=1`. When disabled, all `/v1/jobs` paths return `404`.
-Jobs are in-memory: a cancel or a restart does not resume the upload.
-Measured limits and the client recipe are in
-[long recordings](long-recordings.md).
+All `/v1/jobs` paths return `404` by default. Enable jobs with `--enable-jobs` or `GIGASTT_ENABLE_JOBS=1`.
+Jobs reside in memory. Cancelled uploads and jobs interrupted by restart cannot resume.
+An unavailable model or VAD returns `409 variant_not_loaded` or `409 vad_not_loaded` without taking a slot.
+Workers recheck options at execution in case the model changed while queued.
+See [long recordings](long-recordings.md) for measured limits and client examples.
 The default-off server option `--jobs-file-zero-context` is limited to ordinary
 mono-routing jobs; its restrictions, fallback and cancellation behavior are
 described in [experimental jobs zero context](long-recordings.md#experimental-jobs-zero-context).
