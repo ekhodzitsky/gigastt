@@ -129,15 +129,15 @@ GIGASTT_SOAK_DURATION_SECS=300 \
   cargo test -p gigastt --test soak_test -- --ignored --test-threads=1
 ```
 
-Long-form stitch quality requires the RuLS corpus (a multi-gigabyte download):
+Exploratory stitch tests use RuLS (a multi-gigabyte download) and allow skips.
 
 ```sh
 python -m benchmark.research.corpora.russian.prepare_rulslib
-cargo test --release -p gigastt --test longform_quality -- --ignored --test-threads=1
+cargo test --release -p gigastt --test longform_quality -- --ignored --nocapture --test-threads=1
 ```
 
-Keep missing-corpus skips visible. Do not substitute a different corpus and
-retain the old acceptance claim. The stitch-cost limit is controlled by
+Run the [required RuLS gate](../crates/gigastt/tests/longform_quality/README.md)
+for acceptance. The stitch-cost limit is controlled by
 `GIGASTT_LONGFORM_MAX_STITCH_PP`; changing it needs an explained quality decision.
 See [long-form stitching](longform-stitching.md).
 

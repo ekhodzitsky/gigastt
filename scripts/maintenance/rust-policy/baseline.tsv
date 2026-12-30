@@ -807,13 +807,13 @@ crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_s
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_rest_transcribe | 1	64
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_ws_streaming | 1	76
 crates/gigastt/tests/load_test.rs | function lines | test_load_burst_20_connections | 1	70
-crates/gigastt/tests/longform_quality.rs | file lines | - | 1	1348
-crates/gigastt/tests/longform_quality.rs | function lines | continuous_corpus | 1	108
+crates/gigastt/tests/longform_quality.rs | file lines | - | 1	1340
+crates/gigastt/tests/longform_quality.rs | function lines | continuous_corpus | 1	100
 crates/gigastt/tests/longform_quality.rs | function lines | curve_rows | 1	89
 crates/gigastt/tests/longform_quality.rs | function lines | golos_concatenation | 1	45
 crates/gigastt/tests/longform_quality.rs | function lines | plan_blocks | 1	52
 crates/gigastt/tests/longform_quality.rs | function lines | test_encoder_length_degradation_curve | 1	57
-crates/gigastt/tests/longform_quality.rs | function lines | test_longform_stitch_cost | 1	257
+crates/gigastt/tests/longform_quality.rs | function lines | test_longform_stitch_cost | 1	247
 crates/gigastt/tests/oracle_gigaam.rs | function lines | test_rnnt_int8_matches_author_on_golos_00 | 1	49
 crates/gigastt/tests/soak_test.rs | function lines | test_soak_ws_continuous | 1	118
 docs/android.md | markdown lines | - | 1	278

@@ -297,21 +297,29 @@ fn wav_header(path: &Path) -> Option<(u32, u16, usize)> {
     None
 }
 
-/// Every maximal run of consecutive segment indices in the RuLS benchmark slice
-/// that is at least `min_secs` long, decoded and returned in a deterministic
-/// order.
-///
-/// RuLS (OpenSLR 96) is LibriVox-derived: `<book>_<chapter>_<reader>_<NNNN>.wav`,
-/// where consecutive `NNNN` are consecutive utterances of one chapter read by
-/// one narrator. Concatenating such a run reproduces a stretch of the original
-/// recording — same voice, same room, same channel, continuous prose — which is
-/// what makes the stitch the only thing that differs between the two decodes
-/// this file compares.
-///
-/// The manifest is a seeded 1000-utterance slice, so index runs have gaps; only
-/// gap-free runs are used, and each run is a separate item rather than being
-/// spliced across a gap.
-fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
+/// Pin all 1,000 filenames and references, including segments outside scored runs.
+fn verify_ruls(raw: &str, manifest: &Manifest, root: &Path) {
+    use sha2::{Digest, Sha256};
+    let hash: String = Sha256::digest(raw.replace("\r\n", "\n"))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        hash, "d47ac0b3ef049f53e8f6a11d825fc22ff960a78140e596cef9313255cbd64a1b",
+        "RuLS manifest or references changed"
+    );
+    for sample in &manifest.samples {
+        let path = root.join(&sample.filename);
+        assert!(
+            matches!(wav_header(&path), Some((16000, 1, 1..))),
+            "Missing or invalid RuLS audio: {}",
+            path.display()
+        );
+    }
+}
+
+/// Each gap-free run in the seeded RuLS slice is one item, in chapter/index order.
+fn continuous_corpus(min_secs: f64, required: bool) -> Result<Vec<Item>, String> {
     let manifest_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../benchmark/manifests/russian/ruls.json");
     let raw = std::fs::read_to_string(&manifest_path)
@@ -329,7 +337,9 @@ fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
         ));
     }
 
-    // Group by source prefix, keyed by segment index so runs come out sorted.
+    if required {
+        verify_ruls(&raw, &manifest, &root);
+    }
     let mut by_source: BTreeMap<&str, BTreeMap<u32, &Sample>> = BTreeMap::new();
     for sample in &manifest.samples {
         let name = Path::new(&sample.filename)
@@ -359,17 +369,7 @@ fn continuous_corpus(min_secs: f64) -> Result<Vec<Item>, String> {
     let mut items = Vec::new();
     let mut skipped_missing = 0usize;
     for (prefix, run) in runs {
-        let paths: Vec<PathBuf> = run
-            .iter()
-            .map(|(_, s)| {
-                let p = Path::new(&s.filename);
-                if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    root.join(p)
-                }
-            })
-            .collect();
+        let paths: Vec<_> = run.iter().map(|(_, s)| root.join(&s.filename)).collect();
         if paths.iter().any(|p| !p.exists()) {
             skipped_missing += 1;
             continue;
@@ -736,54 +736,40 @@ fn boundary_levels(item: &Item, blocks: &[(usize, usize)]) -> Vec<f64> {
         .collect()
 }
 
-// ---------------------------------------------------------------------------
-// 1. The gate: what the stitch costs
-// ---------------------------------------------------------------------------
+fn stitch_items(required: bool) -> Result<Vec<Item>, String> {
+    let min = std::env::var_os("GIGASTT_LONGFORM_MIN_ITEM_SECS");
+    let max = std::env::var_os("GIGASTT_LONGFORM_MAX_ITEMS");
+    if required {
+        assert!(min.is_none() && max.is_none(), "Unset RuLS run filters");
+    }
+    let min = min
+        .and_then(|s| s.to_str()?.parse().ok())
+        .unwrap_or(60.0f64);
+    let mut items = continuous_corpus(min.max(SINGLE_PASS_MAX_S + 1.0), required)?;
+    if let Some(count) = max
+        .and_then(|s| s.to_str()?.parse().ok())
+        .filter(|n| *n > 0)
+    {
+        items.truncate(count);
+    }
+    Ok(items)
+}
 
-/// Score the chunked path against a control that differs from it *only* in the
-/// stitch.
-///
-/// Both sides decode the same continuous buffer and are scored against the same
-/// reference. The chunked side is one `transcribe_file` call over the whole
-/// item, which takes the overlapping-window path. The baseline side decodes the
-/// item in blocks sized like a chunk window (~24 s, never over the 30 s
-/// single-pass threshold) cut only at segment boundaries, so every baseline
-/// decode is a single encoder pass over a comparable input length and no word is
-/// ever split by a cut.
-///
-/// What is left in the difference: the 2 s overlap, the time-cut stitch, and the
-/// fact that a chunk boundary lands wherever the clock says rather than at a
-/// pause. That is the honest stitch cost.
+/// Compare the full file to word-safe single-pass blocks over the same audio.
 #[ignore]
 #[test]
 fn test_longform_stitch_cost() {
-    let min_item_secs: f64 = std::env::var("GIGASTT_LONGFORM_MIN_ITEM_SECS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(60.0f64)
-        .max(SINGLE_PASS_MAX_S + 1.0);
-
-    let mut items = match continuous_corpus(min_item_secs) {
+    let required = std::env::var_os("GIGASTT_LONGFORM_REQUIRED").is_some();
+    let mut expected = include_str!("longform_quality/ruls-cases.txt").lines();
+    let items = match stitch_items(required) {
         Ok(items) => items,
+        Err(why) if required => panic!("{why}"),
         Err(why) => {
             eprintln!("SKIP test_longform_stitch_cost: {why}");
             return;
         }
     };
-    if let Some(max) = std::env::var("GIGASTT_LONGFORM_MAX_ITEMS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|n| *n > 0)
-    {
-        items.truncate(max);
-    }
 
-    // Corpus composition, self-reported so the provenance cannot drift from what
-    // actually ran. RuLS (OpenSLR 96) is LibriVox-derived; this slice is one
-    // author — Pushkin's «Поэмы» — read aloud, so every item is clean,
-    // single-speaker, audiobook Russian *verse*. The stitch cost measured here is
-    // the cost on that material and nothing else: it does not carry to
-    // spontaneous, conversational, multi-speaker, far-field, or noisy audio.
     let sources: std::collections::BTreeSet<&str> =
         items.iter().map(|i| i.source.as_str()).collect();
     let intake_secs: f64 = items.iter().map(Item::seconds).sum();
@@ -832,9 +818,7 @@ fn test_longform_stitch_cost() {
             item.seconds()
         );
 
-        // Plan the word-safe baseline blocks first, so an item whose utterance
-        // boundaries admit no tiling inside the length band is dropped from BOTH
-        // paths — the two aggregates always cover exactly the same audio.
+        // Exclude unscorable items from both sides of the comparison.
         let durations: Vec<f64> = item.segments.iter().map(Segment::seconds).collect();
         let Some(blocks) = plan_blocks(
             &durations,
@@ -884,6 +868,11 @@ fn test_longform_stitch_cost() {
         }
         let baseline = normalize_for_wer_naive(&baseline_text.join(" "));
 
+        if required {
+            assert_eq!(expected.next(), Some(item.label().as_str()));
+            assert!(!reference.is_empty() && !chunked.is_empty() && !baseline.is_empty());
+            eprintln!("RuLS scored {}", item.label());
+        }
         let ce = word_errors(&reference, &chunked);
         let be = word_errors(&reference, &baseline);
         if chunked == baseline {
@@ -915,6 +904,9 @@ fn test_longform_stitch_cost() {
         seams += ((item.seconds() - CHUNK_WINDOW_S) / stride).ceil().max(0.0) as usize;
     }
 
+    if required {
+        assert_eq!(expected.next(), None, "Missing RuLS case");
+    }
     assert!(ref_words > 0, "empty reference");
     assert!(
         scored > 0,
@@ -1055,7 +1047,7 @@ const CURVE_LENGTHS_S: [f64; 8] = [10.0, 20.0, 24.0, 30.0, 45.0, 60.0, 90.0, 120
 fn test_encoder_length_degradation_curve() {
     let longest = CURVE_LENGTHS_S.last().copied().unwrap_or(120.0);
 
-    let real = match continuous_corpus(longest) {
+    let real = match continuous_corpus(longest, false) {
         Ok(items) => items,
         Err(why) => {
             eprintln!("SKIP test_encoder_length_degradation_curve: {why}");
