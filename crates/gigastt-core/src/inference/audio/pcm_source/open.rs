@@ -1,62 +1,22 @@
+use super::super::decode::audio_track;
+use super::super::input::{Container, Input};
+use super::super::opus::{OPUS_DECODE_RATE, OpusStream};
+use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
+use super::super::{aac, resolve_budget, wave};
+use super::{ChannelSelect, PacketCodec, PacketSource, PcmSource, Source};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-
-use super::super::decode::{BytesMediaSource, audio_track};
-use super::super::opus::{OPUS_DECODE_RATE, OpusStream};
-use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
-use super::super::resolve_budget;
-use super::super::wave::{try_open_bytes, try_open_path};
-use super::{ChannelSelect, PcmSource, Source};
+use symphonia::core::formats::FormatReader;
 
 impl PcmSource {
-    /// Open a file: WAVE containers go through ryf; others through symphonia.
     pub(in super::super) fn open(
         path: &str,
         max_audio_secs: Option<f64>,
         channel: ChannelSelect,
     ) -> Result<Self> {
-        if let Some(wave) = try_open_path(path, channel, max_audio_secs)? {
-            return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
-        }
-        if let Some(aac) = super::super::aac::try_open_path(path, channel, max_audio_secs)? {
-            return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
-        }
-        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-        let unidentified = match super::super::unlace::UnlaceSource::probe(
-            std::fs::File::open(path)?,
-            max_audio_secs,
-        ) {
-            Ok(Some(stream)) => return Ok(Self::from_unlace(stream, channel)),
-            Ok(None) => None,
-            Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => {
-                Some(error)
-            }
-            Err(error) => return Err(error),
-        };
-        let file = std::fs::File::open(path)
-            .with_context(|| format!("Failed to open audio file: {path}"))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
-        let mut hint = Hint::new();
-        if let Some(ext) = std::path::Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-        {
-            hint.with_extension(ext);
-        }
-        Self::from_mss(
-            mss,
-            hint,
-            max_audio_secs,
-            channel,
-            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-            unidentified,
-        )
+        Input::Path(path).open(channel, max_audio_secs)
     }
 
     /// Open a shared, seekable bytes buffer without copying the container.
@@ -65,139 +25,79 @@ impl PcmSource {
         max_audio_secs: Option<f64>,
         channel: ChannelSelect,
     ) -> Result<Self> {
-        if let Some(wave) = try_open_bytes(data.clone(), channel, max_audio_secs)? {
-            return Ok(Self::new(Source::Wave(Box::new(wave)), channel));
-        }
-        if let Some(aac) = super::super::aac::try_open_bytes(data.clone(), channel, max_audio_secs)?
-        {
-            return Ok(Self::new(Source::Aac(Box::new(aac)), channel));
-        }
-        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-        let unidentified = match super::super::unlace::UnlaceSource::probe(
-            std::io::Cursor::new(data.clone()),
-            max_audio_secs,
-        ) {
-            Ok(Some(stream)) => return Ok(Self::from_unlace(stream, channel)),
-            Ok(None) => None,
-            Err(error) if error.is::<super::super::unlace::CodecIdentificationError>() => {
-                Some(error)
-            }
-            Err(error) => return Err(error),
-        };
-        let source = BytesMediaSource::new(data);
-        let mss = MediaSourceStream::new(Box::new(source), Default::default());
-        Self::from_mss(
-            mss,
-            Hint::new(),
-            max_audio_secs,
-            channel,
-            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-            unidentified,
-        )
+        Input::Bytes(data).open(channel, max_audio_secs)
     }
+}
 
-    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-    fn from_unlace(stream: super::super::unlace::UnlaceSource, channel: ChannelSelect) -> Self {
-        Self::new(
-            Source::Unlace {
-                stream: Box::new(stream),
+impl Input<'_> {
+    fn open(self, channel: ChannelSelect, limit: Option<f64>) -> Result<PcmSource> {
+        let wave = match &self {
+            Self::Path(path) => wave::try_open_path(path, channel, limit)?,
+            Self::Bytes(data) => wave::try_open_bytes(data.clone(), channel, limit)?,
+        };
+        if let Some(wave) = wave {
+            return Ok(PcmSource::new(Source::Wave(Box::new(wave)), channel));
+        }
+        let aac = match &self {
+            Self::Path(path) => aac::try_open_path(path, channel, limit)?,
+            Self::Bytes(data) => aac::try_open_bytes(data.clone(), channel, limit)?,
+        };
+        if let Some(aac) = aac {
+            return Ok(PcmSource::new(Source::Aac(Box::new(aac)), channel));
+        }
+        let source = match self.probe(limit, None)? {
+            Container::Packets(format) => {
+                Source::Packets(PacketSource::new(format, channel, limit)?)
+            }
+            #[cfg(not(feature = "legacy-webm-opus"))]
+            Container::Unlace(stream) => Source::Unlace {
+                stream,
                 resampler: Box::new(ResampleTo16k::new(SampleRate(OPUS_DECODE_RATE), None)),
                 pending: Vec::with_capacity(RESAMPLE_STAGING_FRAMES),
             },
-            channel,
-        )
-    }
-
-    /// Probe a container not handled by the preceding dedicated decoders and
-    /// set up the streaming decoder (or the
-    /// Opus `opura` fallback). Scalar params are copied out (and the non-Opus
-    /// decoder built) inside one borrow scope so the `FormatReader` is free to
-    /// move or be driven afterwards — the same shape as the whole-buffer
-    /// `decode_audio_inner`.
-    fn from_mss(
-        mss: MediaSourceStream<'static>,
-        hint: Hint,
-        max_audio_secs: Option<f64>,
-        channel: ChannelSelect,
-        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-        unidentified: Option<anyhow::Error>,
-    ) -> Result<Self> {
-        let format = symphonia::default::get_probe()
-            .probe(
-                &hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .context("Unsupported audio format")?;
-
-        #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-        super::super::unlace::require_non_opus_after_identification_error(&*format, unidentified)?;
-        let (track_id, sample_rate, channels, decoder_opt) = {
-            let (track, audio_params, sample_rate, channels) = audio_track(&*format)?;
-            let track_id = track.id;
-            // Opus is demuxed by symphonia but has no symphonia decoder; the
-            // `opura` fallback needs the `FormatReader`, so build no decoder
-            // here and take the packet-wise Opus branch below.
-            let decoder_opt = if audio_params.codec == CODEC_ID_OPUS {
-                None
-            } else {
-                Some(
-                    symphonia::default::get_codecs()
-                        .make_audio_decoder(audio_params, &AudioDecoderOptions::default())
-                        .context("Unsupported audio codec")?,
-                )
-            };
-            (track_id, sample_rate, channels, decoder_opt)
         };
+        Ok(PcmSource::new(source, channel))
+    }
+}
 
-        let (max_samples, limit_secs) = resolve_budget(max_audio_secs, sample_rate);
-
-        match decoder_opt {
-            None => {
-                // The budget and the resampler both count at the Opus decode
-                // rate (48 kHz). That is what the decoder emits. The container
-                // rate is the capture rate (OpusHead input rate, or a WebM
-                // SamplingFrequency a browser sets to the AudioContext rate)
-                // and is not the PCM rate (RFC 7845). Feeding it to the
-                // resampler leaves 48 kHz audio unresampled.
-                let (max_samples, limit_secs) = resolve_budget(max_audio_secs, OPUS_DECODE_RATE);
-                tracing::info!(
-                    "Audio (opus): container {sample_rate}Hz, decode {OPUS_DECODE_RATE}Hz, {channels}ch (streaming PCM)"
-                );
-                Ok(Self::new(
-                    Source::Opus {
-                        format,
-                        track_id,
-                        stream: Box::new(OpusStream::new(channels, channel)?),
-                        decoded_48k: 0,
-                        max_samples,
-                        limit_secs,
-                        resampler: Box::new(ResampleTo16k::new(SampleRate(OPUS_DECODE_RATE), None)),
-                        pending: Vec::with_capacity(RESAMPLE_STAGING_FRAMES),
-                    },
-                    channel,
-                ))
-            }
-            Some(decoder) => {
-                tracing::info!("Audio: {sample_rate}Hz, {channels}ch (streaming PCM)");
-                Ok(Self::new(
-                    Source::Streaming {
-                        format,
-                        decoder,
-                        track_id,
-                        sample_rate,
-                        source_frames: 0,
-                        max_samples,
-                        limit_secs,
-                        // No length hint: the windowed path never materializes the
-                        // whole 16 kHz stream, so it must not reserve for it.
-                        resampler: Box::new(ResampleTo16k::new(SampleRate(sample_rate), None)),
-                        interleaved: Vec::new(),
-                    },
-                    channel,
-                ))
-            }
-        }
+impl PacketSource {
+    fn new(
+        format: Box<dyn FormatReader>,
+        channel: ChannelSelect,
+        limit: Option<f64>,
+    ) -> Result<Self> {
+        let (track, params, sample_rate, channels) = audio_track(&*format)?;
+        let track_id = track.id;
+        // Opus always decodes at 48 kHz, even when the container advertises a
+        // different capture rate. Use the decode rate for both budget and FIR.
+        let (codec, sample_rate) = if params.codec == CODEC_ID_OPUS {
+            tracing::info!(
+                "Audio (opus): container {sample_rate}Hz, decode {OPUS_DECODE_RATE}Hz, {channels}ch (streaming PCM)"
+            );
+            let stream = Box::new(OpusStream::new(channels, channel)?);
+            let pending = Vec::with_capacity(RESAMPLE_STAGING_FRAMES);
+            (PacketCodec::Opus { stream, pending }, OPUS_DECODE_RATE)
+        } else {
+            let decoder = symphonia::default::get_codecs()
+                .make_audio_decoder(params, &AudioDecoderOptions::default())
+                .context("Unsupported audio codec")?;
+            tracing::info!("Audio: {sample_rate}Hz, {channels}ch (streaming PCM)");
+            let codec = PacketCodec::Native {
+                decoder,
+                interleaved: Vec::new(),
+            };
+            (codec, sample_rate)
+        };
+        let (max_samples, limit_secs) = resolve_budget(limit, sample_rate);
+        Ok(Self {
+            format,
+            track_id,
+            codec,
+            sample_rate,
+            source_frames: 0,
+            max_samples,
+            limit_secs,
+            resampler: Box::new(ResampleTo16k::new(SampleRate(sample_rate), None)),
+        })
     }
 }

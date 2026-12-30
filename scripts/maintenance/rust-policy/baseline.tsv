@@ -83,14 +83,6 @@ crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channe
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_packet_interleaved | 1	5
 crates/gigastt-core/src/inference/audio/opus.rs | function lines | decode_opus_channels_with_abort | 1	50
 crates/gigastt-core/src/inference/audio/opus/framing.rs | function lines | split_opus_packet | 1	127
-crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_aac | 1	45
-crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_opus | 1	71
-crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_streaming | 1	97
-crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_unlace | 1	53
-crates/gigastt-core/src/inference/audio/pcm_source/fill.rs | function lines | fill_wave | 1	45
-crates/gigastt-core/src/inference/audio/pcm_source/open.rs | arguments | from_mss | 1	5
-crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | from_mss | 1	86
-crates/gigastt-core/src/inference/audio/pcm_source/open.rs | function lines | open | 1	42
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
 crates/gigastt-core/src/inference/audio/stream/file_windows_tests.rs | function lines | zzz_streaming_decode_peak_instrument | 1	71
 crates/gigastt-core/src/inference/audio/stream/file_windows_tests.rs | inline test | test_file_windows_16k_geometry_matches_decode_words | 1	1
@@ -138,7 +130,6 @@ crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unidentified_c
 crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unknown_codec_falls_back_before_pcm_but_invalid_opus_does_not | 1	1
 crates/gigastt-core/src/inference/audio/vad_windows.rs | arguments | new | 1	5
 crates/gigastt-core/src/inference/audio/vad_windows.rs | function lines | fill_to | 1	44
-crates/gigastt-core/src/inference/audio/wave.rs | arguments | wave_source_from | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
@@ -550,7 +541,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	37729
+crates/gigastt-core | crate lines | - | 1	37498
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

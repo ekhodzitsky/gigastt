@@ -141,12 +141,14 @@ where
 }
 
 fn wave_source_from(
-    probe: ryf::WavProbe,
-    opts: DecodeOptions,
+    mut probe_src: ByteSource<'_>,
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
     build_source: impl FnOnce() -> Result<ByteSource<'static>, WavError> + Send + 'static,
 ) -> Result<WaveSource> {
+    let opts = decode_options(max_audio_secs, channel_mode(channel));
+    let probe = ryf::probe_with(&mut probe_src, &opts).map_err(map_ryf_err)?;
+    drop(probe_src);
     let sample_rate = probe.sample_rate;
     if sample_rate == 0 || sample_rate > MAX_SAMPLE_RATE {
         anyhow::bail!("Unsupported sample rate: {sample_rate}Hz");
@@ -179,15 +181,14 @@ pub(super) fn try_open_bytes(
     if !ryf::sniff_wav(data.as_ref()) {
         return Ok(None);
     }
-    let opts = decode_options(max_audio_secs, channel_mode(channel));
-    let probe = {
-        let mut probe_src = ByteSource::from_slice(data.as_ref());
-        ryf::probe_with(&mut probe_src, &opts).map_err(map_ryf_err)?
-    };
     let len = data.len() as u64;
-    let source = wave_source_from(probe, opts, channel, max_audio_secs, move || {
-        Ok(ByteSource::from_read_seek(Cursor::new(data), Some(len)))
-    })?;
+    let owned = data.clone();
+    let source = wave_source_from(
+        ByteSource::from_slice(data.as_ref()),
+        channel,
+        max_audio_secs,
+        move || Ok(ByteSource::from_read_seek(Cursor::new(owned), Some(len))),
+    )?;
     Ok(Some(source))
 }
 
@@ -207,16 +208,16 @@ pub(super) fn try_open_path(
     }
     file.seek(SeekFrom::Start(0))
         .with_context(|| format!("Failed to read audio file: {path}"))?;
-    let opts = decode_options(max_audio_secs, channel_mode(channel));
-    let probe = {
-        let mut probe_src = ByteSource::from_file(file);
-        ryf::probe_with(&mut probe_src, &opts).map_err(map_ryf_err)?
-    };
     let path = path.to_owned();
-    let source = wave_source_from(probe, opts, channel, max_audio_secs, move || {
-        let file = std::fs::File::open(&path).map_err(WavError::from)?;
-        Ok(ByteSource::from_file(file))
-    })?;
+    let source = wave_source_from(
+        ByteSource::from_file(file),
+        channel,
+        max_audio_secs,
+        move || {
+            let file = std::fs::File::open(&path).map_err(WavError::from)?;
+            Ok(ByteSource::from_file(file))
+        },
+    )?;
     Ok(Some(source))
 }
 

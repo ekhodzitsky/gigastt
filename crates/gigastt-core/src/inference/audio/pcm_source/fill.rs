@@ -1,350 +1,242 @@
 use anyhow::{Context, Result};
+use symphonia::core::audio::GenericAudioBufferRef;
+use symphonia::core::packet::Packet;
 
-use super::super::opus::{OPUS_DECODE_RATE, next_demux_packet};
-use super::super::resample::RESAMPLE_STAGING_FRAMES;
-use super::super::wave::{WaveRecv, check_budget};
-use super::super::{audio_too_long_err, check_decode_abort};
-use super::{ChannelSelect, PcmSource, Source};
+use super::super::aac::{AacRecv, AacSource};
+use super::super::check_decode_abort;
+use super::super::input::Abort;
+use super::super::opus::next_demux_packet;
+use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k};
+use super::super::wave::{WaveRecv, WaveSource, check_budget};
+use super::{ChannelSelect, PacketCodec, PacketSource, PcmSource, Source};
 
 impl PcmSource {
-    /// Decode until `position() >= target` or EOF, appending PCM to the buffer.
-    /// The caller must discard the source after cancellation or decode failure.
-    pub(in super::super) fn fill_to(
-        &mut self,
-        target: usize,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<()> {
+    /// Decode until position reaches target or EOF. Discard the source after
+    /// cancellation or decode failure.
+    pub(in super::super) fn fill_to(&mut self, target: usize, abort: Abort<'_>) -> Result<()> {
         check_decode_abort(abort)?;
-        match self.src {
-            Source::Streaming { .. } => self.fill_streaming(target, abort),
-            Source::Opus { .. } => self.fill_opus(target, abort),
-            Source::Wave(_) => self.fill_wave(target, abort),
-            Source::Aac(_) => self.fill_aac(target, abort),
-            #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-            Source::Unlace { .. } => self.fill_unlace(target, abort),
-        }
-    }
-
-    /// [`PcmSource::fill_to`] for a container symphonia can decode itself.
-    fn fill_streaming(
-        &mut self,
-        target: usize,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<()> {
-        let channel = self.channel;
-        let Source::Streaming {
-            format,
-            decoder,
-            track_id,
-            sample_rate,
-            source_frames,
-            max_samples,
-            limit_secs,
-            resampler,
-            interleaved,
-        } = &mut self.src
-        else {
-            return Ok(());
-        };
-
         while !self.eof && self.decoded_16k_total < target {
-            check_decode_abort(abort)?;
-            let have_pcm = *source_frames > 0;
-            let packet = match next_demux_packet(&mut **format, have_pcm)? {
-                Some(p) => p,
-                None => {
-                    self.eof = true;
-                    break;
-                }
-            };
-            if packet.track_id != *track_id {
-                continue;
-            }
-
-            let decoded = decoder.decode(&packet).context("Decode error")?;
-            check_decode_abort(abort)?;
-            let num_frames = decoded.frames();
-            let ch = decoded.spec().channels().count();
-
-            if ch > 1 {
-                interleaved.clear();
-                decoded.copy_to_vec_interleaved(interleaved);
-                let stage = resampler.stage();
-                match channel {
-                    ChannelSelect::Mono => {
-                        for frame in 0..num_frames {
-                            let mut sum = 0.0_f32;
-                            for c in 0..ch {
-                                sum += interleaved[frame * ch + c];
-                            }
-                            stage.push(sum / ch as f32);
-                        }
-                    }
-                    // A packet short of the requested channel contributes
-                    // nothing rather than shifting the timeline.
-                    ChannelSelect::One(k) if k < ch => {
-                        for frame in 0..num_frames {
-                            stage.push(interleaved[frame * ch + k]);
-                        }
-                    }
-                    ChannelSelect::One(_) => {}
-                }
-            } else if matches!(channel, ChannelSelect::Mono | ChannelSelect::One(0)) {
-                // Single-channel packet: it *is* channel 0. Asking for a higher
-                // index contributes nothing, rather than silently handing back
-                // channel 0's audio under another channel's name.
-                let stage = resampler.stage();
-                let offset = stage.len();
-                stage.resize(offset + num_frames, 0.0);
-                decoded.copy_to_slice_interleaved(&mut stage[offset..]);
-            }
-            *source_frames += num_frames;
-
-            if *source_frames > *max_samples {
-                return Err(audio_too_long_err(
-                    *source_frames,
-                    *sample_rate,
-                    *limit_secs,
-                ));
-            }
-
-            resampler.flush_full()?;
-            let before = self.buf.len();
-            resampler.drain_ready_into(&mut self.buf);
-            self.decoded_16k_total += self.buf.len() - before;
-        }
-
-        check_decode_abort(abort)?;
-        if self.eof && !self.finished {
-            let before = self.buf.len();
-            resampler.finish_into(&mut self.buf)?;
-            self.decoded_16k_total += self.buf.len() - before;
-            self.finished = true;
-        }
-        Ok(())
-    }
-
-    /// [`PcmSource::fill_to`] for OGG/Opus, decoded through the `opura`
-    /// fallback. Same loop as [`PcmSource::fill_streaming`]: one packet at a
-    /// time, budget checked incrementally, resampler drained into `buf`.
-    fn fill_opus(
-        &mut self,
-        target: usize,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<()> {
-        let Source::Opus {
-            format,
-            track_id,
-            stream,
-            decoded_48k,
-            max_samples,
-            limit_secs,
-            resampler,
-            pending,
-        } = &mut self.src
-        else {
-            return Ok(());
-        };
-
-        while !self.eof && self.decoded_16k_total < target {
-            check_decode_abort(abort)?;
-            let have_pcm = *decoded_48k > 0;
-            let packet = match next_demux_packet(&mut **format, have_pcm)? {
-                Some(p) => p,
-                None => {
-                    self.eof = true;
-                    break;
-                }
-            };
-            if packet.track_id != *track_id {
-                continue;
-            }
-
-            *decoded_48k += stream.decode_packet(&packet.data, pending)?;
-            check_decode_abort(abort)?;
-            if *decoded_48k > *max_samples {
-                return Err(audio_too_long_err(
-                    *decoded_48k,
-                    OPUS_DECODE_RATE,
-                    *limit_secs,
-                ));
-            }
-
-            // Stage in exact `RESAMPLE_STAGING_FRAMES` chunks, keeping the
-            // remainder in `pending`: that is the chunk sequence the
-            // whole-buffer path produced, and the resampler drains whatever is
-            // staged, so any other cadence would move the flush boundaries and
-            // with them the output samples.
-            while pending.len() >= RESAMPLE_STAGING_FRAMES {
-                resampler
-                    .stage()
-                    .extend_from_slice(&pending[..RESAMPLE_STAGING_FRAMES]);
-                pending.drain(..RESAMPLE_STAGING_FRAMES);
-                resampler.flush_full()?;
-            }
-            let before = self.buf.len();
-            resampler.drain_ready_into(&mut self.buf);
-            self.decoded_16k_total += self.buf.len() - before;
-        }
-
-        check_decode_abort(abort)?;
-        if self.eof && !self.finished {
-            resampler.stage().extend_from_slice(pending);
-            pending.clear();
-            let before = self.buf.len();
-            resampler.finish_into(&mut self.buf)?;
-            self.decoded_16k_total += self.buf.len() - before;
-            self.finished = true;
-        }
-        Ok(())
-    }
-
-    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
-    fn fill_unlace(
-        &mut self,
-        target: usize,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<()> {
-        let Source::Unlace {
-            stream,
-            resampler,
-            pending,
-        } = &mut self.src
-        else {
-            return Ok(());
-        };
-        let channels = stream.channels();
-        while !self.eof && self.decoded_16k_total < target {
-            let Some(block) = stream.next_block(abort)? else {
+            let Some(resampler) = self.src.read(self.channel, abort)? else {
                 self.eof = true;
                 break;
             };
-            match self.channel {
-                ChannelSelect::Mono => super::super::opus::push_mono_mix(
-                    block,
-                    channels,
-                    block.len() / channels,
-                    pending,
-                ),
-                ChannelSelect::One(k) if k < channels => {
-                    pending.extend(block.chunks_exact(channels).map(|frame| frame[k]))
-                }
-                ChannelSelect::One(_) => {}
-            }
-            for chunk in pending.as_chunks::<RESAMPLE_STAGING_FRAMES>().0 {
-                check_decode_abort(abort)?;
-                resampler.stage().extend_from_slice(chunk);
-                resampler.flush_full()?;
-            }
-            let consumed = pending.len() / RESAMPLE_STAGING_FRAMES * RESAMPLE_STAGING_FRAMES;
-            pending.drain(..consumed);
             let before = self.buf.len();
             resampler.drain_ready_into(&mut self.buf);
             self.decoded_16k_total += self.buf.len() - before;
         }
         check_decode_abort(abort)?;
         if self.eof && !self.finished {
-            resampler.stage().extend_from_slice(pending);
-            pending.clear();
             let before = self.buf.len();
-            resampler.finish_into(&mut self.buf)?;
+            self.src.finish_into(&mut self.buf)?;
             self.decoded_16k_total += self.buf.len() - before;
             self.finished = true;
         }
         Ok(())
     }
+}
 
-    /// [`PcmSource::fill_to`] for AAC decoded by syom.
-    fn fill_aac(&mut self, target: usize, abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<()> {
-        let Source::Aac(aac) = &mut self.src else {
-            return Ok(());
-        };
-
-        while !self.eof && self.decoded_16k_total < target {
-            check_decode_abort(abort)?;
-            let block = aac.recv_block(abort)?;
-            check_decode_abort(abort)?;
-            match block {
-                super::super::aac::AacRecv::Block(block) => {
-                    aac.source_frames = aac
-                        .source_frames
-                        .checked_add(block.frames)
-                        .context("AAC sample count overflow")?;
-                    check_budget(
-                        aac.source_frames,
-                        aac.sample_rate,
-                        aac.max_samples,
-                        aac.limit_secs,
-                    )?;
-                    if !block.samples.is_empty() {
-                        aac.resampler.stage().extend_from_slice(&block.samples);
-                        aac.resampler.flush_full()?;
-                    }
-                    let before = self.buf.len();
-                    aac.resampler.drain_ready_into(&mut self.buf);
-                    self.decoded_16k_total += self.buf.len() - before;
-                }
-                super::super::aac::AacRecv::Eof => {
-                    self.eof = true;
-                    break;
-                }
-            }
-        }
-
-        check_decode_abort(abort)?;
-        if self.eof && !self.finished {
-            let before = self.buf.len();
-            aac.resampler.finish_into(&mut self.buf)?;
-            self.decoded_16k_total += self.buf.len() - before;
-            self.finished = true;
-        }
-        Ok(())
-    }
-
-    /// [`PcmSource::fill_to`] for WAVE family files decoded by ryf.
-    fn fill_wave(
+impl Source {
+    /// A successful read stages one codec block, which can yield zero PCM samples.
+    fn read(
         &mut self,
-        target: usize,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<()> {
-        let Source::Wave(wave) = &mut self.src else {
-            return Ok(());
-        };
-
-        while !self.eof && self.decoded_16k_total < target {
-            check_decode_abort(abort)?;
-            match wave.recv_block()? {
-                WaveRecv::Block(block) => {
-                    check_decode_abort(abort)?;
-                    wave.source_frames += block.frames;
-                    check_budget(
-                        wave.source_frames,
-                        wave.sample_rate,
-                        wave.max_samples,
-                        wave.limit_secs,
-                    )?;
-                    if !block.samples.is_empty() {
-                        wave.resampler.stage().extend_from_slice(&block.samples);
-                        wave.resampler.flush_full()?;
+        channel: ChannelSelect,
+        abort: Abort<'_>,
+    ) -> Result<Option<&mut ResampleTo16k>> {
+        match self {
+            Source::Packets(source) => source.read(channel, abort),
+            Source::Wave(wave) => read_wave(wave, abort),
+            Source::Aac(aac) => read_aac(aac, abort),
+            #[cfg(not(feature = "legacy-webm-opus"))]
+            Source::Unlace {
+                stream,
+                resampler,
+                pending,
+            } => {
+                let channels = stream.channels();
+                let Some(block) = stream.next_block(abort)? else {
+                    return Ok(None);
+                };
+                match channel {
+                    ChannelSelect::Mono => super::super::opus::push_mono_mix(
+                        block,
+                        channels,
+                        block.len() / channels,
+                        pending,
+                    ),
+                    ChannelSelect::One(k) if k < channels => {
+                        pending.extend(block.chunks_exact(channels).map(|frame| frame[k]))
                     }
-                    let before = self.buf.len();
-                    wave.resampler.drain_ready_into(&mut self.buf);
-                    self.decoded_16k_total += self.buf.len() - before;
+                    ChannelSelect::One(_) => {}
                 }
-                WaveRecv::Eof => {
-                    self.eof = true;
-                    break;
-                }
+                stage_opus(resampler, pending, abort)?;
+                Ok(Some(resampler))
             }
         }
+    }
 
+    fn finish_into(&mut self, buf: &mut Vec<f32>) -> Result<()> {
+        let resampler = match self {
+            Source::Wave(wave) => &mut wave.resampler,
+            Source::Aac(aac) => &mut aac.resampler,
+            Source::Packets(source) => {
+                if let PacketCodec::Opus { pending, .. } = &mut source.codec {
+                    source.resampler.stage().append(pending);
+                }
+                &mut source.resampler
+            }
+            #[cfg(not(feature = "legacy-webm-opus"))]
+            Source::Unlace {
+                resampler, pending, ..
+            } => {
+                resampler.stage().append(pending);
+                resampler
+            }
+        };
+        resampler.finish_into(buf)
+    }
+}
+
+// Only exact chunks preserve the whole-buffer FIR flush boundaries.
+// The packet decoder checks cancellation per packet, Unlace per chunk.
+fn stage_opus(
+    resampler: &mut ResampleTo16k,
+    pending: &mut Vec<f32>,
+    abort: Abort<'_>,
+) -> Result<()> {
+    let (chunks, tail) = pending.as_chunks::<RESAMPLE_STAGING_FRAMES>();
+    for chunk in chunks {
         check_decode_abort(abort)?;
-        if self.eof && !self.finished {
-            let before = self.buf.len();
-            wave.resampler.finish_into(&mut self.buf)?;
-            self.decoded_16k_total += self.buf.len() - before;
-            self.finished = true;
+        resampler.stage().extend_from_slice(chunk);
+        resampler.flush_full()?;
+    }
+    let consumed = pending.len() - tail.len();
+    pending.drain(..consumed);
+    Ok(())
+}
+
+fn stage_block(resampler: &mut ResampleTo16k, samples: &[f32]) -> Result<()> {
+    if !samples.is_empty() {
+        resampler.stage().extend_from_slice(samples);
+        resampler.flush_full()?;
+    }
+    Ok(())
+}
+
+fn read_wave<'a>(
+    wave: &'a mut WaveSource,
+    abort: Abort<'_>,
+) -> Result<Option<&'a mut ResampleTo16k>> {
+    check_decode_abort(abort)?;
+    let WaveRecv::Block(block) = wave.recv_block()? else {
+        return Ok(None);
+    };
+    check_decode_abort(abort)?;
+    wave.source_frames += block.frames;
+    check_budget(
+        wave.source_frames,
+        wave.sample_rate,
+        wave.max_samples,
+        wave.limit_secs,
+    )?;
+    stage_block(&mut wave.resampler, &block.samples)?;
+    Ok(Some(&mut wave.resampler))
+}
+
+fn read_aac<'a>(aac: &'a mut AacSource, abort: Abort<'_>) -> Result<Option<&'a mut ResampleTo16k>> {
+    check_decode_abort(abort)?;
+    let block = aac.recv_block(abort)?;
+    check_decode_abort(abort)?;
+    let AacRecv::Block(block) = block else {
+        return Ok(None);
+    };
+    aac.source_frames = aac
+        .source_frames
+        .checked_add(block.frames)
+        .context("AAC sample count overflow")?;
+    check_budget(
+        aac.source_frames,
+        aac.sample_rate,
+        aac.max_samples,
+        aac.limit_secs,
+    )?;
+    stage_block(&mut aac.resampler, &block.samples)?;
+    Ok(Some(&mut aac.resampler))
+}
+
+impl PacketSource {
+    fn read(
+        &mut self,
+        channel: ChannelSelect,
+        abort: Abort<'_>,
+    ) -> Result<Option<&mut ResampleTo16k>> {
+        loop {
+            check_decode_abort(abort)?;
+            let Some(packet) = next_demux_packet(&mut *self.format, self.source_frames > 0)? else {
+                return Ok(None);
+            };
+            if packet.track_id == self.track_id {
+                self.decode(&packet, channel, abort)?;
+                return Ok(Some(&mut self.resampler));
+            }
         }
-        Ok(())
+    }
+
+    fn decode(&mut self, packet: &Packet, channel: ChannelSelect, abort: Abort<'_>) -> Result<()> {
+        match &mut self.codec {
+            PacketCodec::Native {
+                decoder,
+                interleaved,
+            } => {
+                let decoded = decoder.decode(packet).context("Decode error")?;
+                check_decode_abort(abort)?;
+                channel.stage_native(&decoded, interleaved, self.resampler.stage());
+                self.source_frames += decoded.frames();
+            }
+            PacketCodec::Opus { stream, pending } => {
+                self.source_frames += stream.decode_packet(&packet.data, pending)?;
+                check_decode_abort(abort)?;
+            }
+        }
+        check_budget(
+            self.source_frames,
+            self.sample_rate,
+            self.max_samples,
+            self.limit_secs,
+        )?;
+        match &mut self.codec {
+            PacketCodec::Native { .. } => self.resampler.flush_full(),
+            PacketCodec::Opus { pending, .. } => stage_opus(&mut self.resampler, pending, None),
+        }
+    }
+}
+
+impl ChannelSelect {
+    fn stage_native(
+        self,
+        decoded: &GenericAudioBufferRef<'_>,
+        interleaved: &mut Vec<f32>,
+        stage: &mut Vec<f32>,
+    ) {
+        let channels = decoded.spec().channels().count();
+        if channels > 1 {
+            interleaved.clear();
+            decoded.copy_to_vec_interleaved(interleaved);
+            let frames = interleaved.chunks_exact(channels);
+            match self {
+                Self::Mono => {
+                    for frame in frames {
+                        let sum = frame.iter().fold(0.0_f32, |sum, &sample| sum + sample);
+                        stage.push(sum / channels as f32);
+                    }
+                }
+                Self::One(k) if k < channels => stage.extend(frames.map(|frame| frame[k])),
+                Self::One(_) => {}
+            }
+        } else if matches!(self, Self::Mono | Self::One(0)) {
+            // An absent channel contributes no samples, even for a mono packet.
+            let offset = stage.len();
+            stage.resize(offset + decoded.frames(), 0.0);
+            decoded.copy_to_slice_interleaved(&mut stage[offset..]);
+        }
     }
 }
