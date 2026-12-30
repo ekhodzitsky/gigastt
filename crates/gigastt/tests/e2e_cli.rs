@@ -211,20 +211,23 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
     );
 }
 
-fn assert_preflight_error(args: &[&str], expected: &[&str]) {
+fn assert_preflight_error(args: &[&str], exit: i32, expected: &[&str]) {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("output.txt");
     std::fs::write(&output, "keep").unwrap();
+    std::fs::write(tmp.path().join("empty.wav"), []).unwrap();
     std::fs::create_dir(tmp.path().join("audio")).unwrap();
     let out = Command::new(bin())
         .current_dir(tmp.path())
+        .env_remove("GIGASTT_SAMPLE_RATE")
+        .env_remove("GIGASTT_CODEC")
         .arg("--offline")
         .args(args)
         .args(["--model-dir=models", "--punctuation=off", "--itn=off"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(out.status.code(), Some(exit), "{stderr}");
     assert!(expected.iter().all(|s| stderr.contains(s)), "{stderr}");
     assert!(!tmp.path().join("models").exists());
     assert!(!tmp.path().join("out").exists());
@@ -233,11 +236,18 @@ fn assert_preflight_error(args: &[&str], expected: &[&str]) {
 
 #[test]
 fn test_transcribe_invalid_paths_fail_before_model_setup() {
-    assert_preflight_error(&["transcribe", "no.wav"], &["Cannot access", "no.wav"]);
-    assert_preflight_error(&["transcribe", "audio"], &["is a directory", "audio"]);
+    assert_preflight_error(&["transcribe", "no.wav"], 1, &["Cannot access", "no.wav"]);
+    assert_preflight_error(&["transcribe", "audio"], 1, &["is a directory", "audio"]);
+    let mut args = vec!["transcribe", "empty.wav", "-o", "output.txt"];
+    assert_preflight_error(&args, 1, &["empty.wav is empty"]);
+    args.extend(["--codec=pcmu", "--sample-rate=8000"]);
+    assert_preflight_error(&args, 1, &["empty.wav is empty"]);
+    args.push("--format=bogus");
+    assert_preflight_error(&args, 1, &["unsupported export format"]);
     for cmd in ["transcribe-batch", "watch"] {
         for input in ["missing", "output.txt"] {
-            assert_preflight_error(&[cmd, input, "out"], &["failed to read directory", input]);
+            let reason = ["failed to read directory", input];
+            assert_preflight_error(&[cmd, input, "out"], 1, &reason);
         }
     }
 }
@@ -246,9 +256,9 @@ fn test_transcribe_invalid_paths_fail_before_model_setup() {
 fn test_transcribe_rejects_bad_format_before_model_setup() {
     let reason = "unsupported export format: bogus";
     let args = ["transcribe", FIXTURE, "--format=bogus", "-o", "output.txt"];
-    assert_preflight_error(&args, &[reason]);
+    assert_preflight_error(&args, 1, &[reason]);
     for cmd in ["transcribe-batch", "watch"] {
-        assert_preflight_error(&[cmd, "audio", "out", "-f", "txt,bogus"], &[reason]);
+        assert_preflight_error(&[cmd, "audio", "out", "-f", "txt,bogus"], 1, &[reason]);
     }
 }
 
@@ -605,26 +615,16 @@ const TELEPHONY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures
 
 #[test]
 fn test_transcribe_codec_errors_precede_model_setup() {
-    let tmp = tempfile::tempdir().unwrap();
-    let models = tmp.path().join("models");
     for (codec, rate, exit, reason) in [
         ("pcmu", None, 2, "sample-rate"),
         ("other", Some("8000"), 1, "unsupported codec"),
         ("g722", Some("44100"), 1, "g722 decodes to 16 kHz"),
     ] {
-        let mut cmd = Command::new(bin());
-        cmd.env_remove("GIGASTT_SAMPLE_RATE")
-            .args(["--offline", "transcribe", FIXTURE, "--codec", codec])
-            .arg("--model-dir")
-            .arg(&models);
+        let mut args = vec!["transcribe", FIXTURE, "--codec", codec];
         if let Some(rate) = rate {
-            cmd.args(["--sample-rate", rate]);
+            args.extend(["--sample-rate", rate]);
         }
-        let out = cmd.output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(exit), "{stderr}");
-        assert!(stderr.contains(reason), "{stderr}");
-        assert!(!models.exists());
+        assert_preflight_error(&args, exit, &[reason]);
     }
 }
 

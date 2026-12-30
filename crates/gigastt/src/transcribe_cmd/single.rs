@@ -1,7 +1,7 @@
 //! Single-file input routing and rendering for the offline CLI.
 use super::OfflineEngineArgs;
 use crate::{TranscribeArgs, v4_cli::V4Selection};
-use anyhow::{Context, Result};
+use anyhow::{Context, Error, Result};
 use gigastt_core::{
     error::GigasttError,
     export::ExportFormat,
@@ -16,6 +16,8 @@ use std::io::{ErrorKind::NotFound, Write, stdout};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
+type RawCodec = (TelephonyCodec, u32);
+
 pub(crate) async fn run_transcribe(
     mut args: TranscribeArgs,
     selection: Option<V4Selection>,
@@ -29,11 +31,13 @@ pub(crate) async fn run_transcribe(
     let format = args.format.parse::<ExportFormat>()?;
     let opts = args.render.options();
     let output = args.output.take();
-    let input = match &output {
-        Some(path) if meta.is_file() => Some(check_output(file, path)?),
-        _ => None,
-    };
-    let rendered = format.render(&transcribe_file(args).await?, &opts);
+    let target = output.as_deref().filter(|_| meta.is_file());
+    let input = target.map(|path| check_output(file, path)).transpose()?;
+    let parse = |name| raw_codec(name, args.sample_rate);
+    let raw = args.codec.as_deref().map(parse).transpose()?;
+    let empty = meta.is_file() && meta.len() == 0;
+    anyhow::ensure!(!empty, "{file} is empty. Pass a non-empty recording.");
+    let rendered = format.render(&transcribe_file(args, raw).await?, &opts);
     if let Some(path) = output {
         write_output(&path, input, &rendered).with_context(|| format!("failed to write {path}"))?;
         tracing::info!("Wrote {format} export to {path}");
@@ -43,10 +47,8 @@ pub(crate) async fn run_transcribe(
     Ok(())
 }
 
-async fn transcribe_file(args: TranscribeArgs) -> Result<TranscribeResult> {
+async fn transcribe_file(args: TranscribeArgs, raw: Option<RawCodec>) -> Result<TranscribeResult> {
     let file = args.file.as_str();
-    let parse = |name| raw_codec(name, args.sample_rate);
-    let raw = args.codec.as_deref().map(parse).transpose()?;
     let windows = args.file_window_concurrency.max(1);
     let settings = OfflineEngineArgs {
         model: args.model,
@@ -76,18 +78,15 @@ async fn transcribe_file(args: TranscribeArgs) -> Result<TranscribeResult> {
     }
 }
 
-fn raw_codec(name: &str, sample_rate: Option<u32>) -> Result<(TelephonyCodec, u32)> {
-    let codec = TelephonyCodec::from_name(name).ok_or_else(|| {
-        anyhow::anyhow!("unsupported codec '{name}' (supported: pcmu, pcma, g722)")
-    })?;
+fn raw_codec(name: &str, sample_rate: Option<u32>) -> Result<RawCodec> {
+    let codec = TelephonyCodec::from_name(name)
+        .with_context(|| format!("unsupported codec '{name}' (supported: pcmu, pcma, g722)"))?;
     let rate = sample_rate.context("--sample-rate is required with --codec")?;
-    codec
-        .validate_sample_rate(rate)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    codec.validate_sample_rate(rate).map_err(Error::msg)?;
     Ok((codec, rate))
 }
 
-fn telephony_samples(file: &str, (codec, rate): (TelephonyCodec, u32)) -> Result<Vec<f32>> {
+fn telephony_samples(file: &str, (codec, rate): RawCodec) -> Result<Vec<f32>> {
     let raw = fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
     let mut samples = audio::decode_telephony_raw(&raw, codec, rate)?;
     // Match the historical PCM16 WAV round trip. Passing the raw f32 values
