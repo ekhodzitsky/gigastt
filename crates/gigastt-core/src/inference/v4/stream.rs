@@ -239,6 +239,28 @@ impl StreamHead {
                 .context("invalid CTC token ID"),
         }
     }
+    // A literal space completes the previous word. A SentencePiece marker
+    // belongs to the next word and must wait for its own boundary.
+    fn completed_prefix<'a>(
+        &self,
+        tokens: &'a [V4Token],
+        final_packet: bool,
+    ) -> AnyResult<&'a [V4Token]> {
+        if final_packet {
+            return Ok(tokens);
+        }
+        for (index, token) in tokens.iter().enumerate().rev() {
+            let piece = self.piece(token.id)?;
+            if piece == " " {
+                return Ok(&tokens[..=index]);
+            }
+            if piece.starts_with('▁') {
+                return Ok(&tokens[..index]);
+            }
+        }
+        Ok(&[])
+    }
+
     fn text(&self, ids: &[usize]) -> AnyResult<String> {
         match self {
             Self::Rnnt(head) => head.tokenizer.decode(ids),
@@ -367,30 +389,21 @@ impl HeadState {
     ) -> Result<V4StreamingDelta, GigasttError> {
         let mut delta = V4StreamingDelta::empty();
         if let Some(encoded) = encoded {
+            let mismatch =
+                || inference_error(anyhow::anyhow!("streaming decoder profile mismatch"));
             match (&mut self.decoder, head) {
                 (StreamDecoder::Rnnt(state), StreamHead::Rnnt(head)) => {
                     let (profile, style) = profile_style;
+                    let predict = head.predictor.as_ref();
+                    let join = head.joiner.as_ref();
                     let trajectory = match profile {
-                        StreamProfile::V4 => decode::greedy_block(
-                            head.predictor.as_ref(),
-                            head.joiner.as_ref(),
-                            encoded,
-                            state,
-                            cancel,
-                        ),
-                        StreamProfile::Multilingual => decode::greedy_multilingual_block(
-                            head.predictor.as_ref(),
-                            head.joiner.as_ref(),
-                            encoded,
-                            style,
-                            state,
-                            cancel,
-                        ),
-                        StreamProfile::Ctc => {
-                            return Err(inference_error(anyhow::anyhow!(
-                                "streaming decoder profile mismatch"
-                            )));
+                        StreamProfile::V4 => {
+                            decode::greedy_block(predict, join, encoded, state, cancel)
                         }
+                        StreamProfile::Multilingual => decode::greedy_multilingual_block(
+                            predict, join, encoded, style, state, cancel,
+                        ),
+                        StreamProfile::Ctc => return Err(mismatch()),
                     }?;
                     delta.tokens = trajectory.tokens;
                     #[cfg(test)]
@@ -401,11 +414,7 @@ impl HeadState {
                 (StreamDecoder::Ctc(state), StreamHead::Ctc(head)) => {
                     state.advance(head, encoded, &mut delta, cancel)?
                 }
-                _ => {
-                    return Err(inference_error(anyhow::anyhow!(
-                        "streaming decoder profile mismatch"
-                    )));
-                }
+                _ => return Err(mismatch()),
             }
             self.tokens.extend_from_slice(&delta.tokens);
         }
@@ -414,18 +423,9 @@ impl HeadState {
         if delta.tokens.is_empty() && !final_packet {
             return Ok(delta);
         }
-        let mut count = self.tokens.len();
-        if !final_packet {
-            count = 0;
-            for (index, token) in self.tokens.iter().enumerate().rev() {
-                let piece = head.piece(token.id).map_err(inference_error)?;
-                if piece == " " || piece.starts_with('▁') {
-                    count = if piece == " " { index + 1 } else { index };
-                    break;
-                }
-            }
-        }
-        let tokens = &self.tokens[..count];
+        let tokens = head
+            .completed_prefix(&self.tokens, final_packet)
+            .map_err(inference_error)?;
         let ids: Vec<_> = tokens.iter().map(|token| token.id).collect();
         let frames: Vec<_> = tokens.iter().map(|token| token.frame).collect();
         let text = head.text(&ids).map_err(inference_error)?;

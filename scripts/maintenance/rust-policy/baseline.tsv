@@ -391,7 +391,7 @@ crates/gigastt-core/src/inference/v4/stream.rs | arguments | process | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | start_internal | 1	5
 crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1160
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | acoustic_outputs | 1	43
-crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	138
+crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	116
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | encode | 1	87
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | process | 1	96
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | arguments | check_ctc_head | 1	6
