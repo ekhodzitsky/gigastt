@@ -103,14 +103,23 @@ fn test_stream_assembler_grows_and_finalizes() {
 
 #[test]
 fn test_sse_payloads() {
-    let d = sse_delta_payload(" hi");
-    let v: serde_json::Value = serde_json::from_str(&d).unwrap();
-    assert_eq!(v["type"], "transcript.text.delta");
-    assert_eq!(v["delta"], " hi");
-    let done = sse_done_payload("hello");
-    let v: serde_json::Value = serde_json::from_str(&done).unwrap();
-    assert_eq!(v["type"], "transcript.text.done");
-    assert_eq!(v["text"], "hello");
+    let long = "привет 🌍".repeat(4096);
+    for (input, escaped) in [
+        ("", ""),
+        (" hi", " hi"),
+        ("hello", "hello"),
+        ("猫 \"a\"\\b\n\t", r#"猫 \"a\"\\b\n\t"#),
+        (long.as_str(), long.as_str()),
+    ] {
+        assert_eq!(
+            sse_delta_payload(input),
+            format!(r#"{{"type":"transcript.text.delta","delta":"{escaped}"}}"#)
+        );
+        assert_eq!(
+            sse_done_payload(input),
+            format!(r#"{{"type":"transcript.text.done","text":"{escaped}"}}"#)
+        );
+    }
 }
 
 #[test]

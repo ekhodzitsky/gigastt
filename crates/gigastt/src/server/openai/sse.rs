@@ -3,38 +3,25 @@
 use axum::response::sse::Event;
 use serde::Serialize;
 
-/// OpenAI streaming event: incremental text.
-#[derive(Debug, Serialize)]
-pub struct OpenAITranscriptDelta {
-    #[serde(rename = "type")]
-    pub event_type: &'static str,
-    pub delta: String,
-}
-
-/// OpenAI streaming event: full transcript at end of stream.
-#[derive(Debug, Serialize)]
-pub struct OpenAITranscriptDone {
-    #[serde(rename = "type")]
-    pub event_type: &'static str,
-    pub text: String,
+#[derive(Serialize)]
+#[serde(tag = "type")]
+enum TranscriptEvent<'a> {
+    #[serde(rename = "transcript.text.delta")]
+    Delta { delta: &'a str },
+    #[serde(rename = "transcript.text.done")]
+    Done { text: &'a str },
 }
 
 /// SSE `data:` payload for a text delta.
 pub fn sse_delta_payload(delta: &str) -> String {
-    serde_json::to_string(&OpenAITranscriptDelta {
-        event_type: "transcript.text.delta",
-        delta: delta.to_string(),
-    })
-    .unwrap_or_else(|_| r#"{"type":"transcript.text.delta","delta":""}"#.into())
+    serde_json::to_string(&TranscriptEvent::Delta { delta })
+        .unwrap_or_else(|_| r#"{"type":"transcript.text.delta","delta":""}"#.into())
 }
 
 /// SSE `data:` payload for the terminal done event.
 pub fn sse_done_payload(text: &str) -> String {
-    serde_json::to_string(&OpenAITranscriptDone {
-        event_type: "transcript.text.done",
-        text: text.to_string(),
-    })
-    .unwrap_or_else(|_| r#"{"type":"transcript.text.done","text":""}"#.into())
+    serde_json::to_string(&TranscriptEvent::Done { text })
+        .unwrap_or_else(|_| r#"{"type":"transcript.text.done","text":""}"#.into())
 }
 
 /// Build an axum SSE event for a delta / done / `[DONE]` marker.
