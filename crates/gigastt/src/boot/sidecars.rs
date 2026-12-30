@@ -63,34 +63,31 @@ pub fn build_vad_config(
     cfg
 }
 
-/// Load the Silero VAD when `--vad` is set. Graceful: a missing or broken model
-/// logs a warning and returns `None`, so transcription proceeds without VAD
-/// (silence is not skipped; endpointing falls back to the decoder heuristic).
+/// Without a usable Silero model, keep silence and let the decoder handle endpointing.
 pub fn maybe_load_vad(enabled: bool, vad_model_dir: &str) -> Option<gigastt_core::vad::SileroVad> {
     if !enabled {
         return None;
     }
     let path = std::path::Path::new(vad_model_dir).join(gigastt_core::vad::VAD_MODEL_FILE);
-    let factory = gigastt_core::cpu_factory();
-    match gigastt_core::vad::SileroVad::load_with_factory(&path, &*factory) {
+    match gigastt_core::vad::SileroVad::load(&path) {
         Ok(v) => {
             tracing::info!("VAD enabled (model dir: {vad_model_dir})");
             Some(v)
         }
         Err(e) => {
+            tracing::debug!("Silero load failed: {e:#}");
             tracing::warn!(
-                "VAD model unavailable at {vad_model_dir} ({e:#}); continuing without VAD"
+                "VAD model unavailable at {}. Continuing without VAD. Check --vad-model-dir.",
+                path.display()
             );
             None
         }
     }
 }
 
-/// When `--vad` is set and the Silero model is absent, auto-download it.
-/// Graceful: a download failure is logged and swallowed — [`maybe_load_vad`]
-/// then falls back to no VAD. VAD never blocks transcription.
+/// Offline, leave diagnostics to [`maybe_load_vad`] and use any local model.
 pub async fn maybe_download_vad_model(enabled: bool, vad_model_dir: &str) {
-    if !enabled {
+    if model::offline_mode() || !enabled {
         return;
     }
     if let Err(e) = model::ensure_vad_model(vad_model_dir).await {
