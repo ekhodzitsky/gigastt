@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::inference::v4::{
     GIGAAM_VAD_MAX_INPUT_SAMPLES,
-    engine::file::decode_file_bounded,
+    engine::file::Input,
     vad::oracle::{local_env, local_json, local_pcm},
 };
 
@@ -136,8 +136,8 @@ fn test_gigaam_vad_same_pcm_rnnt_partition_qualification() -> Result<()> {
         );
         let pcm = local_pcm(&source["pcm"])?;
         let wav = Path::new(source["wav"]["path"].as_str().context("missing WAVE")?);
-        let decoded =
-            decode_file_bounded(wav, GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64, None)?;
+        let limit = GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64;
+        let decoded = Input::Path(wav).decode(None, limit, None)?;
         ensure!(
             pcm.iter()
                 .map(|x| x.to_bits())
