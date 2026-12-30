@@ -81,7 +81,13 @@ impl JobQueue {
             self.creates.close();
             self.creates.wait().await;
         }
-        while let Ok(Some(id)) = self.store.next_queued().await {
+        let next = async || match self.store.next_queued().await {
+            Err(_) => self.store.next_queued().await.inspect_err(|_| {
+                tracing::error!("Failed to dequeue jobs during shutdown");
+            }),
+            item => item,
+        };
+        while let Ok(Some(id)) = next().await {
             // The ID is already dequeued. A committed cancellation rejects a replay.
             let cancel = || self.store.transition(&id, JobTransition::Cancel);
             if cancel().await.is_err() && cancel().await.is_err() {
@@ -93,9 +99,10 @@ impl JobQueue {
     async fn run(self, executor: impl JobExecution) {
         while !self.shutdown.is_cancelled() {
             let ready = self.store.on_enqueue();
-            let Some(id) = self.store.next_queued().await.unwrap_or(None) else {
+            let next = self.store.next_queued().await;
+            let Ok(Some(id)) = next else {
                 tokio::select! {
-                    _ = ready => {},
+                    _ = ready, if next.is_ok() => {},
                     _ = self.shutdown.cancelled() => break,
                     _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
                 }
@@ -190,29 +197,22 @@ pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
 }
 
 pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
-    use gigastt_core::error::GigasttError::{
-        self, AudioTooLong, Cancelled, InvalidAudio, InvalidInput,
-    };
+    use super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT;
+    use gigastt_core::error::GigasttError::{AudioTooLong, Cancelled, InvalidAudio, InvalidInput};
     // Preserve the REST distinction between a duration limit and corrupt audio.
-    if let Some(err) = e.downcast_ref::<GigasttError>() {
-        match err {
-            Cancelled => return "Transcription cancelled.".into(),
-            AudioTooLong {
-                observed_secs,
-                limit_secs,
-            } => {
-                return format!(
-                    "Audio too long: {observed_secs:.0}s exceeds the maximum of {limit_secs:.0}s."
-                );
-            }
-            InvalidInput { message }
-                if message == super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR =>
-            {
-                return super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR.into();
-            }
-            InvalidAudio { .. } => return "Failed to decode audio file. Check format.".into(),
-            _ => {}
+    match e.downcast_ref() {
+        Some(Cancelled) => return "Transcription cancelled.".into(),
+        Some(AudioTooLong {
+            observed_secs,
+            limit_secs,
+        }) => {
+            return format!(
+                "Audio too long: {observed_secs:.0}s exceeds the maximum of {limit_secs:.0}s."
+            );
         }
+        Some(InvalidInput { message }) if message == ZERO_CONTEXT => return ZERO_CONTEXT.into(),
+        Some(InvalidAudio { .. }) => return "Failed to decode audio file. Check format.".into(),
+        _ => {}
     }
     let lower = format!("{e:#}").to_ascii_lowercase();
     if lower.contains("inference_timeout") {

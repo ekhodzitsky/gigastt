@@ -176,6 +176,7 @@ async fn test_queue_failed_job_releases_body_after_retries() {
 
 #[derive(Clone, Copy)]
 enum Fault {
+    Dequeue(u8),
     Before,
     After,
     Read,
@@ -197,6 +198,9 @@ fn test_store(fault: Option<Fault>) -> Arc<SingleReadStore> {
 }
 
 impl JobStore for SingleReadStore {
+    fn on_enqueue(&self) -> JobStoreFuture<'_, ()> {
+        self.inner.on_enqueue()
+    }
     fn transition<'a>(
         &'a self,
         id: &str,
@@ -231,6 +235,7 @@ impl JobStore for SingleReadStore {
             anyhow::ensure!(!matches!(fault, Some(Fault::Unreadable)), "read failed");
             let job = read.await?;
             if let Some(job) = &job
+                && !matches!(fault, Some(Fault::Dequeue(_)))
                 && job.status == JobStatus::Processing
             {
                 let mut last = self.last_attempt.lock();
@@ -251,6 +256,12 @@ impl JobStore for SingleReadStore {
         self.inner.update(id, f)
     }
     fn next_queued<'a>(&'a self) -> JobStoreFuture<'a, anyhow::Result<Option<String>>> {
+        if let Some(Fault::Dequeue(left)) = self.fault.lock().as_mut()
+            && *left > 0
+        {
+            *left -= 1;
+            return Box::pin(async { anyhow::bail!("dequeue failed") });
+        }
         self.inner.next_queued()
     }
     fn requeue<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<()>> {
@@ -261,18 +272,20 @@ impl JobStore for SingleReadStore {
     }
 }
 
+async fn drain(store: Arc<dyn JobStore>) {
+    let token = tokio_util::sync::CancellationToken::new();
+    token.cancel();
+    JobQueue::new(store, 1, 0, token).cancel_all_queued().await;
+}
+
 #[tokio::test]
 async fn test_shutdown_recovers_one_failed_cancel_without_duplicate_events() {
-    for fault in [Fault::Before, Fault::After] {
+    for fault in [Fault::Before, Fault::After, Fault::Dequeue(1)] {
         let store = test_store(Some(fault));
         let id = store.create(one_job()).await.unwrap();
         let (tx, mut rx) = job_event_channel();
         store.inner.subscribe(&id, tx).await.unwrap();
-        let token = tokio_util::sync::CancellationToken::new();
-        token.cancel();
-        JobQueue::new(store.clone(), 1, 0, token)
-            .cancel_all_queued()
-            .await;
+        drain(store.clone()).await;
         let job = store.inner.get(&id).await.unwrap().unwrap();
         assert_eq!(job.status, JobStatus::Cancelled);
         assert!(job.body.is_empty());
@@ -280,6 +293,23 @@ async fn test_shutdown_recovers_one_failed_cancel_without_duplicate_events() {
         assert!(matches!(rx.try_recv(), Ok(JobEvent::Cancelled)));
         assert!(rx.is_closed() && rx.is_empty());
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_dequeue_failures_bound_drain_and_preserve_worker_fifo() {
+    let store = test_store(Some(Fault::Dequeue(3)));
+    store.create(one_job()).await.unwrap();
+    let longer = Job::queued(Bytes::from_static(b"ab"), ExportParams::default());
+    store.create(longer).await.unwrap();
+    drain(store.clone()).await;
+    assert!(matches!(*store.fault.lock(), Some(Fault::Dequeue(1))));
+    let lens = Arc::new(Mutex::new(Vec::new()));
+    let backend: Arc<dyn JobStore> = store.clone();
+    let _workers = spawn_workers(&backend, 1, 0, BodyLenRecorder { lens: lens.clone() });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(lens.lock().is_empty());
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(*lens.lock(), [1, 2]);
 }
 
 #[tokio::test(start_paused = true)]
