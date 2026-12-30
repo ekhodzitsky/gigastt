@@ -122,7 +122,7 @@ func (n nativeV4Selection) version() string {
 }
 
 // WithEndpointSilenceMS sets the decoder blank-run duration (40–2000 ms).
-// Requires server protocol 1.3; the server validates the range.
+// Requires protocol 1.3. Dial rejects out-of-range values before connecting.
 func WithEndpointSilenceMS(ms uint32) Option {
 	return func(c *config) { c.endpointSilenceMS = &ms }
 }
@@ -243,6 +243,12 @@ func Dial(ctx context.Context, endpoint string, opts ...Option) (*Client, error)
 	preparedURL, err := nativeV4URL(endpoint, cfg)
 	if err != nil {
 		return nil, err
+	}
+	if ms := cfg.endpointSilenceMS; ms != nil && (*ms < 40 || *ms > 2000) {
+		return nil, &ServerError{
+			Code:    ErrCodeInvalidEndpointSilenceMS,
+			Message: fmt.Sprintf("endpoint_silence_ms must be between 40 and 2000, got %d", *ms),
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Client{

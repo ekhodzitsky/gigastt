@@ -196,9 +196,9 @@ MIT — see [LICENSE](../../LICENSE).
 
 The optional `WithEndpointSilenceMS(1000)` setting requires server protocol 1.3. It controls
 decoder blank-run endpoint duration (40–2000 ms, default 600), only in auto mode
-without VAD. It is not acoustic silence detection. When set, the SDK requests
-protocol 1.3 so older servers reject the handshake instead of ignoring the
-setting. When omitted, the SDK retains its protocol 1.0 compatibility.
+without VAD. This measures decoder blanks, not acoustic silence. Dial rejects
+out-of-range values with `invalid_endpoint_silence_ms` before opening a socket.
+Valid values request protocol 1.3. Omitting the option retains 1.0 compatibility.
 
 ## Native GigaAM v4 opt-in
 

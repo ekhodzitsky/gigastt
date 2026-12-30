@@ -169,6 +169,61 @@ func TestDialSendsConfigureAndReceivesReady(t *testing.T) {
 	<-c.Done()
 }
 
+func TestEndpointSilenceRejectsBeforeDial(t *testing.T) {
+	m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+		expectConfigure(t, conn)
+		writeJSON(t, conn, readyPayload())
+	})
+	var ready atomic.Int32
+	for _, ms := range []uint32{0, 39, 2001, ^uint32(0)} {
+		c, err := Dial(context.Background(), m.url, WithEndpointSilenceMS(ms),
+			WithReconnect(time.Millisecond, time.Millisecond, 2),
+			WithHandlers(Handlers{OnReady: func(Ready) { ready.Add(1) }}))
+		if c != nil {
+			c.Close()
+		}
+		var se *ServerError
+		if c != nil || !errors.As(err, &se) || se.Code != "invalid_endpoint_silence_ms" || se.RetryAfterMs != nil {
+			t.Errorf("silence %d: expected permanent configuration error, got %v", ms, err)
+		}
+	}
+	_, err := Dial(context.Background(), m.url, WithNativeV4("raw", 320), WithEndpointSilenceMS(0))
+	if err == nil || !strings.Contains(err.Error(), "incompatible native v4 configuration") {
+		t.Errorf("expected native configuration rejection, got %v", err)
+	}
+	if m.conns.Load() != 0 || ready.Load() != 0 {
+		t.Fatalf("connections=%d ready=%d", m.conns.Load(), ready.Load())
+	}
+}
+
+func TestEndpointSilenceWireValues(t *testing.T) {
+	configure := make(chan map[string]any, 1)
+	m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+		configure <- expectConfigure(t, conn)
+		writeJSON(t, conn, readyPayload())
+		_, _, _ = conn.ReadMessage()
+	})
+	for _, ms := range []uint32{0, 40, 41, 2000} {
+		opts := []Option{WithSampleRate(16000)}
+		version := ProtocolVersion
+		if ms != 0 {
+			opts = append(opts, WithEndpointSilenceMS(ms))
+			version = "1.3"
+		}
+		client, err := Dial(context.Background(), m.url, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		msg := waitFor(t, configure, "configure")
+		got, present := msg["endpoint_silence_ms"]
+		if present != (ms != 0) || present && got != float64(ms) ||
+			msg["sample_rate"] != float64(16000) || msg["protocol_version"] != version {
+			t.Errorf("silence %d: unexpected configure %v", ms, msg)
+		}
+	}
+}
+
 func TestUnsupportedRateRejectsHandshake(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

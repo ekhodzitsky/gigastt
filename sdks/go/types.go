@@ -65,6 +65,7 @@ const (
 	ErrCodeInferenceTimeout           = "inference_timeout"
 	ErrCodeConfigureTooLate           = "configure_too_late"
 	ErrCodeInvalidSampleRate          = "invalid_sample_rate"
+	ErrCodeInvalidEndpointSilenceMS   = "invalid_endpoint_silence_ms"
 	ErrCodeTimeout                    = "timeout" // pool saturation; carries RetryAfterMs
 	ErrCodePoolClosed                 = "pool_closed"
 	ErrCodeMaxSessionDurationExceeded = "max_session_duration_exceeded"
