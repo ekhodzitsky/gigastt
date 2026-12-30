@@ -377,6 +377,13 @@ func (c *Client) connectWithRetry(ctx context.Context) (*websocket.Conn, Ready, 
 	backoff := c.cfg.minBackoff
 	for attempt := 0; ; {
 		conn, ready, err := c.dialAndHandshake(ctx)
+		// Cancellation wins over a late Ready and any retryable socket error.
+		if cancelled := ctx.Err(); cancelled != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, Ready{}, cancelled
+		}
 		if err == nil {
 			return conn, ready, nil
 		}
@@ -428,6 +435,10 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 	if err != nil {
 		return nil, Ready{}, fmt.Errorf("gigastt: dial %s: %w", c.url, err)
 	}
+	// After the upgrade DialContext no longer interrupts socket I/O. The
+	// session read loop takes ownership only after Ready.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	fail := func(err error) (*websocket.Conn, Ready, error) {
 		_ = conn.Close()
 		return nil, Ready{}, err

@@ -475,6 +475,60 @@ func TestUnknownFieldsIgnored(t *testing.T) {
 	<-c.Done()
 }
 
+func TestCancelWhileWaitingForReady(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		attempt   int
+		lateReady bool
+	}{
+		{"initial", 1, false},
+		{"late_ready", 1, true},
+		{"reconnect", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var ready atomic.Int32
+			disconnected := make(chan error, 1)
+			m := newMockServer(t, func(conn *websocket.Conn, n int) {
+				expectConfigure(t, conn)
+				if n < tc.attempt {
+					writeJSON(t, conn, readyPayload())
+					return // Drop the first session to trigger reconnect.
+				}
+				cancel()
+				if tc.lateReady {
+					_ = conn.WriteJSON(readyPayload())
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, err := conn.ReadMessage()
+				disconnected <- err
+			})
+			client, err := Dial(ctx, m.url, WithDialTimeout(30*time.Second),
+				WithReconnect(time.Millisecond, time.Millisecond, 2),
+				WithHandlers(Handlers{OnReady: func(Ready) { ready.Add(1) }}))
+			if tc.attempt == 1 {
+				if !errors.Is(err, context.Canceled) || client != nil {
+					t.Fatalf("Dial returned client=%t, err=%v", client != nil, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, client.Done(), "cancelled reconnect")
+			}
+			err = waitFor(t, disconnected, "socket close")
+			var timeout interface{ Timeout() bool }
+			if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+				t.Fatalf("expected prompt client disconnect, got %v", err)
+			}
+			if int(ready.Load()) != tc.attempt-1 || int(m.conns.Load()) != tc.attempt {
+				t.Fatalf("ready=%d connections=%d", ready.Load(), m.conns.Load())
+			}
+		})
+	}
+}
+
 func TestContextCancelDuringRetryBackoff(t *testing.T) {
 	m := newMockServer(t, func(conn *websocket.Conn, n int) {
 		expectConfigure(t, conn)
