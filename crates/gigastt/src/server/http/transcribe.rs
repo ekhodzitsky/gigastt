@@ -5,15 +5,20 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, OnceLock};
 
 use super::super::config::RuntimeLimits;
-use super::super::file_transcribe::{FileOptionError, FileTranscribeOpts};
+use super::super::file_transcribe::{
+    AdmittedFile, FileCompletion, FileOptionError, FileTranscribeOpts,
+};
 use super::super::metrics::MetricsRegistry;
+use super::super::transcription_control::WatchdogOutcome;
 use gigastt_core::error::GigasttError;
 use gigastt_core::export::Segment;
-use gigastt_core::inference::{DiarizationOutcome, Engine, TranscriptSnapshot};
+use gigastt_core::inference::{
+    DiarizationOutcome, Engine, OwnedReservation, SessionTriplet, TranscribeResult,
+    TranscriptSnapshot,
+};
 
 use super::error::{
     ApiError, api_error, api_inference_timeout_error, api_pool_closed_error, api_timeout_error,
@@ -36,16 +41,11 @@ pub struct TranscribeResponse {
     /// were decoded so the pre-field response shape is preserved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
-    /// Transcript segments grouped from word timestamps, present only when the
-    /// caller passed `?segments=true`. Additive: absent from the default response,
-    /// so existing clients that read `text` / `words` / `duration` are unaffected.
+    /// Word timestamps grouped into segments, only when `?segments=true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub segments: Option<Vec<Segment>>,
-    /// Present only when `?diarization=true` was requested and speakers could
-    /// **not** be labeled — the transcript is still complete, but the client
-    /// would otherwise see empty speaker fields with no explanation. Additive:
-    /// absent when diarization was not requested or succeeded, so existing
-    /// clients see the exact same shape.
+    /// Present only when `?diarization=true` could not label speakers.
+    /// The transcript is still complete.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diarization: Option<DiarizationNotice>,
 }
@@ -125,53 +125,32 @@ pub(super) fn resolve_file_input(
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, &e.message, e.code))
 }
 
-/// Check out a session triplet from the engine's batch pool with the configured
-/// timeout and record the pool metrics, returning an owned reservation whose
-/// lifetime is detached (`into_owned`) so it can travel through `spawn_blocking`.
-///
-/// Both `/v1/transcribe` and `/v1/transcribe/stream` reserve a slot *before*
-/// decoding the upload; sharing the acquisition here keeps that backpressure —
-/// and the "reserve before decode" ordering that caps concurrent decodes at the
-/// pool size — identical across the two untrusted entry points. A saturated pool
-/// yields a 503 (`timeout`, with `Retry-After`) or `pool_closed`; the caller
-/// propagates it with `?`.
+/// Both file and streaming requests reserve before decoding so the pool bounds
+/// concurrent work. The blocking worker can outlive the requesting connection.
 pub(super) async fn reserve_batch_slot(
     engine: &Engine,
     limits: &RuntimeLimits,
     metrics: Option<&Arc<MetricsRegistry>>,
-) -> Result<
-    gigastt_core::inference::OwnedReservation<gigastt_core::inference::SessionTriplet>,
-    ApiError,
-> {
+) -> Result<OwnedReservation<SessionTriplet>, ApiError> {
     let checkout_start = std::time::Instant::now();
-    let guard = match tokio::time::timeout(
-        std::time::Duration::from_secs(limits.pool_checkout_timeout_secs),
-        super::super::checkout::reserve(engine.pool_for_batch()),
-    )
-    .await
-    {
-        Ok(Ok(guard)) => guard,
-        Ok(Err(_pool_closed)) => return Err(api_pool_closed_error()),
-        Err(_timeout) => {
-            if let Some(reg) = metrics {
-                reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
-                reg.histogram_record(
-                    "gigastt_pool_checkout_duration_seconds",
-                    &[],
-                    checkout_start.elapsed().as_secs_f64(),
-                );
-            }
-            return Err(api_timeout_error(limits));
-        }
+    let wait = std::time::Duration::from_secs(limits.pool_checkout_timeout_secs);
+    let checkout = super::super::checkout::reserve(engine.pool_for_batch());
+    let reservation = match tokio::time::timeout(wait, checkout).await {
+        Ok(Ok(guard)) => Some(guard),
+        Ok(Err(_)) => return Err(api_pool_closed_error()),
+        Err(_) => None,
     };
     if let Some(reg) = metrics {
+        if reservation.is_none() {
+            reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
+        }
         reg.histogram_record(
             "gigastt_pool_checkout_duration_seconds",
             &[],
             checkout_start.elapsed().as_secs_f64(),
         );
     }
-    Ok(guard)
+    reservation.ok_or_else(|| api_timeout_error(limits))
 }
 
 /// Enforce the current upload limit even when a handler bypasses DefaultBodyLimit.
@@ -193,100 +172,73 @@ pub(super) fn validate_audio_body(body: &[u8], limits: &RuntimeLimits) -> Result
     Ok(())
 }
 
-/// Shared file-transcription pipeline used by `/v1/transcribe` and the
-/// OpenAI-compatible `/v1/audio/transcriptions` alias. Returns the engine
-/// result so each surface can shape its own response envelope.
+/// REST and OpenAI share admission and execution but render different responses.
 pub(super) async fn run_file_transcription(
     state: &AppState,
     body: Bytes,
     params: &ExportParams,
     diar_sink: Option<Arc<OnceLock<DiarizationOutcome>>>,
-) -> Result<gigastt_core::inference::TranscribeResult, ApiError> {
+) -> Result<TranscribeResult, ApiError> {
     let limits = state.limits.load();
     validate_audio_body(&body, &limits)?;
-
     let raw_codec = resolve_file_input(params)?;
-
-    // Keep a single engine snapshot across concurrent hot reloads.
+    // Validation and checkout must use the same engine even during reload.
     let engine = state.engine.load_full();
-
-    let mut file_opts =
+    let mut opts =
         FileTranscribeOpts::validated(params, &engine, raw_codec, limits.max_audio_secs_opt())
-            .map_err(|error| match error {
-                FileOptionError::Variant => api_error(
-                    StatusCode::CONFLICT,
-                    "Requested model variant is not loaded",
-                    "variant_not_loaded",
-                ),
-                FileOptionError::Override(e) => {
-                    api_error(StatusCode::CONFLICT, e.message(), e.code())
-                }
-                FileOptionError::Hotwords(e) => {
-                    api_error(StatusCode::BAD_REQUEST, e.message(), e.code())
-                }
-            })?;
-
+            .map_err(file_option_error)?;
     super::export::export_format(params)?;
+    opts.diarization_outcome = diar_sink;
 
-    // Reserve before decoding to bound concurrent decodes by the batch pool size.
-    let mut reservation =
-        reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
+    let metrics = state.metrics_registry.as_ref();
+    let reservation = reserve_batch_slot(&engine, &limits, metrics).await?;
+    let file = AdmittedFile {
+        engine,
+        reservation,
+        body,
+        opts,
+    };
+    let timeout = limits.inference_timeout_secs;
+    let completion = file.run(&state.tracker, &state.shutdown, timeout).await;
+    file_result(completion, metrics, timeout)
+}
 
-    let abort = Arc::new(AtomicBool::new(false));
-    let partial = Arc::new(TranscriptSnapshot::default());
-    let progress = Arc::new(AtomicU64::new(0));
-    file_opts.abort = Some(abort.clone());
-    file_opts.partial = Some(partial.clone());
-    file_opts.progress = Some(progress.clone());
-    file_opts.diarization_outcome = diar_sink;
+fn file_option_error(error: FileOptionError) -> ApiError {
+    match error {
+        FileOptionError::Variant => api_error(
+            StatusCode::CONFLICT,
+            "Requested model variant is not loaded",
+            "variant_not_loaded",
+        ),
+        FileOptionError::Override(e) => api_error(StatusCode::CONFLICT, e.message(), e.code()),
+        FileOptionError::Hotwords(e) => api_error(StatusCode::BAD_REQUEST, e.message(), e.code()),
+    }
+}
 
-    // A disconnected request cancels its tracked worker at the next decode step.
-    let _abort_guard = super::super::transcription_control::AbortOnDrop(abort.clone());
-
-    let inference_start = std::time::Instant::now();
-    let span = tracing::Span::current();
-    // Shutdown waits for detached HTTP work through the same tracker as WS and SSE.
-    let handle = state.tracker.spawn_blocking(move || {
-        let _enter = span.enter();
-        super::super::file_transcribe::run_file_transcribe_blocking(
-            &engine,
-            body,
-            &mut reservation,
-            &file_opts,
-        )
-    });
-
-    // Only a stall expires the watchdog. Completed windows reset its deadline.
-    let inference_timeout_secs = limits.inference_timeout_secs;
-    let outcome = super::super::transcription_control::await_transcription_watchdog(
-        handle,
-        &progress,
-        &abort,
-        inference_timeout_secs,
-        &state.shutdown,
-    )
-    .await;
-
-    let result = match outcome {
-        super::super::transcription_control::WatchdogOutcome::Joined(r) => r,
-        super::super::transcription_control::WatchdogOutcome::TimedOut => {
-            if let Some(ref reg) = state.metrics_registry {
+fn file_result(
+    completion: FileCompletion,
+    metrics: Option<&Arc<MetricsRegistry>>,
+    inference_timeout_secs: u64,
+) -> Result<TranscribeResult, ApiError> {
+    let result = match completion.outcome {
+        WatchdogOutcome::Joined(r) => r,
+        WatchdogOutcome::TimedOut => {
+            if let Some(reg) = metrics {
                 reg.counter_inc("gigastt_inference_timeouts_total", &[], 1);
             }
             tracing::error!(
                 "REST inference made no progress for {inference_timeout_secs}s — aborting"
             );
-            return Err(api_inference_timeout_error(partial.get()));
+            return Err(api_inference_timeout_error(completion.partial.get()));
         }
     };
-    if let Some(ref reg) = state.metrics_registry {
+    if let Some(reg) = metrics {
         reg.histogram_record(
             "gigastt_inference_duration_seconds",
             &[],
-            inference_start.elapsed().as_secs_f64(),
+            completion.start.elapsed().as_secs_f64(),
         );
     }
-
     let transcript = result.map_err(|error| {
         tracing::error!("spawn_blocking join error: {error}");
         api_error(
@@ -295,7 +247,7 @@ pub(super) async fn run_file_transcription(
             "internal",
         )
     })?;
-    transcript.map_err(|error| file_inference_error(error, &partial))
+    transcript.map_err(|error| file_inference_error(error, &completion.partial))
 }
 
 fn file_inference_error(error: GigasttError, partial: &TranscriptSnapshot) -> ApiError {
@@ -347,7 +299,7 @@ pub async fn transcribe(
 }
 
 pub(super) fn render_transcript(
-    result: gigastt_core::inference::TranscribeResult,
+    result: TranscribeResult,
     params: &ExportParams,
     outcome: Option<DiarizationOutcome>,
 ) -> Result<Response, ApiError> {

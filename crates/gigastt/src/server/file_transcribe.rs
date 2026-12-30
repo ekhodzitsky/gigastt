@@ -5,12 +5,13 @@
 //! cannot drift.
 
 use super::file_input::ExportParams;
+use super::transcription_control::{AbortOnDrop, WatchdogOutcome, await_transcription_watchdog};
 use bytes::Bytes;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::{self, TelephonyCodec};
 use gigastt_core::inference::{
     Engine, HotwordError, HotwordOverride, OverrideError, OwnedReservation, SessionTriplet,
-    TranscribeOverrides, TranscribeRequest, TranscribeResult, TranscribeSource,
+    TranscribeOverrides, TranscribeRequest, TranscribeResult, TranscribeSource, TranscriptSnapshot,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,7 +36,7 @@ pub(super) struct FileTranscribeOpts {
     /// decode loop. Flipping it (client disconnect, `DELETE /v1/jobs/{id}`,
     /// shutdown, or the no-progress watchdog) ends the run at the next decode step.
     pub abort: Option<Arc<AtomicBool>>,
-    pub partial: Option<Arc<gigastt_core::inference::TranscriptSnapshot>>,
+    pub partial: Option<Arc<TranscriptSnapshot>>,
     /// Progress sink the engine advances after each window with the cumulative
     /// count of processed 16 kHz samples. The server watchdog reads it to reset
     /// its no-progress deadline and to drive a real job progress bar.
@@ -176,6 +177,51 @@ fn prepare_raw_audio(
     }
     check_abort(abort)?;
     Ok(PreparedRawAudio::Samples(samples))
+}
+
+/// The blocking worker keeps the upload and its engine's slot until it exits.
+pub(super) struct AdmittedFile {
+    pub engine: Arc<Engine>,
+    pub reservation: OwnedReservation<SessionTriplet>,
+    pub body: Bytes,
+    pub opts: FileTranscribeOpts,
+}
+
+pub(super) struct FileCompletion {
+    pub outcome: WatchdogOutcome<Result<TranscribeResult, GigasttError>>,
+    pub partial: Arc<TranscriptSnapshot>,
+    pub start: std::time::Instant,
+}
+
+impl AdmittedFile {
+    pub(super) async fn run(
+        mut self,
+        tracker: &tokio_util::task::TaskTracker,
+        shutdown: &tokio_util::sync::CancellationToken,
+        timeout_secs: u64,
+    ) -> FileCompletion {
+        let abort = Arc::new(AtomicBool::new(false));
+        let partial = Arc::new(TranscriptSnapshot::default());
+        let progress = Arc::new(AtomicU64::new(0));
+        self.opts.abort = Some(abort.clone());
+        self.opts.partial = Some(partial.clone());
+        self.opts.progress = Some(progress.clone());
+        // A dropped request signals cancellation; the tracker still supervises the worker.
+        let _abort_guard = AbortOnDrop(abort.clone());
+        let start = std::time::Instant::now();
+        let span = tracing::Span::current();
+        let handle = tracker.spawn_blocking(move || {
+            let _enter = span.enter();
+            run_file_transcribe_blocking(&self.engine, self.body, &mut self.reservation, &self.opts)
+        });
+        let outcome =
+            await_transcription_watchdog(handle, &progress, &abort, timeout_secs, shutdown).await;
+        FileCompletion {
+            outcome,
+            partial,
+            start,
+        }
+    }
 }
 
 /// Blocking file transcription against a reserved triplet.
