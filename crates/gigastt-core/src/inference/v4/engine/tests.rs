@@ -1,25 +1,9 @@
+mod mock;
 use super::*;
-use crate::runtime::{
-    RuntimeError, RuntimeSession,
-    tensor::{Shape, Tensor, TensorData},
-};
+use crate::runtime::{RuntimeError, Tensor};
+use mock::{MockSession, f32s, i64s, multilingual_encoder};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-struct MockSession<F>(F);
-impl<F> RuntimeSession for MockSession<F>
-where
-    F: Fn(&[Tensor]) -> Result<Vec<Tensor>, RuntimeError> + Send + Sync + 'static,
-{
-    fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>, RuntimeError> {
-        (self.0)(inputs)
-    }
-}
-fn f32s(shape: &[usize], data: Vec<f32>) -> Tensor {
-    Tensor::new(Shape::new(shape.to_vec()), TensorData::F32(data)).unwrap()
-}
-fn i64s(shape: &[usize], data: Vec<i64>) -> Tensor {
-    Tensor::new(Shape::new(shape.to_vec()), TensorData::I64(data)).unwrap()
-}
 fn predictor_outputs(n: f32) -> Vec<Tensor> {
     vec![
         f32s(&[1, 1, 320], vec![n; 320]),
@@ -59,17 +43,7 @@ fn test_native_features_preserve_padding_and_cancel_before_pcm_validation() {
 fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let hint = "ru-en".parse::<LanguageHint>().unwrap();
-    let encoder = MockSession(move |inputs: &[Tensor]| {
-        assert_eq!(inputs.len(), 3);
-        assert_eq!(inputs[0].shape().dims(), [1, 64, 5]);
-        assert_eq!(inputs[1].view().data().as_i64().unwrap(), &[3]);
-        assert_eq!(inputs[2].shape().dims(), [1, 32]);
-        assert_eq!(inputs[2].view().data().as_f32().unwrap(), hint.as_vector());
-        Ok(vec![
-            f32s(&[1, 1024, 2], (0..1024).flat_map(|_| [0.0, 1.0]).collect()),
-            i64s(&[1], vec![1]),
-        ])
-    });
+    let encoder = multilingual_encoder(hint);
     let encoder = decode::Encoder::Multilingual(&encoder, hint);
     let encoded = encoder.run(vec![0.; 64 * 5], &grid, None).unwrap();
     for (style, classes) in [(TranscriptStyle::Raw, 2027), (TranscriptStyle::E2e, 4027)] {
@@ -327,6 +301,17 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
     let correct = MockSession(|_: &[Tensor]| Ok(predictor_outputs(0.)));
     let wrong = MockSession(|_: &[Tensor]| Ok(vec![f32s(&[1, 1, 1, 1025], vec![0.; 1025])]));
     assert!(decode::greedy(&correct, &wrong, &encoded, None).is_err());
+
+    let invalid_score = MockSession(|_: &[Tensor]| {
+        let mut scores = vec![-10.0; 8 * 1025];
+        scores[7] = 0.1;
+        Ok(vec![f32s(&[1, 8, 1, 1025], scores)])
+    });
+    let mut state = decode::GreedyState::default();
+    let result = decode::greedy_block(&correct, &invalid_score, &encoded, &mut state, None);
+    assert!(matches!(result, Err(GigasttError::Inference { .. })));
+    assert_eq!(state.frame_offset, 0);
+    assert_eq!(state.label, 1024);
 }
 
 #[test]
