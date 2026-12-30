@@ -222,6 +222,11 @@ impl V4Frontend {
     /// separate valid prefix. No hidden resampling or padding occurs.
     pub fn compute_padded(&self, samples: &[f32], valid_samples: usize) -> Result<V4Features> {
         let grid = validate_pcm(samples, valid_samples)?;
+        self.compute_on_grid(samples, grid)
+    }
+
+    pub(super) fn compute_on_grid(&self, samples: &[f32], grid: V4FrameGrid) -> Result<V4Features> {
+        debug_assert_eq!(samples.len(), grid.physical_samples());
         let frames = grid.mel_frames();
         let (_input, spectrum) = self.transform(samples, frames)?;
         // This is the qualified Rust post-FFT arithmetic, independent of the

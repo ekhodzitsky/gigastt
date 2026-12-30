@@ -36,6 +36,26 @@ fn logits(labels: [usize; 8]) -> Tensor {
 }
 
 #[test]
+fn test_native_features_preserve_padding_and_cancel_before_pcm_validation() {
+    let frontend = V4Frontend::portable().unwrap();
+    let mut samples = [0.0; 960];
+    samples[37] = 0.5;
+    let expected = frontend.compute_padded(&samples, 641).unwrap();
+    let actual = native_features(&frontend, V4Pcm::padded(&samples, 641), None).unwrap();
+    assert_eq!(actual.grid, expected.grid);
+    assert_eq!(actual.values, expected.values);
+
+    samples[959] = f32::NAN;
+    let invalid = V4Pcm::padded(&samples, 641);
+    assert!(frontend.compute_padded(&samples, 641).is_err());
+    let error = native_features(&frontend, invalid, None).unwrap_err();
+    assert!(matches!(error, GigasttError::InvalidAudio { .. }));
+    let cancelled = AtomicBool::new(true);
+    let error = native_features(&frontend, invalid, Some(&cancelled)).unwrap_err();
+    assert!(matches!(error, GigasttError::Cancelled));
+}
+
+#[test]
 fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let hint = "ru-en".parse::<LanguageHint>().unwrap();

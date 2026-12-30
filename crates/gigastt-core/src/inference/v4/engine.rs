@@ -269,21 +269,7 @@ impl V4Engine {
     fn acquire(&self, cancel: Option<&AtomicBool>) -> Result<MutexGuard<'_, ()>, GigasttError> {
         acquire_request_slot(&self.request, cancel)
     }
-    fn features(
-        &self,
-        input: V4Pcm<'_>,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<super::V4Features, GigasttError> {
-        native_features(&self.frontend, input, cancel)
-    }
-    fn encode(
-        &self,
-        values: Vec<f32>,
-        grid: &V4FrameGrid,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<decode::Encoded, GigasttError> {
-        decode::encode_features(self.encoder.as_ref(), values, grid, cancel)
-    }
+
     fn decode_both(
         &self,
         values: Vec<f32>,
@@ -292,7 +278,7 @@ impl V4Engine {
     ) -> Result<V4DualTranscription, GigasttError> {
         #[cfg(test)]
         let features = values.clone();
-        let encoded = self.encode(values, &grid, cancel)?;
+        let encoded = decode::encode_features(self.encoder.as_ref(), values, &grid, cancel)?;
         let raw = self.raw.decode(&encoded, grid, cancel)?;
         let e2e = self.e2e.decode(&encoded, grid, cancel)?;
         decode::check_cancel(cancel)?;
@@ -325,13 +311,13 @@ impl V4Engine {
         style: TranscriptStyle,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
-        let features = self.features(input, cancel)?;
-        let encoded = self.encode(features.values, &features.grid, cancel)?;
+        let V4Features { values, grid, .. } = native_features(&self.frontend, input, cancel)?;
+        let encoded = decode::encode_features(self.encoder.as_ref(), values, &grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
             TranscriptStyle::E2e => &self.e2e,
         };
-        head.decode(&encoded, features.grid, cancel)
+        head.decode(&encoded, grid, cancel)
     }
     /// Recognize both styles using a single acoustic encoder run. No partial
     /// raw result is returned if cancellation interrupts the second head.
@@ -341,18 +327,9 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4DualTranscription, GigasttError> {
         let _slot = self.acquire(cancel)?;
-        let features = self.features(input, cancel)?;
+        let features = native_features(&self.frontend, input, cancel)?;
         self.decode_both(features.values, features.grid, cancel)
     }
-}
-
-// Both verified profiles use the identical bounded PCM path.
-fn compute_features(
-    frontend: &V4Frontend,
-    input: V4Pcm<'_>,
-    cancel: Option<&AtomicBool>,
-) -> Result<V4Features, GigasttError> {
-    native_features(frontend, input, cancel)
 }
 
 fn native_features(
@@ -361,10 +338,12 @@ fn native_features(
     cancel: Option<&AtomicBool>,
 ) -> Result<V4Features, GigasttError> {
     decode::check_cancel(cancel)?;
-    validate_pcm(input.samples, input.valid_samples).map_err(|e| GigasttError::InvalidAudio {
-        reason: format!("{e:#}"),
+    let grid = validate_pcm(input.samples, input.valid_samples).map_err(|e| {
+        GigasttError::InvalidAudio {
+            reason: format!("{e:#}"),
+        }
     })?;
-    let result = frontend.compute_padded(input.samples, input.valid_samples);
+    let result = frontend.compute_on_grid(input.samples, grid);
     decode::check_cancel(cancel)?;
     result.map_err(inference_error)
 }

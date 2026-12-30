@@ -282,7 +282,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
-        let features = super::compute_features(&self.frontend, input, cancel)?;
+        let features = super::native_features(&self.frontend, input, cancel)?;
         let encoded = self.encode(features.values, &features.grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
@@ -299,7 +299,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcDualTranscription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
-        let features = super::compute_features(&self.frontend, input, cancel)?;
+        let features = super::native_features(&self.frontend, input, cancel)?;
         #[cfg(test)]
         let saved_features = features.values.clone();
         let encoded = self.encode(features.values, &features.grid, cancel)?;
