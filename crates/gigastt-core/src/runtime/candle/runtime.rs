@@ -37,49 +37,60 @@ impl Runtime for CandleRuntime {
             RuntimeError::InferenceFailed("model path has no parent directory".to_string())
         })?;
 
-        if is_encoder {
-            let vb = self.var_builder(&dir.join("candle/encoder.safetensors"))?;
-            let enc = ConformerEncoder::load(&EncoderConfig::v3_rnnt(), vb).map_err(|e| {
-                RuntimeError::LoadFailed {
-                    path: dir.join("candle/encoder.safetensors"),
-                    message: e.to_string(),
-                }
-            })?;
-            return Ok(Box::new(EncoderSession::new(enc, self.device.clone())));
+        let role = Role::from_path(model_path, is_encoder)?;
+        let path = dir.join(role.relative_path());
+        let vb = self.var_builder(&path)?;
+        let load_error = |message| RuntimeError::LoadFailed { path, message };
+        let device = self.device.clone();
+        match role {
+            Role::Encoder => {
+                let encoder = ConformerEncoder::load(&EncoderConfig::v3_rnnt(), vb)
+                    .map_err(|e| load_error(e.to_string()))?;
+                Ok(Box::new(EncoderSession::new(encoder, device)))
+            }
+            Role::Decoder => Ok(Box::new(
+                DecoderSession::load(vb, device).map_err(|e| load_error(e.to_string()))?,
+            )),
+            Role::Joiner => Ok(Box::new(
+                JoinerSession::load(vb, device).map_err(|e| load_error(e.to_string()))?,
+            )),
         }
+    }
+}
 
-        let name = model_path
+enum Role {
+    Encoder,
+    Decoder,
+    Joiner,
+}
+
+impl Role {
+    fn from_path(path: &std::path::Path, is_encoder: bool) -> Result<Self, RuntimeError> {
+        if is_encoder {
+            return Ok(Self::Encoder);
+        }
+        let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-
         if name.contains("decoder") {
-            let st_path = dir.join("candle/decoder.safetensors");
-            let vb = self.var_builder(&st_path)?;
-            let session = DecoderSession::load(vb, self.device.clone()).map_err(|e| {
-                RuntimeError::LoadFailed {
-                    path: st_path,
-                    message: e.to_string(),
-                }
-            })?;
-            return Ok(Box::new(session));
+            Ok(Self::Decoder)
+        } else if name.contains("joint") || name.contains("joiner") {
+            Ok(Self::Joiner)
+        } else {
+            Err(RuntimeError::InferenceFailed(format!(
+                "candle backend cannot classify model file: {name}"
+            )))
         }
-        if name.contains("joint") || name.contains("joiner") {
-            let st_path = dir.join("candle/joiner.safetensors");
-            let vb = self.var_builder(&st_path)?;
-            let session = JoinerSession::load(vb, self.device.clone()).map_err(|e| {
-                RuntimeError::LoadFailed {
-                    path: st_path,
-                    message: e.to_string(),
-                }
-            })?;
-            return Ok(Box::new(session));
-        }
+    }
 
-        Err(RuntimeError::InferenceFailed(format!(
-            "candle backend cannot classify model file: {name}"
-        )))
+    fn relative_path(&self) -> &'static str {
+        match self {
+            Self::Encoder => "candle/encoder.safetensors",
+            Self::Decoder => "candle/decoder.safetensors",
+            Self::Joiner => "candle/joiner.safetensors",
+        }
     }
 }
 
@@ -120,46 +131,4 @@ impl CandleRuntime {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::factory::Runtime;
-
-    fn cpu_runtime() -> CandleRuntime {
-        CandleRuntime::new(CandleDevice::Cpu).expect("CPU device always available")
-    }
-
-    #[test]
-    fn test_load_session_missing_candle_dir_is_load_failed() {
-        let tmp = tempfile::tempdir().unwrap();
-        // No `candle/` subdir exists; the encoder weights resolution must fail
-        // with LoadFailed (not InferenceFailed) so it's classified consistently
-        // with the ort encoder load path. (`Box<dyn RuntimeSession>` is not Debug,
-        // so match on the Result rather than using expect_err.)
-        let model_path = tmp.path().join("v3_rnnt_encoder.onnx");
-        match cpu_runtime().load_session(&model_path, true) {
-            Ok(_) => panic!("missing weights must fail"),
-            Err(RuntimeError::LoadFailed { .. }) => {}
-            Err(other) => panic!("expected LoadFailed, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_load_session_bogus_filename_is_classification_error() {
-        let tmp = tempfile::tempdir().unwrap();
-        // A non-encoder file whose name is neither decoder nor joint/joiner must
-        // hit the classification error branch.
-        let model_path = tmp.path().join("something_else.onnx");
-        match cpu_runtime().load_session(&model_path, false) {
-            Ok(_) => panic!("unclassifiable file must fail"),
-            Err(RuntimeError::InferenceFailed(msg)) => {
-                assert!(
-                    msg.contains("cannot classify"),
-                    "expected classification error, got: {msg}"
-                );
-            }
-            Err(other) => {
-                panic!("expected InferenceFailed classification error, got {other:?}")
-            }
-        }
-    }
-}
+mod tests;

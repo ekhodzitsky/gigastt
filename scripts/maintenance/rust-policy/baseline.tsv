@@ -50,16 +50,8 @@ crates/gigastt-core/src/runtime/candle/conformer/blocks.rs | arguments | forward
 crates/gigastt-core/src/runtime/candle/conformer/blocks.rs | arguments | load | 1	5
 crates/gigastt-core/src/runtime/candle/conformer/blocks.rs | function lines | forward | 2	86
 crates/gigastt-core/src/runtime/candle/conformer/blocks.rs | function lines | load | 4	52
-crates/gigastt-core/src/runtime/candle/runtime.rs | function lines | load_session | 1	56
-crates/gigastt-core/src/runtime/candle/runtime.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/runtime/candle/runtime.rs | inline test | test_load_session_bogus_filename_is_classification_error | 1	1
-crates/gigastt-core/src/runtime/candle/runtime.rs | inline test | test_load_session_missing_candle_dir_is_load_failed | 1	1
 crates/gigastt-core/src/runtime/candle/session.rs | function lines | lstm_step | 1	53
 crates/gigastt-core/src/runtime/candle/session.rs | function lines | run | 2	50
-crates/gigastt-core/src/runtime/candle/tensor.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/runtime/candle/tensor.rs | inline test | test_f32_roundtrip_preserves_shape_and_data | 1	1
-crates/gigastt-core/src/runtime/candle/tensor.rs | inline test | test_i64_roundtrip_preserves_dtype_and_data | 1	1
-crates/gigastt-core/src/runtime/candle/tensor.rs | inline test | test_i64_to_candle_preserves_values | 1	1
 crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | file lines | - | 1	427
 crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | function lines | compile_and_load | 1	88
 crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | function lines | populate_cache | 1	56
@@ -321,7 +313,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35093
+crates/gigastt-core | crate lines | - | 1	35003
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
