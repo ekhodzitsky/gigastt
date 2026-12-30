@@ -234,22 +234,14 @@ async fn test_transcribe_segments_json() {
 }
 
 fn metrics_state(engine: Arc<Engine>, registry: Arc<MetricsRegistry>) -> Arc<AppState> {
-    let mut state = bare_state(engine);
-    Arc::get_mut(&mut state).unwrap().metrics_registry = Some(registry);
-    state
+    Arc::new(AppState {
+        metrics_registry: Some(registry),
+        ..test_state(engine)
+    })
 }
 
 pub(super) fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
-    Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    })
+    Arc::new(test_state(engine))
 }
 
 #[tokio::test]

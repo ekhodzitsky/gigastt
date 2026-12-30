@@ -202,24 +202,10 @@ impl Drop for Completion {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{test_engine, test_state};
     use super::*;
     use futures_util::StreamExt;
     use std::time::Duration;
-
-    fn state() -> super::super::state::AppState {
-        super::super::state::AppState {
-            engine: super::super::tests::engine_swap(super::super::tests::test_engine()),
-            limits: Arc::new(arc_swap::ArcSwap::from_pointee(
-                crate::server::config::RuntimeLimits::default(),
-            )),
-            metrics_registry: None,
-            engine_builder: None,
-            reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-            shutdown: CancellationToken::new(),
-            tracker: tokio_util::task::TaskTracker::new(),
-            jobs: None,
-        }
-    }
 
     async fn advance(milliseconds: u64) {
         tokio::time::advance(Duration::from_millis(milliseconds)).await;
@@ -228,7 +214,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_terminal_success_prevents_timeout_after_final_is_queued() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -250,7 +236,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_completed_progress_resets_deadline_and_timeout_rejects_late_success() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -278,7 +264,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_output_backpressure_suspends_inference_deadline_then_resumes() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -306,11 +292,25 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_disabled_watchdog_does_not_expire_processing() {
-        let state = state();
+        let engine = test_engine();
+        let state = test_state(engine.clone());
+        let peer = test_state(engine.clone());
+        assert!(Arc::ptr_eq(&state.engine.load_full(), &engine));
+        assert!(Arc::ptr_eq(&peer.engine.load_full(), &engine));
+        assert!(!Arc::ptr_eq(&state.engine, &peer.engine));
+        assert!(!Arc::ptr_eq(&state.limits, &peer.limits));
+        assert!(!Arc::ptr_eq(&state.reload_lock, &peer.reload_lock));
+
         let abort = Arc::new(AtomicBool::new(false));
-        let cancel = CancellationToken::new();
+        let cancel = state.shutdown.child_token();
         let watchdog = StreamWatchdog::start(&state, 0, abort.clone(), cancel.clone());
         let _complete = watchdog.completion();
+
+        // Stopping a server using the same engine must not cancel this stream.
+        peer.shutdown.cancel();
+        assert!(peer.tracker.close());
+        assert!(!state.tracker.is_closed());
+        assert!(!state.shutdown.is_cancelled());
         advance(3_600_000).await;
         assert!(!watchdog.timed_out.is_cancelled());
         assert!(!abort.load(Ordering::Relaxed));

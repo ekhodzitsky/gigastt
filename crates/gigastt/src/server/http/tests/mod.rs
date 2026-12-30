@@ -10,7 +10,7 @@ pub(super) use super::export::render_export_response;
 pub(super) use super::stream::{StreamError, sse_data_payload};
 pub(super) use super::*;
 
-pub(super) use arc_swap::ArcSwap;
+use arc_swap::ArcSwap;
 pub(super) use axum::body::Bytes;
 pub(super) use axum::extract::{Query, State};
 pub(super) use axum::http::{StatusCode, header};
@@ -50,10 +50,18 @@ pub(super) fn fresh_engine() -> Arc<Engine> {
     Arc::new(gigastt_core::test_support::load_rnnt_engine(tmp.path(), 1).expect("mock engine"))
 }
 
-/// Wrap an engine handle in the `ArcSwap` the `AppState` now holds. Keeps
-/// the model-gated test constructors terse after the hot-reload swap change.
-pub(super) fn engine_swap(engine: Arc<Engine>) -> Arc<ArcSwap<Engine>> {
-    Arc::new(ArcSwap::new(engine))
+/// Only the supplied engine may be shared between test servers.
+pub(super) fn test_state(engine: Arc<Engine>) -> AppState {
+    AppState {
+        engine: Arc::new(ArcSwap::new(engine)),
+        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
+        metrics_registry: None,
+        engine_builder: None,
+        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
+        shutdown: tokio_util::sync::CancellationToken::new(),
+        tracker: tokio_util::task::TaskTracker::new(),
+        jobs: None,
+    }
 }
 
 pub(super) fn minimal_wav() -> Bytes {
