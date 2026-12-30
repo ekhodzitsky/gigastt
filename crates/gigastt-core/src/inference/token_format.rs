@@ -30,6 +30,40 @@ pub(crate) fn overlap_seconds(
 /// session.
 pub(crate) struct TokenFormatter;
 
+#[derive(Default)]
+struct PendingWord {
+    text: String,
+    first: usize,
+    last: usize,
+    confidences: Vec<f32>,
+}
+
+impl PendingWord {
+    fn push(&mut self, text: &str, token: &decode::TokenInfo) {
+        if self.text.is_empty() {
+            self.first = token.frame_index;
+        }
+        self.text.push_str(text);
+        self.last = token.frame_index;
+        self.confidences.push(token.confidence);
+    }
+
+    fn flush(&mut self, words: &mut Vec<WordInfo>, frame_offset: usize) {
+        if self.text.is_empty() {
+            return;
+        }
+        // Only tokens with text contribute a frame and a confidence sample.
+        words.push(WordInfo {
+            word: std::mem::take(&mut self.text),
+            start: (self.first + frame_offset) as f64 * SECONDS_PER_FRAME,
+            end: (self.last + frame_offset) as f64 * SECONDS_PER_FRAME,
+            confidence: self.confidences.iter().sum::<f32>() / self.confidences.len() as f32,
+            speaker: None,
+        });
+        self.confidences.clear();
+    }
+}
+
 impl TokenFormatter {
     /// Group `tokens` into words. `frame_offset` shifts per-token frame indices
     /// into absolute stream time; word confidence is the mean over the word's
@@ -39,72 +73,21 @@ impl TokenFormatter {
         tokens: &[decode::TokenInfo],
         frame_offset: usize,
     ) -> Vec<WordInfo> {
-        if tokens.is_empty() {
-            return Vec::new();
-        }
-
-        // Group tokens by words (BPE ▁ marks word boundaries)
         let mut words = Vec::new();
-        let mut current_word = String::new();
-        let mut word_start_frame: Option<usize> = None;
-        let mut word_end_frame: usize = 0;
-        let mut word_confidences: Vec<f32> = Vec::new();
-
+        let mut pending = PendingWord::default();
         for token in tokens {
-            let token_text = tokenizer.token_text(token.token_id);
-            let is_word_boundary = token_text.starts_with(tokenizer::WORD_BOUNDARY);
-
-            if is_word_boundary && !current_word.is_empty() {
-                // Emit previous word
-                let avg_conf: f32 = if word_confidences.is_empty() {
-                    1.0
-                } else {
-                    word_confidences.iter().sum::<f32>() / word_confidences.len() as f32
-                };
-                words.push(WordInfo {
-                    word: std::mem::take(&mut current_word),
-                    start: (word_start_frame.unwrap_or(0) + frame_offset) as f64
-                        * SECONDS_PER_FRAME,
-                    end: (word_end_frame + frame_offset) as f64 * SECONDS_PER_FRAME,
-                    confidence: avg_conf,
-                    speaker: None,
-                });
-                current_word.clear();
-                word_confidences.clear();
-                word_start_frame = None;
-            }
-
-            let clean = if let Some(stripped) = token_text.strip_prefix(tokenizer::WORD_BOUNDARY) {
-                stripped
+            let text = tokenizer.token_text(token.token_id);
+            let body = if let Some(body) = text.strip_prefix(tokenizer::WORD_BOUNDARY) {
+                pending.flush(&mut words, frame_offset);
+                body
             } else {
-                token_text
+                text
             };
-            if !clean.is_empty() {
-                current_word.push_str(clean);
-                if word_start_frame.is_none() {
-                    word_start_frame = Some(token.frame_index);
-                }
-                word_end_frame = token.frame_index;
-                word_confidences.push(token.confidence);
+            if !body.is_empty() {
+                pending.push(body, token);
             }
         }
-
-        // Emit last word
-        if !current_word.is_empty() {
-            let avg_conf: f32 = if word_confidences.is_empty() {
-                1.0
-            } else {
-                word_confidences.iter().sum::<f32>() / word_confidences.len() as f32
-            };
-            words.push(WordInfo {
-                word: current_word,
-                start: (word_start_frame.unwrap_or(0) + frame_offset) as f64 * SECONDS_PER_FRAME,
-                end: (word_end_frame + frame_offset) as f64 * SECONDS_PER_FRAME,
-                confidence: avg_conf,
-                speaker: None,
-            });
-        }
-
+        pending.flush(&mut words, frame_offset);
         words
     }
 }

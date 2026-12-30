@@ -158,16 +158,7 @@ impl Biaser {
             let scored = seq.len().saturating_sub(entry_tokens).max(1);
             let mut node = 0usize;
             for tok in seq {
-                node = match nodes[node].children.get(&tok) {
-                    Some(&child) => child,
-                    None => {
-                        let depth = nodes[node].depth + 1;
-                        let child = nodes.len();
-                        nodes.push(TrieNode::new(depth));
-                        nodes[node].children.insert(tok, child);
-                        child
-                    }
-                };
+                node = Self::child_or_insert(&mut nodes, node, tok);
                 nodes[node].shortest_phrase = nodes[node].shortest_phrase.min(scored);
             }
             nodes[node].is_end = true;
@@ -188,6 +179,16 @@ impl Biaser {
             boost,
             phrase_count,
         })
+    }
+
+    fn child_or_insert(nodes: &mut Vec<TrieNode>, parent: usize, token: usize) -> usize {
+        if let Some(&child) = nodes[parent].children.get(&token) {
+            return child;
+        }
+        let child = nodes.len();
+        nodes.push(TrieNode::new(nodes[parent].depth + 1));
+        nodes[parent].children.insert(token, child);
+        child
     }
 
     /// Build a biaser from `(phrase, weight)` pairs, tokenizing each phrase with
@@ -249,35 +250,8 @@ impl Biaser {
     /// A node that ends a phrase clears the pending amount: the phrase was
     /// spoken, so its boost is earned and is never taken back.
     pub(crate) fn score_token(&self, path: BiasPath, tok: usize) -> (f32, BiasPath) {
-        // A phrase is worth `boost` however long it is, so each of its tokens
-        // is granted a share rather than the whole amount.
-        //
-        // A character vocabulary makes the difference stark: paid per token, a
-        // nine-letter phrase would earn nine times the boost and outrank
-        // whatever was actually said — `любовницы` really did displace
-        // `люк кейдж` that way. Clawing the excess back on completion is worse
-        // still: the correction lands as one large negative step and the
-        // hypothesis that just finished the phrase gets pruned for it. Granting
-        // the right amount from the start keeps every step small.
-        let enter = |from: BiasPath, child: usize| {
-            let share = self.nodes[child].grant;
-            (
-                share,
-                BiasPath {
-                    node: child,
-                    // A finished phrase owes nothing back; an unfinished one
-                    // owes everything it has been granted so far.
-                    pending: if self.nodes[child].is_end {
-                        0.0
-                    } else {
-                        from.pending + share
-                    },
-                },
-            )
-        };
-
         if let Some(&child) = self.nodes[path.node].children.get(&tok) {
-            return enter(path, child);
+            return self.enter(path, child);
         }
 
         // The phrase under way dies here: take back what it was granted, and
@@ -285,11 +259,29 @@ impl Biaser {
         let refund = -path.pending;
         match self.nodes[0].children.get(&tok) {
             Some(&child) => {
-                let (delta, next) = enter(BiasPath::default(), child);
+                let (delta, next) = self.enter(BiasPath::default(), child);
                 (refund + delta, next)
             }
             None => (refund, BiasPath::default()),
         }
+    }
+
+    // Grant each token its share up front. Paying the full boost per token
+    // would favor long spellings and a correction at completion can prune them.
+    fn enter(&self, from: BiasPath, child: usize) -> (f32, BiasPath) {
+        let node = &self.nodes[child];
+        let pending = if node.is_end {
+            0.0
+        } else {
+            from.pending + node.grant
+        };
+        (
+            node.grant,
+            BiasPath {
+                node: child,
+                pending,
+            },
+        )
     }
 
     /// Token ids that would extend the phrase `path` is in, plus every phrase

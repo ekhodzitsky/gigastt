@@ -45,16 +45,11 @@ fn aligned_cut(
     overlap: &RangeInclusive<f64>,
 ) -> Option<(usize, usize)> {
     let seam = (overlap.start() + overlap.end()) / 2.0;
-    let old_start = merged.partition_point(|w| w.start < *overlap.start());
-    let old_end = merged.partition_point(|w| w.start <= *overlap.end());
-    let new_start = next.partition_point(|w| w.start < *overlap.start());
-    let new_end = next.partition_point(|w| w.start <= *overlap.end());
-    let old = &merged[old_start..old_end];
-    let new = &next[new_start..new_end];
-    if old.is_empty()
-        || new.is_empty()
-        || old.len() > MAX_OVERLAP_WORDS
-        || new.len() > MAX_OVERLAP_WORDS
+    let (old_start, old) = overlap_words(merged, overlap);
+    let (new_start, new) = overlap_words(next, overlap);
+    if [old, new]
+        .iter()
+        .any(|words| words.is_empty() || words.len() > MAX_OVERLAP_WORDS)
     {
         return None;
     }
@@ -65,6 +60,37 @@ fn aligned_cut(
             && old_keys[i] == new_keys[j]
             && (old[i].start - new[j].start).abs() <= MAX_START_DRIFT
     };
+    let scores = alignment_scores(old, new, matches);
+    let mut best_cut = None;
+    let mut best_distance = f64::INFINITY;
+    for (i, j) in matched_pairs(old, new, &scores, matches) {
+        let center = (old[i].start + new[j].start) / 2.0;
+        let distance = (center - seam).abs();
+        if distance < best_distance
+            && let Some(cut) =
+                ordered_cut(merged, next, (old_start + i, new_start + j), center <= seam)
+        {
+            best_cut = Some(cut);
+            best_distance = distance;
+        }
+    }
+    best_cut
+}
+
+fn overlap_words<'a>(
+    words: &'a [WordInfo],
+    overlap: &RangeInclusive<f64>,
+) -> (usize, &'a [WordInfo]) {
+    let start = words.partition_point(|w| w.start < *overlap.start());
+    let end = words.partition_point(|w| w.start <= *overlap.end());
+    (start, &words[start..end])
+}
+
+fn alignment_scores(
+    old: &[WordInfo],
+    new: &[WordInfo],
+    matches: impl Fn(usize, usize) -> bool,
+) -> Vec<Score> {
     let width = new.len() + 1;
     let mut scores = vec![Score::default(); (old.len() + 1) * width];
     for i in 1..=old.len() {
@@ -85,41 +111,52 @@ fn aligned_cut(
         }
     }
 
+    scores
+}
+
+// Trace backwards so equally close candidates keep the later match.
+fn matched_pairs<'a>(
+    old: &'a [WordInfo],
+    new: &'a [WordInfo],
+    scores: &'a [Score],
+    matches: impl Fn(usize, usize) -> bool + 'a,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let width = new.len() + 1;
     let (mut i, mut j) = (old.len(), new.len());
-    let mut best_cut = None;
-    let mut best_distance = f64::INFINITY;
-    while i > 0 && j > 0 {
-        let score = scores[i * width + j];
-        let drift = (old[i - 1].start - new[j - 1].start).abs();
-        if matches(i - 1, j - 1) && score == scores[(i - 1) * width + j - 1].with_match(drift) {
-            let center = (old[i - 1].start + new[j - 1].start) / 2.0;
-            // Keep the copy with more encoder context: old before the
-            // midpoint, new after it. Preserve the chosen WordInfo; the caller
-            // may reconcile initial case using both aligned hypotheses.
-            let distance = (center - seam).abs();
-            let preferred = usize::from(center <= seam);
-            // If timestamps move past the neighbouring word, the other
-            // copy can preserve both sequence identity and chronological
-            // order. Never repair ordering by dropping extra words.
-            for keep_old in [preferred, 1 - preferred] {
-                let a = old_start + i - 1 + keep_old;
-                let b = new_start + j - 1 + keep_old;
-                let ordered = a == 0 || b == next.len() || merged[a - 1].start <= next[b].start;
-                if ordered && distance < best_distance {
-                    best_cut = Some((a, b));
-                    best_distance = distance;
-                    break;
-                }
+    std::iter::from_fn(move || {
+        while i > 0 && j > 0 {
+            let score = scores[i * width + j];
+            let drift = (old[i - 1].start - new[j - 1].start).abs();
+            if matches(i - 1, j - 1) && score == scores[(i - 1) * width + j - 1].with_match(drift) {
+                i -= 1;
+                j -= 1;
+                return Some((i, j));
+            } else if score == scores[(i - 1) * width + j] {
+                i -= 1;
+            } else {
+                j -= 1;
             }
-            i -= 1;
-            j -= 1;
-        } else if score == scores[(i - 1) * width + j] {
-            i -= 1;
-        } else {
-            j -= 1;
+        }
+        None
+    })
+}
+
+// Prefer the copy with more encoder context. If it breaks chronological
+// order, keep the other copy instead of dropping additional words.
+fn ordered_cut(
+    merged: &[WordInfo],
+    next: &[WordInfo],
+    (i, j): (usize, usize),
+    prefer_old: bool,
+) -> Option<(usize, usize)> {
+    for keep_old in [prefer_old, !prefer_old] {
+        let a = i + usize::from(keep_old);
+        let b = j + usize::from(keep_old);
+        if a == 0 || b == next.len() || merged[a - 1].start <= next[b].start {
+            return Some((a, b));
         }
     }
-    best_cut
+    None
 }
 
 /// Merge independently decoded file windows using aligned overlap words.
@@ -216,9 +253,8 @@ fn unique_overlap_match(
     key: &str,
     overlap: &RangeInclusive<f64>,
 ) -> bool {
-    let start = words.partition_point(|w| w.start < *overlap.start());
-    let end = words.partition_point(|w| w.start <= *overlap.end());
-    words[start..end]
+    let (_, candidates) = overlap_words(words, overlap);
+    candidates
         .iter()
         .filter(|w| (w.start - anchor.start).abs() <= MAX_START_DRIFT && word_key(&w.word) == key)
         .take(2)

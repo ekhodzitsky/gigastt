@@ -14,56 +14,36 @@ pub struct Tokenizer {
     blank_id: usize,
 }
 
+fn vocab_token(line: &str) -> Option<String> {
+    // Bare integer headers such as "1025" must not shift the token ids.
+    if line.is_empty() || line.parse::<usize>().is_ok() {
+        return None;
+    }
+    let token = match line.rsplit_once(['\t', ' ']) {
+        Some((token, id)) if id.trim().parse::<usize>().is_ok() => token,
+        _ => line,
+    };
+    Some(token.to_owned())
+}
+
 impl Tokenizer {
     pub fn load(path: &Path) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read vocab file: {}", path.display()))?;
 
-        let mut tokens = Vec::new();
-
-        for line in content.lines() {
-            if line.is_empty() {
-                continue;
-            }
-            // Skip lines that are a bare integer (header like "1025\n") — no
-            // real vocab entry ever hashes to just decimal digits, so treating
-            // such a line as a token would poison the ID space with a ghost
-            // entry.
-            if line.parse::<usize>().is_ok() {
-                continue;
-            }
-            // Try "token<whitespace>id" format first, fall back to just token
-            let token = if let Some(pos) = line.rfind(['\t', ' ']) {
-                // Check if what follows is a valid number
-                let after = line[pos + 1..].trim();
-                if after.parse::<usize>().is_ok() {
-                    line[..pos].to_string()
-                } else {
-                    line.to_string()
-                }
-            } else {
-                line.to_string()
-            };
-            tokens.push(token);
-        }
-
+        let tokens: Vec<_> = content.lines().filter_map(vocab_token).collect();
         ensure!(
             !tokens.is_empty(),
             "Vocabulary file is empty: {}",
             path.display()
         );
-        let blank_id = tokens
-            .iter()
-            .position(|t| t == "<blk>")
-            .unwrap_or_else(|| tokens.len().saturating_sub(1));
-
+        let tokenizer = Self::new(tokens);
         tracing::info!(
             "Loaded vocabulary: {} tokens, blank_id={}",
-            tokens.len(),
-            blank_id
+            tokenizer.tokens.len(),
+            tokenizer.blank_id
         );
-
-        Ok(Self { tokens, blank_id })
+        Ok(tokenizer)
     }
 
     /// Build a tokenizer directly from an in-memory vocab list, without
@@ -73,6 +53,10 @@ impl Tokenizer {
     /// way [`Tokenizer::load`] does (`<blk>` if present, else the last index).
     #[cfg(any(test, feature = "__internals"))]
     pub fn from_tokens(tokens: Vec<String>) -> Self {
+        Self::new(tokens)
+    }
+
+    fn new(tokens: Vec<String>) -> Self {
         let blank_id = tokens
             .iter()
             .position(|t| t == "<blk>")
@@ -120,51 +104,42 @@ impl Tokenizer {
         if phrase.is_empty() {
             return None;
         }
-        // Build the marked form: leading word + every space become `▁`, so the
-        // first piece of each word carries the boundary marker the head emits.
-        let mut marked = String::new();
-        marked.push(WORD_BOUNDARY);
-        for ch in phrase.chars() {
-            if ch.is_whitespace() {
-                marked.push(WORD_BOUNDARY);
-            } else {
-                marked.push(ch);
-            }
-        }
-
-        let chars: Vec<char> = marked.chars().collect();
+        let marked: String = std::iter::once(WORD_BOUNDARY)
+            .chain(phrase.chars().map(|ch| {
+                if ch.is_whitespace() {
+                    WORD_BOUNDARY
+                } else {
+                    ch
+                }
+            }))
+            .collect();
+        let mut remaining = marked.as_str();
         let mut ids = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            // Longest vocab token that matches starting at position `i`.
-            let mut best: Option<(usize, usize)> = None; // (token_id, char_len)
-            for (id, tok) in self.tokens.iter().enumerate() {
-                if tok == "<blk>" || tok == "<unk>" || tok.is_empty() {
-                    continue;
-                }
-                let tok_chars = tok.chars().count();
-                if tok_chars == 0 || i + tok_chars > chars.len() {
-                    continue;
-                }
-                if chars[i..i + tok_chars].iter().copied().eq(tok.chars())
-                    && best.is_none_or(|(_, len)| tok_chars > len)
-                {
-                    best = Some((id, tok_chars));
-                }
-            }
-            match best {
-                Some((id, len)) => {
-                    ids.push(id);
-                    i += len;
-                }
-                // A bare `▁` boundary with no vocab token for it: skip it and
-                // keep going (the next word still encodes). Any other unmatched
-                // codepoint makes the phrase unrepresentable.
-                None if chars[i] == WORD_BOUNDARY => i += 1,
-                None => return None,
+        while !remaining.is_empty() {
+            if let Some((id, len)) = self.longest_prefix(remaining) {
+                ids.push(id);
+                remaining = &remaining[len..];
+            } else {
+                // A vocabulary without a bare boundary can still encode the word.
+                remaining = remaining.strip_prefix(WORD_BOUNDARY)?;
             }
         }
-        if ids.is_empty() { None } else { Some(ids) }
+        (!ids.is_empty()).then_some(ids)
+    }
+
+    fn longest_prefix(&self, text: &str) -> Option<(usize, usize)> {
+        // All matching prefixes end on UTF-8 boundaries. Comparing byte lengths
+        // preserves their order and strict comparison keeps the first id on ties.
+        let mut best = None;
+        let mut longest = 0;
+        for id in 0..self.tokens.len() {
+            let token = self.token_text(id);
+            if token.len() > longest && text.starts_with(token) {
+                longest = token.len();
+                best = Some((id, longest));
+            }
+        }
+        best
     }
 
     /// Get raw token text by id (returns empty string for out-of-range or special tokens).

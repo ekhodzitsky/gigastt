@@ -148,8 +148,6 @@ crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unknown_codec_
 crates/gigastt-core/src/inference/audio/vad_windows.rs | arguments | new | 1	5
 crates/gigastt-core/src/inference/audio/vad_windows.rs | function lines | fill_to | 1	44
 crates/gigastt-core/src/inference/audio/wave.rs | arguments | wave_source_from | 1	5
-crates/gigastt-core/src/inference/bias.rs | function lines | build | 1	44
-crates/gigastt-core/src/inference/bias.rs | function lines | score_token | 1	43
 crates/gigastt-core/src/inference/ctc.rs | arguments | beam_decode | 1	7
 crates/gigastt-core/src/inference/ctc.rs | arguments | ctc_greedy_decode_with_abort | 1	5
 crates/gigastt-core/src/inference/ctc.rs | arguments | ctc_prefix_beam_decode | 1	5
@@ -208,12 +206,6 @@ crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapsho
 crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_empty_word_spacing_matches_legacy_assembler | 1	1
 crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_replacements_match_full_rebuild_after_every_update | 1	1
 crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_truncated_chunk_does_not_retain_abandoned_storage | 1	1
-crates/gigastt-core/src/inference/token_format.rs | function lines | tokens_to_words | 1	73
-crates/gigastt-core/src/inference/token_format/stitch.rs | function lines | aligned_cut | 1	82
-crates/gigastt-core/src/inference/token_format/tests.rs | file lines | - | 1	645
-crates/gigastt-core/src/inference/token_format/tests.rs | function lines | test_token_formatter_groups_words | 1	42
-crates/gigastt-core/src/inference/tokenizer.rs | function lines | encode_phrase | 1	51
-crates/gigastt-core/src/inference/tokenizer.rs | function lines | load | 1	50
 crates/gigastt-core/src/inference/v4/engine/ctc.rs | arguments | transcribe_bytes_with_limit | 1	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes | 2	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes_with_gigaam_vad | 1	5
@@ -617,7 +609,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	38319
+crates/gigastt-core | crate lines | - | 1	38305
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
