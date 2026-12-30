@@ -75,23 +75,6 @@ impl RealJobExecutor {
     }
 }
 
-pub(super) const FILE_ZERO_CONTEXT_PARAMS_ERROR: &str =
-    "File zero context requires mono routing without VAD, diarization, split channels or hotwords.";
-
-pub(super) fn validate_file_zero_context_params(params: &ExportParams) -> anyhow::Result<()> {
-    if params.channels.as_deref() == Some("split")
-        || params.diarization == Some(true)
-        || params.vad == Some(true)
-        || params
-            .hotwords()
-            .is_some_and(|hotwords| !hotwords.phrases.is_empty())
-    {
-        let message = FILE_ZERO_CONTEXT_PARAMS_ERROR.into();
-        return Err(GigasttError::InvalidInput { message }.into());
-    }
-    Ok(())
-}
-
 async fn prepare_file(
     params: &ExportParams,
     body: &Bytes,
@@ -197,7 +180,7 @@ impl JobExecution for RealJobExecutor {
         let engine = self.engine.load_full();
         let limits = self.limits.load();
         if self.file_zero_context {
-            validate_file_zero_context_params(&params)?;
+            super::validate_file_zero_context_params(&params)?;
         }
         let (opts, total_seconds) = prepare_file(&params, &body, &engine, &limits).await?;
         let mut attempt = Attempt {

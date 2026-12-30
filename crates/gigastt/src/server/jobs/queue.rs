@@ -197,7 +197,7 @@ pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
 }
 
 pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
-    use super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT;
+    use super::FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT;
     use gigastt_core::error::GigasttError::{AudioTooLong, Cancelled, InvalidAudio, InvalidInput};
     // Preserve the REST distinction between a duration limit and corrupt audio.
     match e.downcast_ref() {

@@ -15,11 +15,9 @@ fn mock_engine() -> (Arc<Engine>, tempfile::TempDir) {
 fn setup(engine: Arc<Engine>) -> (Arc<InMemoryJobStore>, RealJobExecutor) {
     let limits = test_limits();
     let store = Arc::new(InMemoryJobStore::new(limits.clone()));
-    let executor = RealJobExecutor::new(
-        Arc::new(ArcSwap::new(engine)),
-        Arc::new(ArcSwap::from_pointee(limits)),
-        CancellationToken::new(),
-    );
+    let engine = Arc::new(ArcSwap::new(engine));
+    let limits = Arc::new(ArcSwap::from_pointee(limits));
+    let executor = RealJobExecutor::new(engine, limits, CancellationToken::new());
     (store, executor)
 }
 
@@ -93,13 +91,15 @@ async fn test_real_executor_rejects_unknown_variant() {
 
 #[test]
 fn test_jobs_file_zero_context_rejects_conflicting_modes_with_explicit_error() {
-    use crate::server::jobs::executor::validate_file_zero_context_params;
     let mut options = ExportParams::default();
     assert!(validate_file_zero_context_params(&options).is_ok());
     options.channels = Some("split".into());
     let error = validate_file_zero_context_params(&options).unwrap_err();
-    assert!(super::sanitize_job_error(&error).contains("File zero context"));
-    assert!(!super::is_retryable_error(&error));
+    assert_eq!(sanitize_job_error(&error), FILE_ZERO_CONTEXT_PARAMS_ERROR);
+    assert!(!is_retryable_error(&error));
+    let message = "private /path".into();
+    let other = GigasttError::InvalidInput { message };
+    assert_eq!(sanitize_job_error(&other.into()), "Transcription failed.");
     options.channels = None;
     options.diarization = Some(true);
     assert!(validate_file_zero_context_params(&options).is_err());
