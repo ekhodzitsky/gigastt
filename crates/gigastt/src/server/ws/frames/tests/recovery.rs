@@ -14,6 +14,8 @@ async fn test_catch_unwind_preserves_ownership_across_panic() {
         Arc::new(load_rnnt_engine_with_factory(dir.path(), 1, Box::new(factory.clone())).unwrap());
     let slot = engine.pool.checkout().await.unwrap().into_owned();
     let mut state = engine.create_state(false);
+    let abort = Arc::new(AtomicBool::new(false));
+    state.abort = Some(abort.clone());
     state.endpoint_mode = EndpointMode::Manual;
     state.endpoint_silence = EndpointSilence::new(1500).unwrap();
     state.commit_policy = CommitPolicy::OnFinalize;
@@ -31,6 +33,7 @@ async fn test_catch_unwind_preserves_ownership_across_panic() {
     assert_eq!(engine.pool.available(), 0);
     decoder.reset(&engine);
     let fresh = &mut decoder.state;
+    assert!(Arc::ptr_eq(fresh.abort.as_ref().unwrap(), &abort));
     assert_eq!(fresh.endpoint_mode, EndpointMode::Manual);
     assert_eq!(fresh.endpoint_silence.milliseconds(), 1500);
     assert_eq!(fresh.commit_policy, CommitPolicy::OnFinalize);
@@ -100,12 +103,15 @@ fn test_configured_vad_survives_reconfiguration_but_not_decoder_recovery() {
     write_rnnt_layout(dir.path()).unwrap();
     let engine = gigastt_core::test_support::load_rnnt_engine(dir.path(), 1).unwrap();
     let mut first = engine.create_state(false);
+    let abort = Arc::new(AtomicBool::new(false));
+    first.abort = Some(abort.clone());
     let mut cfg = *engine.vad_config();
     cfg.min_silence_ms = 1800;
     first.vad_endpointer = Some(gigastt_core::vad::VadEndpointer::new(&cfg));
     let mut next = engine.create_state(false);
     reconfigure_before_audio(&mut first, &mut next);
     assert!(next.vad_endpointer.is_some());
+    assert!(Arc::ptr_eq(next.abort.as_ref().unwrap(), &abort));
     let mut recovered = engine.create_state(false);
     transfer_session_settings(&mut next, &mut recovered);
     assert!(recovered.vad_endpointer.is_none());

@@ -24,7 +24,7 @@ pub(super) type WsSink = futures_util::stream::SplitSink<WebSocket, WsMessage>;
 
 pub(super) struct StreamControl<'a> {
     pub abort: &'a Arc<std::sync::atomic::AtomicBool>,
-    pub partial: &'a gigastt_core::inference::TranscriptSnapshot,
+    pub partial: &'a Arc<gigastt_core::inference::TranscriptSnapshot>,
     pub shutdown: &'a tokio_util::sync::CancellationToken,
     pub disconnected: &'a tokio_util::sync::CancellationToken,
     pub timeout_secs: u64,
@@ -134,7 +134,7 @@ pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) 
 const MAX_EMPTY_FRAMES: usize = 1_000;
 
 #[derive(Default)]
-pub(super) struct AudioInput {
+struct AudioInput {
     rate: Option<u32>,
     started: bool,
     empty_frames: usize,
@@ -174,9 +174,38 @@ fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingStat
     fresh.partial = old.partial.take();
 }
 
-pub(super) struct Decoder {
-    pub state: StreamingState,
-    pub slot: gigastt_core::inference::OwnedReservation<SessionTriplet>,
+/// Only the admitted engine can decode this slot, including after a reload.
+pub(super) struct Session<'a> {
+    engine: Arc<Engine>,
+    control: StreamControl<'a>,
+    decoder: Option<Decoder>,
+    input: AudioInput,
+    peer: SocketAddr,
+}
+
+impl<'a> Session<'a> {
+    pub(super) fn new(
+        admitted: super::AdmittedSession,
+        control: StreamControl<'a>,
+        peer: SocketAddr,
+    ) -> Self {
+        let slot = admitted.reservation;
+        let mut state = admitted.engine.create_state(false);
+        state.abort = Some(control.abort.clone());
+        state.partial = Some(control.partial.clone());
+        Self {
+            engine: admitted.engine,
+            control,
+            decoder: Some(Decoder { state, slot }),
+            input: AudioInput::default(),
+            peer,
+        }
+    }
+}
+
+struct Decoder {
+    state: StreamingState,
+    slot: gigastt_core::inference::OwnedReservation<SessionTriplet>,
 }
 
 enum StopFailure {
@@ -230,17 +259,14 @@ impl Decoder {
 }
 
 /// Run inference off the reactor, returning the reservation even after a panic.
-#[allow(clippy::too_many_arguments, reason = "Pass session borrows explicitly")]
 pub(super) async fn handle_binary_frame(
     sink: &mut WsSink,
-    engine: &Arc<Engine>,
-    decoder: &mut Option<Decoder>,
-    input: &mut AudioInput,
-    peer: SocketAddr,
+    session: &mut Session<'_>,
     data: axum::body::Bytes,
     metrics: Option<&Arc<super::super::metrics::MetricsRegistry>>,
-    control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
+    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
+    let (decoder, input) = (&mut session.decoder, &mut session.input);
     let samples = match input.decode(&data, peer) {
         Ok(Some(samples)) => samples,
         Ok(None) => return Ok(FrameOutcome::Continue),
@@ -299,9 +325,7 @@ pub(super) async fn handle_binary_frame(
     })?;
     let Ok(result) = decoded else {
         // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
-        tracing::error!(
-            "Panic in WS inference for {peer} — triplet recovered, streaming state reset"
-        );
+        tracing::error!(%peer, "WS inference panic, triplet recovered and state reset");
         work.reset(engine);
         *decoder = Some(work);
         send_server_message(
@@ -459,13 +483,11 @@ fn validate_configure(
 /// Apply session overrides before the first audio frame.
 pub(super) async fn handle_configure_message(
     sink: &mut WsSink,
-    engine: &Arc<Engine>,
-    decoder: &mut Option<Decoder>,
-    input: &mut AudioInput,
+    session: &mut Session<'_>,
     message: super::ClientMessage,
-    peer: SocketAddr,
-    control: &StreamControl<'_>,
 ) -> Result<FrameOutcome> {
+    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
+    let (decoder, input) = (&mut session.decoder, &mut session.input);
     let super::ClientMessage::Configure {
         sample_rate,
         diarization,
@@ -562,13 +584,11 @@ pub(super) async fn handle_configure_message(
 /// Stop sends a single Final before attempting the normal Close handshake.
 pub(super) async fn handle_stop_message(
     sink: &mut WsSink,
-    engine: &Arc<Engine>,
-    decoder: &mut Option<Decoder>,
-    peer: SocketAddr,
-    control: &StreamControl<'_>,
+    session: &mut Session<'_>,
 ) -> Result<FrameOutcome> {
+    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
     tracing::info!("Stop received from {peer}, finalizing");
-    let Some(work) = decoder.take() else {
+    let Some(work) = session.decoder.take() else {
         return Ok(FrameOutcome::Break);
     };
     let segment = match work.finish(engine.clone(), control).await {
@@ -634,13 +654,9 @@ async fn send_finish_error(
 
 /// On shutdown or expiry, send Final even for an empty stream. Report failures
 /// before best-effort Close because a stalled write can exhaust the drain deadline.
-pub(super) async fn flush_and_final(
-    sink: &mut WsSink,
-    engine: &Arc<Engine>,
-    decoder: &mut Option<Decoder>,
-) -> Result<()> {
-    let segment = match decoder.as_mut() {
-        Some(work) => engine.flush_truncated(&mut work.state),
+pub(super) async fn flush_and_final(sink: &mut WsSink, session: &mut Session<'_>) -> Result<()> {
+    let segment = match session.decoder.as_mut() {
+        Some(work) => session.engine.flush_truncated(&mut work.state),
         None => TranscriptSegment::empty_truncated_final(),
     };
     send_server_message(sink, &ServerMessage::Final(segment))
@@ -649,124 +665,4 @@ pub(super) async fn flush_and_final(
 }
 
 #[cfg(test)]
-mod tests {
-    mod audio;
-    mod recovery;
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use tokio_util::sync::CancellationToken;
-
-    #[cfg(feature = "diarization")]
-    #[tokio::test]
-    async fn test_configure_initialization_cancellation_drops_detached_result() {
-        struct LoadedState(Arc<AtomicBool>);
-        impl Drop for LoadedState {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Relaxed);
-            }
-        }
-        for disconnect in [false, true] {
-            let abort = Arc::new(AtomicBool::new(false));
-            let partial = gigastt_core::inference::TranscriptSnapshot::default();
-            let shutdown = CancellationToken::new();
-            let disconnected = CancellationToken::new();
-            let control = StreamControl {
-                abort: &abort,
-                partial: &partial,
-                shutdown: &shutdown,
-                disconnected: &disconnected,
-                timeout_secs: 0,
-                deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-            };
-            let dropped = Arc::new(AtomicBool::new(false));
-            let loaded = LoadedState(Arc::clone(&dropped));
-            let (started, ready) = tokio::sync::oneshot::channel();
-            let (release, gate) = std::sync::mpsc::channel();
-            let cancel = async {
-                ready.await.unwrap();
-                if disconnect {
-                    disconnected.cancel();
-                } else {
-                    shutdown.cancel();
-                }
-            };
-            let initialize = initialize_stream_state(
-                move || {
-                    let _ = started.send(());
-                    let _ = gate.recv_timeout(std::time::Duration::from_secs(2));
-                    loaded
-                },
-                &control,
-            );
-            let (result, ()) = tokio::join!(initialize, cancel);
-            assert!(
-                matches!(result, Err(StreamAbort::Cancelled)) && disconnect
-                    || matches!(result, Err(StreamAbort::Shutdown)) && !disconnect
-            );
-            assert!(
-                !dropped.load(Ordering::Relaxed),
-                "native load still owns its result"
-            );
-            release.send(()).unwrap();
-            tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                while !dropped.load(Ordering::Relaxed) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn test_stream_abort_sources_stop_in_flight_work() {
-        for expected in [
-            StreamAbort::Timeout,
-            StreamAbort::Shutdown,
-            StreamAbort::Cancelled,
-            StreamAbort::SessionLimit,
-        ] {
-            let abort = Arc::new(AtomicBool::new(false));
-            let partial = gigastt_core::inference::TranscriptSnapshot::default();
-            let shutdown = CancellationToken::new();
-            let disconnected = CancellationToken::new();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let flag = abort.clone();
-            let handle = tokio::spawn(async move {
-                while !flag.load(Ordering::Relaxed) {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                let _ = tx.send(());
-            });
-            if expected == StreamAbort::Shutdown {
-                shutdown.cancel();
-            }
-            if expected == StreamAbort::Cancelled {
-                disconnected.cancel();
-            }
-            let control = StreamControl {
-                abort: &abort,
-                partial: &partial,
-                shutdown: &shutdown,
-                disconnected: &disconnected,
-                timeout_secs: if expected == StreamAbort::Timeout {
-                    1
-                } else {
-                    0
-                },
-                deadline: tokio::time::Instant::now()
-                    + std::time::Duration::from_secs(if expected == StreamAbort::SessionLimit {
-                        1
-                    } else {
-                        3600
-                    }),
-            };
-            assert_eq!(await_decode(handle, &control).await.unwrap_err(), expected);
-            assert!(abort.load(Ordering::Relaxed));
-            tokio::time::timeout(std::time::Duration::from_secs(1), rx)
-                .await
-                .unwrap()
-                .unwrap();
-        }
-    }
-}
+mod tests;

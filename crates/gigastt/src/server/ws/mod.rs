@@ -318,23 +318,6 @@ async fn handle_ws_inner(
     };
     send_server_message(&mut sink, &ready).await?;
 
-    let mut state = engine.create_state(false);
-    state.abort = Some(abort.clone());
-    state.partial = Some(partial.clone());
-    let mut decoder = Some(frames::Decoder {
-        state,
-        slot: admitted.reservation,
-    });
-    let mut input = frames::AudioInput::default();
-
-    let mut last_frame = tokio::time::Instant::now();
-    let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
-
-    let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
-    let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut unanswered_pings: u32 = 0;
-
     let control = frames::StreamControl {
         abort: &abort,
         partial: &partial,
@@ -343,6 +326,14 @@ async fn handle_ws_inner(
         timeout_secs: limits.inference_timeout_secs,
         deadline: session_deadline,
     };
+    let mut session = frames::Session::new(admitted, control, peer);
+    let mut last_frame = tokio::time::Instant::now();
+    let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
+    let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
+    let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut unanswered_pings: u32 = 0;
+
     let result: Result<()> = loop {
         // Check shutdown and the cap even when frames are continuously ready.
         if let Some(end) = session_end(shutdown.is_cancelled(), session_deadline) {
@@ -352,7 +343,7 @@ async fn handle_ws_inner(
                 tracing::info!(%peer, "Shutdown signalled — flushing WS session");
             }
             // Both endings attempt Close even if Final failed.
-            let final_result = flush_and_final(&mut sink, engine, &mut decoder).await;
+            let final_result = flush_and_final(&mut sink, &mut session).await;
             match end {
                 SessionEnd::Shutdown => close_socket(&mut sink, 1001, "server shutdown").await,
                 SessionEnd::Expired => close_expired(&mut sink).await,
@@ -390,16 +381,10 @@ async fn handle_ws_inner(
                 unanswered_pings = 0;
 
                 let outcome = match msg {
-                    WsMessage::Binary(data) => handle_binary_frame(
-                        &mut sink, engine, &mut decoder, &mut input, peer, data, metrics, &control,
-                    ).await,
+                    WsMessage::Binary(data) => handle_binary_frame(&mut sink, &mut session, data, metrics).await,
                     WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(ClientMessage::Stop) => handle_stop_message(
-                            &mut sink, engine, &mut decoder, peer, &control,
-                        ).await,
-                        Ok(message) => handle_configure_message(
-                            &mut sink, engine, &mut decoder, &mut input, message, peer, &control,
-                        ).await,
+                        Ok(ClientMessage::Stop) => handle_stop_message(&mut sink, &mut session).await,
+                        Ok(message) => handle_configure_message(&mut sink, &mut session, message).await,
                         Err(_) => {
                             tracing::debug!(
                                 "Unrecognized text message from {peer}: {}",
