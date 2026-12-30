@@ -335,7 +335,6 @@ crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | function lines | tes
 crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | inline test | test_v4_ctc_native_matches_frozen_author_and_split | 1	1
 crates/gigastt-core/src/inference/v4/engine/ctc/oracle.rs | inline test | test_v4_ctc_native_route_input_bits | 1	1
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_block | 1	5
-crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_multilingual | 1	5
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_multilingual_block | 1	6
 crates/gigastt-core/src/inference/v4/engine/decode.rs | arguments | greedy_profile | 1	5
 crates/gigastt-core/src/inference/v4/engine/decode.rs | function lines | greedy_profile | 1	60

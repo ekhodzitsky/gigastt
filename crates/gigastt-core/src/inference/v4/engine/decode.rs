@@ -262,24 +262,26 @@ impl GreedyState {
     }
 }
 
-pub(in crate::inference::v4) fn greedy(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    greedy_block(predict, join, encoded, &mut GreedyState::default(), cancel)
+pub(in crate::inference::v4) struct Rnnt<'a> {
+    pub predict: &'a dyn RuntimeSession,
+    pub join: &'a dyn RuntimeSession,
+    pub multilingual: Option<TranscriptStyle>,
 }
 
-pub(super) fn greedy_multilingual(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    style: TranscriptStyle,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    let mut state = GreedyState::new(multilingual_v2_abi(style).blank_id);
-    greedy_multilingual_block(predict, join, encoded, style, &mut state, cancel)
+impl Rnnt<'_> {
+    pub(super) fn run(
+        &self,
+        encoded: &Encoded,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Trajectory, GigasttError> {
+        let (predict, join) = (self.predict, self.join);
+        if let Some(style) = self.multilingual {
+            let mut state = GreedyState::new(multilingual_v2_abi(style).blank_id);
+            greedy_multilingual_block(predict, join, encoded, style, &mut state, cancel)
+        } else {
+            greedy_block(predict, join, encoded, &mut GreedyState::default(), cancel)
+        }
+    }
 }
 
 pub(in crate::inference::v4) fn greedy_multilingual_block(

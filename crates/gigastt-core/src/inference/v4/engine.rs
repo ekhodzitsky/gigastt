@@ -135,18 +135,20 @@ impl Head {
             joiner,
         })
     }
+    fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> decode::Rnnt<'_> {
+        decode::Rnnt {
+            predict: self.predictor.as_ref(),
+            join: self.joiner.as_ref(),
+            multilingual,
+        }
+    }
     fn decode(
         &self,
         encoded: &decode::Encoded,
         grid: V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
-        let trajectory = decode::greedy(
-            self.predictor.as_ref(),
-            self.joiner.as_ref(),
-            encoded,
-            cancel,
-        )?;
+        let trajectory = self.rnnt(None).run(encoded, cancel)?;
         self.finish(trajectory, grid, cancel)
     }
     fn decode_multilingual(
@@ -155,13 +157,9 @@ impl Head {
         grid: V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
-        let trajectory = decode::greedy_multilingual(
-            self.predictor.as_ref(),
-            self.joiner.as_ref(),
-            encoded,
-            self.tokenizer.style(),
-            cancel,
-        )?;
+        let trajectory = self
+            .rnnt(Some(self.tokenizer.style()))
+            .run(encoded, cancel)?;
         self.finish(trajectory, grid, cancel)
     }
     fn finish(

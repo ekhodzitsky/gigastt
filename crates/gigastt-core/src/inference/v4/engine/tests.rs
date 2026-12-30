@@ -4,6 +4,18 @@ use crate::runtime::{RuntimeError, Tensor};
 use mock::{MockSession, f32s, i64s, multilingual_encoder};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+fn rnnt<'a>(
+    predict: &'a dyn RuntimeSession,
+    join: &'a dyn RuntimeSession,
+    multilingual: Option<TranscriptStyle>,
+) -> decode::Rnnt<'a> {
+    decode::Rnnt {
+        predict,
+        join,
+        multilingual,
+    }
+}
+
 fn predictor_outputs(n: f32) -> Vec<Tensor> {
     vec![
         f32s(&[1, 1, 320], vec![n; 320]),
@@ -70,7 +82,8 @@ fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
             }
             Ok(vec![f32s(&[1, 8, 1, classes], p)])
         });
-        let result = decode::greedy_multilingual(&predict, &join, &encoded, style, None).unwrap();
+        let head = rnnt(&predict, &join, Some(style));
+        let result = head.run(&encoded, None).unwrap();
         assert_eq!(result.tokens.len(), 3);
         assert!(result.tokens.iter().all(|t| t.id == 7 && t.frame == 0));
         assert_eq!(result.trace.predictor_inputs.len(), 3);
@@ -97,7 +110,7 @@ fn test_v4_padded_physical_clamp_and_valid_only_scan() {
         );
         Ok(vec![logits([1024, 7, 7, 7, 7, 7, 7, 7])])
     });
-    let result = decode::greedy(&predict, &join, &encoded, None).unwrap();
+    let result = rnnt(&predict, &join, None).run(&encoded, None).unwrap();
     assert!(result.tokens.is_empty());
     assert_eq!(result.trace.predictor_inputs.len(), 1);
     assert_eq!(result.trace.joint_inputs.len(), 1);
@@ -156,7 +169,7 @@ fn test_v4_first_argmax_tie_and_max_ten_labels() {
         v[3] = -0.1;
         Ok(vec![f32s(&[1, 8, 1, 1025], v)])
     });
-    let r = decode::greedy(&predict, &join, &encoded, None).unwrap();
+    let r = rnnt(&predict, &join, None).run(&encoded, None).unwrap();
     assert_eq!(r.tokens.len(), 10);
     assert!(r.tokens.iter().all(|t| t.id == 2 && t.frame == 0));
     assert_eq!(r.trace.predictor_inputs.len(), 10);
@@ -182,7 +195,7 @@ fn test_v4_cancel_after_native_call_returns_no_trajectory() {
         panic!("joiner must not run after abort")
     });
     assert!(matches!(
-        decode::greedy(&predict, &join, &encoded, Some(&cancel)),
+        rnnt(&predict, &join, None).run(&encoded, Some(&cancel)),
         Err(crate::error::GigasttError::Cancelled)
     ));
 }
@@ -235,7 +248,7 @@ fn test_v4_blank_window_reuses_prediction_and_commits_only_on_emission() {
             }
             Ok(vec![logits(labels)])
         });
-        let r = decode::greedy(&predict, &join, &encoded, None).unwrap();
+        let r = rnnt(&predict, &join, None).run(&encoded, None).unwrap();
         assert_eq!(
             r.tokens.iter().map(|t| (t.id, t.frame)).collect::<Vec<_>>(),
             vec![(17, 9)]
@@ -297,10 +310,10 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
     let never = MockSession(|_: &[Tensor]| -> Result<Vec<Tensor>, RuntimeError> {
         panic!("invalid predictor must stop before joiner")
     });
-    assert!(decode::greedy(&wrong, &never, &encoded, None).is_err());
+    assert!(rnnt(&wrong, &never, None).run(&encoded, None).is_err());
     let correct = MockSession(|_: &[Tensor]| Ok(predictor_outputs(0.)));
     let wrong = MockSession(|_: &[Tensor]| Ok(vec![f32s(&[1, 1, 1, 1025], vec![0.; 1025])]));
-    assert!(decode::greedy(&correct, &wrong, &encoded, None).is_err());
+    assert!(rnnt(&correct, &wrong, None).run(&encoded, None).is_err());
 
     let invalid_score = MockSession(|_: &[Tensor]| {
         let mut scores = vec![-10.0; 8 * 1025];
