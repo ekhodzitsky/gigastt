@@ -32,7 +32,7 @@ type Handlers struct {
 	OnReady func(Ready)
 	// OnPartial is called for every partial (interim) transcript.
 	OnPartial func(Transcript)
-	// OnFinal is called for every final transcript (utterance complete).
+	// OnFinal receives every valid final, including interrupted ones.
 	OnFinal func(Transcript)
 	// OnError is called for every server error message.
 	OnError func(*ServerError)
@@ -203,6 +203,9 @@ func legacyStopDialect(version string) bool {
 }
 
 func stopFinalAcknowledges(version string, final Transcript) bool {
+	if final.Truncated {
+		return false
+	}
 	if final.EndpointReason != nil {
 		return *final.EndpointReason == "stop"
 	}
@@ -622,6 +625,10 @@ func validFinal(raw []byte) (Transcript, bool) {
 		return Transcript{}, false
 	}
 	if _, present := fields["endpoint_reason"]; present && t.EndpointReason == nil {
+		return Transcript{}, false
+	}
+	// encoding/json silently accepts null for a bool, leaving it false.
+	if string(fields["truncated"]) == "null" {
 		return Transcript{}, false
 	}
 	return t, true

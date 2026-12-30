@@ -106,8 +106,7 @@ type Ready struct {
 	NativeV4           *NativeV4Capability `json:"native_v4,omitempty"`
 }
 
-// Transcript is a partial (interim, may change) or final (utterance complete)
-// transcript segment.
+// Transcript is a partial or final transcript segment.
 type Transcript struct {
 	// Text is the recognized text for this segment.
 	Text string `json:"text"`
@@ -115,6 +114,8 @@ type Transcript struct {
 	Words []WordInfo `json:"words,omitempty"`
 	// IsFinal reports whether this segment is final.
 	IsFinal bool `json:"is_final"`
+	// Truncated marks an interrupted final that may omit trailing speech.
+	Truncated bool `json:"truncated,omitempty"`
 	// EndpointReason identifies a finalization cause (for example "stop").
 	// Older servers may omit it.
 	EndpointReason *string `json:"endpoint_reason,omitempty"`

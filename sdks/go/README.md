@@ -130,23 +130,23 @@ func avgConfidence(t gigastt.Transcript) float64 {
 
 ## Stop completion by wire dialect
 
-The server's actual `Ready.Version` determines this policy, not the version
-sent in Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement
-requires a valid Final received on the current connection after Stop with
-`IsFinal == true` and a non-nil `EndpointReason` pointing to `"stop"`
-(the optional field is nil when omitted). Automatic finals, malformed finals,
-and earlier finals do not acknowledge Stop. Close code 1000 completes a
-confirmed Stop; for older legacy servers advertising 1.0–1.3, code 1006
-after the qualifying Final is also accepted for compatibility. Native
-protocol 1.4/1.5 does not accept abnormal closure as success.
+Check `Transcript.Truncated` in `OnFinal`. A truncated final may omit trailing
+speech and never acknowledges Stop, even when its endpoint reason is `"stop"`.
+To recover, reconnect, replay the buffered utterance and call `Stop()`.
+Replace the incomplete text with the new result.
 
-For advertised versions 1.0–1.2 only, an otherwise valid Final without an
-endpoint reason received after Stop followed by 1000 or 1006 is accepted as
-legacy-compatible completion. These older messages cannot distinguish an
-in-flight automatic Final from a Stop acknowledgement; this fallback is not
-proof of an explicit server acknowledgement. A known automatic endpoint reason
-is never accepted, and absent-reason fallback is not applied to unknown or
-newer dialects.
+The server's `Ready.Version` determines the policy. Protocols 1.3–1.5 require
+a valid Final on the current connection after Stop with `IsFinal == true`
+and a non-nil `EndpointReason` pointing to `"stop"`. Explicit automatic
+endpoints, malformed finals and earlier finals never acknowledge Stop.
+Close code 1000 completes a confirmed Stop. Protocols 1.0–1.3 also accept
+1006 after a qualifying Final. Native protocols 1.4 and 1.5 reject abnormal
+closure even after a qualifying Final.
+
+Only versions 1.0–1.2 accept an omitted endpoint reason (nil in Go) on
+an otherwise valid Final received after Stop. These older messages cannot
+distinguish an in-flight automatic Final from a Stop acknowledgement, so
+this fallback cannot prove the server explicitly acknowledged Stop.
 
 ## Compatibility policy
 
