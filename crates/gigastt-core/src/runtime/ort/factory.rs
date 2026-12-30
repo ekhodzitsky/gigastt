@@ -8,6 +8,7 @@ use crate::runtime::{
     factory::{Runtime, RuntimeFactory},
 };
 
+use super::selection::BoundProvider;
 use super::session::OrtRuntime;
 
 #[cfg(all(feature = "coreml", feature = "cuda"))]
@@ -42,11 +43,6 @@ impl OrtExecutionProvider {
         model_path: &Path,
         secondary_cpu: bool,
     ) -> Vec<ort::ep::ExecutionProviderDispatch> {
-        // Each non-CPU arm names a provider type that `ort` 2.0.0-rc.13 gates
-        // behind its own feature, so the arm is gated on the matching feature —
-        // the default build compiles a single `Cpu` arm and never references a
-        // type that is configured out. `model_path` is only read by the CoreML
-        // arm; the `let _` below keeps it accounted for on builds without it.
         #[cfg(not(feature = "coreml"))]
         let _ = model_path;
         // Only the CUDA arm consults this. CoreML always keeps a CPU EP for
@@ -56,27 +52,7 @@ impl OrtExecutionProvider {
         match self {
             Self::Cpu => vec![ort::ep::CPU::default().build()],
             #[cfg(feature = "coreml")]
-            Self::CoreML => {
-                use ort::ep::ArbitrarilyConfigurableExecutionProvider;
-                // CoreML keys bundles by graph hash. Scope them by ORT version
-                // to avoid reusing incompatible bundles after an upgrade.
-                let cache_dir = match model_path.parent() {
-                    Some(p) => crate::model::coreml_cache_dir(p),
-                    None => crate::model::coreml_cache_dir(Path::new(".")),
-                };
-                let coreml_ep = ort::ep::CoreML::default()
-                    .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
-                    // ort rc.15 serializes this bool as "true". CoreML requires
-                    // "1" to keep dynamic time axes out of compiled partitions.
-                    .with_arbitrary_config("RequireStaticInputShapes", "1")
-                    .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndNeuralEngine)
-                    .with_specialization_strategy(
-                        ort::ep::coreml::SpecializationStrategy::FastPrediction,
-                    )
-                    .with_model_cache_dir(cache_dir.to_string_lossy())
-                    .build();
-                vec![coreml_ep, ort::ep::CPU::default().build()]
-            }
+            Self::CoreML => vec![coreml_provider(model_path), ort::ep::CPU::default().build()],
             #[cfg(feature = "cuda")]
             Self::Cuda => {
                 // `auto` keeps CPU as a second provider so a missing GPU still
@@ -102,14 +78,32 @@ impl OrtExecutionProvider {
     }
 }
 
+#[cfg(feature = "coreml")]
+fn coreml_provider(model_path: &Path) -> ort::ep::ExecutionProviderDispatch {
+    use ort::ep::ArbitrarilyConfigurableExecutionProvider;
+    // CoreML keys bundles by graph hash. Scope them by ORT version
+    // to avoid reusing incompatible bundles after an upgrade.
+    let dir = model_path.parent().unwrap_or_else(|| Path::new("."));
+    let cache_dir = crate::model::coreml_cache_dir(dir);
+    ort::ep::CoreML::default()
+        .with_model_format(ort::ep::coreml::ModelFormat::MLProgram)
+        // ort rc.15 serializes this bool as "true". CoreML requires
+        // "1" to keep dynamic time axes out of compiled partitions.
+        .with_arbitrary_config("RequireStaticInputShapes", "1")
+        .with_compute_units(ort::ep::coreml::ComputeUnits::CPUAndNeuralEngine)
+        .with_specialization_strategy(ort::ep::coreml::SpecializationStrategy::FastPrediction)
+        .with_model_cache_dir(cache_dir.to_string_lossy())
+        .build()
+}
+
 /// Factory that creates an `ort` runtime configured for a specific provider.
 pub struct OrtFactory {
-    provider: OrtExecutionProvider,
+    pub(super) provider: OrtExecutionProvider,
     /// Register the CPU EP behind CoreML/CUDA. Exact CUDA turns this off.
     /// CoreML always keeps it: dynamic-shape ops stay on CPU by design.
-    secondary_cpu: bool,
-    prepacked: Option<Arc<ort::session::builder::PrepackedWeights>>,
-    optimized_cache_dir: Option<PathBuf>,
+    pub(super) secondary_cpu: bool,
+    pub(super) prepacked: Option<Arc<ort::session::builder::PrepackedWeights>>,
+    pub(super) optimized_cache_dir: Option<PathBuf>,
 }
 
 impl OrtFactory {
@@ -187,48 +181,29 @@ pub(crate) fn shared_environment() -> Result<ort::environment::Environment, Runt
 impl RuntimeFactory for OrtFactory {
     fn create(&self, intra_threads: usize) -> Result<Box<dyn Runtime>, RuntimeError> {
         let environment = shared_environment()?;
-        Ok(Box::new(OrtRuntime::new(
-            environment,
-            intra_threads,
-            self.provider,
-            self.secondary_cpu,
-            self.prepacked.clone(),
-            self.optimized_cache_dir.clone(),
-        )))
+        Ok(Box::new(OrtRuntime::new(environment, intra_threads, self)))
     }
 
     fn cpu_fallback(&self) -> Box<dyn RuntimeFactory> {
-        Box::new(OrtFactory::cpu())
+        cpu_factory()
     }
 }
 
 /// Returns the default factory for the active compile-time feature flags.
 ///
-/// When `feature = "candle"` is enabled, returns a `CandleFactory` (Metal on
-/// Apple Silicon, CPU otherwise). Otherwise returns an `OrtFactory` selected
-/// by the active execution-provider feature.
-///
-/// NOTE: the Candle backend is rnnt-only (34-token char vocab,
-/// `EncoderConfig::v3_rnnt()`); it cannot serve an `e2e_rnnt` model. This entry
-/// point has no model directory to detect the variant from, so it always returns
-/// `CandleFactory` under the feature — callers that know the directory should use
-/// [`production_factory`], which falls back to the ort factory for non-rnnt
-/// models.
+/// This entry point cannot identify the loaded head. With Candle or macOS ANE
+/// it assumes the plain Rnnt model. Use [`production_factory`] when the model
+/// directory is known so other heads are routed to ORT.
 pub fn default_factory() -> Box<dyn RuntimeFactory> {
     #[cfg(feature = "candle")]
     {
-        Box::new(crate::runtime::candle::factory::CandleFactory::new())
+        crate::runtime::candle_factory()
     }
     #[cfg(all(feature = "ane", target_os = "macos"))]
     {
-        Box::new(crate::runtime::coreml::factory::AneFactory::new())
+        crate::runtime::ane_factory()
     }
-    // Select the provider with `#[cfg]`, not a runtime `cfg!()`: since rc.13 the
-    // accelerated constructors don't exist unless their feature is on, so a
-    // `cfg!()` branch that merely evaluates false at runtime would still have to
-    // compile a call to a function that isn't there. The `not(...)` guards keep
-    // exactly one block active for any feature combination (coreml precedes cuda
-    // precedes nnapi; coreml+cuda is already a `compile_error!`).
+    // Only this entry point uses NNAPI. Desktop providers take precedence.
     #[cfg(not(any(feature = "candle", all(feature = "ane", target_os = "macos"))))]
     {
         #[cfg(feature = "coreml")]
@@ -245,7 +220,7 @@ pub fn default_factory() -> Box<dyn RuntimeFactory> {
         }
         #[cfg(not(any(feature = "coreml", feature = "cuda", feature = "nnapi")))]
         {
-            Box::new(OrtFactory::cpu())
+            cpu_factory()
         }
     }
 }
@@ -261,15 +236,7 @@ pub fn cpu_factory() -> Box<dyn RuntimeFactory> {
 pub(crate) fn speaker_runtime(intra_threads: usize) -> Result<Box<dyn Runtime>, RuntimeError> {
     let environment = shared_environment()?;
     Ok(Box::new(
-        OrtRuntime::new(
-            environment,
-            intra_threads,
-            OrtExecutionProvider::Cpu,
-            true,
-            None,
-            None,
-        )
-        .without_spinning(),
+        OrtRuntime::new(environment, intra_threads, &OrtFactory::cpu()).without_spinning(),
     ))
 }
 
@@ -320,44 +287,31 @@ pub(crate) fn select_backend(variant: Option<crate::model::ModelVariant>) -> Bac
 /// Build the ort factory for an exact provider. CPU keeps the optimized-graph
 /// cache. Exact CUDA does not register a CPU provider beside it.
 pub(crate) fn exact_ort_factory(
-    provider: super::selection::BoundProvider,
+    provider: BoundProvider,
     model_dir: &Path,
     optimized_cache_dir: Option<PathBuf>,
 ) -> Box<dyn RuntimeFactory> {
     match provider {
-        super::selection::BoundProvider::Cpu => {
-            let prepacked = std::sync::Arc::new(ort::session::builder::PrepackedWeights::new());
-            let cache = optimized_cache_dir.unwrap_or_else(|| model_dir.join("optimized_cache"));
-            Box::new(
-                OrtFactory::cpu()
-                    .with_optimized_cache_dir(cache)
-                    .with_prepacked_weights(prepacked),
-            )
-        }
-        super::selection::BoundProvider::Coreml => {
-            #[cfg(feature = "coreml")]
-            {
-                Box::new(OrtFactory::coreml())
-            }
-            #[cfg(not(feature = "coreml"))]
-            {
-                let _ = (model_dir, optimized_cache_dir);
-                unreachable!("coreml is rejected before this factory is built")
-            }
-        }
-        super::selection::BoundProvider::Cuda => {
-            #[cfg(feature = "cuda")]
-            {
-                let _ = (model_dir, optimized_cache_dir);
-                Box::new(OrtFactory::cuda_exact())
-            }
-            #[cfg(not(feature = "cuda"))]
-            {
-                let _ = (model_dir, optimized_cache_dir);
-                unreachable!("cuda is rejected before this factory is built")
-            }
-        }
+        BoundProvider::Cpu => Box::new(cached_cpu_factory(model_dir, optimized_cache_dir)),
+        #[cfg(feature = "coreml")]
+        BoundProvider::Coreml => Box::new(OrtFactory::coreml()),
+        #[cfg(not(feature = "coreml"))]
+        BoundProvider::Coreml => unreachable!("coreml is rejected before this factory is built"),
+        #[cfg(feature = "cuda")]
+        BoundProvider::Cuda => Box::new(OrtFactory::cuda_exact()),
+        #[cfg(not(feature = "cuda"))]
+        BoundProvider::Cuda => unreachable!("cuda is rejected before this factory is built"),
     }
+}
+
+// Each production CPU factory shares one prepacked-weights container across
+// its sessions. The provider may still materialize per-session initializers.
+fn cached_cpu_factory(model_dir: &Path, optimized_cache_dir: Option<PathBuf>) -> OrtFactory {
+    let prepacked = Arc::new(ort::session::builder::PrepackedWeights::new());
+    let cache = optimized_cache_dir.unwrap_or_else(|| model_dir.join("optimized_cache"));
+    OrtFactory::cpu()
+        .with_optimized_cache_dir(cache)
+        .with_prepacked_weights(prepacked)
 }
 
 /// Like [`production_factory`], but the caller supplies the resolved recognition
@@ -384,117 +338,30 @@ pub(crate) fn production_factory_variant_with_cache(
     variant: Option<crate::model::ModelVariant>,
     optimized_cache_dir: Option<PathBuf>,
 ) -> Box<dyn RuntimeFactory> {
-    let backend = select_backend(variant);
-    // The Candle/ANE backends are rnnt-only (34-token char vocab,
-    // `EncoderConfig::v3_rnnt()`); for any other head they would produce wrong
-    // output / fail to load, so `select_backend` only picks them for `Rnnt`.
+    // Only the plain Rnnt head is supported by Candle and ANE.
     #[cfg(feature = "candle")]
-    if backend == BackendKind::Candle {
-        return Box::new(crate::runtime::candle::factory::CandleFactory::new());
+    if select_backend(variant) == BackendKind::Candle {
+        return crate::runtime::candle_factory();
     }
     #[cfg(all(feature = "ane", target_os = "macos"))]
-    if backend == BackendKind::Ane {
-        return Box::new(crate::runtime::coreml::factory::AneFactory::new());
+    if select_backend(variant) == BackendKind::Ane {
+        return crate::runtime::ane_factory();
     }
-    let _ = backend;
+    #[cfg(not(any(feature = "candle", all(feature = "ane", target_os = "macos"))))]
+    let _ = variant;
 
-    // `#[cfg]` rather than a runtime `cfg!()` for the same reason as
-    // `default_factory`: the accelerated constructors are compiled out without
-    // their feature. Only the CPU branch reads `model_dir`, so it is marked used
-    // on the accelerated builds. This path selects coreml/cuda/cpu only — nnapi
-    // is a mobile target reached through `default_factory`, not the server.
+    // Automatic CUDA permits CPU fallback. NNAPI is mobile-only and selected
+    // through default_factory, never through the server's production path.
     #[cfg(feature = "coreml")]
     let factory = OrtFactory::coreml();
     #[cfg(all(feature = "cuda", not(feature = "coreml")))]
     let factory = OrtFactory::cuda();
     #[cfg(not(any(feature = "coreml", feature = "cuda")))]
-    let factory = {
-        // Shared PrepackedWeights across every session this factory creates.
-        // ORT still materializes per-session initializers for most graphs; the
-        // container shares prepacked kernel buffers when the EP supports it.
-        // Enabled so an extra pool slot can share prepacked kernel buffers.
-        // Remeasure the pool-1→2 RSS after ORT upgrades. Safe no-op if unused.
-        let prepacked = std::sync::Arc::new(ort::session::builder::PrepackedWeights::new());
-        OrtFactory::cpu()
-            .with_optimized_cache_dir(
-                optimized_cache_dir.unwrap_or_else(|| model_dir.join("optimized_cache")),
-            )
-            .with_prepacked_weights(prepacked)
-    };
+    let factory = cached_cpu_factory(model_dir, optimized_cache_dir);
     #[cfg(any(feature = "coreml", feature = "cuda"))]
     let _ = (model_dir, optimized_cache_dir);
     Box::new(factory)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::ModelVariant;
-
-    // The rnnt-only candle/ane backends must NEVER be selected for a non-rnnt head
-    // or for `None`, on any build — this is the exact gate the multi-head
-    // `--model-variant` fix added so candle/ane honor the resolved head instead of
-    // re-detecting `rnnt` from disk. Model-free; runs in the PR-gating unit tests.
-    #[test]
-    fn select_backend_non_rnnt_and_none_are_always_ort() {
-        assert_eq!(
-            select_backend(Some(ModelVariant::E2eRnnt)),
-            BackendKind::Ort
-        );
-        assert_eq!(select_backend(Some(ModelVariant::MlCtc)), BackendKind::Ort);
-        assert_eq!(
-            select_backend(Some(ModelVariant::MlCtcLarge)),
-            BackendKind::Ort
-        );
-        assert_eq!(select_backend(None), BackendKind::Ort);
-    }
-
-    // On the default ort builds (cpu / coreml / cuda) even `Rnnt` uses the ort
-    // backend — the rnnt-only accelerated backends aren't compiled in.
-    #[cfg(not(any(feature = "candle", all(feature = "ane", target_os = "macos"))))]
-    #[test]
-    fn select_backend_rnnt_is_ort_without_accelerated_backend() {
-        assert_eq!(select_backend(Some(ModelVariant::Rnnt)), BackendKind::Ort);
-    }
-
-    // `PrepackedWeights::new` calls `OrtGetApiBase`. Miri aborts on that
-    // foreign function instead of failing the test.
-    #[test]
-    #[cfg_attr(miri, ignore = "calls into onnxruntime FFI")]
-    fn test_cpu_factory_can_attach_prepacked_weights() {
-        let pw = std::sync::Arc::new(ort::session::builder::PrepackedWeights::new());
-        let f = OrtFactory::cpu().with_prepacked_weights(pw);
-        // create() must succeed without a model path (runtime shell only).
-        let rt = f.create(1).expect("cpu runtime with prepacked");
-        drop(rt);
-    }
-
-    // On a candle build, `Rnnt` picks the Candle backend but every other head (and
-    // `None`) still falls through to ort — proving the fix's `is_rnnt` gate.
-    #[cfg(feature = "candle")]
-    #[test]
-    fn select_backend_candle_only_for_rnnt() {
-        assert_eq!(
-            select_backend(Some(ModelVariant::Rnnt)),
-            BackendKind::Candle
-        );
-        assert_eq!(
-            select_backend(Some(ModelVariant::E2eRnnt)),
-            BackendKind::Ort
-        );
-        assert_eq!(select_backend(Some(ModelVariant::MlCtc)), BackendKind::Ort);
-        assert_eq!(select_backend(None), BackendKind::Ort);
-    }
-
-    // Same for the ANE (macOS) build.
-    #[cfg(all(feature = "ane", target_os = "macos"))]
-    #[test]
-    fn select_backend_ane_only_for_rnnt() {
-        assert_eq!(select_backend(Some(ModelVariant::Rnnt)), BackendKind::Ane);
-        assert_eq!(
-            select_backend(Some(ModelVariant::E2eRnnt)),
-            BackendKind::Ort
-        );
-        assert_eq!(select_backend(None), BackendKind::Ort);
-    }
-}
+mod tests;
