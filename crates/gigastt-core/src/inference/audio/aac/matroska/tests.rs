@@ -1,4 +1,5 @@
 use super::*;
+use crate::inference::audio::tests::ebml::{element, num};
 
 const CRC: &[u8] = include_bytes!("../../../../../tests/fixtures/aac/speech.mka");
 const STRICT: &[u8] = include_bytes!("../../../../../tests/fixtures/aac/speech-unlace.mka");
@@ -59,23 +60,6 @@ fn test_matroska_aac_late_crc_is_not_retried() {
         }
         assert!(count <= 193536);
     }
-}
-
-fn element(id: u32, bytes: &[u8]) -> Vec<u8> {
-    let ib = id.to_be_bytes();
-    let start = ib.iter().position(|b| *b != 0).unwrap();
-    let mut out = ib[start..].to_vec();
-    let width = (1..=8)
-        .find(|n| bytes.len() < ((1usize << (7 * n)) - 1))
-        .unwrap();
-    let size = (bytes.len() as u64 | (1u64 << (7 * width))).to_be_bytes();
-    out.extend_from_slice(&size[8 - width..]);
-    out.extend_from_slice(bytes);
-    out
-}
-
-fn num(id: u32, value: u64) -> Vec<u8> {
-    element(id, &value.to_be_bytes())
 }
 
 // Test-only independent bitwise IEEE CRC recipe for stored master payload.

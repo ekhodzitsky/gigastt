@@ -23,28 +23,9 @@ crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | eager_o
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_decode_audio_bytes_truncated_opus_headers_only_still_errors | 1	44
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opura_stereo_multiframe_matches_unsplit_packets | 1	56
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opus_container_rate_tag_does_not_change_decoded_pcm | 1	95
-crates/gigastt-core/src/inference/audio/unlace.rs | arguments | document_with_tracks | 1	5
-crates/gigastt-core/src/inference/audio/unlace.rs | file lines | - | 1	848
-crates/gigastt-core/src/inference/audio/unlace.rs | function lines | document_with_tracks | 1	52
+crates/gigastt-core/src/inference/audio/unlace.rs | file lines | - | 1	414
 crates/gigastt-core/src/inference/audio/unlace.rs | function lines | next_block | 1	90
 crates/gigastt-core/src/inference/audio/unlace.rs | function lines | probe_with_budget | 1	125
-crates/gigastt-core/src/inference/audio/unlace.rs | function lines | strict_metadata_rejections_and_all_entrypoints_agree | 1	45
-crates/gigastt-core/src/inference/audio/unlace.rs | function lines | unidentified_codec_requires_positive_non_opus_selection | 1	45
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | extreme_container_timestamps_return_error_without_panicking | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | live_unknown_size_clean_eof_and_truncated_payload_are_distinct | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | multiple_tracks_and_selected_track_mismatch_are_errors | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | native_filewindows_budget_abort_and_truncated_tail_fail | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | native_filewindows_laced_trim_window_tail_and_channels | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | nonopus_matroska_with_late_tracks_uses_legacy_decoder | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | pre_skip_carries_across_blocks_and_impossible_padding_fails | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | probe_budget_caps_reads_across_seeks_and_handles_short_reads | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | signed_padding_spans_laces_before_stream_pre_skip | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | source_has_duration_independent_retention_and_midstream_abort | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | stereo_single_pass_matches_streamed_channels_in_order | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | strict_metadata_rejections_and_all_entrypoints_agree | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unidentified_codec_requires_positive_non_opus_selection | 1	1
-crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unknown_codec_falls_back_before_pcm_but_invalid_opus_does_not | 1	1
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
@@ -456,7 +437,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	36301
+crates/gigastt-core | crate lines | - | 1	35867
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

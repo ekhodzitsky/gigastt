@@ -176,6 +176,8 @@ mod aac;
 mod aac_compat;
 mod decode;
 #[cfg(feature = "file-decode")]
+pub(super) mod ebml;
+#[cfg(feature = "file-decode")]
 mod opus;
 mod pcm;
 mod resample;
