@@ -43,7 +43,8 @@ fn test_precision_greedy_long_gap_never_starts_secondary_search() {
         let calls = Arc::new(AtomicUsize::new(0));
         guard.joiner = Some(Box::new(GapJoiner(Arc::clone(&calls))));
         let words = engine
-            .decode_words(&vec![0.25; 38400], &mut guard, None, Default::default())
+            .word_decoder(&mut guard, None, Default::default())
+            .decode(&vec![0.25; 38400])
             .unwrap();
         assert_eq!(words.len(), 2);
         assert_eq!(
@@ -62,7 +63,8 @@ fn test_precision_greedy_encoder_failure_and_cancellation_propagate() {
         capture_dynamic_encoder(&mut guard);
         let calls = observe_encoder(&mut guard, Some(1));
         let error = engine
-            .decode_words(&frontend_signal(), &mut guard, None, Default::default())
+            .word_decoder(&mut guard, None, Default::default())
+            .decode(&frontend_signal())
             .unwrap_err();
         assert!(matches!(error, GigasttError::Inference { .. }));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -71,8 +73,7 @@ fn test_precision_greedy_encoder_failure_and_cancellation_propagate() {
         let calls = observe_encoder(&mut guard, None);
         let abort = || calls.load(Ordering::SeqCst) >= 1;
         let error = engine
-            .decode_words(
-                &frontend_signal(),
+            .word_decoder(
                 &mut guard,
                 None,
                 crate::inference::engine::DecodeControls {
@@ -80,6 +81,7 @@ fn test_precision_greedy_encoder_failure_and_cancellation_propagate() {
                     ..Default::default()
                 },
             )
+            .decode(&frontend_signal())
             .unwrap_err();
         assert!(matches!(error, GigasttError::Cancelled));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -106,7 +108,8 @@ fn assert_encoder_pass(engine: &Engine, samples: &[f32], expected: Vec<f32>) {
     let mut guard = engine.pool.checkout_blocking().unwrap();
     let captured = capture_dynamic_encoder(&mut guard);
     engine
-        .decode_words(samples, &mut guard, None, Default::default())
+        .word_decoder(&mut guard, None, Default::default())
+        .decode(samples)
         .unwrap();
     let runs = captured.lock().unwrap();
     assert_eq!(runs.len(), 1);
@@ -153,7 +156,8 @@ fn test_precision_greedy_unchanged_result_has_no_duplicate_partial() {
         ..Default::default()
     };
     engine
-        .decode_words(&vec![0.0; 40 * 16000], &mut guard, None, ctl)
+        .word_decoder(&mut guard, None, ctl)
+        .decode(&vec![0.0; 40 * 16000])
         .unwrap();
     let windows = calls.load(Ordering::SeqCst);
     assert!(windows > 1);

@@ -1,5 +1,29 @@
-//! `impl Engine` methods — split out of the former god-file.
+//! File request routing, optional speaker assignment and final text formatting.
 use super::*;
+use std::sync::{OnceLock, atomic::Ordering};
+use std::time::Instant;
+
+pub(super) struct FileRequest<'a> {
+    pub(super) options: DecodeOptions<'a>,
+    pub(super) diarize: bool,
+    pub(super) diar_sink: Option<&'a OnceLock<DiarizationOutcome>>,
+    #[cfg(feature = "file-decode")]
+    pub(super) max_audio_secs: Option<f64>,
+}
+
+fn partial_updates(sink: &crate::inference::TranscriptSnapshot) -> impl Fn(WordUpdate) + '_ {
+    let publisher = std::cell::RefCell::new(super::super::state::SnapshotPublisher::default());
+    move |update| {
+        publisher.borrow_mut().publish(
+            sink,
+            update.retained,
+            update.words,
+            update.channel,
+            now_timestamp(),
+        )
+    }
+}
+
 impl Engine {
     /// Unified file-transcription entry point. Prefer this over the
     /// combinatorial `transcribe_*` wrappers when building new call sites.
@@ -8,47 +32,40 @@ impl Engine {
         req: TranscribeRequest<'_>,
         triplet: &mut SessionTriplet,
     ) -> Result<TranscribeResult, GigasttError> {
-        use std::sync::atomic::Ordering::Relaxed;
-        // Bridge the request's shared cancellation / progress handles into the
-        // lightweight closures the decode chain consults. Both own a clone of
-        // the `Arc`, so they outlive the borrow of `req` and stay valid for the
-        // whole call. Absent handles leave `ctl` all-`None`, and every decode
-        // function then runs its historical, byte-identical path.
-        let abort_fn: Option<Box<dyn Fn() -> bool + Sync>> = req.abort.as_ref().map(|flag| {
-            let flag = flag.clone();
-            Box::new(move || flag.load(Relaxed)) as Box<dyn Fn() -> bool + Sync>
-        });
-        let progress_fn: Option<Box<dyn Fn(u64)>> = req.progress.as_ref().map(|counter| {
-            let counter = counter.clone();
-            // Publish routing metadata established before the first decode along
-            // with sample work; observers can read the counter with Acquire.
-            Box::new(move |n: u64| counter.store(n, std::sync::atomic::Ordering::Release))
-                as Box<dyn Fn(u64)>
-        });
-        let publisher = std::cell::RefCell::new(super::super::state::SnapshotPublisher::default());
-        let partial_fn = |update: WordUpdate| {
-            if let Some(partial) = &req.partial {
-                publisher.borrow_mut().publish(
-                    partial,
-                    update.retained,
-                    update.words,
-                    update.channel,
-                    now_timestamp(),
-                );
-            }
-        };
+        let abort = req
+            .abort
+            .clone()
+            .map(|flag| move || flag.load(Ordering::Relaxed));
+        // Release also publishes routing metadata established before the first decode.
+        let progress = req
+            .progress
+            .clone()
+            .map(|counter| move |n| counter.store(n, Ordering::Release));
+        let partial = req.partial.as_deref().map(partial_updates);
         let ctl = DecodeControls {
-            abort: abort_fn.as_deref(),
-            on_progress: progress_fn.as_deref(),
-            on_partial: req
-                .partial
-                .as_ref()
-                .map(|_| &partial_fn as &dyn Fn(WordUpdate)),
+            abort: abort.as_ref().map(|f| f as &(dyn Fn() -> bool + Sync)),
+            on_progress: progress.as_ref().map(|f| f as &dyn Fn(u64)),
+            on_partial: partial.as_ref().map(|f| f as PartialSink),
             file_zero_context: req.file_zero_context,
         };
         ctl.check_abort()?;
-        req.validate_source_budget()?;
+        self.check_source(&req)?;
+        let request = FileRequest {
+            options: DecodeOptions {
+                overrides: &req.overrides,
+                hotwords: req.hotwords,
+                ctl,
+            },
+            diarize: req.diarization,
+            diar_sink: req.diarization_outcome.as_deref(),
+            #[cfg(feature = "file-decode")]
+            max_audio_secs: req.max_audio_secs,
+        };
+        self.transcribe_source(req.source, triplet, request)
+    }
 
+    fn check_source(&self, req: &TranscribeRequest<'_>) -> Result<(), GigasttError> {
+        req.validate_source_budget()?;
         if req.file_zero_context {
             self.validate_file_zero_context()?;
             #[cfg(feature = "file-decode")]
@@ -71,90 +88,41 @@ impl Engine {
             }
         }
 
-        // Opt-in operator length limit (`--max-audio-secs`); `None` = unlimited.
-        // The streaming path honors it verbatim; the whole-buffer decoders clamp
-        // it down to their fixed safety ceiling.
-        #[cfg(feature = "file-decode")]
-        let max_audio_secs = req.max_audio_secs;
+        Ok(())
+    }
 
-        match req.source {
+    fn transcribe_source(
+        &self,
+        source: TranscribeSource<'_>,
+        triplet: &mut SessionTriplet,
+        request: FileRequest<'_>,
+    ) -> Result<TranscribeResult, GigasttError> {
+        #[cfg(feature = "file-decode")]
+        use super::file_stream::Recording;
+        match source {
             #[cfg(feature = "file-decode")]
             TranscribeSource::Path(path) => {
-                if self.stream_eligible(req.diarization) {
-                    self.transcribe_stream_file(
-                        |spec| {
-                            audio::FileWindows::open(path, spec, max_audio_secs)
-                                .map_err(audio::decode_error)
-                        },
-                        triplet,
-                        &req.overrides,
-                        req.hotwords,
-                        ctl,
-                    )
-                } else {
-                    let float_samples =
-                        audio::decode_audio_file_with_abort(path, max_audio_secs, ctl.abort)
-                            .map_err(audio::decode_error)?;
-                    self.transcribe_samples_with_overrides(
-                        &float_samples,
-                        triplet,
-                        &req.overrides,
-                        req.hotwords,
-                        req.diarization,
-                        req.diarization_outcome.as_deref(),
-                        ctl,
-                    )
-                }
+                self.transcribe_recording(Recording::Path(path), triplet, request)
             }
             #[cfg(feature = "file-decode")]
             TranscribeSource::Bytes(data) => {
-                if self.stream_eligible(req.diarization) {
-                    self.transcribe_stream_file(
-                        |spec| {
-                            audio::FileWindows::from_bytes(data.clone(), spec, max_audio_secs)
-                                .map_err(audio::decode_error)
-                        },
-                        triplet,
-                        &req.overrides,
-                        req.hotwords,
-                        ctl,
-                    )
-                } else {
-                    let float_samples =
-                        audio::decode_audio_bytes_with_abort(data, max_audio_secs, ctl.abort)
-                            .map_err(audio::decode_error)?;
-                    self.transcribe_samples_with_overrides(
-                        &float_samples,
-                        triplet,
-                        &req.overrides,
-                        req.hotwords,
-                        req.diarization,
-                        req.diarization_outcome.as_deref(),
-                        ctl,
-                    )
-                }
+                self.transcribe_recording(Recording::Bytes(data), triplet, request)
             }
-            TranscribeSource::Samples(samples) => self.transcribe_samples_with_overrides(
-                samples,
-                triplet,
-                &req.overrides,
-                req.hotwords,
-                req.diarization,
-                req.diarization_outcome.as_deref(),
-                ctl,
-            ),
+            TranscribeSource::Samples(samples) => {
+                self.transcribe_samples_with_overrides(samples, triplet, request)
+            }
             #[cfg(feature = "file-decode")]
             TranscribeSource::ChannelStreams { data, channels } => self.transcribe_channel_streams(
-                data,
-                channels,
-                max_audio_secs,
+                super::channels::ChannelFile {
+                    data,
+                    channels,
+                    limit: request.max_audio_secs,
+                },
                 triplet,
-                &req.overrides,
-                req.hotwords,
-                ctl,
+                request.options,
             ),
             TranscribeSource::Channels(channels) => {
-                self.transcribe_channels_inner(channels, triplet, &req.overrides, req.hotwords, ctl)
+                self.transcribe_channels_inner(channels, triplet, request.options)
             }
         }
     }
@@ -173,95 +141,77 @@ impl Engine {
         )
     }
 
-    /// Override-aware tail of the file-transcription pipeline. With
-    /// `TranscribeOverrides::default()` (all `None`) it is byte-for-byte the
-    /// engine-default path; each `Some(_)` field flips the corresponding
-    /// post-processing knob for this call only. `overrides` is assumed already
-    /// validated by [`Engine::validate_overrides`] — an on-request with the
-    /// resource missing degrades gracefully (VAD absent → whole-buffer decode)
-    /// rather than erroring here.
-    /// Override-aware tail of the file-transcription pipeline. With
-    /// `TranscribeOverrides::default()` (all `None`) it is byte-for-byte the
-    /// engine-default path; each `Some(_)` field flips the corresponding
-    /// post-processing knob for this call only. `overrides` is assumed already
-    /// validated by [`Engine::validate_overrides`] — an on-request with the
-    /// resource missing degrades gracefully (VAD absent → whole-buffer decode)
-    /// rather than erroring here.
-    #[allow(clippy::too_many_arguments)] // overrides + diarization sink + controls; bundle later if it grows again
-    pub(crate) fn transcribe_samples_with_overrides(
+    pub(super) fn transcribe_samples_with_overrides(
         &self,
-        float_samples: &[f32],
+        samples: &[f32],
         triplet: &mut SessionTriplet,
-        overrides: &TranscribeOverrides,
-        hotwords: Option<&HotwordOverride>,
-        diarize: bool,
-        diar_sink: Option<&std::sync::OnceLock<DiarizationOutcome>>,
-        ctl: DecodeControls,
+        request: FileRequest<'_>,
     ) -> Result<TranscribeResult, GigasttError> {
-        // `diarize` is opt-in per request: offline speaker diarization only runs
-        // when the caller asked for it (REST `?diarization=true`). A plain
-        // transcript — and the `channels=split` dual-mono fallback — must carry no
-        // speaker labels, so the default paths pass `false`.
+        let ctl = request.options.ctl;
         ctl.check_abort()?;
-        let wall_start = std::time::Instant::now();
-        let duration_s = float_samples.len() as f64 / 16000.0;
-
-        #[cfg_attr(not(feature = "diarization"), allow(unused_mut))]
-        let mut words =
-            self.decode_words_for_samples(float_samples, triplet, overrides, hotwords, ctl)?;
+        let start = Instant::now();
+        let duration_s = samples.len() as f64 / 16000.0;
+        let mut words = self.decode_words_for_samples(samples, triplet, request.options)?;
         ctl.check_abort()?;
-
-        // Record *why* speakers were or were not labeled into the caller's sink
-        // so a `?diarization=true` request that produced no labels can be
-        // surfaced with a reason instead of an all-empty-speaker transcript.
-        #[cfg(feature = "diarization")]
-        if diarize {
-            let encoder = self
-                .speaker_encoder
-                .as_ref()
-                .and_then(|lazy| lazy.get_or_load());
-            ctl.check_abort()?;
-            let outcome = match encoder {
-                None => DiarizationOutcome::NoSpeakerModel,
-                Some(enc) => {
-                    match diarization::run_offline_with_abort(&enc, float_samples, ctl.abort) {
-                        Ok(turns) => {
-                            ctl.check_abort()?;
-                            let speakers = turns
-                                .iter()
-                                .map(|turn| turn.speaker)
-                                .collect::<std::collections::BTreeSet<_>>()
-                                .len();
-                            tracing::info!(
-                                turns = turns.len(),
-                                speakers,
-                                "offline diarization turns"
-                            );
-                            diarization::assign_speakers_by_midpoint(&turns, &mut words);
-                            DiarizationOutcome::Applied
-                        }
-                        Err(diarization::OfflineRunError::Cancelled) => {
-                            return Err(GigasttError::Cancelled);
-                        }
-                        Err(diarization::OfflineRunError::Declined(declined)) => declined,
-                    }
-                }
-            };
-            ctl.check_abort()?;
-            if let Some(sink) = diar_sink {
+        if request.diarize {
+            let outcome = self.label_speakers(samples, &mut words, ctl)?;
+            if let Some(sink) = request.diar_sink {
                 let _ = sink.set(outcome);
             }
         }
-        // A build compiled without the `diarization` feature can never label
-        // speakers; report that per request rather than silently dropping the flag.
-        #[cfg(not(feature = "diarization"))]
-        if diarize && let Some(sink) = diar_sink {
-            let _ = sink.set(DiarizationOutcome::NoSpeakerModel);
-        }
+        let result = self.finish_transcribe_result(words, duration_s, request.options)?;
+        self.log_file_completion(duration_s, start.elapsed().as_secs_f64());
+        Ok(result)
+    }
 
-        let result = self.finish_transcribe_result(words, duration_s, overrides, ctl)?;
+    #[cfg(feature = "diarization")]
+    fn label_speakers(
+        &self,
+        samples: &[f32],
+        words: &mut [WordInfo],
+        ctl: DecodeControls<'_>,
+    ) -> Result<DiarizationOutcome, GigasttError> {
+        let encoder = self
+            .speaker_encoder
+            .as_ref()
+            .and_then(|lazy| lazy.get_or_load());
+        ctl.check_abort()?;
+        let outcome = if let Some(enc) = encoder {
+            match diarization::run_offline_with_abort(&enc, samples, ctl.abort) {
+                Ok(turns) => {
+                    ctl.check_abort()?;
+                    let speakers = turns
+                        .iter()
+                        .map(|t| t.speaker)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len();
+                    tracing::info!(turns = turns.len(), speakers, "offline diarization turns");
+                    diarization::assign_speakers_by_midpoint(&turns, words);
+                    DiarizationOutcome::Applied
+                }
+                Err(diarization::OfflineRunError::Cancelled) => {
+                    return Err(GigasttError::Cancelled);
+                }
+                Err(diarization::OfflineRunError::Declined(reason)) => reason,
+            }
+        } else {
+            DiarizationOutcome::NoSpeakerModel
+        };
+        ctl.check_abort()?;
+        Ok(outcome)
+    }
 
-        let wall_s = wall_start.elapsed().as_secs_f64();
+    #[cfg(not(feature = "diarization"))]
+    fn label_speakers(
+        &self,
+        _: &[f32],
+        _: &mut [WordInfo],
+        _: DecodeControls<'_>,
+    ) -> Result<DiarizationOutcome, GigasttError> {
+        Ok(DiarizationOutcome::NoSpeakerModel)
+    }
+
+    fn log_file_completion(&self, duration_s: f64, wall_s: f64) {
         let rtf = if duration_s > 0.0 {
             wall_s / duration_s
         } else {
@@ -286,21 +236,19 @@ impl Engine {
             encoder = format_args!("{encoder_label}/{backend_label}"),
             "transcribe complete"
         );
-
-        Ok(result)
     }
 
     /// Build the final [`TranscribeResult`] from raw words: join text, apply ITN,
     /// and apply punctuation restoration. Word-level timing is left untouched.
     /// Per-request overrides win over engine defaults; a `None` override keeps
     /// the boot policy.
-    pub(crate) fn finish_transcribe_result(
+    pub(super) fn finish_transcribe_result(
         &self,
         words: Vec<WordInfo>,
         duration_s: f64,
-        overrides: &TranscribeOverrides,
-        ctl: DecodeControls,
+        options: DecodeOptions<'_>,
     ) -> Result<TranscribeResult, GigasttError> {
+        let DecodeOptions { overrides, ctl, .. } = options;
         ctl.check_abort()?;
         let text: String = words
             .iter()
@@ -313,8 +261,10 @@ impl Engine {
         // left untouched — only the joined `text` is rewritten.
         let text = self.apply_text_postprocess(
             text,
-            overrides.itn.unwrap_or(self.itn),
-            overrides.punctuation.unwrap_or(true),
+            Postprocess {
+                itn: overrides.itn.unwrap_or(self.itn),
+                punctuation: overrides.punctuation.unwrap_or(true),
+            },
             ctl,
         )?;
 

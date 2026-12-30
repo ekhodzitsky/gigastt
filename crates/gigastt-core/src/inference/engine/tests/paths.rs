@@ -40,48 +40,29 @@ fn test_engine_config_getters_and_builders() {
     assert!(!engine.has_itn());
     assert!(!engine.has_vad());
     assert!(!engine.has_hotwords());
-    assert_eq!(engine.endpoint_mode(), crate::inference::EndpointMode::Auto);
+    assert_eq!(engine.endpoint_mode(), EndpointMode::Auto);
 
     let engine = engine
         .with_itn(true)
         .with_punctuator(None)
         .with_vad(None, VadConfig::default())
-        .with_endpoint_mode(crate::inference::EndpointMode::Assistant)
+        .with_endpoint_mode(EndpointMode::Assistant)
         .with_hotwords(&[], 5.0);
     assert!(engine.has_itn());
     assert!(!engine.has_punctuator());
     assert!(!engine.has_vad());
     assert!(!engine.has_hotwords());
-    assert_eq!(
-        engine.endpoint_mode(),
-        crate::inference::EndpointMode::Assistant
-    );
-    assert_eq!(
-        engine.vad_config().threshold,
-        VadConfig::default().threshold
-    );
-    assert_eq!(
+    assert_eq!(engine.endpoint_mode(), EndpointMode::Assistant);
+    let threshold = VadConfig::default().threshold;
+    assert_eq!(engine.vad_config().threshold, threshold);
+    let process = |itn, punctuation| {
+        let opts = Postprocess { itn, punctuation };
         engine
-            .apply_text_postprocess(
-                "двадцать один".into(),
-                true,
-                false,
-                DecodeControls::default()
-            )
-            .unwrap(),
-        "21"
-    );
-    assert_eq!(
-        engine
-            .apply_text_postprocess(
-                "двадцать один".into(),
-                false,
-                true,
-                DecodeControls::default()
-            )
-            .unwrap(),
-        "двадцать один"
-    );
+            .apply_text_postprocess("двадцать один".into(), opts, DecodeControls::default())
+            .unwrap()
+    };
+    assert_eq!(process(true, false), "21");
+    assert_eq!(process(false, true), "двадцать один");
 }
 
 #[cfg(feature = "file-decode")]
@@ -89,55 +70,40 @@ fn test_engine_config_getters_and_builders() {
 fn test_transcribe_bytes_and_file_wrappers() {
     let (engine, tmp) = test_support::rnnt_engine();
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
-    let wav = test_support::pcm16_wav(&[0i16; 320], 16_000);
+    let wav = bytes::Bytes::from(test_support::pcm16_wav(&[0i16; 320], 16_000));
+    let mut overrides = TranscribeOverrides::default();
 
     let from_bytes = engine
         .transcribe_bytes(&wav, &mut guard)
         .expect("bytes wrapper");
+    let duration = from_bytes.duration_s;
     assert!(from_bytes.text.is_empty());
-    assert!((from_bytes.duration_s - 320.0 / 16_000.0).abs() < 1e-6);
-
+    assert!((duration - 320.0 / 16_000.0).abs() < 1e-6);
     let shared = engine
-        .transcribe_bytes_shared(bytes::Bytes::from(wav.clone()), &mut guard)
+        .transcribe_bytes_shared(wav.clone(), &mut guard)
         .expect("shared bytes");
-    assert_eq!(shared.duration_s, from_bytes.duration_s);
-
-    let with_overrides = engine
-        .transcribe_bytes_shared_with_overrides(
-            bytes::Bytes::from(wav.clone()),
-            &mut guard,
-            &TranscribeOverrides::default(),
-        )
+    assert_eq!(shared.duration_s, duration);
+    let plain = engine
+        .transcribe_bytes_shared_with_overrides(wav.clone(), &mut guard, &overrides)
         .expect("bytes overrides");
-    assert_eq!(with_overrides.duration_s, from_bytes.duration_s);
-
+    assert_eq!(plain.duration_s, duration);
     let diarized = engine
-        .transcribe_bytes_shared_with_overrides_diarized(
-            bytes::Bytes::from(wav.clone()),
-            &mut guard,
-            &TranscribeOverrides::default(),
-        )
+        .transcribe_bytes_shared_with_overrides_diarized(wav.clone(), &mut guard, &overrides)
         .expect("diarized wrapper degrades without a speaker model");
-    assert_eq!(diarized.duration_s, from_bytes.duration_s);
+    assert_eq!(diarized.duration_s, duration);
 
     let path = tmp.path().join("clip.wav");
     std::fs::write(&path, &wav).expect("write wav");
+    let path = path.to_str().expect("utf8");
     let from_file = engine
-        .transcribe_file(path.to_str().expect("utf8"), &mut guard)
+        .transcribe_file(path, &mut guard)
         .expect("file wrapper");
-    assert!((from_file.duration_s - from_bytes.duration_s).abs() < 1e-6);
-
+    assert!((from_file.duration_s - duration).abs() < 1e-6);
+    overrides.itn = Some(false);
     let file_overrides = engine
-        .transcribe_file_with_overrides(
-            path.to_str().expect("utf8"),
-            &mut guard,
-            &TranscribeOverrides {
-                itn: Some(false),
-                ..Default::default()
-            },
-        )
+        .transcribe_file_with_overrides(path, &mut guard, &overrides)
         .expect("file overrides");
-    assert!((file_overrides.duration_s - from_bytes.duration_s).abs() < 1e-6);
+    assert!((file_overrides.duration_s - duration).abs() < 1e-6);
 }
 
 #[cfg(feature = "file-decode")]
@@ -165,13 +131,8 @@ fn test_decode_speech_regions_empty_is_noop() {
     let (engine, _tmp) = test_support::rnnt_engine();
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let words = engine
-        .decode_speech_regions(
-            &[0.0; 320],
-            &[],
-            &mut guard,
-            None,
-            DecodeControls::default(),
-        )
+        .word_decoder(&mut guard, None, DecodeControls::default())
+        .speech_regions(&[0.0; 320], &[])
         .expect("empty regions");
     assert!(words.is_empty());
 }
@@ -187,7 +148,8 @@ fn test_decode_words_honours_abort_before_single_pass() {
         file_zero_context: false,
     };
     let err = engine
-        .decode_words(&[0.0; 100], &mut guard, None, aborted)
+        .word_decoder(&mut guard, None, aborted)
+        .decode(&[0.0; 100])
         .expect_err("cancelled single-pass");
     assert!(matches!(err, crate::error::GigasttError::Cancelled));
 }
@@ -222,6 +184,31 @@ fn test_stream_eligible_without_diarization_request() {
     assert!(engine.stream_eligible(false));
 }
 
+fn progress_options<'a>(
+    overrides: &'a TranscribeOverrides,
+    report: &'a dyn Fn(u64),
+    abort: Option<&'a (dyn Fn() -> bool + Sync)>,
+) -> DecodeOptions<'a> {
+    DecodeOptions {
+        overrides,
+        hotwords: None,
+        ctl: DecodeControls {
+            on_progress: Some(report),
+            abort,
+            ..Default::default()
+        },
+    }
+}
+
+fn assert_progress(observed: Vec<u64>, total: u64) {
+    assert!(
+        observed.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{observed:?}"
+    );
+    assert!(observed.contains(&320));
+    assert_eq!(observed.last(), Some(&total));
+}
+
 #[test]
 fn test_channel_progress_accumulates_across_sample_buffers() {
     use std::sync::Arc;
@@ -230,26 +217,15 @@ fn test_channel_progress_accumulates_across_sample_buffers() {
     let mut guard = engine.pool.checkout_blocking().expect("checkout");
     let channels = vec![vec![0.0; 320], vec![0.0; 480]];
     let progress = Arc::new(AtomicU64::new(0));
-    engine
-        .transcribe_request(
-            TranscribeRequest::new(TranscribeSource::Channels(&channels))
-                .with_progress(Some(progress.clone())),
-            &mut guard,
-        )
-        .expect("channels");
-    assert_eq!(progress.load(Ordering::Relaxed), 800);
-
     // Watchdog work retains even one-sample increments across channels.
     let tiny = vec![vec![0.0; 1], vec![0.0; 1]];
-    progress.store(0, Ordering::Relaxed);
-    engine
-        .transcribe_request(
-            TranscribeRequest::new(TranscribeSource::Channels(&tiny))
-                .with_progress(Some(progress.clone())),
-            &mut guard,
-        )
-        .expect("tiny channels");
-    assert_eq!(progress.load(Ordering::Relaxed), 2);
+    for (buffers, total, label) in [(&channels, 800, "channels"), (&tiny, 2, "tiny channels")] {
+        progress.store(0, Ordering::Relaxed);
+        let req = TranscribeRequest::new(TranscribeSource::Channels(buffers))
+            .with_progress(Some(progress.clone()));
+        engine.transcribe_request(req, &mut guard).expect(label);
+        assert_eq!(progress.load(Ordering::Relaxed), total);
+    }
 
     let observed = std::cell::RefCell::new(Vec::new());
     let report = |n| observed.borrow_mut().push(n);
@@ -257,21 +233,10 @@ fn test_channel_progress_accumulates_across_sample_buffers() {
         .transcribe_channels_inner(
             &channels,
             &mut guard,
-            &TranscribeOverrides::default(),
-            None,
-            DecodeControls {
-                on_progress: Some(&report),
-                ..Default::default()
-            },
+            progress_options(&TranscribeOverrides::default(), &report, None),
         )
         .expect("channel progress");
-    let observed = observed.into_inner();
-    assert!(
-        observed.windows(2).all(|pair| pair[0] <= pair[1]),
-        "{observed:?}"
-    );
-    assert!(observed.contains(&320));
-    assert_eq!(observed.last(), Some(&800));
+    assert_progress(observed.into_inner(), 800);
 }
 
 #[cfg(feature = "file-decode")]
@@ -287,40 +252,30 @@ fn test_channel_progress_accumulates_across_file_streams() {
     wav[32..34].copy_from_slice(&4u16.to_le_bytes());
     let progress = Arc::new(AtomicU64::new(0));
     let data = bytes::Bytes::from(wav);
+    let source = TranscribeSource::ChannelStreams {
+        data: data.clone(),
+        channels: 2,
+    };
+    let req = TranscribeRequest::new(source).with_progress(Some(progress.clone()));
     engine
-        .transcribe_request(
-            TranscribeRequest::new(TranscribeSource::ChannelStreams {
-                data: data.clone(),
-                channels: 2,
-            })
-            .with_progress(Some(progress.clone())),
-            &mut guard,
-        )
+        .transcribe_request(req, &mut guard)
         .expect("channel streams");
     assert_eq!(progress.load(Ordering::Relaxed), 640);
     let observed = std::cell::RefCell::new(Vec::new());
     let report = |n| observed.borrow_mut().push(n);
+    let file = super::super::channels::ChannelFile {
+        data,
+        channels: 2,
+        limit: None,
+    };
     engine
         .transcribe_channel_streams(
-            data,
-            2,
-            None,
+            file,
             &mut guard,
-            &TranscribeOverrides::default(),
-            None,
-            DecodeControls {
-                on_progress: Some(&report),
-                ..Default::default()
-            },
+            progress_options(&TranscribeOverrides::default(), &report, None),
         )
         .expect("streamed channel progress");
-    let observed = observed.into_inner();
-    assert!(
-        observed.windows(2).all(|pair| pair[0] <= pair[1]),
-        "{observed:?}"
-    );
-    assert!(observed.contains(&320));
-    assert_eq!(observed.last(), Some(&640));
+    assert_progress(observed.into_inner(), 640);
 }
 
 #[test]
@@ -338,13 +293,7 @@ fn test_channel_progress_does_not_advance_cancelled_channels() {
     let result = engine.transcribe_channels_inner(
         &[vec![0.0; 320], vec![0.0; 480]],
         &mut guard,
-        &TranscribeOverrides::default(),
-        None,
-        DecodeControls {
-            on_progress: Some(&report),
-            abort: Some(&abort),
-            ..Default::default()
-        },
+        progress_options(&TranscribeOverrides::default(), &report, Some(&abort)),
     );
     assert!(matches!(result, Err(GigasttError::Cancelled)));
     assert_eq!(observed.into_inner(), vec![320]);

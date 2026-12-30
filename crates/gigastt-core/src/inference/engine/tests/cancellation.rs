@@ -162,14 +162,20 @@ fn test_cancel_after_recognition_skips_lazy_speaker_load() {
     let result = engine.transcribe_samples_with_overrides(
         &[0.0; 320],
         &mut guard,
-        &TranscribeOverrides::default(),
-        None,
-        true,
-        Some(&outcome),
-        DecodeControls {
-            abort: Some(&abort),
-            on_progress: Some(&report),
-            ..Default::default()
+        super::super::transcribe::FileRequest {
+            options: DecodeOptions {
+                overrides: &TranscribeOverrides::default(),
+                hotwords: None,
+                ctl: DecodeControls {
+                    abort: Some(&abort),
+                    on_progress: Some(&report),
+                    ..Default::default()
+                },
+            },
+            diarize: true,
+            diar_sink: Some(&outcome),
+            #[cfg(feature = "file-decode")]
+            max_audio_secs: None,
         },
     );
     assert!(matches!(result, Err(GigasttError::Cancelled)));
@@ -190,15 +196,13 @@ fn test_cancelled_window_decode_does_not_pull_source() {
         let (engine, _tmp) = crate::test_support::rnnt_engine();
         let engine = engine.with_file_window_concurrency(concurrency);
         let mut guard = engine.pool.checkout_blocking().unwrap();
-        let result = engine.decode_words_streaming(
-            &mut UnreadSource,
-            &mut guard,
-            None,
-            DecodeControls {
-                abort: Some(&|| true),
-                ..Default::default()
-            },
-        );
+        let ctl = DecodeControls {
+            abort: Some(&|| true),
+            ..Default::default()
+        };
+        let result = engine
+            .word_decoder(&mut guard, None, ctl)
+            .windows(&mut UnreadSource);
         assert!(matches!(result, Err(GigasttError::Cancelled)));
     }
 }
@@ -210,8 +214,10 @@ fn test_postprocess_cancellation_between_stages_rejects_final_text() {
     let abort = || checks.fetch_add(1, Ordering::Relaxed) >= 1;
     let result = engine.apply_text_postprocess(
         "двадцать один".into(),
-        true,
-        true,
+        Postprocess {
+            itn: true,
+            punctuation: true,
+        },
         DecodeControls {
             abort: Some(&abort),
             ..Default::default()

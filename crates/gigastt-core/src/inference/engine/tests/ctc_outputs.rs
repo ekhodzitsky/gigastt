@@ -70,42 +70,23 @@ fn test_legacy_ctc_outputs_decode_only_valid_frames() {
     assert_eq!(baseline.text, "hi");
     assert_eq!(baseline.words.len(), 1);
     assert_eq!(baseline.words[0].start, 0.0);
-    for length in [
-        tensor(&[1], TensorData::I32(vec![2])),
-        tensor(&[], TensorData::I64(vec![2])),
+    let expected = serde_json::to_value(&baseline).unwrap();
+    for outputs in [
+        vec![valid_logits(), tensor(&[1], TensorData::I32(vec![2]))],
+        vec![valid_logits(), tensor(&[], TensorData::I64(vec![2]))],
+        // Extra output metadata must not affect the two-output path.
+        vec![valid_logits(), valid_length(2), valid_length(99)],
     ] {
-        let actual = transcribe_ctc(vec![valid_logits(), length]).unwrap();
-        assert_eq!(
-            serde_json::to_value(actual).unwrap(),
-            serde_json::to_value(&baseline).unwrap()
-        );
+        let actual = transcribe_ctc(outputs).unwrap();
+        assert_eq!(serde_json::to_value(actual).unwrap(), expected);
     }
 
-    // Trailing non-consumed output metadata does not alter the two-output path.
-    let extra = transcribe_ctc(vec![valid_logits(), valid_length(2), valid_length(99)]).unwrap();
-    assert_eq!(
-        serde_json::to_value(extra).unwrap(),
-        serde_json::to_value(&baseline).unwrap()
-    );
-    assert_eq!(
-        transcribe_ctc(vec![valid_logits(), valid_length(3)])
-            .unwrap()
-            .text,
-        "hi tail"
-    );
-    assert!(
-        transcribe_ctc(vec![valid_logits(), valid_length(0)])
-            .unwrap()
-            .words
-            .is_empty()
-    );
-    let empty = tensor(&[1, 0, 3], TensorData::F32(vec![]));
-    assert!(
-        transcribe_ctc(vec![empty, valid_length(0)])
-            .unwrap()
-            .words
-            .is_empty()
-    );
+    let full = transcribe_ctc(vec![valid_logits(), valid_length(3)]).unwrap();
+    assert_eq!(full.text, "hi tail");
+    for logits in [valid_logits(), tensor(&[1, 0, 3], TensorData::F32(vec![]))] {
+        let empty = transcribe_ctc(vec![logits, valid_length(0)]).unwrap();
+        assert!(empty.words.is_empty());
+    }
 }
 
 #[test]
@@ -157,68 +138,30 @@ fn test_legacy_ctc_outputs_typed_errors_before_beam_decode() {
     let mut guard = engine.pool.checkout_blocking().unwrap();
     let (features, num_frames) = engine.features.compute(&[0.0; 4000]);
     let mut state = DecoderState::new(engine.tokenizer.blank_id());
-    guard.encoder = Box::new(MockSession::unconstrained(vec![
-        tensor(&[3, 3], TensorData::F32(vec![0.0; 9])),
-        valid_length(2),
-    ]));
-    let error = engine
-        .run_inference(
-            &mut guard,
-            &features,
+    let mut infer = |logits, length| {
+        let outputs = vec![logits, valid_length(length)];
+        guard.encoder = Box::new(MockSession::unconstrained(outputs));
+        let input = InferenceWindow {
+            features: &features,
             num_frames,
-            &mut state,
-            0,
-            false,
-            Some(biaser),
-            None,
-        )
-        .unwrap_err();
+            biaser: Some(biaser),
+            ..Default::default()
+        };
+        engine.run_inference(&mut guard, &mut state, input)
+    };
+    let wrong_shape = tensor(&[3, 3], TensorData::F32(vec![0.0; 9]));
+    let error = infer(wrong_shape, 2).unwrap_err();
     assert!(matches!(
         error.downcast_ref::<RuntimeError>(),
         Some(RuntimeError::InvalidShape { .. })
     ));
 
-    guard.encoder = Box::new(MockSession::unconstrained(vec![
-        valid_logits(),
-        valid_length(4),
-    ]));
-    let error = engine
-        .run_inference(
-            &mut guard,
-            &features,
-            num_frames,
-            &mut state,
-            0,
-            false,
-            Some(biaser),
-            None,
-        )
-        .unwrap_err();
+    let error = infer(valid_logits(), 4).unwrap_err();
     assert!(
         matches!(error.downcast_ref::<RuntimeError>(), Some(RuntimeError::InferenceFailed(message)) if message.contains("valid frame length"))
     );
 
-    guard.encoder = Box::new(MockSession::unconstrained(vec![
-        valid_logits(),
-        valid_length(2),
-    ]));
-    let (words, _) = engine
-        .run_inference(
-            &mut guard,
-            &features,
-            num_frames,
-            &mut state,
-            0,
-            false,
-            Some(biaser),
-            None,
-        )
-        .unwrap();
-    assert_eq!(
-        words
-            .iter()
-            .map(|word| word.word.as_str())
-            .collect::<Vec<_>>(),
-        ["hi"]
-    );
+    let (words, _) = infer(valid_logits(), 2).unwrap();
+    let text: Vec<_> = words.iter().map(|word| word.word.as_str()).collect();
+    assert_eq!(text, ["hi"]);
 }

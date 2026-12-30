@@ -28,14 +28,11 @@ impl Engine {
         )
     }
 
-    /// Per-channel decode + merge used by [`TranscribeSource::Channels`].
-    pub(crate) fn transcribe_channels_inner(
+    pub(super) fn transcribe_channels_inner(
         &self,
         channels: &[Vec<f32>],
         triplet: &mut SessionTriplet,
-        overrides: &TranscribeOverrides,
-        hotwords: Option<&HotwordOverride>,
-        ctl: DecodeControls,
+        options: DecodeOptions<'_>,
     ) -> Result<TranscribeResult, GigasttError> {
         if channels.is_empty() {
             return Ok(TranscribeResult {
@@ -45,111 +42,93 @@ impl Engine {
                 confidence: None,
             });
         }
+        self.merge_channels(channels.len(), options, |index, ctl| {
+            let samples = &channels[index];
+            let words =
+                self.decode_words_for_samples(samples, triplet, DecodeOptions { ctl, ..options })?;
+            completed_channel(words, samples.len(), ctl)
+        })
+    }
 
-        let mut per_channel = Vec::with_capacity(channels.len());
-        let mut completed_samples = 0u64;
-        for (channel, channel_samples) in channels.iter().enumerate() {
+    /// Pull one channel at a time to bound decoded audio memory to one window.
+    #[cfg(feature = "file-decode")]
+    pub(super) fn transcribe_channel_streams(
+        &self,
+        file: ChannelFile,
+        triplet: &mut SessionTriplet,
+        options: DecodeOptions<'_>,
+    ) -> Result<TranscribeResult, GigasttError> {
+        let request_biaser = options
+            .hotwords
+            .and_then(|hw| self.build_request_biaser(hw));
+        let biaser = self.select_biaser(options.hotwords, &request_biaser);
+        let spec = window_spec(self.ane_encoder, self.variant.is_ctc());
+        self.merge_channels(file.channels, options, |index, ctl| {
+            let mut windows =
+                audio::FileWindows::from_bytes_channel(file.data.clone(), spec, file.limit, index)
+                    .map_err(audio::decode_error)?;
+            let words = self
+                .word_decoder(triplet, biaser, ctl)
+                .windows(&mut windows)?;
+            completed_channel(words, windows.total_16k_samples(), ctl)
+        })
+    }
+
+    /// Each channel publishes its own words but progress uses one cumulative clock.
+    fn merge_channels(
+        &self,
+        count: usize,
+        options: DecodeOptions<'_>,
+        mut decode: impl FnMut(
+            usize,
+            DecodeControls<'_>,
+        ) -> Result<(Vec<WordInfo>, usize), GigasttError>,
+    ) -> Result<TranscribeResult, GigasttError> {
+        let ctl = options.ctl;
+        let mut results = Vec::with_capacity(count);
+        let mut completed = 0u64;
+        for channel in 0..count {
             let publish = |update: WordUpdate| {
                 ctl.publish_update(WordUpdate {
                     channel: Some(channel),
                     ..update
                 })
             };
-            let report = |n| ctl.report(completed_samples.saturating_add(n));
-            let channel_ctl = DecodeControls {
+            let report = |n| ctl.report(completed.saturating_add(n));
+            let local = DecodeControls {
                 on_progress: ctl.on_progress.map(|_| &report as &dyn Fn(u64)),
-                on_partial: ctl.on_partial.map(|_| &publish as &dyn Fn(WordUpdate)),
+                on_partial: ctl.on_partial.map(|_| &publish as PartialSink),
                 ..ctl
             };
-            let words = self.decode_words_for_samples(
-                channel_samples,
-                triplet,
-                overrides,
-                hotwords,
-                channel_ctl,
-            )?;
-            channel_ctl.check_abort()?;
-            completed_samples = completed_samples.saturating_add(channel_samples.len() as u64);
-            ctl.report(completed_samples);
-            let duration_s = channel_samples.len() as f64 / 16000.0;
-            per_channel.push(TranscribeResult {
+            let (words, len) = decode(channel, local)?;
+            completed = completed.saturating_add(len as u64);
+            results.push(TranscribeResult {
                 confidence: aggregate_confidence(&words),
                 text: String::new(),
                 words,
-                duration_s,
+                duration_s: len as f64 / 16000.0,
             });
         }
-
-        let merged = merge_channel_results(per_channel);
-        self.finish_transcribe_result(merged.words, merged.duration_s, overrides, ctl)
+        let merged = merge_channel_results(results);
+        self.finish_transcribe_result(merged.words, merged.duration_s, options)
     }
+}
 
-    /// Streaming twin of the `channels=split` decode.
-    ///
-    /// Each channel of `data` runs through the windowed loop the mono file path
-    /// uses, so
-    /// peak audio memory is one window instead of every channel of the whole
-    /// file — which is what kept channel splitting on a duration ceiling. The
-    /// per-channel results are merged exactly as the whole-buffer twin merges
-    /// them.
-    ///
-    /// The caller decides *whether* to split; use
-    /// [`scan_channels`](crate::inference::audio::scan_channels), which answers
-    /// that in one pass without materializing anything.
-    ///
-    /// Progress sums decoded samples across channels. Each channel's local clock
-    /// is offset by the completed channels, so the watchdog never sees a reset.
-    // Bundling these behind `&TranscribeRequest` is what one would want, but the
-    // caller's match moves `data` out of `req.source`, so the request cannot be
-    // borrowed whole afterwards. Same shape as `run_inference` above.
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(feature = "file-decode")]
-    pub(crate) fn transcribe_channel_streams(
-        &self,
-        data: bytes::Bytes,
-        channels: usize,
-        max_audio_secs: Option<f64>,
-        triplet: &mut SessionTriplet,
-        overrides: &TranscribeOverrides,
-        hotwords: Option<&HotwordOverride>,
-        ctl: DecodeControls,
-    ) -> Result<TranscribeResult, GigasttError> {
-        let request_biaser = hotwords.and_then(|hw| self.build_request_biaser(hw));
-        let biaser = self.select_biaser(hotwords, &request_biaser);
+#[cfg(feature = "file-decode")]
+pub(super) struct ChannelFile {
+    pub(super) data: bytes::Bytes,
+    pub(super) channels: usize,
+    pub(super) limit: Option<f64>,
+}
 
-        let spec = window_spec(self.ane_encoder, self.variant.is_ctc());
-        let mut per_channel = Vec::with_capacity(channels);
-        let mut completed_samples = 0u64;
-        for k in 0..channels {
-            let publish = |update: WordUpdate| {
-                ctl.publish_update(WordUpdate {
-                    channel: Some(k),
-                    ..update
-                })
-            };
-            let report = |n| ctl.report(completed_samples.saturating_add(n));
-            let channel_ctl = DecodeControls {
-                on_progress: ctl.on_progress.map(|_| &report as &dyn Fn(u64)),
-                on_partial: ctl.on_partial.map(|_| &publish as &dyn Fn(WordUpdate)),
-                ..ctl
-            };
-            let mut windows =
-                audio::FileWindows::from_bytes_channel(data.clone(), spec, max_audio_secs, k)
-                    .map_err(audio::decode_error)?;
-            let words = self.decode_words_streaming(&mut windows, triplet, biaser, channel_ctl)?;
-            channel_ctl.check_abort()?;
-            completed_samples =
-                completed_samples.saturating_add(windows.total_16k_samples() as u64);
-            ctl.report(completed_samples);
-            per_channel.push(TranscribeResult {
-                confidence: aggregate_confidence(&words),
-                text: String::new(),
-                words,
-                duration_s: windows.total_16k_samples() as f64 / 16000.0,
-            });
-        }
-
-        let merged = merge_channel_results(per_channel);
-        self.finish_transcribe_result(merged.words, merged.duration_s, overrides, ctl)
-    }
+// Publish completion while the current channel's source is still alive.
+// The local progress callback adds the lengths of the preceding channels.
+fn completed_channel(
+    words: Vec<WordInfo>,
+    samples: usize,
+    ctl: DecodeControls<'_>,
+) -> Result<(Vec<WordInfo>, usize), GigasttError> {
+    ctl.check_abort()?;
+    ctl.report(samples as u64);
+    Ok((words, samples))
 }

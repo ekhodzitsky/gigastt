@@ -66,6 +66,18 @@ pub(crate) struct DecodeControls<'a> {
     pub(crate) file_zero_context: bool,
 }
 
+#[derive(Clone, Copy)]
+struct DecodeOptions<'a> {
+    overrides: &'a TranscribeOverrides,
+    hotwords: Option<&'a HotwordOverride>,
+    ctl: DecodeControls<'a>,
+}
+
+struct Postprocess {
+    itn: bool,
+    punctuation: bool,
+}
+
 impl DecodeControls<'_> {
     pub(crate) fn publish(&self, words: &[WordInfo]) {
         if self.on_partial.is_some() {
@@ -222,6 +234,7 @@ mod channels;
 mod config;
 mod file_stream;
 mod infer;
+use infer::InferenceWindow;
 #[cfg(test)]
 #[path = "tests/live_probe/mod.rs"]
 mod live_probe;

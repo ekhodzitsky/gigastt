@@ -1,4 +1,4 @@
-//! `impl Engine` methods — split out of the former god-file.
+//! Window inference and validation of legacy encoder outputs.
 use super::*;
 use crate::runtime::{RuntimeError, tensor::Tensor};
 
@@ -55,6 +55,10 @@ fn ctc_encoder_outputs(outputs: &[Tensor], vocab: usize) -> Result<(&[f32], usiz
             got: data.len(),
         });
     }
+    Ok((data, valid_ctc_frames(length, frames)?))
+}
+
+fn valid_ctc_frames(length: &Tensor, frames: usize) -> Result<usize, RuntimeError> {
     // The published exporters use [batch]. A scalar still describes a single
     // valid length unambiguously because the only supported batch size is one.
     if !matches!(length.shape().dims(), [] | [1]) {
@@ -80,62 +84,29 @@ fn ctc_encoder_outputs(outputs: &[Tensor], vocab: usize) -> Result<(&[f32], usiz
                 "CTC valid frame length {reported} is outside 0..={frames}"
             ))
         })?;
-    Ok((data, valid))
+    Ok(valid)
 }
 
-impl Engine {
-    /// Run encoder + decode. `low_latency` selects the streaming encoder path
-    /// ([`RuntimeSession::run_low_latency`]) so ANE can pad underfilled short
-    /// windows; file mode keeps the calibrated 0.5 fill floor. `biaser` is the
-    /// effective per-call hotword biaser (boot, request override, or off).
-    #[allow(clippy::too_many_arguments)] // encoder/decode call site; bundle later if it grows again
-    pub(crate) fn run_inference(
-        &self,
-        triplet: &mut SessionTriplet,
-        features: &[f32],
-        num_frames: usize,
-        decoder_state: &mut DecoderState,
-        frame_offset: usize,
-        low_latency: bool,
-        biaser: Option<&bias::Biaser>,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> anyhow::Result<(Vec<WordInfo>, bool)> {
-        self.run_inference_with_token_limit(
-            triplet,
-            features,
-            num_frames,
-            decoder_state,
-            frame_offset,
-            low_latency,
-            biaser,
-            abort,
-            None,
-        )
-    }
+#[derive(Default)]
+pub(super) struct InferenceWindow<'a> {
+    pub(super) features: &'a [f32],
+    pub(super) num_frames: usize,
+    pub(super) frame_offset: usize,
+    pub(super) low_latency: bool,
+    pub(super) biaser: Option<&'a bias::Biaser>,
+    pub(super) abort: Option<&'a (dyn Fn() -> bool + Sync)>,
+    pub(super) token_frame_limit: Option<usize>,
+}
 
-    #[allow(clippy::too_many_arguments)] // encoder/decode call site; bundle later if it grows again
-    pub(super) fn run_inference_with_token_limit(
-        &self,
-        triplet: &mut SessionTriplet,
-        features: &[f32],
-        num_frames: usize,
-        decoder_state: &mut DecoderState,
-        frame_offset: usize,
-        low_latency: bool,
-        biaser: Option<&bias::Biaser>,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-        token_frame_limit: Option<usize>,
-    ) -> anyhow::Result<(Vec<WordInfo>, bool)> {
-        if abort.is_some_and(|abort| abort()) {
-            return Ok((Vec::new(), false));
-        }
-        // Reuse the encoder input tensors: resize the signal tensor to the
-        // current frame count and overwrite both buffers in place.
+impl InferenceWindow<'_> {
+    /// Reuse both input buffers. Only live inference selects the lower ANE fill floor.
+    fn encode(&self, triplet: &mut SessionTriplet) -> anyhow::Result<Vec<Tensor>> {
+        let num_frames = self.num_frames;
         triplet.encoder_inputs[0].resize_to(Shape::new(vec![1, N_MELS, num_frames]));
         triplet.encoder_inputs[0]
             .as_f32_mut()
             .context("encoder signal tensor is not f32")?
-            .copy_from_slice(features);
+            .copy_from_slice(self.features);
         triplet.encoder_inputs[1]
             .as_i64_mut()
             .context("encoder length tensor is not i64")?[0] = num_frames as i64;
@@ -143,17 +114,12 @@ impl Engine {
         #[cfg(test)]
         super::live_probe::begin_stage();
         let enc_start = std::time::Instant::now();
-        let encoder_outputs = if low_latency {
-            triplet
-                .encoder
-                .run_low_latency(&triplet.encoder_inputs)
-                .context("Encoder inference failed")?
+        let encoder_outputs = if self.low_latency {
+            triplet.encoder.run_low_latency(&triplet.encoder_inputs)
         } else {
-            triplet
-                .encoder
-                .run(&triplet.encoder_inputs)
-                .context("Encoder inference failed")?
-        };
+            triplet.encoder.run(&triplet.encoder_inputs)
+        }
+        .context("Encoder inference failed")?;
         #[cfg(test)]
         super::live_probe::stage("encoder", enc_start.elapsed());
         tracing::info!(
@@ -161,61 +127,76 @@ impl Engine {
             "encoder_inference"
         );
 
-        // CTC head: the single encoder emits per-frame class log-probs
-        // (`[1, T', V]`, row-major, using the pack vocabulary). Decode them
-        // directly — there is no prediction network / joiner, so we return
-        // before the RNN-T block
-        // borrows `encoder_outputs` for the decode loop.
-        //
-        // A glossary switches the decode to a prefix beam, which is the only
-        // form that can act on one: a per-frame argmax has no continuation
-        // state to steer. Without hotwords the greedy path runs untouched, so
-        // output for everyone else is byte-for-byte what it was.
-        if self.variant.is_ctc() {
-            let (log_probs, enc_len) =
-                ctc_encoder_outputs(&encoder_outputs, self.tokenizer.vocab_size())?;
-            tracing::debug!("Encoder output: {} frames", enc_len);
-            let tokens = match biaser {
-                Some(b) => ctc::ctc_prefix_beam_decode_with_abort(
-                    log_probs,
-                    enc_len,
-                    self.tokenizer.vocab_size(),
-                    self.tokenizer.blank_id(),
-                    b,
-                    abort,
-                ),
-                None => ctc::ctc_greedy_decode_with_abort(
-                    log_probs,
-                    enc_len,
-                    self.tokenizer.vocab_size(),
-                    self.tokenizer.blank_id(),
-                    abort,
-                ),
-            };
-            let words = ctc::ctc_tokens_to_words(&self.tokenizer, &tokens, frame_offset);
-            return Ok((words, false)); // CTC has no endpoint signal
-        }
+        Ok(encoder_outputs)
+    }
 
-        let enc_len = match encoder_outputs[1].view().data() {
-            TensorDataView::I32(v) => usize::try_from(v[0]).context("Negative encoder length")?,
-            TensorDataView::I64(v) => usize::try_from(v[0]).context("Negative encoder length")?,
-            _ => anyhow::bail!("Unexpected encoder length tensor type"),
+    /// Only the prefix beam has continuation state for the glossary.
+    fn ctc(&self, tokenizer: &Tokenizer, outputs: &[Tensor]) -> anyhow::Result<Vec<WordInfo>> {
+        let vocab = tokenizer.vocab_size();
+        let blank = tokenizer.blank_id();
+        let (log_probs, enc_len) = ctc_encoder_outputs(outputs, vocab)?;
+        tracing::debug!("Encoder output: {} frames", enc_len);
+        let tokens = match self.biaser {
+            Some(b) => ctc::ctc_prefix_beam_decode_with_abort(
+                log_probs, enc_len, vocab, blank, b, self.abort,
+            ),
+            None => ctc::ctc_greedy_decode_with_abort(log_probs, enc_len, vocab, blank, self.abort),
         };
+        Ok(ctc::ctc_tokens_to_words(
+            tokenizer,
+            &tokens,
+            self.frame_offset,
+        ))
+    }
+}
 
+fn rnnt_length(length: &Tensor) -> anyhow::Result<usize> {
+    match length.view().data() {
+        TensorDataView::I32(v) => usize::try_from(v[0]).context("Negative encoder length"),
+        TensorDataView::I64(v) => usize::try_from(v[0]).context("Negative encoder length"),
+        _ => anyhow::bail!("Unexpected encoder length tensor type"),
+    }
+}
+
+fn rnnt_sessions(
+    triplet: &SessionTriplet,
+) -> anyhow::Result<(
+    &dyn crate::runtime::RuntimeSession,
+    &dyn crate::runtime::RuntimeSession,
+)> {
+    let decoder = triplet
+        .decoder
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("RNN-T decoder session missing for a non-CTC head"))?;
+    let joiner = triplet
+        .joiner
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("RNN-T joiner session missing for a non-CTC head"))?;
+    Ok((decoder, joiner))
+}
+
+impl Engine {
+    pub(super) fn run_inference(
+        &self,
+        triplet: &mut SessionTriplet,
+        decoder_state: &mut DecoderState,
+        window: InferenceWindow<'_>,
+    ) -> anyhow::Result<(Vec<WordInfo>, bool)> {
+        if window.abort.is_some_and(|abort| abort()) {
+            return Ok((Vec::new(), false));
+        }
+        let encoder_outputs = window.encode(triplet)?;
+        if self.variant.is_ctc() {
+            return Ok((window.ctc(&self.tokenizer, &encoder_outputs)?, false));
+        }
+        let enc_len = rnnt_length(&encoder_outputs[1])?;
         tracing::debug!("Encoder output: {} frames", enc_len);
 
         // RNN-T greedy decode — the encoder output is borrowed for the decode loop.
         #[cfg(test)]
         super::live_probe::begin_stage();
         let dec_start = std::time::Instant::now();
-        let decoder = triplet
-            .decoder
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("RNN-T decoder session missing for a non-CTC head"))?;
-        let joiner = triplet
-            .joiner
-            .as_deref()
-            .ok_or_else(|| anyhow::anyhow!("RNN-T joiner session missing for a non-CTC head"))?;
+        let (decoder, joiner) = rnnt_sessions(triplet)?;
         let result = decode::greedy_decode(
             decoder,
             joiner,
@@ -223,19 +204,28 @@ impl Engine {
             enc_len,
             self.tokenizer.blank_id(),
             decoder_state,
-            biaser,
-            abort,
+            window.biaser,
+            window.abort,
         )?;
+        self.finish_rnnt(result, window, dec_start)
+    }
+
+    fn finish_rnnt(
+        &self,
+        result: decode::DecodeResult,
+        window: InferenceWindow<'_>,
+        dec_start: std::time::Instant,
+    ) -> anyhow::Result<(Vec<WordInfo>, bool)> {
         #[cfg(test)]
         super::live_probe::stage("decode", dec_start.elapsed());
         tracing::info!(
             elapsed_ms = dec_start.elapsed().as_millis() as u64,
             "greedy_decode"
         );
-
+        let frame_offset = window.frame_offset;
         // Validate raw non-blank labels, including punctuation/separators,
         // before their text is grouped into words. Do not trim a partial word.
-        check_token_frame_limit(&result.tokens, token_frame_limit)?;
+        check_token_frame_limit(&result.tokens, window.token_frame_limit)?;
 
         // Convert token infos to words with timestamps
         let words = self.tokens_to_words(&result.tokens, frame_offset);
@@ -248,7 +238,7 @@ impl Engine {
         );
 
         #[cfg(feature = "__internals")]
-        tracing::debug!(frame_offset, num_frames, low_latency, tokens = ?result.tokens,
+        tracing::debug!(frame_offset, num_frames=window.num_frames, low_latency=window.low_latency, tokens = ?result.tokens,
             raw_words = ?words, endpoint = result.endpoint_detected,
             "rnnt_before_word_filter");
 

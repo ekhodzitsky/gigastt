@@ -178,71 +178,10 @@ crates/gigastt-core/src/inference/diarization/model_tests.rs | inline test | tes
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
-crates/gigastt-core/src/inference/engine/channels.rs | arguments | transcribe_channel_streams | 1	8
-crates/gigastt-core/src/inference/engine/channels.rs | arguments | transcribe_channels_inner | 1	6
-crates/gigastt-core/src/inference/engine/channels.rs | function lines | transcribe_channel_streams | 1	48
-crates/gigastt-core/src/inference/engine/channels.rs | function lines | transcribe_channels_inner | 1	54
-crates/gigastt-core/src/inference/engine/config.rs | arguments | apply_text_postprocess | 1	5
-crates/gigastt-core/src/inference/engine/file_stream.rs | arguments | transcribe_stream_file | 1	6
-crates/gigastt-core/src/inference/engine/file_stream.rs | arguments | transcribe_stream_mono | 1	6
-crates/gigastt-core/src/inference/engine/file_stream.rs | function lines | transcribe_stream_file | 1	64
-crates/gigastt-core/src/inference/engine/infer.rs | arguments | run_inference | 1	9
-crates/gigastt-core/src/inference/engine/infer.rs | arguments | run_inference_with_token_limit | 1	10
-crates/gigastt-core/src/inference/engine/infer.rs | function lines | ctc_encoder_outputs | 1	55
-crates/gigastt-core/src/inference/engine/infer.rs | function lines | run_inference_with_token_limit | 1	140
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_execution_provider | 1	8
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads | 1	5
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant | 1	6
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant_cache | 1	7
-crates/gigastt-core/src/inference/engine/speech_admission.rs | function lines | observe_ctc_window | 1	87
-crates/gigastt-core/src/inference/engine/stream.rs | file lines | - | 1	804
-crates/gigastt-core/src/inference/engine/stream.rs | function lines | create_state | 1	55
-crates/gigastt-core/src/inference/engine/stream.rs | function lines | decode_window_inner | 1	218
-crates/gigastt-core/src/inference/engine/stream.rs | function lines | finalize_stream_segment | 1	41
-crates/gigastt-core/src/inference/engine/stream.rs | function lines | process_chunk | 1	172
-crates/gigastt-core/src/inference/engine/stream.rs | function lines | try_finish_stream | 1	56
-crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_decode_only_valid_frames | 1	42
-crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_typed_errors_before_beam_decode | 1	75
-crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_channel_progress_accumulates_across_file_streams | 1	46
-crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_channel_progress_accumulates_across_sample_buffers | 1	50
-crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_engine_config_getters_and_builders | 1	54
-crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_transcribe_bytes_and_file_wrappers | 1	53
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | arguments | decode_from | 1	6
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | decode_from | 1	41
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
-crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
-crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5
-crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | transcribe_samples_with_overrides | 1	8
-crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_request | 1	155
-crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_samples_with_overrides | 1	101
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_samples_window | 1	7
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_speech_regions | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_wave_parallel | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_windows_maybe_parallel | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_windows_serial | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_words | 1	5
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_words_for_samples | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | arguments | decode_words_streaming | 1	5
-crates/gigastt-core/src/inference/engine/words.rs | arguments | finish_window | 1	7
-crates/gigastt-core/src/inference/engine/words.rs | arguments | publish | 1	5
-crates/gigastt-core/src/inference/engine/words.rs | arguments | stitch_report | 1	6
-crates/gigastt-core/src/inference/engine/words.rs | file lines | - | 1	1057
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_file_zero_context | 1	41
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_speech_regions | 1	42
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_wave_parallel | 1	84
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_windows_maybe_parallel | 1	106
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_words | 1	46
-crates/gigastt-core/src/inference/engine/words.rs | function lines | decode_words_for_samples | 1	49
-crates/gigastt-core/src/inference/engine/words.rs | function lines | test_file_zero_context_native_window_fallback_and_cancel_preserve_publication | 1	119
-crates/gigastt-core/src/inference/engine/words.rs | function lines | test_publication_stitch_deltas_match_every_full_hypothesis | 1	61
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_abort_prevents_native_fallback | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_cancelled_candidate_or_fallback_is_not_returned | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_default_and_nonfull_windows_passthrough | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_defers_fallback_until_first_synthetic_token | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_does_not_retry_real_inference_error | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_file_zero_context_native_window_fallback_and_cancel_preserve_publication | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_publication_remaps_previously_clamped_vad_tail | 1	1
-crates/gigastt-core/src/inference/engine/words.rs | inline test | test_publication_stitch_deltas_match_every_full_hypothesis | 1	1
 crates/gigastt-core/src/inference/features.rs | arguments | compute_with_buffers | 1	5
 crates/gigastt-core/src/inference/features.rs | arguments | compute_with_policy | 1	5
 crates/gigastt-core/src/inference/features.rs | arguments | create_mel_filterbank | 1	5
@@ -700,7 +639,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	39130
+crates/gigastt-core | crate lines | - | 1	38597
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

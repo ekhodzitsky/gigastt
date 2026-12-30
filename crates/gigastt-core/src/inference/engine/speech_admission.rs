@@ -78,86 +78,35 @@ impl Engine {
         num_frames: usize,
         purpose: &'static str,
     ) -> anyhow::Result<Option<CtcObservation>> {
-        {
-            let _ = purpose;
-            let Some(sidecar) = self.speech_admission.as_ref() else {
-                return Ok(None);
-            };
-            let mut session = sidecar
-                .pool
-                .checkout_blocking()
-                .context("CTC admission pool unavailable")?;
-            session.encoder_inputs[0].resize_to(Shape::new(vec![1, N_MELS, num_frames]));
-            session.encoder_inputs[0]
-                .as_f32_mut()
-                .context("CTC admission input is not f32")?
-                .copy_from_slice(&state.mel_output);
-            session.encoder_inputs[1]
-                .as_i64_mut()
-                .context("CTC admission length is not i64")?[0] = i64::try_from(num_frames)?;
-            let outputs = session
-                .encoder
-                .run_low_latency(&session.encoder_inputs)
-                .context("CTC admission inference failed")?;
-            anyhow::ensure!(outputs.len() == 2, "CTC admission requires two outputs");
-            let length = match outputs[1].view().data() {
-                TensorDataView::I64(v) if v.len() == 1 => usize::try_from(v[0])?,
-                TensorDataView::I32(v) if v.len() == 1 => usize::try_from(v[0])?,
-                _ => anyhow::bail!("CTC admission invalid length tensor"),
-            };
-            let shape = outputs[0].shape().dims();
-            anyhow::ensure!(
-                shape.len() == 3
-                    && shape[0] == 1
-                    && shape[2] == 71
-                    && length > 0
-                    && length <= shape[1],
-                "CTC admission invalid logits shape/length"
-            );
-            let logits = outputs[0]
-                .view()
-                .data()
-                .as_f32()
-                .context("CTC admission logits are not f32")?;
-            let valid = logits
-                .get(
-                    ..length
-                        .checked_mul(71)
-                        .context("CTC admission length overflow")?,
-                )
-                .context("CTC admission truncated logits")?;
-            anyhow::ensure!(
-                valid.iter().all(|v| v.is_finite()),
-                "CTC admission nonfinite logits"
-            );
-            let mut blanks = 0;
-            let mut trailing_blanks = 0;
-            for row in valid.as_chunks::<71>().0 {
-                if decode::argmax(row, 70) == 70 {
-                    blanks += 1;
-                    trailing_blanks += 1;
-                } else {
-                    trailing_blanks = 0;
-                }
-            }
-            #[cfg(feature = "__internals")]
-            tracing::info!(
-                window_start_samples = state.window_start_samples,
-                window_samples = state.audio_buffer.len(),
-                context_samples = state.context_samples,
-                pending_samples = state.pending_samples,
-                frames = length,
-                blanks,
-                purpose,
-                trailing_blanks,
-                veto = purpose == "admission" && blanks == length,
-                "speech_admission"
-            );
-            Ok(Some(CtcObservation {
-                all_blank: blanks == length,
-                trailing_blanks,
-            }))
-        }
+        let _ = purpose;
+        let Some(sidecar) = self.speech_admission.as_ref() else {
+            return Ok(None);
+        };
+        let mut session = sidecar
+            .pool
+            .checkout_blocking()
+            .context("CTC admission pool unavailable")?;
+        let outputs = admission_outputs(&mut session, state, num_frames)?;
+        let valid = valid_frames(&outputs)?;
+        let length = valid.len();
+        let (blanks, trailing_blanks) = blank_counts(valid);
+        #[cfg(feature = "__internals")]
+        tracing::info!(
+            window_start_samples = state.window_start_samples,
+            window_samples = state.audio_buffer.len(),
+            context_samples = state.context_samples,
+            pending_samples = state.pending_samples,
+            frames = length,
+            blanks,
+            purpose,
+            trailing_blanks,
+            veto = purpose == "admission" && blanks == length,
+            "speech_admission"
+        );
+        Ok(Some(CtcObservation {
+            all_blank: blanks == length,
+            trailing_blanks,
+        }))
     }
 
     pub(super) fn slide_uncommitted_speech_window(state: &mut StreamingState) {
@@ -177,4 +126,69 @@ impl Engine {
             "speech_admission_idle_slide"
         );
     }
+}
+
+fn admission_outputs(
+    session: &mut SessionTriplet,
+    state: &StreamingState,
+    num_frames: usize,
+) -> anyhow::Result<Vec<crate::runtime::Tensor>> {
+    session.encoder_inputs[0].resize_to(Shape::new(vec![1, N_MELS, num_frames]));
+    session.encoder_inputs[0]
+        .as_f32_mut()
+        .context("CTC admission input is not f32")?
+        .copy_from_slice(&state.mel_output);
+    session.encoder_inputs[1]
+        .as_i64_mut()
+        .context("CTC admission length is not i64")?[0] = i64::try_from(num_frames)?;
+    session
+        .encoder
+        .run_low_latency(&session.encoder_inputs)
+        .context("CTC admission inference failed")
+}
+
+fn valid_frames(outputs: &[crate::runtime::Tensor]) -> anyhow::Result<&[[f32; 71]]> {
+    anyhow::ensure!(outputs.len() == 2, "CTC admission requires two outputs");
+    let length = match outputs[1].view().data() {
+        TensorDataView::I64(v) if v.len() == 1 => usize::try_from(v[0])?,
+        TensorDataView::I32(v) if v.len() == 1 => usize::try_from(v[0])?,
+        _ => anyhow::bail!("CTC admission invalid length tensor"),
+    };
+    let shape = outputs[0].shape().dims();
+    anyhow::ensure!(
+        shape.len() == 3 && shape[0] == 1 && shape[2] == 71 && length > 0 && length <= shape[1],
+        "CTC admission invalid logits shape/length"
+    );
+    let logits = outputs[0]
+        .view()
+        .data()
+        .as_f32()
+        .context("CTC admission logits are not f32")?;
+    let valid = logits
+        .get(
+            ..length
+                .checked_mul(71)
+                .context("CTC admission length overflow")?,
+        )
+        .context("CTC admission truncated logits")?;
+    anyhow::ensure!(
+        valid.iter().all(|v| v.is_finite()),
+        "CTC admission nonfinite logits"
+    );
+
+    Ok(valid.as_chunks::<71>().0)
+}
+
+fn blank_counts(valid: &[[f32; 71]]) -> (usize, usize) {
+    let mut blanks = 0;
+    let mut trailing_blanks = 0;
+    for row in valid {
+        if decode::argmax(row, 70) == 70 {
+            blanks += 1;
+            trailing_blanks += 1;
+        } else {
+            trailing_blanks = 0;
+        }
+    }
+    (blanks, trailing_blanks)
 }
