@@ -82,14 +82,14 @@ fn test_channel_routing_preserves_request_context() {
         (channel_fixture(2, false), 2, false),
         (
             Bytes::from_static(include_bytes!(
-                "../../../../gigastt-core/tests/fixtures/opus/dual.ogg"
+                "../../../tests/fixtures/opus/tone_dual_mono.ogg"
             )),
             2,
             true,
         ),
         (
             Bytes::from_static(include_bytes!(
-                "../../../../gigastt-core/tests/fixtures/opus/late_stereo.ogg"
+                "../../../tests/fixtures/opus/tone_late_stereo.ogg"
             )),
             2,
             false,

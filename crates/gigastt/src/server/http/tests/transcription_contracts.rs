@@ -29,10 +29,10 @@ fn channel_fixture(channels: u16, dual: bool) -> Bytes {
     match (channels, dual) {
         (1, _) => Bytes::from(gigastt_core::test_support::pcm16_wav(&[500; 1600], 16000)),
         (2, true) => Bytes::from_static(include_bytes!(
-            "../../../../../gigastt-core/tests/fixtures/opus/dual.ogg"
+            "../../../../tests/fixtures/opus/tone_dual_mono.ogg"
         )),
         (2, false) => Bytes::from_static(include_bytes!(
-            "../../../../../gigastt-core/tests/fixtures/opus/late_stereo.ogg"
+            "../../../../tests/fixtures/opus/tone_late_stereo.ogg"
         )),
         _ => unreachable!("test fixture channel layout"),
     }
