@@ -196,6 +196,7 @@ export class GigasttClient {
     client.registerAbortHandler();
     try {
       const ready = await client.dialWithRetry();
+      client.throwIfAborted();
       client.readyMessage = ready;
       options.handlers?.onReady?.(ready);
       return client;
@@ -377,7 +378,8 @@ export class GigasttClient {
    */
   private async dialOnce(): Promise<ReadyMessage> {
     this.throwIfAborted();
-    const factory = await this.resolveFactory();
+    const factory = await waitForFactory(this.resolveFactory(), this.opts.signal);
+    this.throwIfAborted();
     const native = this.opts.nativeV4;
     const ws = native === undefined ? factory(this.url) : factory(this.url, [NATIVE_V4_SUBPROTOCOL]);
     ws.binaryType = "arraybuffer";
@@ -404,6 +406,11 @@ export class GigasttClient {
         settled = true;
         cleanup();
         try {
+          // Node ws emits an error before close when cancelling a pending upgrade.
+          if (ws.readyState === 0) {
+            ws.onerror = () => {};
+            ws.onclose = () => { ws.onerror = ws.onclose = null; };
+          }
           ws.close();
         } catch {
           // Ignore.
@@ -412,8 +419,11 @@ export class GigasttClient {
       };
 
       this.opts.signal?.addEventListener("abort", onAbort, { once: true });
+      // A custom factory may have aborted synchronously before we subscribed.
+      if (this.closed || this.opts.signal?.aborted) return onAbort();
 
       ws.onopen = () => {
+        if (settled) return;
         if (native !== undefined && ws.protocol !== NATIVE_V4_SUBPROTOCOL) {
           fail(nativeV4Mismatch());
           return;
@@ -709,6 +719,16 @@ function abortError(): Error {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
+}
+
+/** The Node transport may still be importing when the caller cancels. */
+function waitForFactory(factory: Promise<WebSocketFactory>, signal?: AbortSignal) {
+  if (!signal) return factory;
+  return new Promise<WebSocketFactory>((resolve, reject) => {
+    const cancel = () => reject(abortError());
+    signal.addEventListener("abort", cancel, { once: true });
+    void factory.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
 }
 
 /** Sleeps for `ms`, rejecting early if the signal aborts. */

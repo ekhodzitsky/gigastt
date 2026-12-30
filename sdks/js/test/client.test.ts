@@ -1,4 +1,5 @@
 import type { AddressInfo } from "node:net";
+import { getEventListeners } from "node:events";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, WebSocket as WsSocket } from "ws";
 import {
@@ -417,6 +418,65 @@ describe("GigasttClient", () => {
       expect(partial.text).toBe("ok");
 
       client.close();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(["immediate", "factory", "waiting", "ready"])(
+    "aborts the handshake without a late Ready or retry (%s)", async (when) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      let opened = 0, closed = 0, ready = 0;
+      const pending = GigasttClient.connect("ws://test.invalid", {
+        signal,
+        reconnect: { minDelayMs: 1, maxAttempts: 1 },
+        handlers: { onReady: () => ready++ },
+        webSocketFactory: () => {
+          const ws: WebSocketLike = {
+            binaryType: "arraybuffer", readyState: 1,
+            onopen: null, onmessage: null, onclose: null, onerror: null,
+            close() { closed++; },
+            send() {
+              if (when === "factory" || when === "immediate") return;
+              const late = ws.onmessage!;
+              const event = { data: JSON.stringify(READY_PAYLOAD) };
+              if (when === "ready") late(event);
+              controller.abort();
+              queueMicrotask(() => late(event));
+            },
+          };
+          opened++;
+          if (when === "factory") controller.abort();
+          queueMicrotask(() => ws.onopen?.({}));
+          return ws;
+        },
+      });
+      if (when === "immediate") controller.abort();
+      await expect(withTimeout(pending, 500)).rejects.toMatchObject({ name: "AbortError" });
+      expect(ready).toBe(0);
+      expect(opened).toBe(when === "immediate" ? 0 : 1);
+      expect(closed).toBe(opened);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    },
+  );
+
+  it("aborts a ws upgrade without emitting an unhandled error", async () => {
+    const controller = new AbortController();
+    const closed = deferred<void>();
+    const server = await MockServer.create(() => {});
+    try {
+      const pending = GigasttClient.connect(server.url, {
+        signal: controller.signal,
+        webSocketFactory: url => {
+          const ws = new WsSocket(url);
+          ws.once("close", () => closed.resolve());
+          queueMicrotask(() => controller.abort());
+          return ws as unknown as WebSocketLike;
+        },
+      });
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await withTimeout(closed.promise);
     } finally {
       await server.close();
     }

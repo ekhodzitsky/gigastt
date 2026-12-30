@@ -176,4 +176,15 @@ describe("Stop completion", () => {
     expect(closed).toEqual([{ intentional: true }]);
     expect(sockets).toHaveLength(2);
   });
+
+  it("does not reopen a socket after abort during reconnect", async () => {
+    const controller = new AbortController();
+    const { sockets, closed, ready } = await setup("1.3", controller.signal);
+    sockets[0]!.close(1006);
+    controller.abort();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(sockets).toHaveLength(1);
+    expect(ready).toEqual(["1.3"]);
+    expect(closed).toEqual([{ intentional: true }]);
+  });
 });
