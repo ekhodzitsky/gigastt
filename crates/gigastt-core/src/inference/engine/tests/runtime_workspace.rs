@@ -193,14 +193,14 @@ fn decode_fixture(
     let abort = || checks.fetch_add(1, Ordering::Relaxed) >= abort_after;
     let mut state = DecoderState::new(blank);
     let result = decode::greedy_decode(
-        triplet.decoder.as_deref().unwrap(),
-        triplet.joiner.as_deref().unwrap(),
-        &encoded.view(),
-        length,
-        blank,
+        super::super::infer::rnnt_sessions(triplet).unwrap(),
+        (&encoded.view(), length),
         &mut state,
-        None,
-        Some(&abort),
+        decode::GreedyOptions {
+            blank_id: blank,
+            biaser: None,
+            abort: Some(&abort),
+        },
     )
     .unwrap();
     let tokens: Vec<_> = result

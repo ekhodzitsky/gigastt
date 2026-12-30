@@ -84,14 +84,14 @@ impl Probe<'_> {
         let tensor = enc.suffix(f0);
         let tokenizer = &self.engine.tokenizer;
         let result = decode::greedy_decode(
-            self.triplet.decoder.as_deref().unwrap(),
-            self.triplet.joiner.as_deref().unwrap(),
-            &tensor.view(),
-            enc.len - f0,
-            tokenizer.blank_id(),
+            super::super::infer::rnnt_sessions(self.triplet).unwrap(),
+            (&tensor.view(), enc.len - f0),
             &mut state,
-            None,
-            None,
+            decode::GreedyOptions {
+                blank_id: tokenizer.blank_id(),
+                biaser: None,
+                abort: None,
+            },
         )
         .unwrap();
         let mut tokens = result.tokens;

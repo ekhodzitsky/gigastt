@@ -148,29 +148,6 @@ crates/gigastt-core/src/inference/audio/unlace.rs | inline test | unknown_codec_
 crates/gigastt-core/src/inference/audio/vad_windows.rs | arguments | new | 1	5
 crates/gigastt-core/src/inference/audio/vad_windows.rs | function lines | fill_to | 1	44
 crates/gigastt-core/src/inference/audio/wave.rs | arguments | wave_source_from | 1	5
-crates/gigastt-core/src/inference/ctc.rs | arguments | beam_decode | 1	7
-crates/gigastt-core/src/inference/ctc.rs | arguments | ctc_greedy_decode_with_abort | 1	5
-crates/gigastt-core/src/inference/ctc.rs | arguments | ctc_prefix_beam_decode | 1	5
-crates/gigastt-core/src/inference/ctc.rs | arguments | ctc_prefix_beam_decode_with_abort | 1	6
-crates/gigastt-core/src/inference/ctc.rs | arguments | merge_extension | 1	8
-crates/gigastt-core/src/inference/ctc.rs | file lines | - | 1	402
-crates/gigastt-core/src/inference/ctc.rs | function lines | beam_decode | 1	98
-crates/gigastt-core/src/inference/ctc.rs | function lines | merge_extension | 1	49
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | commit_non_blank | 1	5
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | greedy_decode | 1	8
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | greedy_decode_impl | 1	6
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | greedy_decode_impl_with_abort | 1	7
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | joiner_step | 1	5
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | joiner_step | 2	5
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | run_joiner_single | 1	5
-crates/gigastt-core/src/inference/decode/mod.rs | arguments | select_token | 1	6
-crates/gigastt-core/src/inference/decode/mod.rs | file lines | - | 1	546
-crates/gigastt-core/src/inference/decode/mod.rs | function lines | greedy_decode_impl_with_abort | 1	157
-crates/gigastt-core/src/inference/decode/tests.rs | arguments | joiner_step | 1	5
-crates/gigastt-core/src/inference/decode/tests.rs | arguments | joiner_step | 2	5
-crates/gigastt-core/src/inference/decode/tests.rs | arguments | joiner_step | 3	5
-crates/gigastt-core/src/inference/decode/tests.rs | file lines | - | 1	681
-crates/gigastt-core/src/inference/decode/tests.rs | function lines | test_bias_none_is_byte_for_byte_unchanged | 1	41
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
@@ -609,7 +586,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	38305
+crates/gigastt-core | crate lines | - | 1	38116
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

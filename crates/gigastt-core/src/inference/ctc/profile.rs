@@ -86,28 +86,25 @@ impl BeamProbe {
         frames: usize,
         abort: Option<&(dyn Fn() -> bool + Sync)>,
     ) -> BeamOutput {
-        let vocab = self.tokenizer.vocab_size();
-        let blank = self.tokenizer.blank_id();
-        BeamOutput(match &self.biaser {
-            Some(biaser) => {
-                ctc_prefix_beam_decode_with_abort(logits, frames, vocab, blank, biaser, abort)
-            }
-            None => ctc_greedy_decode_with_abort(logits, frames, vocab, blank, abort),
-        })
+        BeamOutput(
+            self.frames(logits, frames)
+                .decode(self.biaser.as_ref(), abort),
+        )
+    }
+
+    fn frames<'a>(&self, logits: &'a [f32], frames: usize) -> Frames<'a> {
+        Frames::new(
+            logits,
+            frames,
+            self.tokenizer.vocab_size(),
+            self.tokenizer.blank_id(),
+        )
     }
 
     pub fn profile(&self, logits: &[f32], frames: usize) -> (BeamOutput, BeamStats) {
         let mut stats = BeamStats::default();
         let output = match &self.biaser {
-            Some(biaser) => BeamOutput(beam_decode(
-                logits,
-                frames,
-                self.tokenizer.vocab_size(),
-                self.tokenizer.blank_id(),
-                biaser,
-                None,
-                &mut stats,
-            )),
+            Some(biaser) => BeamOutput(self.frames(logits, frames).beam(biaser, None, &mut stats)),
             None => self.decode(logits, frames, None),
         };
         (output, stats)

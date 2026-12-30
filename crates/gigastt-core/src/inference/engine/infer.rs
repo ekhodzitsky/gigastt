@@ -136,12 +136,8 @@ impl InferenceWindow<'_> {
         let blank = tokenizer.blank_id();
         let (log_probs, enc_len) = ctc_encoder_outputs(outputs, vocab)?;
         tracing::debug!("Encoder output: {} frames", enc_len);
-        let tokens = match self.biaser {
-            Some(b) => ctc::ctc_prefix_beam_decode_with_abort(
-                log_probs, enc_len, vocab, blank, b, self.abort,
-            ),
-            None => ctc::ctc_greedy_decode_with_abort(log_probs, enc_len, vocab, blank, self.abort),
-        };
+        let tokens =
+            ctc::Frames::new(log_probs, enc_len, vocab, blank).decode(self.biaser, self.abort);
         Ok(ctc::ctc_tokens_to_words(
             tokenizer,
             &tokens,
@@ -158,7 +154,7 @@ fn rnnt_length(length: &Tensor) -> anyhow::Result<usize> {
     }
 }
 
-fn rnnt_sessions(
+pub(super) fn rnnt_sessions(
     triplet: &SessionTriplet,
 ) -> anyhow::Result<(
     &dyn crate::runtime::RuntimeSession,
@@ -196,16 +192,16 @@ impl Engine {
         #[cfg(test)]
         super::live_probe::begin_stage();
         let dec_start = std::time::Instant::now();
-        let (decoder, joiner) = rnnt_sessions(triplet)?;
+        let sessions = rnnt_sessions(triplet)?;
         let result = decode::greedy_decode(
-            decoder,
-            joiner,
-            &encoder_outputs[0].view(),
-            enc_len,
-            self.tokenizer.blank_id(),
+            sessions,
+            (&encoder_outputs[0].view(), enc_len),
             decoder_state,
-            window.biaser,
-            window.abort,
+            decode::GreedyOptions {
+                blank_id: self.tokenizer.blank_id(),
+                biaser: window.biaser,
+                abort: window.abort,
+            },
         )?;
         self.finish_rnnt(result, window, dec_start)
     }
