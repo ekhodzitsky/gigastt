@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
 use super::V4FrameGrid;
+use crate::inference::{HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS};
 use crate::model::{
     PackAbi, QualifiedV4CtcPack, QualifiedV4CtcStreamingPack, QualifiedV4Pack,
     QualifiedV4StreamingPack,
@@ -13,10 +14,7 @@ mod fft320;
 #[cfg(v4_mkl_runtime)]
 mod mkl;
 
-const WINDOW: usize = 320;
-const HOP: usize = 160;
-const BINS: usize = 161;
-const MELS: usize = 64;
+const BINS: usize = WINDOW / 2 + 1;
 const MAX_SAMPLES: usize = 480_000;
 const COEFFICIENTS: &[u8; 42496] = include_bytes!("frontend/gigaam_v4_frontend.f32le");
 

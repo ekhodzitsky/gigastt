@@ -3,11 +3,12 @@
 use std::{ops::Range, path::Path, sync::atomic::AtomicBool};
 
 use super::{
-    GIGAAM_VAD_MAX_INPUT_SECONDS, V4Frontend,
+    GIGAAM_VAD_MAX_INPUT_SECONDS, SUBSAMPLING, V4Frontend, complete_mel_frames,
     engine::{acquire_request_slot, decode, inference_error, model_error},
 };
 use crate::{
     error::GigasttError,
+    inference::{HOP_LENGTH as HOP, N_FFT as FFT, SECONDS_PER_FRAME as STEP_SECONDS},
     model::VerifiedGigaamVadGraph,
     runtime::{RuntimeSession, ort::v4::load_verified_vad_cpu},
 };
@@ -15,13 +16,9 @@ use parking_lot::Mutex;
 
 mod segmentation;
 
-pub(in crate::inference::v4) const RATE: usize = 16_000;
+pub(super) use super::SAMPLE_RATE as RATE;
 pub(in crate::inference::v4) const MAX_SEGMENT_SAMPLES: usize = 30 * RATE;
-const FFT: usize = 320;
-const HOP: usize = 160;
 const WINDOW_MEL: usize = 1_000;
-const SUBSAMPLING: usize = 4;
-const STEP_SECONDS: f64 = 0.04;
 /// The explicit VAD profile bounds decoded PCM and compute to two minutes.
 pub const GIGAAM_VAD_MAX_INPUT_SAMPLES: usize = GIGAAM_VAD_MAX_INPUT_SECONDS as usize * RATE;
 
@@ -46,10 +43,7 @@ struct Window {
 }
 
 fn windows(samples: usize) -> Vec<Window> {
-    if samples < FFT {
-        return Vec::new();
-    }
-    let total = 1 + (samples - FFT) / HOP;
+    let total = complete_mel_frames(samples);
     (0..total)
         .step_by(WINDOW_MEL)
         .map(|start| {

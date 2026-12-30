@@ -13,7 +13,7 @@ use std::sync::{
 };
 
 use super::{
-    LanguageHint, V4Frontend, V4Token, V4Tokenizer,
+    LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
     engine::{
         acquire_request_slot,
         decode::{self, Encoded, GreedyState, f32_output, f32_tensor, i64_tensor, run_session},
@@ -23,6 +23,9 @@ use super::{
 };
 use crate::{
     error::GigasttError,
+    inference::{
+        HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS, SECONDS_PER_FRAME as FRAME_SECONDS,
+    },
     model::{
         CtcStreamingArtifactRole as CtcRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
         MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, PackHead, QualifiedMultilingualStreamingPack,
@@ -40,12 +43,7 @@ use crate::{
     transcript::{ConfidenceAccumulator, WordInfo},
 };
 
-const MELS: usize = 64;
 const CHANNELS: usize = 768;
-const WINDOW: usize = 320;
-const HOP: usize = 160;
-const SAMPLE_RATE: usize = 16_000;
-const FRAME_SECONDS: f64 = 0.04;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamProfile {
@@ -1130,13 +1128,6 @@ fn acoustic_outputs(
         caches.push(tensor);
     }
     Ok((data, caches))
-}
-fn complete_mel_frames(samples: usize) -> usize {
-    if samples < WINDOW {
-        0
-    } else {
-        (samples - WINDOW) / HOP + 1
-    }
 }
 struct ReadyMel {
     values: Vec<f32>,

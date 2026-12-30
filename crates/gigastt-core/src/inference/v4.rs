@@ -6,6 +6,9 @@
 use anyhow::{Context, Result, ensure};
 use sentencepiece_rs::{ModelType, PieceType, SentencePieceProcessor};
 
+use super::{
+    ENCODER_SUBSAMPLING as SUBSAMPLING, HOP_LENGTH as HOP_SAMPLES, N_FFT as WINDOW_SAMPLES,
+};
 use crate::model::{
     QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, QualifiedV4Pack,
     TranscriptStyle, multilingual_v2_abi,
@@ -44,11 +47,16 @@ mod vad;
 #[cfg(v4_inference)]
 pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
-const WINDOW_SAMPLES: usize = 320;
-const HOP_SAMPLES: usize = 160;
-const SUBSAMPLING: usize = 4;
-const SAMPLE_RATE: f64 = 16_000.0;
+const SAMPLE_RATE: usize = 16_000;
 const PIECES: usize = 1024;
+
+fn complete_mel_frames(samples: usize) -> usize {
+    if samples < WINDOW_SAMPLES {
+        0
+    } else {
+        (samples - WINDOW_SAMPLES) / HOP_SAMPLES + 1
+    }
+}
 
 /// Physical and valid geometry of a batch-one, center=false v4 input.
 ///
@@ -75,10 +83,6 @@ impl V4FrameGrid {
         })
     }
 
-    fn frame_count(samples: usize) -> usize {
-        (samples - WINDOW_SAMPLES) / HOP_SAMPLES + 1
-    }
-
     /// Actual sample count, including any explicit padding supplied by the caller.
     pub fn physical_samples(&self) -> usize {
         self.physical_samples
@@ -91,12 +95,12 @@ impl V4FrameGrid {
 
     /// Physical time dimension of the log-mel tensor.
     pub fn mel_frames(&self) -> usize {
-        Self::frame_count(self.physical_samples)
+        complete_mel_frames(self.physical_samples)
     }
 
     /// Valid mel length passed to the encoder.
     pub fn valid_mel_frames(&self) -> usize {
-        Self::frame_count(self.valid_samples)
+        complete_mel_frames(self.valid_samples)
     }
 
     /// Expected physical encoder time dimension after causal subsampling.
@@ -117,7 +121,7 @@ impl V4FrameGrid {
     /// Author full-context timestamp step, using the valid utterance duration
     /// divided by the valid encoder length, not the nominal fixed 40 ms grid.
     pub fn frame_shift_seconds(&self) -> f64 {
-        self.valid_samples as f64 / SAMPLE_RATE / self.valid_encoder_frames() as f64
+        self.valid_samples as f64 / SAMPLE_RATE as f64 / self.valid_encoder_frames() as f64
     }
 
     /// Inclusive frame start and exclusive frame end relative to the utterance.
