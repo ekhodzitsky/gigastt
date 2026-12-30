@@ -1569,7 +1569,6 @@ dependencies = [
  "gigastt-batch",
  "gigastt-core",
  "parking_lot",
- "proptest",
  "reqwest",
  "rustix",
  "same-file",

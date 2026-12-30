@@ -121,5 +121,4 @@ gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features 
 # dependency's features only when building tests, keeping it out of the binary.
 tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30"
-proptest = "1"
 reqwest = { version = "0.13", features = ["stream", "json", "multipart"] }
