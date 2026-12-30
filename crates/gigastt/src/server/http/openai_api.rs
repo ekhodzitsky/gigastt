@@ -1,12 +1,14 @@
 //! OpenAI-compatible audio transcriptions surface.
 
-use axum::body::Bytes;
-use axum::extract::{Multipart, State};
+use axum::RequestExt;
+use axum::body::{Bytes, HttpBody};
+use axum::extract::{Multipart, Request, State};
 use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::sync::Arc;
 
+use super::super::openai::{OpenAITranscriptionRequest, parse_openai_multipart};
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
@@ -42,26 +44,28 @@ pub async fn openai_transcriptions(
     State(state): State<Arc<AppState>>,
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    transcribe_multipart(state, multipart, None).await
+    transcribe_multipart(state, parse_openai_multipart(multipart, None).await?).await
 }
 
 pub(crate) async fn openai_transcriptions_admitted(
     State(state): State<Arc<AppState>>,
     axum::Extension(permit): axum::Extension<super::super::upload::UploadPermit>,
-    multipart: Multipart,
+    request: Request,
 ) -> Result<Response, ApiError> {
-    transcribe_multipart(state, multipart, Some(permit)).await
+    let upper = request.body().size_hint().upper();
+    let multipart = request
+        .extract::<Multipart, _>()
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let mut req = parse_openai_multipart(multipart, upper).await?;
+    req.file = permit.retain(req.file);
+    transcribe_multipart(state, req).await
 }
 
 async fn transcribe_multipart(
     state: Arc<AppState>,
-    multipart: Multipart,
-    permit: Option<super::super::upload::UploadPermit>,
+    req: OpenAITranscriptionRequest,
 ) -> Result<Response, ApiError> {
-    let mut req = super::super::openai::parse_openai_multipart(multipart).await?;
-    if let Some(permit) = permit {
-        req.file = permit.retain(req.file);
-    }
     if req.options.stream {
         return openai_transcriptions_stream(state, req.file).await;
     }

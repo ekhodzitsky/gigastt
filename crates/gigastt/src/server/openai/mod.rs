@@ -104,13 +104,14 @@ pub struct OpenAITranscriptionRequest {
     pub options: OpenAITranscriptionOptions,
 }
 
-/// Map an internal error into the gigastt REST error envelope.
-fn openai_error(status: StatusCode, msg: &str, code: &str) -> Response {
-    (
-        status,
-        Json(serde_json::json!({"error": msg, "code": code})),
-    )
-        .into_response()
+fn bad_request(msg: &str, code: &str) -> Box<Response> {
+    let body = Json(serde_json::json!({"error": msg, "code": code}));
+    Box::new((StatusCode::BAD_REQUEST, body).into_response())
+}
+
+fn malformed(error: axum::extract::multipart::MultipartError) -> Box<Response> {
+    tracing::error!("OpenAI multipart parse failed: {error:#}");
+    bad_request("Invalid multipart body", "invalid_multipart")
 }
 
 /// Normalize a client-supplied language tag for echo in `verbose_json`.
@@ -140,20 +141,10 @@ pub fn apply_openai_form_field(
     name: &str,
     value: &[u8],
 ) -> Result<(), String> {
-    let text = || String::from_utf8_lossy(value).into_owned();
+    let text = || String::from_utf8_lossy(value);
     match name {
-        "model" => {
-            let s = text();
-            if !s.is_empty() {
-                options.model = Some(s);
-            }
-        }
-        "language" => {
-            let s = text();
-            if !s.is_empty() {
-                options.language = Some(s);
-            }
-        }
+        "model" if !value.is_empty() => options.model = Some(text().into_owned()),
+        "language" if !value.is_empty() => options.language = Some(text().into_owned()),
         "response_format" => {
             options.response_format = OpenAIResponseFormat::parse(&text())?;
         }
@@ -172,15 +163,12 @@ pub fn apply_openai_form_field(
             }
         }
         "stream" => {
-            options.stream = parse_bool_form(&text()).ok_or_else(|| {
-                format!(
-                    "Invalid stream value '{}'. Use true or false",
-                    text().trim()
-                )
+            let raw = text();
+            options.stream = parse_bool_form(&raw).ok_or_else(|| {
+                format!("Invalid stream value '{}'. Use true or false", raw.trim())
             })?;
         }
-        // Accepted for SDK compatibility; no server-side effect.
-        "prompt" | "temperature" => {}
+        // Ignore prompt, temperature and other SDK fields.
         _ => {}
     }
     Ok(())
@@ -190,8 +178,7 @@ pub fn apply_openai_form_field(
 fn parse_bool_form(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        "" => Some(false),
+        "false" | "0" | "no" | "off" | "" => Some(false),
         _ => None,
     }
 }
@@ -223,118 +210,112 @@ pub fn finalize_openai_options(options: &mut OpenAITranscriptionOptions) -> Resu
 mod sse;
 pub use sse::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload, sse_event_data};
 
-/// Parse an OpenAI-style multipart body into a typed request.
+/// Only admitted callers supply the transport's upper bound, including headers.
 pub async fn parse_openai_multipart(
     multipart: Multipart,
+    upper: Option<u64>,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    parse_openai_multipart_mode(multipart, false).await
+    parse_openai_multipart_mode(multipart, false, upper).await
 }
+
 #[cfg(v4_inference)]
 pub(crate) async fn parse_v4_openai_multipart(
     multipart: Multipart,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    parse_openai_multipart_mode(multipart, true).await
+    parse_openai_multipart_mode(multipart, true, None).await
 }
+
 async fn parse_openai_multipart_mode(
     mut multipart: Multipart,
     strict_v4: bool,
+    upper: Option<u64>,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    let mut file: Option<Bytes> = None;
+    let mut file = None;
     let mut options = OpenAITranscriptionOptions::default();
     let mut seen = std::collections::BTreeSet::new();
-
-    while let Some(field) = multipart.next_field().await.map_err(|e| {
-        tracing::error!("OpenAI multipart parse failed: {e:#}");
-        Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid multipart body",
-            "invalid_multipart",
-        ))
-    })? {
-        let name = field.name().unwrap_or("").to_string();
+    while let Some(field) = multipart.next_field().await.map_err(malformed)? {
+        let name = field.name().unwrap_or_default().to_owned();
         if strict_v4 && !seen.insert(name.clone()) {
-            return Err(Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "Duplicate v4 multipart field",
                 "invalid_multipart",
-            )));
+            ));
         }
-        let data = field.bytes().await.map_err(|e| {
-            tracing::error!("OpenAI multipart field read failed: {e:#}");
-            Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
-                "Invalid multipart body",
-                "invalid_multipart",
-            ))
-        })?;
+        let data = field.bytes().await.map_err(malformed)?;
         if name == "file" {
             file = Some(data);
-            continue;
+        } else if let Err(error) = apply_option(&mut options, &name, &data, strict_v4) {
+            // Count the whole body: next_field can read ahead past headers.
+            if upper.is_some_and(|bytes| bytes <= 4 * 1024 * 1024) {
+                discard_tail(&mut multipart).await;
+            }
+            return Err(error);
         }
-        if !strict_v4
-            && (super::router::is_v4_selector(&name)
-                || (name == "model"
-                    && std::str::from_utf8(&data).is_ok_and(super::router::is_v4_model_id)))
-        {
-            return Err(Box::new(openai_error(
-                StatusCode::CONFLICT,
-                "Explicit v4 model selection requires a v4 file server",
-                "variant_not_loaded",
-            )));
-        }
-        if strict_v4
-            && !matches!(
-                name.as_str(),
-                "model"
-                    | "response_format"
-                    | "stream"
-                    | "timestamp_granularities"
-                    | "timestamp_granularities[]"
-            )
-        {
-            return Err(Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
+    }
+    finalize_openai_options(&mut options)
+        .map_err(|msg| bad_request(&msg, "invalid_stream_options"))?;
+    let file =
+        file.ok_or_else(|| bad_request("Missing required form field: file", "missing_file"))?;
+    if file.is_empty() {
+        return Err(bad_request("Empty request body", "empty_body"));
+    }
+    Ok(OpenAITranscriptionRequest { file, options })
+}
+
+fn apply_option(
+    options: &mut OpenAITranscriptionOptions,
+    name: &str,
+    data: &[u8],
+    strict_v4: bool,
+) -> Result<(), Box<Response>> {
+    use super::router::{is_v4_model_id, is_v4_selector};
+    if !strict_v4
+        && (is_v4_selector(name)
+            || (name == "model" && std::str::from_utf8(data).is_ok_and(is_v4_model_id)))
+    {
+        let body = Json(serde_json::json!({
+            "error": "Explicit v4 model selection requires a v4 file server",
+            "code": "variant_not_loaded",
+        }));
+        return Err(Box::new((StatusCode::CONFLICT, body).into_response()));
+    }
+    let code = match name {
+        "response_format" => "invalid_response_format",
+        "timestamp_granularities[]" | "timestamp_granularities" => "invalid_timestamp_granularity",
+        "stream" => "invalid_stream",
+        _ if strict_v4 && name != "model" => {
+            return Err(bad_request(
                 "Unsupported v4 OpenAI option; language hints, prompts and sampling options are unavailable",
                 "unsupported_v4_option",
-            )));
+            ));
         }
-        if let Err(msg) = apply_openai_form_field(&mut options, &name, &data) {
-            let code = match name.as_str() {
-                "response_format" => "invalid_response_format",
-                "timestamp_granularities[]" | "timestamp_granularities" => {
-                    "invalid_timestamp_granularity"
-                }
-                "stream" => "invalid_stream",
-                _ => "invalid_multipart",
+        _ => "invalid_multipart",
+    };
+    apply_openai_form_field(options, name, data).map_err(|msg| bad_request(&msg, code))
+}
+
+// An unread upload can reset the connection before the client sees the rejection.
+async fn discard_tail(multipart: &mut Multipart) {
+    use tokio::time::{Duration, Instant, timeout_at};
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let drain = async {
+        for _ in 0..8 {
+            if Instant::now() >= deadline {
+                return;
+            }
+            let Ok(Some(mut field)) = multipart.next_field().await else {
+                return;
             };
-            return Err(Box::new(openai_error(StatusCode::BAD_REQUEST, &msg, code)));
+            while Instant::now() < deadline {
+                match field.chunk().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => return,
+                }
+            }
         }
-    }
-
-    if let Err(msg) = finalize_openai_options(&mut options) {
-        return Err(Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            &msg,
-            "invalid_stream_options",
-        )));
-    }
-
-    let file = file.ok_or_else(|| {
-        Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Missing required form field: file",
-            "missing_file",
-        ))
-    })?;
-    if file.is_empty() {
-        return Err(Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        )));
-    }
-
-    Ok(OpenAITranscriptionRequest { file, options })
+    };
+    let _ = timeout_at(deadline, drain).await;
 }
 
 #[cfg(test)]
