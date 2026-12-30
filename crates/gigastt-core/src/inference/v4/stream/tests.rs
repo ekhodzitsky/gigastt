@@ -233,9 +233,9 @@ fn test_v4_streaming_publication_and_independent_context_reset() {
     assert_eq!(delta.tokens[0].frame, 0);
     assert_eq!(delta.words[0].word, "alpha");
     assert_eq!(delta.words[0].end, 0.04);
-    assert_eq!(b.state.as_ref().unwrap().position, 0);
-    assert_eq!(floats(&a.state.as_ref().unwrap().layers[0])[0], 1.);
-    assert_eq!(floats(&b.state.as_ref().unwrap().layers[0])[0], 0.);
+    assert_eq!(b.state.as_ref().unwrap().acoustic.position, 0);
+    assert_eq!(floats(&a.state.as_ref().unwrap().acoustic.layers[0])[0], 1.);
+    assert_eq!(floats(&b.state.as_ref().unwrap().acoustic.layers[0])[0], 0.);
     let out = b.push_pcm(&[0.; 320], true, None).unwrap();
     assert!(out.raw.is_none());
     assert_eq!(out.encoded_frames, 1);
@@ -250,7 +250,7 @@ fn test_v4_streaming_publication_and_independent_context_reset() {
     assert!(out.raw.unwrap().tokens.is_empty());
     a.reset(V4StreamContext::Ms320).unwrap();
     assert_eq!(a.state.as_ref().unwrap().samples, 0);
-    assert_eq!(floats(&a.state.as_ref().unwrap().layers[0])[0], 0.);
+    assert_eq!(floats(&a.state.as_ref().unwrap().acoustic.layers[0])[0], 0.);
     drop(b);
     assert_eq!(engine.active.load(Ordering::Acquire), 1);
     assert!(
@@ -343,7 +343,7 @@ fn test_v4_streaming_malformed_cache_and_position_outputs_fail_closed() {
             scalar(cache_valid).unwrap(),
             cache,
         ];
-        acoustic_outputs(outputs, &[1, 1, 1], 1, shapes, Some((33, 32)))
+        acoustic_outputs(outputs, &[1, 1, 1], &[1, 33, 32], shapes)
     };
     assert!(check_step(1, 33, 32).is_ok());
     assert!(check_step(2, 33, 32).is_err());
@@ -355,7 +355,7 @@ fn test_v4_streaming_malformed_cache_and_position_outputs_fail_closed() {
         f32_tensor(&[1, 2], vec![f32::NAN; 2]).unwrap(),
     ] {
         let outputs = vec![data(), scalar(1).unwrap(), cache];
-        assert!(acoustic_outputs(outputs, &[1, 1, 1], 1, shapes, None).is_err());
+        assert!(acoustic_outputs(outputs, &[1, 1, 1], &[1], shapes).is_err());
     }
 }
 
@@ -553,33 +553,22 @@ fn test_multilingual_conditioning_reset_and_exact_cache_blank_geometry() {
         WordStartAttribution::AuthorAlignment,
     )
     .unwrap();
-    assert_eq!(state.front.len(), 4);
-    assert_eq!(state.layers.len(), 100);
+    let cache = &state.acoustic;
+    assert_eq!(cache.front.len(), 4);
+    assert_eq!(cache.layers.len(), 100);
     assert_eq!(state.raw.as_ref().unwrap().greedy().label, 2026);
     assert_eq!(state.e2e.as_ref().unwrap().greedy().label, 4026);
-    assert_eq!(
-        state
-            .front
-            .iter()
-            .chain(&state.layers)
-            .map(|t| floats(t).len() * 4)
-            .sum::<usize>(),
-        8_256_768
-    );
-    assert!(
-        state
-            .front
-            .iter()
-            .chain(&state.layers)
-            .all(|t| floats(t).iter().all(|v| v.to_bits() == 0))
-    );
+    let tensors = || cache.front.iter().chain(&cache.layers);
+    let bytes: usize = tensors().map(|t| floats(t).len() * 4).sum();
+    assert_eq!(bytes, 8_256_768);
+    assert!(tensors().all(|t| floats(t).iter().all(|v| v.to_bits() == 0)));
     let legacy = State::new(
         V4StreamingStyles::Both,
         StreamProfile::V4,
         WordStartAttribution::AuthorAlignment,
     )
     .unwrap();
-    assert_eq!(legacy.layers.len(), 54);
+    assert_eq!(legacy.acoustic.layers.len(), 54);
     assert_eq!(legacy.raw.unwrap().greedy().label, 1024);
     assert_eq!(legacy.e2e.unwrap().greedy().label, 1024);
 }
@@ -689,7 +678,7 @@ fn test_multilingual_real_state_path_keeps_two_hints_and_resets_after_eof_and_fa
     );
     assert_eq!(vectors.lock().as_slice(), [kk.as_vector(), en.as_vector()]);
     assert!(
-        floats(&a.inner.state.as_ref().unwrap().layers[0])
+        floats(&a.inner.state.as_ref().unwrap().acoustic.layers[0])
             .iter()
             .all(|x| *x == 1.)
     );
@@ -698,7 +687,7 @@ fn test_multilingual_real_state_path_keeps_two_hints_and_resets_after_eof_and_fa
     assert_eq!(b.language_hint(), mix);
     assert_eq!(b.inner.state.as_ref().unwrap().samples, 0);
     assert!(
-        floats(&b.inner.state.as_ref().unwrap().layers[0])
+        floats(&b.inner.state.as_ref().unwrap().acoustic.layers[0])
             .iter()
             .all(|x| *x == 0.)
     );
@@ -809,21 +798,19 @@ fn advance_native_word_timing(
     for (index, value) in data.iter_mut().take(valid).enumerate() {
         *value = (offset + index + 1) as f32;
     }
-    state
-        .advance(
-            head,
-            (profile, style),
-            Some(&Encoded {
-                data,
-                physical: valid,
-                valid,
-                channels,
-            }),
-            until * 640,
-            final_packet,
-            None,
-        )
-        .unwrap()
+    let encoded = Encoded {
+        data,
+        physical: valid,
+        valid,
+        channels,
+    };
+    let block = Block {
+        profile,
+        encoded: Some(&encoded),
+        final_samples: final_packet.then_some(until * 640),
+        cancel: None,
+    };
+    state.advance(head, style, &block).unwrap()
 }
 
 #[test]
@@ -1141,9 +1128,13 @@ fn test_multilingual_raw_native_keeps_original_when_eof_precedes_lexical_onset()
 
     // Inject a clipped EOF bound into the publication stage. A lexical
     // onset outside that bound is not evidence for changing the interval.
-    let final_delta = state
-        .advance(&head, (profile, style), None, 28_640, true, None)
-        .unwrap();
+    let eof = Block {
+        profile,
+        encoded: None,
+        final_samples: Some(28_640),
+        cancel: None,
+    };
+    let final_delta = state.advance(&head, style, &eof).unwrap();
     assert_eq!(final_delta.words.len(), 1);
     let word = &final_delta.words[0];
     assert_eq!(word.word, "betax");

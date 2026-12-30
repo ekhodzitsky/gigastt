@@ -102,6 +102,21 @@ impl V4StreamingEngine {
 }
 
 impl MultilingualV2StreamingEngine {
+    /// Explicitly load a verified conditioned streaming pack and pinned local MKL runtime.
+    pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
+        Self::load_with_runtime(pack_dir, Some(mkl_runtime_dir))
+    }
+
+    /// With `v4-portable`, an absent MKL directory selects the Rust frontend.
+    pub fn load_with_runtime(
+        pack_dir: &Path,
+        mkl_runtime_dir: Option<&Path>,
+    ) -> Result<Self, GigasttError> {
+        let pack = QualifiedMultilingualStreamingPack::load(pack_dir)
+            .map_err(|e| model_error(pack_dir.display().to_string(), e))?;
+        Self::from_pack_with_runtime(&pack, mkl_runtime_dir)
+    }
+
     /// Construct only from the distinct qualified streaming descriptor, not a full-context pack.
     pub fn from_pack(
         pack: &QualifiedMultilingualStreamingPack,

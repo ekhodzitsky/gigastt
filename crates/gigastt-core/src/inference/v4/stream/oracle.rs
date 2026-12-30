@@ -1,4 +1,5 @@
 //! Opt-in frozen streaming differential test. Only private side-loaded assets.
+use super::WordStartAttribution::AuthorAlignment;
 use super::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -573,9 +574,9 @@ fn evaluate_packet(
         packet.samples == num(&row["utterance_samples_after"])?
             && packet.finished == row["final"].as_bool().context("final")?
             && packet.encoded_frames == num(&row["position_after"])?
-            && state.cache_valid == num(&row["export_cache_valid_after"])?
-            && state.wave.len() == num(&row["wave_buffer_after_samples"])?
-            && state.pending.len() == MELS * num(&row["mel_pending_after"])?
+            && state.acoustic.cache_valid == num(&row["export_cache_valid_after"])?
+            && state.acoustic.wave.len() == num(&row["wave_buffer_after_samples"])?
+            && state.acoustic.pending.len() == MELS * num(&row["mel_pending_after"])?
             && trace.new_mel.len() == MELS * num(&row["new_mel_frames"])?
             && trace.physical_mel == num(&row["ready_mel_physical"])?
             && trace.valid_mel == num(&row["ready_mel_valid"])?
@@ -682,16 +683,16 @@ fn evaluate_packet(
     )?;
     a.compare(
         "wave_after",
-        &[state.wave.len()],
-        &state.wave,
+        &[state.acoustic.wave.len()],
+        &state.acoustic.wave,
         "exact",
         false,
         false,
     )?;
     a.compare(
         "pending_after",
-        &[1, MELS, state.pending.len() / MELS],
-        &state.pending,
+        &[1, MELS, state.acoustic.pending.len() / MELS],
+        &state.acoustic.pending,
         "mel",
         false,
         false,
@@ -712,10 +713,10 @@ fn evaluate_packet(
         );
         Some(after)
     } else {
-        for (i, t) in state.front.iter().enumerate() {
+        for (i, t) in state.acoustic.front.iter().enumerate() {
             a.tensor(&format!("front_state_{i}"), t, false)?;
         }
-        for (i, t) in state.layers.iter().enumerate() {
+        for (i, t) in state.acoustic.layers.iter().enumerate() {
             a.tensor(&format!("cache_state_{i}"), t, true)?;
         }
         None
@@ -756,18 +757,18 @@ fn evaluate_packet(
     counts.record(packet, a.offset);
     counts.bound()?;
     Ok(
-        json!({"pass":a.pass,"arrays":a.arrays,"checks":a.checks,"raw":raw,"e2e":e2e,"samples":packet.samples,"encoded_frames":packet.encoded_frames,"cache_valid":state.cache_valid,"physical_calls":physical,"cache_before":cache_before,"cache_after":cache_after,"finished":packet.finished,"trace_bytes":a.offset,"row":row}),
+        json!({"pass":a.pass,"arrays":a.arrays,"checks":a.checks,"raw":raw,"e2e":e2e,"samples":packet.samples,"encoded_frames":packet.encoded_frames,"cache_valid":state.acoustic.cache_valid,"physical_calls":physical,"cache_before":cache_before,"cache_after":cache_after,"finished":packet.finished,"trace_bytes":a.offset,"row":row}),
     )
 }
 fn state_zero(session: &V4StreamingSession) -> bool {
     session.state.as_ref().is_some_and(|s| {
         s.samples == 0
             && !s.finished
-            && s.position == 0
-            && s.cache_valid == 0
-            && s.pending.is_empty()
-            && s.wave.is_empty()
-            && s.front.iter().chain(&s.layers).all(|t| {
+            && s.acoustic.position == 0
+            && s.acoustic.cache_valid == 0
+            && s.acoustic.pending.is_empty()
+            && s.acoustic.wave.is_empty()
+            && s.acoustic.front.iter().chain(&s.acoustic.layers).all(|t| {
                 t.view()
                     .data()
                     .as_f32()
@@ -798,7 +799,7 @@ fn state_zero(session: &V4StreamingSession) -> bool {
 }
 fn fingerprint_caches(state: &State) -> String {
     let mut hash = Sha256::new();
-    for t in state.front.iter().chain(&state.layers) {
+    for t in state.acoustic.front.iter().chain(&state.acoustic.layers) {
         hash.update(t.shape().dims().len().to_le_bytes());
         for dim in t.shape().dims() {
             hash.update(dim.to_le_bytes());
@@ -811,15 +812,15 @@ fn fingerprint_state(state: &State) -> String {
     let mut hash = Sha256::new();
     for n in [
         state.samples,
-        state.position,
-        state.cache_valid,
+        state.acoustic.position,
+        state.acoustic.cache_valid,
         usize::from(state.finished),
     ] {
         hash.update(n.to_le_bytes());
     }
-    hash.update(bytes(&state.wave));
-    hash.update(bytes(&state.pending));
-    for t in state.front.iter().chain(&state.layers) {
+    hash.update(bytes(&state.acoustic.wave));
+    hash.update(bytes(&state.acoustic.pending));
+    for t in state.acoustic.front.iter().chain(&state.acoustic.layers) {
         hash.update(bytes(t.view().data().as_f32().unwrap_or_default()));
     }
     for h in state.raw.iter().chain(&state.e2e) {
@@ -924,9 +925,8 @@ impl CaseRun {
             StreamProfile::Multilingual => engine.start_internal(
                 context,
                 styles,
-                Some(string(&case["language_hint"])?.parse()?),
                 // Retain the exact author's acoustic alignment oracle.
-                WordStartAttribution::AuthorAlignment,
+                Some((string(&case["language_hint"])?.parse()?, AuthorAlignment)),
             )?,
         };
         Self::with_session(case, pcm, session, out)
@@ -1070,7 +1070,7 @@ impl CaseRun {
                 }
             }
         }
-        let summary = json!({"pass":self.pass,"case":self.case["id"],"packets":self.summaries,"final_fingerprint":before,"final_samples":state.samples,"final_position":state.position,"raw_text":state.raw.as_ref().map(|h|h.published.as_str()),"e2e_text":state.e2e.as_ref().map(|h|h.published.as_str())});
+        let summary = json!({"pass":self.pass,"case":self.case["id"],"packets":self.summaries,"final_fingerprint":before,"final_samples":state.samples,"final_position":state.acoustic.position,"raw_text":state.raw.as_ref().map(|h|h.published.as_str()),"e2e_text":state.e2e.as_ref().map(|h|h.published.as_str())});
         write_json(&self.out.join("result.json"), &summary)?;
         Ok(summary)
     }
@@ -1480,8 +1480,7 @@ fn test_multilingual_streaming_native_against_frozen_official_helpers() -> AnyRe
             .start_internal(
                 V4StreamContext::Ms320,
                 V4StreamingStyles::Both,
-                Some(LanguageHint::default()),
-                WordStartAttribution::AuthorAlignment,
+                Some((LanguageHint::default(), AuthorAlignment)),
             )
             .is_err()
             && counts.delta(before) == [0; 7];
@@ -1649,29 +1648,20 @@ fn saved_state(case: &Value) -> AnyResult<State> {
             })
             .collect()
     };
+    let head = |name: &str, style| saved_head(&final_meta, path, &case["heads"][name], name, style);
     Ok(State {
         samples: num(&final_meta["samples"])?,
         finished: true,
-        wave: saved_values(&final_meta, path, "wave_after")?,
-        pending: saved_values(&final_meta, path, "pending_after")?,
-        position: num(&final_meta["encoded_frames"])?,
-        cache_valid: num(&final_meta["cache_valid"])?,
-        front: caches("front_state", MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES)?,
-        layers: caches("cache_state", MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES)?,
-        raw: Some(saved_head(
-            &final_meta,
-            path,
-            &case["heads"]["raw"],
-            "raw",
-            TranscriptStyle::Raw,
-        )?),
-        e2e: Some(saved_head(
-            &final_meta,
-            path,
-            &case["heads"]["e2e"],
-            "e2e",
-            TranscriptStyle::E2e,
-        )?),
+        acoustic: AcousticCache {
+            wave: saved_values(&final_meta, path, "wave_after")?,
+            pending: saved_values(&final_meta, path, "pending_after")?,
+            position: num(&final_meta["encoded_frames"])?,
+            cache_valid: num(&final_meta["cache_valid"])?,
+            front: caches("front_state", MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES)?,
+            layers: caches("cache_state", MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES)?,
+        },
+        raw: Some(head("raw", TranscriptStyle::Raw)?),
+        e2e: Some(head("e2e", TranscriptStyle::E2e)?),
     })
 }
 
@@ -1699,8 +1689,7 @@ fn test_multilingual_finished_noops_from_archived_actual_states() -> AnyResult<(
         let mut session = engine.start_internal(
             V4StreamContext::from_millis(num(&case["future_context_ms"])?.try_into()?)?,
             V4StreamingStyles::Both,
-            Some(string(&case["language_hint"])?.parse()?),
-            WordStartAttribution::AuthorAlignment,
+            Some((string(&case["language_hint"])?.parse()?, AuthorAlignment)),
         )?;
         let state = saved_state(case)?;
         let original = fingerprint_state(&state);
@@ -1733,7 +1722,8 @@ fn test_multilingual_finished_noops_from_archived_actual_states() -> AnyResult<(
                 );
                 session.push_pcm(slice, false, None)?
             };
-            let after = fingerprint_state(session.state.as_ref().context("finished no-op state")?);
+            let finished = session.state.as_ref().context("finished no-op state")?;
+            let after = fingerprint_state(finished);
             let pass = reference_noop_pass(StreamProfile::Multilingual, &expected)
                 && counts.delta(before) == [0; 7]
                 && after == original
@@ -1745,8 +1735,7 @@ fn test_multilingual_finished_noops_from_archived_actual_states() -> AnyResult<(
             )?;
             receipts.push(receipt);
             ensure!(
-                pass && packet.encoded_frames
-                    == session.state.as_ref().context("finished state")?.position
+                pass && packet.encoded_frames == finished.acoustic.position
                     && packet.raw.is_some()
                     && packet.e2e.is_some(),
                 "exact reconstructed finished response differs"
