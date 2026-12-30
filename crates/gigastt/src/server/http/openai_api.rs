@@ -11,7 +11,7 @@ use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
 use super::stream::{
-    StreamError, late_decode_error, open_stream_chunks, reserve_stream, sse_data_payload,
+    StreamError, decode_next, open_stream_chunks, reserve_stream, sse_data_payload,
 };
 use super::stream_watchdog::spawn_stream;
 use super::transcribe::run_file_transcription;
@@ -129,19 +129,15 @@ async fn openai_transcriptions_stream(
                     tracing::info!("OpenAI SSE transcription cancelled by shutdown");
                     return;
                 }
-                let chunk = match chunks.next_chunk() {
-                    Ok(Some(c)) => c,
+                match decode_next(&mut chunks, watchdog, "Transcription failed.", |chunk| {
+                    engine.process_chunk(chunk, &mut stream_state, &mut reservation)
+                }) {
                     Ok(None) => break,
-                    Err(e) => {
-                        tracing::error!("OpenAI SSE audio decode error: {e:#}");
-                        let (code, message) = late_decode_error(&e);
+                    Err((code, message)) => {
                         report_error(&mut asm, code, message);
                         return;
                     }
-                };
-                match engine.process_chunk(chunk, &mut stream_state, &mut reservation) {
-                    Ok(segs) => {
-                        watchdog.progress();
+                    Ok(Some(segs)) => {
                         for seg in segs {
                             if let Some(delta) = asm.push_segment(&seg.text, seg.is_final)
                                 && !send(sse_delta_payload(&delta))
@@ -149,11 +145,6 @@ async fn openai_transcriptions_stream(
                                 return; // client gone
                             }
                         }
-                    }
-                    Err(e) => {
-                        tracing::error!("OpenAI SSE transcription error: {e}");
-                        report_error(&mut asm, e.code(), "Transcription failed.");
-                        return;
                     }
                 }
             }

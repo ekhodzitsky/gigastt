@@ -7,12 +7,13 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use gigastt_core::error::GigasttError;
+use gigastt_core::inference::audio::AudioChunks;
 use gigastt_core::inference::{CommitPolicy, Engine, OwnedReservation, SessionTriplet};
 use std::sync::Arc;
 
 use super::error::{ApiError, api_error};
 use super::state::AppState;
-use super::stream_watchdog::spawn_stream;
+use super::stream_watchdog::{StreamWatchdog, spawn_stream};
 use super::transcribe::reserve_batch_slot;
 
 /// Keep both file streams on the same one-second cadence at 16 kHz.
@@ -70,7 +71,7 @@ pub struct StreamQuery {
 pub(super) fn open_stream_chunks_blocking(
     body: Bytes,
     max_audio_secs: Option<f64>,
-) -> Result<gigastt_core::inference::audio::AudioChunks, anyhow::Error> {
+) -> Result<AudioChunks, anyhow::Error> {
     // Reject declared durations with 413. The decoder enforces the same limit
     // incrementally for containers with no declared duration.
     if let Some(limit) = max_audio_secs
@@ -83,11 +84,7 @@ pub(super) fn open_stream_chunks_blocking(
             limit_secs: limit,
         }));
     }
-    gigastt_core::inference::audio::AudioChunks::from_bytes(
-        body,
-        STREAM_CHUNK_SAMPLES,
-        max_audio_secs,
-    )
+    AudioChunks::from_bytes(body, STREAM_CHUNK_SAMPLES, max_audio_secs)
 }
 
 /// Validate before taking capacity and reserve before decoding compressed audio.
@@ -110,14 +107,7 @@ pub(super) async fn open_stream_chunks(
     body: Bytes,
     reservation: OwnedReservation<SessionTriplet>,
     limits: &super::super::config::RuntimeLimits,
-) -> Result<
-    (
-        gigastt_core::inference::audio::AudioChunks,
-        Bytes,
-        OwnedReservation<SessionTriplet>,
-    ),
-    ApiError,
-> {
+) -> Result<(AudioChunks, Bytes, OwnedReservation<SessionTriplet>), ApiError> {
     use super::super::transcription_control::{
         AbortOnDrop, WatchdogOutcome, await_transcription_watchdog,
     };
@@ -172,13 +162,32 @@ pub(super) async fn open_stream_chunks(
 }
 
 /// After headers, both adapters report decode failures in the event stream.
-pub(super) fn late_decode_error(error: &anyhow::Error) -> (&'static str, &'static str) {
+fn late_decode_error(error: anyhow::Error) -> (&'static str, &'static str) {
+    tracing::error!("SSE audio decode error: {error:#}");
     let typed = error.downcast_ref::<GigasttError>();
     let message = match typed {
         Some(GigasttError::AudioTooLong { .. }) => "Audio exceeds the configured duration limit.",
         _ => "Failed to decode audio file. Check format.",
     };
     (typed.map_or("invalid_audio", |e| e.code()), message)
+}
+
+/// Only completed inference resets the deadline, even if it produced no segments.
+pub(super) fn decode_next<T>(
+    chunks: &mut AudioChunks,
+    watchdog: &StreamWatchdog,
+    inference_message: &'static str,
+    process: impl FnOnce(&[f32]) -> Result<T, GigasttError>,
+) -> Result<Option<T>, (&'static str, &'static str)> {
+    let Some(chunk) = chunks.next_chunk().map_err(late_decode_error)? else {
+        return Ok(None);
+    };
+    let segments = process(chunk).map_err(|e| {
+        tracing::error!("SSE transcription error: {e}");
+        (e.code(), inference_message)
+    })?;
+    watchdog.progress();
+    Ok(Some(segments))
 }
 
 /// Stable machine-readable code and sanitized message shared by SSE adapters.
@@ -287,29 +296,24 @@ pub async fn transcribe_stream(
                     let _ = send(Ok(segment));
                     return;
                 }
-                let chunk = match chunks.next_chunk() {
-                    Ok(Some(c)) => c,
+                match decode_next(
+                    &mut chunks,
+                    watchdog,
+                    "Transcription failed. Please check audio format.",
+                    |chunk| engine.process_chunk(chunk, &mut stream_state, &mut reservation),
+                ) {
                     Ok(None) => break,
-                    Err(e) => {
-                        tracing::error!("SSE audio decode error: {e:#}");
-                        let (code, message) = late_decode_error(&e);
+                    Err((code, message)) => {
                         report_error(code, message);
                         return;
                     }
-                };
-                match engine.process_chunk(chunk, &mut stream_state, &mut reservation) {
-                    Ok(segs) => {
-                        watchdog.progress();
+                    Ok(Some(segs)) => {
                         for seg in segs {
                             if !send(Ok(seg)) {
                                 // Reader disconnected, stalled, or shutdown interrupted the send.
                                 return;
                             }
                         }
-                    }
-                    Err(e) => {
-                        report_error(e.code(), "Transcription failed. Please check audio format.");
-                        return;
                     }
                 }
             }
