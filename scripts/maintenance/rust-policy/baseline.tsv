@@ -191,11 +191,6 @@ crates/gigastt-core/src/inference/features/cache_probe.rs | inline test | test_f
 crates/gigastt-core/src/inference/features/tests.rs | function lines | test_fp32_golos_00_mel_matches_author_preprocessor | 1	49
 crates/gigastt-core/src/inference/features/tests.rs | function lines | test_golos_00_mel_matches_author_preprocessor | 1	49
 crates/gigastt-core/src/inference/features/tests.rs | function lines | test_sparse_compute_matches_dense_reference | 1	52
-crates/gigastt-core/src/inference/load_files.rs | arguments | load_triplets_runtime | 1	5
-crates/gigastt-core/src/inference/load_files.rs | function lines | load_triplets_runtime | 1	85
-crates/gigastt-core/src/inference/load_files/tests.rs | file lines | - | 1	419
-crates/gigastt-core/src/inference/load_files/tests.rs | function lines | test_canonical_int8_name_preserves_custom_weights_and_content_identity | 1	44
-crates/gigastt-core/src/inference/pool/tests.rs | file lines | - | 1	466
 crates/gigastt-core/src/inference/state.rs | arguments | compute_mel | 1	5
 crates/gigastt-core/src/inference/state.rs | arguments | covered_committed_prefix_len | 1	5
 crates/gigastt-core/src/inference/state.rs | file lines | - | 1	546
@@ -622,7 +617,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	38355
+crates/gigastt-core | crate lines | - | 1	38319
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

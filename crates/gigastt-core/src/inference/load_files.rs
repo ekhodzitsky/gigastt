@@ -1,7 +1,4 @@
-//! Model-file resolution for engine load (variant override + manifest + INT8 paths).
-//!
-//! Free of ONNX sessions so override / manifest / disk precedence is unit-testable
-//! without model weights.
+//! Resolve and verify model files before opening parallel runtime sessions.
 
 use std::path::Path;
 
@@ -54,6 +51,7 @@ pub(crate) fn resolve_variant_required(
 /// On-disk model file paths for a load: either from `manifest.toml` or from the
 /// hardcoded [`ModelVariant`] basenames when no manifest is present.
 pub(crate) struct ResolvedModelFiles {
+    pub(super) variant: ModelVariant,
     pub encoder: std::path::PathBuf,
     pub decoder: Option<std::path::PathBuf>,
     pub joint: Option<std::path::PathBuf>,
@@ -72,6 +70,7 @@ impl ResolvedModelFiles {
             );
             let encoder = configured.resolve_encoder(dir)?;
             return Ok(Self {
+                variant,
                 encoder: encoder.path,
                 decoder: m.decoder_path(dir),
                 joint: m.joint_path(dir),
@@ -92,45 +91,30 @@ impl ResolvedModelFiles {
              Run `gigastt download`, or configure an explicit FP32 E2E manifest.",
             int8.display()
         );
-        if variant.is_ctc() {
-            Ok(Self {
-                encoder: int8,
-                decoder: None,
-                joint: None,
-                vocab: dir.join(variant.vocab_file()),
-                using_int8: true,
-                encoder_hash: None,
-            })
-        } else {
-            Ok(Self {
-                encoder: int8,
-                decoder: Some(dir.join(variant.decoder_file())),
-                joint: Some(dir.join(variant.joint_file())),
-                vocab: dir.join(variant.vocab_file()),
-                using_int8: true,
-                encoder_hash: None,
-            })
-        }
+        let rnnt = !variant.is_ctc();
+        Ok(Self {
+            variant,
+            encoder: int8,
+            decoder: rnnt.then(|| dir.join(variant.decoder_file())),
+            joint: rnnt.then(|| dir.join(variant.joint_file())),
+            vocab: dir.join(variant.vocab_file()),
+            using_int8: true,
+            encoder_hash: None,
+        })
     }
 
     /// Check every resolved file that has a pinned digest. Custom
     /// `manifest.toml` names with no table entry are skipped.
-    pub(crate) fn verify_pinned_checksums(
-        &mut self,
-        variant: ModelVariant,
-    ) -> Result<(), GigasttError> {
-        let mut files: Vec<&std::path::Path> = vec![&self.encoder, &self.vocab];
-        if let Some(d) = self.decoder.as_deref() {
-            files.push(d);
-        }
-        if let Some(j) = self.joint.as_deref() {
-            files.push(j);
-        }
+    pub(crate) fn verify_pinned_checksums(&mut self) -> Result<(), GigasttError> {
+        let files = [self.encoder.as_path(), self.vocab.as_path()]
+            .into_iter()
+            .chain(self.decoder.as_deref())
+            .chain(self.joint.as_deref());
         for path in files {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let Some(expected) = variant.checksum(name) else {
+            let Some(expected) = self.variant.checksum(name) else {
                 continue;
             };
             crate::model::verify_pinned_checksum(path, expected)?;
@@ -168,89 +152,72 @@ pub(crate) fn encoder_model_path(dir: &Path, variant: ModelVariant) -> std::path
         .unwrap_or_else(|_| dir.join(variant.encoder_int8_file()))
 }
 
+impl ResolvedModelFiles {
+    fn load_triplet(&self, runtime: &dyn Runtime) -> anyhow::Result<SessionTriplet> {
+        let encoder = runtime.load_session_with_model_hash(
+            &self.encoder,
+            true,
+            self.encoder_hash.as_deref(),
+        )?;
+        // CTC only uses the encoder. For RNN-T, validate both paths before
+        // opening either session to preserve error precedence.
+        let (decoder, joiner) = if self.variant.is_ctc() {
+            (None, None)
+        } else {
+            let missing = |name| {
+                anyhow::anyhow!(
+                    "{name} ONNX path missing for non-CTC architecture {}",
+                    self.variant.as_str()
+                )
+            };
+            let decoder = self.decoder.as_deref().ok_or_else(|| missing("decoder"))?;
+            let joint = self.joint.as_deref().ok_or_else(|| missing("joint"))?;
+            (
+                Some(runtime.load_session(decoder, false)?),
+                Some(runtime.load_session(joint, false)?),
+            )
+        };
+        Ok(SessionTriplet {
+            encoder,
+            decoder,
+            joiner,
+            encoder_inputs: vec![
+                Tensor::new(
+                    Shape::new(vec![1, N_MELS, 1]),
+                    TensorData::F32(vec![0.0; N_MELS]),
+                )?,
+                Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![0]))?,
+            ],
+        })
+    }
+}
+
 /// Load up to `pool_size` session triplets in parallel through the given
 /// [`Runtime`], tolerating a partial pool down to `min_size`.
 pub(crate) fn load_triplets_runtime(
     runtime: &dyn Runtime,
     files: &ResolvedModelFiles,
-    variant: ModelVariant,
     pool_size: usize,
     min_size: usize,
 ) -> anyhow::Result<Vec<SessionTriplet>> {
-    let encoder_path = files.encoder.clone();
-    // CTC is encoder-only: no decoder/joiner ONNX exists on disk, and the CTC
-    // branch in `run_inference` returns right after the encoder run without
-    // touching them. Load them only for the RNN-T heads (leaving `None` for
-    // CTC avoids holding an unused, never-run session per pool triplet).
-    let is_ctc = variant.is_ctc();
-    let decoder_path = files.decoder.clone();
-    let joiner_path = files.joint.clone();
-
-    let results: Vec<anyhow::Result<SessionTriplet>> = std::thread::scope(|s| {
-        let handles: Vec<_> = (0..pool_size)
-            .map(|i| {
-                let encoder_path = &encoder_path;
-                let decoder_path = &decoder_path;
-                let joiner_path = &joiner_path;
-                s.spawn(move || {
+    let panicked = |_| anyhow::anyhow!("model loading thread panicked");
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..=pool_size)
+            .map(|index| {
+                scope.spawn(move || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         tracing::info!(
-                            "Loading session triplet {}/{pool_size} (shared runtime)",
-                            i + 1
+                            "Loading session triplet {index}/{pool_size} (shared runtime)"
                         );
-                        let encoder = runtime
-                            .load_session_with_model_hash(
-                                encoder_path,
-                                true,
-                                files.encoder_hash.as_deref(),
-                            )
-                            .map_err(|e| anyhow::anyhow!(e))?;
-                        let (decoder, joiner) = if is_ctc {
-                            (None, None)
-                        } else {
-                            let decoder_path = decoder_path.as_ref().ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "decoder ONNX path missing for non-CTC architecture {}",
-                                    variant.as_str()
-                                )
-                            })?;
-                            let joiner_path = joiner_path.as_ref().ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "joint ONNX path missing for non-CTC architecture {}",
-                                    variant.as_str()
-                                )
-                            })?;
-                            let decoder = runtime
-                                .load_session(decoder_path, false)
-                                .map_err(|e| anyhow::anyhow!(e))?;
-                            let joiner = runtime
-                                .load_session(joiner_path, false)
-                                .map_err(|e| anyhow::anyhow!(e))?;
-                            (Some(decoder), Some(joiner))
-                        };
-                        Ok(SessionTriplet {
-                            encoder,
-                            decoder,
-                            joiner,
-                            encoder_inputs: vec![
-                                Tensor::new(
-                                    Shape::new(vec![1, N_MELS, 1]),
-                                    TensorData::F32(vec![0.0; N_MELS]),
-                                )?,
-                                Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![0]))?,
-                            ],
-                        })
+                        files.load_triplet(runtime)
                     }))
-                    .map_err(|_| anyhow::anyhow!("model loading thread panicked"))?
+                    .map_err(panicked)?
                 })
             })
             .collect();
         handles
             .into_iter()
-            .map(|h| match h.join() {
-                Ok(r) => r,
-                Err(_) => Err(anyhow::anyhow!("model loading thread panicked")),
-            })
+            .map(|handle| handle.join().map_err(panicked)?)
             .collect()
     });
     sizing::finalize_pool_load(results, pool_size, min_size)

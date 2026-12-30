@@ -201,7 +201,6 @@ fn provider_factory(
 
 struct SessionLoader<'a> {
     dir: &'a Path,
-    variant: ModelVariant,
     factory: &'a dyn RuntimeFactory,
     options: LoadOptions,
     files: ResolvedModelFiles,
@@ -224,11 +223,10 @@ impl Engine {
         let mut files =
             ResolvedModelFiles::resolve(dir, variant).map_err(|e| load_error(dir, e))?;
         if factory.verify_on_disk_checksums() {
-            files.verify_pinned_checksums(variant)?;
+            files.verify_pinned_checksums()?;
         }
         let loader = SessionLoader {
             dir,
-            variant,
             factory: factory.as_ref(),
             options,
             files,
@@ -252,7 +250,7 @@ fn load_error(dir: &Path, error: anyhow::Error) -> GigasttError {
 impl SessionLoader<'_> {
     fn build(&self, runtime: &dyn Runtime) -> Result<Engine, GigasttError> {
         let pool_size = self.options.pool_size;
-        let variant = self.variant;
+        let variant = self.files.variant;
         tracing::info!("Detected model variant: {variant:?}");
         self.log_backend();
         let (triplets, execution_provider) = self.sessions(runtime)?;
@@ -314,7 +312,6 @@ impl SessionLoader<'_> {
         load_triplets_runtime(
             runtime,
             &self.files,
-            self.variant,
             self.options.pool_size,
             self.options.min_size,
         )
