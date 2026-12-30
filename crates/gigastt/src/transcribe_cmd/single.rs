@@ -2,14 +2,11 @@
 use super::OfflineEngineArgs;
 use crate::{TranscribeArgs, v4_cli::V4Selection};
 use anyhow::{Context, Error, Result, ensure};
-use gigastt_core::{
-    error::GigasttError,
-    export::ExportFormat,
-    inference::{
-        DiarizationOutcome, Engine, SessionTriplet, TranscribeRequest, TranscribeResult,
-        TranscribeSource, audio, audio::TelephonyCodec,
-    },
+use gigastt_core::inference::{
+    DiarizationOutcome, Engine, SessionTriplet, TranscribeRequest, TranscribeResult,
+    TranscribeSource, audio, audio::TelephonyCodec,
 };
+use gigastt_core::{error::GigasttError, export::ExportFormat};
 use same_file::Handle;
 use std::io::{ErrorKind::NotFound, Write, stdout};
 use std::sync::{Arc, OnceLock};
@@ -73,6 +70,9 @@ async fn transcribe_file(args: TranscribeArgs, raw: Option<RawCodec>) -> Result<
     let mut guard = engine.pool_for_batch().checkout().await?;
     if let Some(codec) = raw {
         let samples = telephony_samples(file, codec)?;
+        if args.stereo_speakers {
+            tracing::warn!("--stereo-speakers needs two channels. Now falling back to mono.");
+        }
         let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
         Ok(engine.transcribe_request(request, &mut guard)?)
     } else if args.stereo_speakers {
