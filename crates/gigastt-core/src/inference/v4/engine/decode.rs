@@ -179,15 +179,9 @@ pub(in crate::inference::v4) struct Prediction {
 }
 
 #[cfg(test)]
-#[derive(Debug, Default, Clone)]
-pub(in crate::inference::v4) struct Trace {
-    pub predictor_inputs: Vec<[usize; 2]>,
-    pub joint_inputs: Vec<[usize; 4]>,
-    pub prediction: Vec<f32>,
-    pub h: Vec<f32>,
-    pub c: Vec<f32>,
-    pub log_probs: Vec<f32>,
-}
+mod trace_tests;
+#[cfg(test)]
+pub(in crate::inference::v4) use trace_tests::Trace;
 
 #[derive(Default)]
 pub(in crate::inference::v4) struct Trajectory {
@@ -353,8 +347,6 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     let mut repeat = 0;
     // Per-block counters; recurrent state, cached prediction and absolute offset remain session owned.
     let mut output = Trajectory::default();
-    #[cfg(test)]
-    let trace = &mut output.trace;
     let mut predictor_calls = 0;
     let mut joint_calls = 0;
     while pos < encoded.valid {
@@ -368,12 +360,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
             let p = predictor(predict, state, cancel)?;
             predictor_calls += 1;
             #[cfg(test)]
-            {
-                trace.predictor_inputs.push([state.label, pos]);
-                trace.prediction.extend_from_slice(&p.values);
-                trace.h.extend_from_slice(&p.h);
-                trace.c.extend_from_slice(&p.c);
-            }
+            output.trace.predict(state.label, pos, &p);
             state.prediction.insert(p)
         };
         if joint_calls >= cap {
@@ -383,10 +370,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
         joint_calls += 1;
         let count = WINDOW.min(encoded.valid - pos);
         #[cfg(test)]
-        {
-            trace.joint_inputs.push([pos, state.label, repeat, count]);
-            trace.log_probs.extend_from_slice(&logp);
-        }
+        output.trace.join([pos, state.label, repeat, count], &logp);
         let rows = &logp.as_chunks::<CLASSES>().0[..count];
         let Some((delta, token, confidence)) = first_nonblank(rows).map_err(inference_error)?
         else {
