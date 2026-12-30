@@ -177,16 +177,7 @@ impl V4Tokenizer {
         pack: &QualifiedMultilingualV2Pack,
         style: TranscriptStyle,
     ) -> Result<Self> {
-        let user_defined = match style {
-            TranscriptStyle::Raw => 2,
-            TranscriptStyle::E2e => 29,
-        };
-        Self::from_profile(
-            style,
-            &pack.read_tokenizer_bytes(style)?,
-            multilingual_v2_abi(style).vocabulary_pieces,
-            user_defined,
-        )
+        Self::multilingual(style, &pack.read_tokenizer_bytes(style)?)
     }
 
     /// Independently pinned streaming tokenizer for the conditioned model.
@@ -194,15 +185,16 @@ impl V4Tokenizer {
         pack: &QualifiedMultilingualStreamingPack,
         style: TranscriptStyle,
     ) -> Result<Self> {
-        Self::from_profile(
-            style,
-            &pack.read_tokenizer_bytes(style)?,
-            multilingual_v2_abi(style).vocabulary_pieces,
-            match style {
-                TranscriptStyle::Raw => 2,
-                TranscriptStyle::E2e => 29,
-            },
-        )
+        Self::multilingual(style, &pack.read_tokenizer_bytes(style)?)
+    }
+
+    fn multilingual(style: TranscriptStyle, bytes: &[u8]) -> Result<Self> {
+        let user_defined = match style {
+            TranscriptStyle::Raw => 2,
+            TranscriptStyle::E2e => 29,
+        };
+        let pieces = multilingual_v2_abi(style).vocabulary_pieces;
+        Self::from_profile(style, bytes, pieces, user_defined)
     }
 
     fn from_profile(
@@ -225,19 +217,16 @@ impl V4Tokenizer {
                 && processor.pad_id().is_none(),
             "unexpected v4 special token IDs"
         );
+        let mut custom = 0;
+        let valid = model.pieces().iter().enumerate().all(|(id, piece)| {
+            if id == 0 {
+                return piece.kind == PieceType::Unknown;
+            }
+            custom += usize::from(piece.kind == PieceType::UserDefined);
+            matches!(piece.kind, PieceType::Normal | PieceType::UserDefined)
+        });
         ensure!(
-            model.pieces().iter().enumerate().all(|(id, piece)| {
-                if id == 0 {
-                    piece.kind == PieceType::Unknown
-                } else {
-                    matches!(piece.kind, PieceType::Normal | PieceType::UserDefined)
-                }
-            }) && model
-                .pieces()
-                .iter()
-                .filter(|p| p.kind == PieceType::UserDefined)
-                .count()
-                == user_defined,
+            valid && custom == user_defined,
             "unexpected control or byte pieces in v4 SentencePiece vocabulary"
         );
         Ok(Self {
@@ -330,11 +319,32 @@ fn group_words<'a>(
         .collect())
 }
 
+type WordSpan = (V4WordTiming, std::ops::Range<usize>);
+
+fn commit_word(
+    words: &mut Vec<WordSpan>,
+    current: &mut String,
+    span: &mut Option<(f64, f64, std::ops::Range<usize>)>,
+) {
+    let text = current.trim();
+    if let Some((start, end, indices)) = span.take()
+        && !text.is_empty()
+    {
+        let word = V4WordTiming {
+            text: text.to_owned(),
+            start,
+            end,
+        };
+        words.push((word, indices));
+    }
+    current.clear();
+}
+
 fn group_word_spans<'a>(
     pieces: impl Iterator<Item = &'a str>,
     frames: &[usize],
     grid: &V4FrameGrid,
-) -> Result<Vec<(V4WordTiming, std::ops::Range<usize>)>> {
+) -> Result<Vec<WordSpan>> {
     group_word_spans_at(pieces, frames, |frame| grid.frame_bounds(frame))
 }
 
@@ -342,41 +352,23 @@ fn group_word_spans_at<'a>(
     mut pieces: impl Iterator<Item = &'a str>,
     frames: &[usize],
     frame_bounds: impl Fn(usize) -> Option<(f64, f64)>,
-) -> Result<Vec<(V4WordTiming, std::ops::Range<usize>)>> {
+) -> Result<Vec<WordSpan>> {
     ensure!(
         frames.windows(2).all(|pair| pair[0] <= pair[1]),
         "nonmonotone v4 token frames"
     );
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut span: Option<(f64, f64, std::ops::Range<usize>)> = None;
-    let commit = |words: &mut Vec<(V4WordTiming, std::ops::Range<usize>)>,
-                  current: &mut String,
-                  span: &mut Option<(f64, f64, std::ops::Range<usize>)>| {
-        let text = current.trim();
-        if let Some((start, end, indices)) = span.take()
-            && !text.is_empty()
-        {
-            words.push((
-                V4WordTiming {
-                    text: text.to_owned(),
-                    start,
-                    end,
-                },
-                indices,
-            ));
-        }
-        current.clear();
-    };
+    let mut span = None;
     for (index, &frame) in frames.iter().enumerate() {
         let piece = pieces.next().context("v4 token/frame count mismatch")?;
         let (start, end) =
             frame_bounds(frame).context("v4 token frame outside valid encoder length")?;
         let piece = if let Some(remainder) = piece.strip_prefix('▁') {
-            commit(&mut words, &mut current, &mut span);
+            commit_word(&mut words, &mut current, &mut span);
             remainder
         } else if piece == " " {
-            commit(&mut words, &mut current, &mut span);
+            commit_word(&mut words, &mut current, &mut span);
             continue;
         } else {
             piece
@@ -390,7 +382,7 @@ fn group_word_spans_at<'a>(
         }
     }
     ensure!(pieces.next().is_none(), "v4 token/frame count mismatch");
-    commit(&mut words, &mut current, &mut span);
+    commit_word(&mut words, &mut current, &mut span);
     Ok(words)
 }
 
