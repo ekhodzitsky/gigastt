@@ -11,21 +11,8 @@ crates/gigastt-core/benches/raw_telephony.rs | function lines | parity | 1	96
 crates/gigastt-core/benches/transcript_snapshot.rs | function lines | main | 1	47
 crates/gigastt-core/examples/native_ctc_probe.rs | function lines | main | 1	85
 crates/gigastt-core/src/error/tests.rs | function lines | test_error_code_maps_variants | 1	44
-crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels | 1	5
-crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels_with_abort | 1	6
-crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_packet_interleaved | 1	5
-crates/gigastt-core/src/inference/audio/opus.rs | function lines | decode_opus_channels_with_abort | 1	50
-crates/gigastt-core/src/inference/audio/opus/framing.rs | function lines | split_opus_packet | 1	127
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
 crates/gigastt-core/src/inference/audio/telephony.rs | arguments | decode_telephony_raw_bounded_with_abort | 1	5
-crates/gigastt-core/src/inference/audio/tests/opus.rs | file lines | - | 1	580
-crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | eager_opus_reference | 1	49
-crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_decode_audio_bytes_truncated_opus_headers_only_still_errors | 1	44
-crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opura_stereo_multiframe_matches_unsplit_packets | 1	56
-crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opus_container_rate_tag_does_not_change_decoded_pcm | 1	95
-crates/gigastt-core/src/inference/audio/unlace.rs | file lines | - | 1	414
-crates/gigastt-core/src/inference/audio/unlace.rs | function lines | next_block | 1	90
-crates/gigastt-core/src/inference/audio/unlace.rs | function lines | probe_with_budget | 1	125
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
@@ -437,7 +424,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35867
+crates/gigastt-core | crate lines | - | 1	35823
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

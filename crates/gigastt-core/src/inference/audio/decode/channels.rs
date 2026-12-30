@@ -7,7 +7,7 @@ use symphonia::core::formats::FormatReader;
 
 use super::super::aac::{try_decode_planes_bytes, try_decode_planes_path};
 use super::super::input::{Abort, Container, Input};
-use super::super::opus::{OPUS_DECODE_RATE, decode_opus_channels_with_abort};
+use super::super::opus::{OPUS_DECODE_RATE, OpusTrack, decode_opus_channels};
 use super::super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
 use super::super::{check_decode_abort, resolve_budget, whole_buffer_limit_secs};
 use super::packets::Packets;
@@ -109,9 +109,11 @@ fn decode_channels(
     tracing::info!("Audio ({source_label}): {pcm_rate}Hz, {channels}ch (split)");
 
     let (source_frames, acc) = if is_opus {
-        let track_id = info.id;
-        let decoded =
-            decode_opus_channels_with_abort(format, track_id, channels, budget.0, budget.1, abort)?;
+        let track = OpusTrack {
+            id: info.id,
+            channels,
+        };
+        let decoded = decode_opus_channels(format, track, budget, abort)?;
         stage_opus(decoded, abort)?
     } else {
         let hint = info

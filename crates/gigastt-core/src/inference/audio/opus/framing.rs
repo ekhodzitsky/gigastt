@@ -2,18 +2,13 @@
 
 use anyhow::{Context as _, Result};
 
-/// Maximum decoded samples per channel for one Opus packet: 120 ms at 48 kHz
-/// (RFC 6716 §3.2.5). A packet claiming more is malformed.
-#[cfg(feature = "file-decode")]
-const OPUS_MAX_PACKET_SAMPLES: usize = 5760;
+use super::OPUS_MAX_PACKET_SAMPLES;
 
 /// Maximum frames in one Opus packet: 120 ms of 2.5 ms frames (RFC 6716 §3.2.5).
-#[cfg(feature = "file-decode")]
 const OPUS_MAX_FRAMES: usize = 48;
 
 /// Decoded samples per *frame* at 48 kHz for a TOC byte (RFC 6716 §3.1 and
 /// Table 2): the 5-bit configuration selects the per-frame duration.
-#[cfg(feature = "file-decode")]
 pub(crate) fn opus_samples_per_frame(toc: u8) -> usize {
     // SILK 10/20/40/60 ms, hybrid 10/20 ms, CELT 2.5/5/10/20 ms.
     #[rustfmt::skip]
@@ -32,7 +27,6 @@ pub(crate) fn opus_samples_per_frame(toc: u8) -> usize {
 }
 
 /// The frames of one Opus packet, sliced out of the packet buffer.
-#[cfg(feature = "file-decode")]
 pub(crate) struct OpusFraming<'a> {
     /// The packet's TOC byte, verbatim.
     pub(super) toc: u8,
@@ -43,7 +37,6 @@ pub(crate) struct OpusFraming<'a> {
     count: usize,
 }
 
-#[cfg(feature = "file-decode")]
 impl<'a> OpusFraming<'a> {
     /// The packet's frames, in order.
     pub(super) fn frames(&self) -> &[&'a [u8]] {
@@ -59,7 +52,6 @@ impl<'a> OpusFraming<'a> {
 /// A frame length as written on the wire (RFC 6716 §3.2.1): one byte below
 /// 252, otherwise two bytes encoding `second * 4 + first`. Returns the length
 /// and how many bytes it occupied.
-#[cfg(feature = "file-decode")]
 fn opus_frame_len(data: &[u8]) -> Result<(usize, usize)> {
     let first = usize::from(
         *data
@@ -76,7 +68,6 @@ fn opus_frame_len(data: &[u8]) -> Result<(usize, usize)> {
 /// The padding length of a code 3 packet (RFC 6716 §3.2.5): a run of bytes
 /// where 255 contributes 254 and continues, and any other value terminates.
 /// Returns the padding size and how many bytes the count itself occupied.
-#[cfg(feature = "file-decode")]
 fn opus_padding_len(data: &[u8]) -> Result<(usize, usize)> {
     let mut padding = 0usize;
     let mut used = 0usize;
@@ -105,120 +96,31 @@ fn opus_padding_len(data: &[u8]) -> Result<(usize, usize)> {
 /// decoded frame lengths with a 15-bit continuation scheme instead of §3.2.1,
 /// which mis-sliced every explicit length of 128 bytes or more. Keep this
 /// validated single-frame path when switching decoder implementations.
-#[cfg(feature = "file-decode")]
 pub(crate) fn split_opus_packet(packet: &[u8]) -> Result<OpusFraming<'_>> {
-    let toc = *packet.first().context("Opus packet is empty")?;
-    let payload = &packet[1..];
+    let (&toc, payload) = packet.split_first().context("Opus packet is empty")?;
     let mut frames = [&[][..]; OPUS_MAX_FRAMES];
 
-    let count = match toc & 0b11 {
-        // One frame, the rest of the packet.
+    let count = match toc & 3 {
         0 => {
             frames[0] = payload;
             1
         }
-        // Two equal frames.
         1 => {
             if !payload.len().is_multiple_of(2) {
                 anyhow::bail!("Opus packet: code 1 payload is not evenly divisible");
             }
-            let half = payload.len() / 2;
-            frames[0] = &payload[..half];
-            frames[1] = &payload[half..];
+            (frames[0], frames[1]) = payload.split_at(payload.len() / 2);
             2
         }
-        // Two frames, the first with an explicit length.
         2 => {
-            let (first_len, used) = opus_frame_len(payload)?;
-            let rest = payload
-                .get(used..)
-                .context("Opus packet: code 2 length overruns packet")?;
-            if first_len > rest.len() {
-                anyhow::bail!("Opus packet: code 2 first frame overruns packet");
-            }
-            frames[0] = &rest[..first_len];
-            frames[1] = &rest[first_len..];
+            let (len, used) = opus_frame_len(payload)?;
+            (frames[0], frames[1]) = payload[used..]
+                .split_at_checked(len)
+                .context("Opus packet: code 2 first frame overruns packet")?;
             2
         }
-        // Arbitrary frame count, optional padding, CBR or VBR lengths.
-        _ => {
-            let count_byte = *payload
-                .first()
-                .context("Opus packet: code 3 is missing its frame count")?;
-            let count = usize::from(count_byte & 0x3F);
-            if !(1..=OPUS_MAX_FRAMES).contains(&count) {
-                anyhow::bail!("Opus packet: code 3 frame count {count} out of range");
-            }
-            let vbr = count_byte & 0x80 != 0;
-            let padded = count_byte & 0x40 != 0;
-
-            let mut at = 1usize;
-            let mut end = payload.len();
-            if padded {
-                let (padding, used) = opus_padding_len(
-                    payload
-                        .get(at..)
-                        .context("Opus packet: truncated padding count")?,
-                )?;
-                at += used;
-                end = end
-                    .checked_sub(padding)
-                    .context("Opus packet: padding overruns packet")?;
-                if at > end {
-                    anyhow::bail!("Opus packet: padding overlaps the frame data");
-                }
-            }
-
-            let mut sizes = [0usize; OPUS_MAX_FRAMES];
-            if vbr {
-                // Every frame but the last carries its length; the last one
-                // takes whatever data is left.
-                let mut claimed = 0usize;
-                for size in sizes[..count - 1].iter_mut() {
-                    let (len, used) = opus_frame_len(
-                        payload
-                            .get(at..end)
-                            .context("Opus packet: code 3 lengths overrun packet")?,
-                    )?;
-                    at += used;
-                    *size = len;
-                    claimed += len;
-                }
-                let remaining = end
-                    .checked_sub(at)
-                    .context("Opus packet: code 3 lengths overrun packet")?;
-                if claimed > remaining {
-                    anyhow::bail!("Opus packet: code 3 frame lengths overrun packet");
-                }
-                sizes[count - 1] = remaining - claimed;
-            } else {
-                // CBR: no lengths on the wire, the data divides evenly.
-                let remaining = end
-                    .checked_sub(at)
-                    .context("Opus packet: code 3 header overruns packet")?;
-                if !remaining.is_multiple_of(count) {
-                    anyhow::bail!(
-                        "Opus packet: code 3 CBR payload of {remaining} does not divide into {count} frames"
-                    );
-                }
-                sizes[..count].fill(remaining / count);
-            }
-
-            for (frame, size) in frames[..count].iter_mut().zip(&sizes[..count]) {
-                let next = at
-                    .checked_add(*size)
-                    .filter(|next| *next <= end)
-                    .context("Opus packet: code 3 frame overruns packet")?;
-                *frame = &payload[at..next];
-                at = next;
-            }
-            if at != end {
-                anyhow::bail!("Opus packet: code 3 frames do not fill the packet");
-            }
-            count
-        }
+        _ => split_code3(payload, &mut frames)?,
     };
-
     let framing = OpusFraming {
         toc,
         samples_per_frame: opus_samples_per_frame(toc),
@@ -234,5 +136,69 @@ pub(crate) fn split_opus_packet(packet: &[u8]) -> Result<OpusFraming<'_>> {
     Ok(framing)
 }
 
-#[cfg(all(test, feature = "file-decode"))]
+fn split_code3<'a>(payload: &'a [u8], frames: &mut [&'a [u8]]) -> Result<usize> {
+    let (&flags, mut body) = payload
+        .split_first()
+        .context("Opus packet: code 3 is missing its frame count")?;
+    let count = usize::from(flags & 0x3F);
+    if !(1..=OPUS_MAX_FRAMES).contains(&count) {
+        anyhow::bail!("Opus packet: code 3 frame count {count} out of range");
+    }
+    if flags & 0x40 != 0 {
+        body = unpadded_body(payload)?;
+    }
+    let mut lengths = [0usize; OPUS_MAX_FRAMES];
+    let sizes = &mut lengths[..count];
+    if flags & 0x80 != 0 {
+        body = vbr_payload(body, sizes)?;
+    } else {
+        let remaining = body.len();
+        if !remaining.is_multiple_of(count) {
+            anyhow::bail!(
+                "Opus packet: code 3 CBR payload of {remaining} does not divide into {count} frames"
+            );
+        }
+        sizes.fill(remaining / count);
+    }
+    for (frame, &size) in frames.iter_mut().zip(sizes.iter()) {
+        (*frame, body) = body
+            .split_at_checked(size)
+            .context("Opus packet: code 3 frame overruns packet")?;
+    }
+    anyhow::ensure!(
+        body.is_empty(),
+        "Opus packet: code 3 frames do not fill the packet"
+    );
+    Ok(count)
+}
+
+fn unpadded_body(payload: &[u8]) -> Result<&[u8]> {
+    let (padding, used) = opus_padding_len(&payload[1..])?;
+    let end = payload
+        .len()
+        .checked_sub(padding)
+        .context("Opus packet: padding overruns packet")?;
+    payload
+        .get(1 + used..end)
+        .context("Opus packet: padding overlaps the frame data")
+}
+
+/// Every frame but the last carries its length. The last takes the remainder.
+fn vbr_payload<'a>(mut body: &'a [u8], sizes: &mut [usize]) -> Result<&'a [u8]> {
+    let last = sizes.len() - 1;
+    let mut claimed = 0;
+    for size in &mut sizes[..last] {
+        let (len, used) = opus_frame_len(body)?;
+        *size = len;
+        claimed += len;
+        body = &body[used..];
+    }
+    sizes[last] = body
+        .len()
+        .checked_sub(claimed)
+        .context("Opus packet: code 3 frame lengths overrun packet")?;
+    Ok(body)
+}
+
+#[cfg(test)]
 mod tests;

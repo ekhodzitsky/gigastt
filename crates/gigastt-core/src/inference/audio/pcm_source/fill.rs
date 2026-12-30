@@ -56,18 +56,7 @@ impl Source {
                 let Some(block) = stream.next_block(abort)? else {
                     return Ok(None);
                 };
-                match channel {
-                    ChannelSelect::Mono => super::super::opus::push_mono_mix(
-                        block,
-                        channels,
-                        block.len() / channels,
-                        pending,
-                    ),
-                    ChannelSelect::One(k) if k < channels => {
-                        pending.extend(block.chunks_exact(channels).map(|frame| frame[k]))
-                    }
-                    ChannelSelect::One(_) => {}
-                }
+                super::super::opus::append_channel(block, channels, channel, pending);
                 stage_opus(resampler, pending, abort)?;
                 Ok(Some(resampler))
             }
