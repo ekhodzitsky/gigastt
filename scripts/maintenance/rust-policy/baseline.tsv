@@ -173,8 +173,6 @@ crates/gigastt-core/src/inference/decode/tests.rs | arguments | joiner_step | 2	
 crates/gigastt-core/src/inference/decode/tests.rs | arguments | joiner_step | 3	5
 crates/gigastt-core/src/inference/decode/tests.rs | file lines | - | 1	681
 crates/gigastt-core/src/inference/decode/tests.rs | function lines | test_bias_none_is_byte_for_byte_unchanged | 1	41
-crates/gigastt-core/src/inference/diarization/model_tests.rs | inline test | test_speaker_quality_and_latency_against_cpu_oracle | 1	1
-crates/gigastt-core/src/inference/diarization/model_tests.rs | inline test | test_speaker_resource_probe | 1	1
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_diarized_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_bytes_shared_with_overrides_hotwords | 1	5
 crates/gigastt-core/src/inference/engine/api.rs | arguments | transcribe_file_with_overrides_hotwords | 1	5
@@ -221,16 +219,6 @@ crates/gigastt-core/src/inference/token_format/tests.rs | file lines | - | 1	645
 crates/gigastt-core/src/inference/token_format/tests.rs | function lines | test_token_formatter_groups_words | 1	42
 crates/gigastt-core/src/inference/tokenizer.rs | function lines | encode_phrase | 1	51
 crates/gigastt-core/src/inference/tokenizer.rs | function lines | load | 1	50
-crates/gigastt-core/src/inference/types.rs | inline test | test_hotword_override_limits_constants | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_merge_channel_results_empty | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_merge_channel_results_interleaved_channels | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_merge_channel_results_max_duration | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_merge_channel_results_no_channels | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_merge_channel_results_tie_order_by_channel | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_override_error_codes_stable | 1	1
-crates/gigastt-core/src/inference/types.rs | inline test | test_transcribe_overrides_default_all_none | 1	1
-crates/gigastt-core/src/inference/types/request.rs | inline test | test_transcribe_request_builder_chain | 1	1
-crates/gigastt-core/src/inference/types/request.rs | inline test | test_transcribe_request_builder_defaults | 1	1
 crates/gigastt-core/src/inference/v4/engine/ctc.rs | arguments | transcribe_bytes_with_limit | 1	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes | 2	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes_with_gigaam_vad | 1	5
@@ -242,11 +230,6 @@ crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_fil
 crates/gigastt-core/src/inference/v4/engine/multilingual.rs | arguments | transcribe | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_with_gigaam_vad | 1	5
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | namespace_paths | 1	49
-crates/gigastt-core/src/inference/windows.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/windows.rs | inline test | test_chunk_constants_sane | 1	1
-crates/gigastt-core/src/inference/windows.rs | inline test | test_chunk_window_samples_backend_aware | 1	1
-crates/gigastt-core/src/inference/windows.rs | inline test | test_stream_max_window_samples_clamps | 1	1
-crates/gigastt-core/src/inference/windows.rs | inline test | test_window_spec_reproduces_legacy_chunk_geometry | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotword_pairs_unit_weight | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotwords_non_empty_and_unique | 1	1
@@ -639,7 +622,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	38597
+crates/gigastt-core | crate lines | - | 1	38355
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
