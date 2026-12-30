@@ -86,10 +86,8 @@ pub(super) fn validate_file_zero_context_params(params: &ExportParams) -> anyhow
             .hotwords()
             .is_some_and(|hotwords| !hotwords.phrases.is_empty())
     {
-        return Err(gigastt_core::error::GigasttError::InvalidInput {
-            message: FILE_ZERO_CONTEXT_PARAMS_ERROR.into(),
-        }
-        .into());
+        let message = FILE_ZERO_CONTEXT_PARAMS_ERROR.into();
+        return Err(GigasttError::InvalidInput { message }.into());
     }
     Ok(())
 }
@@ -220,11 +218,12 @@ impl JobExecution for RealJobExecutor {
         let diar_sink = (params.diarization == Some(true)).then(Arc::default);
         attempt.opts.diarization_outcome = diar_sink.clone();
         let result = publisher.during(attempt.run(self, &limits)).await;
-        if let Some(outcome) = diar_sink.as_ref().and_then(|s| s.get().copied()) {
+        if let Some(outcome) = diar_sink.and_then(|sink| sink.get().copied()) {
             // This optional notice must not discard an already decoded transcript.
-            let _ = store
-                .update(id, Box::new(move |job| job.diarization = Some(outcome)))
-                .await;
+            let save = Box::new(move |job: &mut Job| job.diarization = Some(outcome));
+            if store.update(id, save).await.is_err() {
+                tracing::warn!(job_id = %id, "Failed to persist job diarization outcome");
+            }
         }
         result
     }
