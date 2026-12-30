@@ -70,8 +70,8 @@ fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
             i64s(&[1], vec![1]),
         ])
     });
-    let encoded =
-        decode::encode_multilingual(&encoder, vec![0.; 64 * 5], &grid, hint, None).unwrap();
+    let encoder = decode::Encoder::Multilingual(&encoder, hint);
+    let encoded = encoder.run(vec![0.; 64 * 5], &grid, None).unwrap();
     for (style, classes) in [(TranscriptStyle::Raw, 2027), (TranscriptStyle::E2e, 4027)] {
         let blank = classes - 1;
         let calls = AtomicUsize::new(0);

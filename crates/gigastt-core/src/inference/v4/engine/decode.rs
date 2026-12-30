@@ -3,8 +3,9 @@
 use anyhow::{Context, Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{V4FrameGrid, V4Token, inference_error};
+use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
+use crate::inference::N_MELS;
 use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
@@ -144,44 +145,41 @@ pub(in crate::inference::v4) fn encode_features(
     grid: &V4FrameGrid,
     cancel: Option<&AtomicBool>,
 ) -> Result<Encoded, GigasttError> {
-    encode(session, values, grid, None, cancel)
+    Encoder::Bilingual(session).run(values, grid, cancel)
 }
 
-pub(super) fn encode_multilingual(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    language: super::LanguageHint,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    encode(session, values, grid, Some(language), cancel)
+pub(super) enum Encoder<'a> {
+    Bilingual(&'a dyn RuntimeSession),
+    Multilingual(&'a dyn RuntimeSession, LanguageHint),
 }
 
-fn encode(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    language: Option<super::LanguageHint>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    let mel = grid.mel_frames();
-    if values.len() != 64 * mel || values.iter().any(|x| !x.is_finite()) {
-        return Err(inference_error(anyhow!("invalid v4 mel tensor")));
+impl Encoder<'_> {
+    pub(super) fn run(
+        self,
+        values: Vec<f32>,
+        grid: &V4FrameGrid,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Encoded, GigasttError> {
+        let mel = grid.mel_frames();
+        if values.len() != N_MELS * mel || values.iter().any(|x| !x.is_finite()) {
+            return Err(inference_error(anyhow!("invalid v4 mel tensor")));
+        }
+        let length =
+            i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
+        let mel = f32_tensor(&[1, N_MELS, mel], values)?;
+        let length = i64_tensor(&[1], vec![length])?;
+        let (outputs, channels) = match self {
+            Self::Bilingual(session) => (run_session(session, &[mel, length], cancel)?, CHANNELS),
+            Self::Multilingual(session, language) => {
+                let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
+                (
+                    run_session(session, &[mel, length, vector], cancel)?,
+                    MULTILINGUAL_CHANNELS,
+                )
+            }
+        };
+        Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
     }
-    let length =
-        i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
-    let mel = f32_tensor(&[1, 64, mel], values)?;
-    let length = i64_tensor(&[1], vec![length])?;
-    let (outputs, channels) = if let Some(language) = language {
-        let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
-        (
-            run_session(session, &[mel, length, vector], cancel)?,
-            MULTILINGUAL_CHANNELS,
-        )
-    } else {
-        (run_session(session, &[mel, length], cancel)?, CHANNELS)
-    };
-    Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
 }
 
 pub(in crate::inference::v4) struct Prediction {

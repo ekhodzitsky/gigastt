@@ -106,13 +106,8 @@ impl MultilingualV2Engine {
     ) -> Result<V4Transcription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
         let features = native_features(&self.frontend, input, cancel)?;
-        let encoded = decode::encode_multilingual(
-            self.encoder.as_ref(),
-            features.values,
-            &features.grid,
-            language,
-            cancel,
-        )?;
+        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
             TranscriptStyle::E2e => &self.e2e,
@@ -131,13 +126,8 @@ impl MultilingualV2Engine {
         let features = native_features(&self.frontend, input, cancel)?;
         #[cfg(test)]
         let feature_values = features.values.clone();
-        let encoded = decode::encode_multilingual(
-            self.encoder.as_ref(),
-            features.values,
-            &features.grid,
-            language,
-            cancel,
-        )?;
+        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let raw = self
             .raw
             .decode_multilingual(&encoded, features.grid, cancel)?;
