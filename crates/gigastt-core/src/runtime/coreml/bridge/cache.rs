@@ -9,46 +9,15 @@ use objc2_foundation::{NSString, NSURL};
 use super::ns_error_message;
 use crate::runtime::error::RuntimeError;
 
-/// Compile a `.mlpackage` to a `.mlmodelc` and load it as an `MLModel`, caching
-/// the compiled `.mlmodelc` on disk so every restart after the first is ~instant.
+/// Load a compiled model from the package's sibling `compiled_cache`.
 ///
-/// A `.mlpackage` must be compiled before loading, and the Core ML compile is the
-/// expensive part (~20 s per bucket on first load). `compileModelAtURL_error`
-/// returns a compiled `.mlmodelc` in a TEMP directory that Core ML deletes later,
-/// so without persistence every process restart re-pays the full compile.
+/// The cache key covers the package's byte count, newest mtime and macOS
+/// product version. Compute units are chosen at load time, so both CPU and
+/// Neural Engine can use the same compiled artifact.
 ///
-/// To eliminate that cold-start this fn keeps a disk cache next to the source
-/// package: `<package.parent>/compiled_cache/<package.stem>.mlmodelc`, validated
-/// by a sidecar `<stem>.mlmodelc.meta` recording the source package's identity
-/// (recursive total byte size + newest mtime) plus the macOS product version.
-///
-/// - **Cache hit** (cached `.mlmodelc` exists AND sidecar key matches): load it
-///   directly, SKIPPING the compile (fast path).
-/// - **Cache miss / stale**: compile, copy the temp `.mlmodelc` into a staging
-///   dir under `compiled_cache/`, atomically rename it into the final cache path
-///   (clearing any stale one first), write the sidecar, then load from the cache.
-/// - **Any cache I/O failure**: fall back to loading directly from the temp
-///   `.mlmodelc` (logged), so caching can never break loading.
-///
-/// The OS version is part of the key because Apple may make compiled models
-/// incompatible across OS updates — bumping macOS recompiles automatically.
-/// Concurrent compilers (two processes, same bucket) are safe: the staging +
-/// atomic-rename is last-writer-wins on byte-identical content (mirrors
-/// `model::extract_ane_tar_atomic`).
-///
-/// When `cpu_and_ne` is set the model is configured with
-/// `MLComputeUnits::CPUAndNeuralEngine` so the Apple Neural Engine is engaged.
-///
-/// `cpu_and_ne` is intentionally NOT part of the cache key: the compiled
-/// `.mlmodelc` is compute-unit-independent. The `CPUAndNeuralEngine` vs
-/// `CPUOnly` choice is applied at LOAD time via `setComputeUnits` on the
-/// `MLModelConfiguration` (see below), not baked into the compile, so a single
-/// cached artifact is valid for both configs. Folding `cpu_and_ne` into the key
-/// would only store two byte-identical copies.
-// `compileModelAtURL_error` is the synchronous compile API; objc2 marks it
-// deprecated in favor of the async completion-handler variant, but a synchronous
-// compile is exactly what this blocking, once-per-bucket path wants.
-#[allow(deprecated)]
+/// Core ML returns a temporary directory. Persisting it avoids repeating a
+/// ~20 s compile per bucket at every startup. If persistence or loading the
+/// new cache fails, the temporary model is still available to this call.
 pub fn compile_and_load(
     package: &Path,
     cpu_and_ne: bool,
@@ -64,94 +33,102 @@ pub fn compile_and_load(
     // SAFETY: `config` is a live, uniquely-owned MLModelConfiguration.
     unsafe { config.setComputeUnits(units) };
 
-    // Fast path: a valid cached `.mlmodelc` lets us skip the ~20 s compile.
     let cached = cached_model_path(package);
-    if cached.is_dir() {
-        match current_source_key(package) {
-            Ok(key) if meta_matches(&cached_meta_path(package), &key) => {
-                match load_model_from_dir(&cached, &config) {
-                    Ok(model) => {
-                        tracing::info!(
-                            cache = %cached.display(),
-                            "loaded compiled ANE model from cache"
-                        );
-                        return Ok(model);
-                    }
-                    Err(e) => {
-                        // Cache is structurally bad — recompile rather than fail.
-                        tracing::warn!(
-                            cache = %cached.display(),
-                            error = %e,
-                            "cached ANE model failed to load; recompiling"
-                        );
-                    }
-                }
-            }
-            Ok(_) => {
-                tracing::info!(
-                    cache = %cached.display(),
-                    "ANE compiled-model cache stale (source or OS changed); recompiling"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "could not compute ANE cache key; recompiling");
-            }
-        }
+    if let Some(model) = try_cached_model(package, &cached, &config) {
+        return Ok(model);
     }
 
-    // Miss / stale: compile (the expensive step) and load from the temp result.
     tracing::info!(
         package = %package.display(),
         cache = %cached.display(),
         "compiling ANE model (cold-start ~20s), caching for fast restarts"
     );
     let compiled_url = compile_package(package)?;
-
-    // Populate the disk cache from the temp `.mlmodelc`. Best-effort: on any I/O
-    // failure we log and load directly from the temp dir so caching never breaks
-    // loading.
-    if let Some(temp_dir) = url_to_path(&compiled_url) {
-        match populate_cache(package, &temp_dir) {
-            Ok(()) => {
-                // Prefer loading from the cache so the load matches what future
-                // restarts will load (and so the temp dir can be reclaimed).
-                match load_model_from_dir(&cached, &config) {
-                    Ok(model) => return Ok(model),
-                    Err(e) => tracing::warn!(
-                        cache = %cached.display(),
-                        error = %e,
-                        "freshly cached ANE model failed to load; loading from temp"
-                    ),
-                }
-            }
-            Err(e) => tracing::warn!(
-                cache = %cached.display(),
-                error = %e,
-                "failed to populate ANE compiled-model cache; loading from temp"
-            ),
-        }
-    } else {
-        tracing::warn!("compiled ANE model URL is not a local path; cache skipped");
+    if let Some(model) = cache_compiled_model(package, &cached, &compiled_url, &config) {
+        return Ok(model);
     }
-
-    // Fallback: load directly from the temp `.mlmodelc` Core ML produced.
     load_model_from_url(package, &compiled_url, &config)
 }
 
-/// Run the synchronous Core ML compile, returning the temp `.mlmodelc` URL.
-// See `compile_and_load` for why the deprecated synchronous API is used.
-#[allow(deprecated)]
-fn compile_package(package: &Path) -> Result<Retained<NSURL>, RuntimeError> {
-    let path_str = package.to_str().ok_or_else(|| RuntimeError::LoadFailed {
-        path: package.to_path_buf(),
-        message: "package path is not valid UTF-8".to_string(),
+fn try_cached_model(
+    package: &Path,
+    cached: &Path,
+    config: &MLModelConfiguration,
+) -> Option<Retained<MLModel>> {
+    if !cached.is_dir() {
+        return None;
+    }
+    let key = current_source_key(package)
+        .inspect_err(|e| tracing::warn!(error = %e, "could not compute ANE cache key; recompiling"))
+        .ok()?;
+    if !meta_matches(&cached_meta_path(package), &key) {
+        tracing::info!(
+            cache = %cached.display(),
+            "ANE compiled-model cache stale (source or OS changed); recompiling"
+        );
+        return None;
+    }
+    match load_model_from_dir(cached, config) {
+        Ok(model) => {
+            tracing::info!(cache = %cached.display(), "loaded compiled ANE model from cache");
+            Some(model)
+        }
+        Err(e) => {
+            tracing::warn!(
+                cache = %cached.display(),
+                error = %e,
+                "cached ANE model failed to load; recompiling"
+            );
+            None
+        }
+    }
+}
+
+fn cache_compiled_model(
+    package: &Path,
+    cached: &Path,
+    compiled_url: &NSURL,
+    config: &MLModelConfiguration,
+) -> Option<Retained<MLModel>> {
+    let Some(temp_dir) = url_to_path(compiled_url) else {
+        tracing::warn!("compiled ANE model URL is not a local path; cache skipped");
+        return None;
+    };
+    if let Err(e) = populate_cache(package, &temp_dir) {
+        tracing::warn!(
+            cache = %cached.display(),
+            error = %e,
+            "failed to populate ANE compiled-model cache; loading from temp"
+        );
+        return None;
+    }
+    load_model_from_dir(cached, config)
+        .inspect_err(|e| {
+            tracing::warn!(
+                cache = %cached.display(),
+                error = %e,
+                "freshly cached ANE model failed to load; loading from temp"
+            )
+        })
+        .ok()
+}
+
+fn model_path(path: &Path, message: &str) -> Result<Retained<NSString>, RuntimeError> {
+    let path_str = path.to_str().ok_or_else(|| RuntimeError::LoadFailed {
+        path: path.to_path_buf(),
+        message: message.to_string(),
     })?;
+    Ok(NSString::from_str(path_str))
+}
 
-    // SAFETY: `from_str` returns a valid retained NSString; `fileURLWithPath`
-    // takes that NSString by reference and is a safe class constructor.
-    let ns_path = NSString::from_str(path_str);
-    let pkg_url: Retained<NSURL> = NSURL::fileURLWithPath(&ns_path);
-
+/// Compile synchronously on the blocking, once-per-bucket load path.
+#[allow(
+    deprecated,
+    reason = "the asynchronous replacement requires a completion handler"
+)]
+fn compile_package(package: &Path) -> Result<Retained<NSURL>, RuntimeError> {
+    let ns_path = model_path(package, "package path is not valid UTF-8")?;
+    let pkg_url = NSURL::fileURLWithPath(&ns_path);
     // SAFETY: `compileModelAtURL_error` is a Core ML class method that takes the
     // source-model URL by reference and returns either a Retained<NSURL>
     // pointing at the compiled `.mlmodelc` (which we own) or a Retained<NSError>.
@@ -166,16 +143,8 @@ fn load_model_from_dir(
     compiled_dir: &Path,
     config: &MLModelConfiguration,
 ) -> Result<Retained<MLModel>, RuntimeError> {
-    let path_str = compiled_dir
-        .to_str()
-        .ok_or_else(|| RuntimeError::LoadFailed {
-            path: compiled_dir.to_path_buf(),
-            message: "compiled model path is not valid UTF-8".to_string(),
-        })?;
-    // SAFETY: `from_str` returns a valid retained NSString; `fileURLWithPath`
-    // takes it by reference and is a safe class constructor.
-    let ns_path = NSString::from_str(path_str);
-    let url: Retained<NSURL> = NSURL::fileURLWithPath(&ns_path);
+    let ns_path = model_path(compiled_dir, "compiled model path is not valid UTF-8")?;
+    let url = NSURL::fileURLWithPath(&ns_path);
     load_model_from_url(compiled_dir, &url, config)
 }
 
@@ -277,14 +246,7 @@ fn dir_size_and_newest_mtime(root: &Path) -> std::io::Result<(u64, u128)> {
     Ok((total, newest))
 }
 
-/// Build the cache validity key for `package`: source size + newest mtime + OS
-/// version. Anything that changes recompiles. Factored out (and `os_version`
-/// injectable) so the key build + match logic is unit-testable without Core ML.
-///
-/// The compute-unit choice (`cpu_and_ne`) is deliberately absent: the compiled
-/// `.mlmodelc` is compute-unit-independent — that config is applied at load time
-/// via `setComputeUnits`, not at compile time — so one cached artifact serves
-/// both `CPUAndNeuralEngine` and `CPUOnly`.
+/// The OS version is injectable so tests can simulate an upgrade.
 pub(super) fn build_source_key(package: &Path, os_version: &str) -> Result<String, RuntimeError> {
     let (size, mtime) =
         dir_size_and_newest_mtime(package).map_err(|e| RuntimeError::LoadFailed {
@@ -326,30 +288,11 @@ pub(super) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> 
     Ok(())
 }
 
-/// Copy the freshly-compiled temp `.mlmodelc` (`temp_dir`) into the disk cache:
-/// recursively copy into a unique staging dir under `compiled_cache/`, then
-/// atomically rename it into the final cache path (renaming any stale one aside
-/// first), and write the sidecar validity key.
-///
-/// Mirrors `model::extract_ane_tar_atomic`'s staging + atomic-rename +
-/// cleanup-on-error discipline: the final cache path only ever appears
-/// fully-formed, and a torn copy leaves only the staging dir (removed on every
-/// error path). Concurrent compilers are last-writer-wins on identical content.
-///
-/// Multi-process reader safety: rather than `remove_dir_all(final_dir)` (which
-/// would unlink files out from under another process mid-`modelWithContentsOfURL`
-/// on the old cache — one process recompiling on a stale key while another loads
-/// it), a stale `final_dir` is first `rename`d aside to a unique `.trash.*` dir
-/// (an atomic dir-entry swap), THEN the staging dir is renamed into `final_dir`,
-/// THEN the trash is removed (best-effort). A concurrent reader keeps reading the
-/// now-unlinked-but-still-open inode it already opened, so its load stays valid.
-/// A leftover `.trash.*`/`.staging.*` dir (e.g. on crash) is harmless and swept
-/// on the next entry.
+/// Stage alongside the destination and publish the validity key last.
+/// A failed copy never exposes an incomplete model to readers.
 pub(super) fn populate_cache(package: &Path, temp_dir: &Path) -> std::io::Result<()> {
     let cache_dir = compiled_cache_dir(package);
     std::fs::create_dir_all(&cache_dir)?;
-
-    // Best-effort sweep of leftover staging/trash dirs from a prior crash.
     sweep_stale_temp_dirs(&cache_dir);
 
     let stamp = std::time::SystemTime::now()
@@ -358,48 +301,30 @@ pub(super) fn populate_cache(package: &Path, temp_dir: &Path) -> std::io::Result
         .as_nanos();
     let pid = std::process::id();
     let staging = cache_dir.join(format!(".staging.{pid}.{stamp}"));
-
-    let cleanup = || {
-        let _ = std::fs::remove_dir_all(&staging);
-    };
-
-    if let Err(e) = copy_dir_recursive(temp_dir, &staging) {
-        cleanup();
-        return Err(e);
-    }
-
-    let final_dir = cached_model_path(package);
-    // Rename any stale cached model ASIDE (not `remove_dir_all`) so a concurrent
-    // OTHER-PROCESS reader mid-load keeps its open inode valid; `rename` also
-    // requires the destination be absent (or it fails "directory not empty").
-    let mut trash: Option<PathBuf> = None;
-    if final_dir.exists() {
-        let aside = cache_dir.join(format!(".trash.{pid}.{stamp}"));
-        if let Err(e) = std::fs::rename(&final_dir, &aside) {
-            cleanup();
-            return Err(e);
-        }
-        trash = Some(aside);
-    }
-    if let Err(e) = std::fs::rename(&staging, &final_dir) {
-        cleanup();
-        if let Some(aside) = trash {
-            let _ = std::fs::remove_dir_all(&aside);
-        }
-        return Err(e);
-    }
-    // Drop the old cache now that the new one is in place (best-effort; a
-    // leftover trash dir is harmless and swept on the next entry).
-    if let Some(aside) = trash {
-        let _ = std::fs::remove_dir_all(&aside);
-    }
-
-    // Write the sidecar key LAST so a hit requires both a present model and a
-    // matching key (a torn run that renamed the model but died before the
-    // sidecar simply recompiles next time).
+    let trash = cache_dir.join(format!(".trash.{pid}.{stamp}"));
+    copy_dir_recursive(temp_dir, &staging).inspect_err(|_| discard(&staging))?;
+    publish_model(&staging, &cached_model_path(package), &trash)?;
     let key = current_source_key(package).map_err(std::io::Error::other)?;
-    std::fs::write(cached_meta_path(package), key)?;
-    Ok(())
+    std::fs::write(cached_meta_path(package), key)
+}
+
+/// Rename a stale model aside so readers can keep using their open files.
+/// Even if the second rename fails, the stale model is never restored.
+fn publish_model(staging: &Path, destination: &Path, trash: &Path) -> std::io::Result<()> {
+    let stale = destination.exists();
+    if stale {
+        std::fs::rename(destination, trash).inspect_err(|_| discard(staging))?;
+    }
+    let result = std::fs::rename(staging, destination).inspect_err(|_| discard(staging));
+    if stale {
+        discard(trash);
+    }
+    result
+}
+
+// Leftovers are harmless and the next sweep retries cleanup.
+fn discard(path: &Path) {
+    let _ = std::fs::remove_dir_all(path);
 }
 
 /// Best-effort removal of leftover `.staging.*` / `.trash.*` dirs in `cache_dir`
@@ -412,7 +337,7 @@ fn sweep_stale_temp_dirs(cache_dir: &Path) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name.starts_with(".staging.") || name.starts_with(".trash.") {
-            let _ = std::fs::remove_dir_all(entry.path());
+            discard(&entry.path());
         }
     }
 }

@@ -42,9 +42,6 @@ crates/gigastt-core/src/punctuation/mod.rs | function lines | label_word_range |
 crates/gigastt-core/src/punctuation/mod.rs | function lines | process_token | 1	42
 crates/gigastt-core/src/punctuation/mod.rs | function lines | restore_inner | 1	64
 crates/gigastt-core/src/punctuation/tests.rs | file lines | - | 1	718
-crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | file lines | - | 1	427
-crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | function lines | compile_and_load | 1	88
-crates/gigastt-core/src/runtime/coreml/bridge/cache.rs | function lines | populate_cache | 1	56
 crates/gigastt-core/src/runtime/coreml/bridge/predict.rs | arguments | predict_f32 | 1	5
 crates/gigastt-core/src/runtime/coreml/bridge/predict.rs | function lines | predict_f32 | 1	130
 crates/gigastt-core/src/runtime/coreml/bridge/tests.rs | function lines | bridge_disk_cache_skips_recompile_and_preserves_output | 1	93
@@ -52,7 +49,6 @@ crates/gigastt-core/src/runtime/coreml/bridge/tests.rs | function lines | bridge
 crates/gigastt-core/src/runtime/coreml/bridge/tests.rs | function lines | populate_cache_atomically_places_model_and_sidecar | 1	42
 crates/gigastt-core/src/runtime/coreml/encoder_session.rs | function lines | run_with_floor | 1	72
 crates/gigastt-core/src/runtime/coreml/encoder_session/tests.rs | function lines | test_file_mode_underfilled_window_routes_to_ort_fallback | 1	56
-crates/gigastt-core/src/runtime/coreml/runtime.rs | function lines | load_session | 1	51
 crates/gigastt-core/src/sha256.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/sha256.rs | inline test | test_hex_lower_pads_single_digit_bytes | 1	1
 crates/gigastt-core/src/sha256.rs | inline test | test_sha256_chunking_is_transparent | 1	1
@@ -303,7 +299,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	34792
+crates/gigastt-core | crate lines | - | 1	34712
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
