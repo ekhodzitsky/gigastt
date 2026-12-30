@@ -42,19 +42,15 @@ pub(in crate::inference::v4) fn f32_tensor(
     shape: &[usize],
     data: Vec<f32>,
 ) -> Result<Tensor, GigasttError> {
-    Ok(Tensor::new(
-        Shape::new(shape.to_vec()),
-        TensorData::F32(data),
-    )?)
+    let shape = Shape::new(shape.to_vec());
+    Ok(Tensor::new(shape, TensorData::F32(data))?)
 }
 pub(in crate::inference::v4) fn i64_tensor(
     shape: &[usize],
     data: Vec<i64>,
 ) -> Result<Tensor, GigasttError> {
-    Ok(Tensor::new(
-        Shape::new(shape.to_vec()),
-        TensorData::I64(data),
-    )?)
+    let shape = Shape::new(shape.to_vec());
+    Ok(Tensor::new(shape, TensorData::I64(data))?)
 }
 pub(in crate::inference::v4) fn f32_output(
     tensor: Tensor,
@@ -76,15 +72,7 @@ pub(in crate::inference::v4) struct Encoded {
     pub(in crate::inference::v4) channels: usize,
 }
 impl Encoded {
-    #[cfg(test)]
-    pub(in crate::inference::v4) fn from_outputs(
-        outputs: Vec<Tensor>,
-        grid: &V4FrameGrid,
-    ) -> AnyResult<Self> {
-        Self::from_profile_outputs(outputs, grid, CHANNELS)
-    }
-
-    fn from_profile_outputs(
+    pub(super) fn from_profile_outputs(
         outputs: Vec<Tensor>,
         grid: &V4FrameGrid,
         channels: usize,
@@ -286,12 +274,23 @@ impl Rnnt<'_> {
         state: &mut GreedyState,
         cancel: Option<&AtomicBool>,
     ) -> Result<Trajectory, GigasttError> {
+        let block = BlockScorer {
+            head: self,
+            encoded,
+            cancel,
+        };
         match self.multilingual {
-            None => greedy_profile::<CLASSES, MAX_SYMBOLS>(self, encoded, state, cancel),
-            Some(TranscriptStyle::Raw) => greedy_profile::<2027, 3>(self, encoded, state, cancel),
-            Some(TranscriptStyle::E2e) => greedy_profile::<4027, 3>(self, encoded, state, cancel),
+            None => greedy_profile::<CLASSES, MAX_SYMBOLS>(block, state),
+            Some(TranscriptStyle::Raw) => greedy_profile::<2027, 3>(block, state),
+            Some(TranscriptStyle::E2e) => greedy_profile::<4027, 3>(block, state),
         }
     }
+}
+
+struct BlockScorer<'a> {
+    head: &'a Rnnt<'a>,
+    cancel: Option<&'a AtomicBool>,
+    encoded: &'a Encoded,
 }
 
 fn join_scores<const CLASSES: usize>(
@@ -324,15 +323,14 @@ fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize,
 }
 
 fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
-    head: &Rnnt<'_>,
-    encoded: &Encoded,
+    block: BlockScorer<'_>,
     state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
+    let encoded = block.encoded;
+    let cancel = block.cancel;
     let cap = encoded.valid * (MAX_SYMBOLS + 1);
     let mut pos = 0;
     let mut repeat = 0;
-    // Per-block counters; recurrent state, cached prediction and absolute offset remain session owned.
     let mut output = Trajectory::default();
     let mut predictor_calls = 0;
     let mut joint_calls = 0;
@@ -344,7 +342,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
             if predictor_calls >= cap {
                 return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
             }
-            let p = predictor(head.predict, state, cancel)?;
+            let p = predictor(block.head.predict, state, cancel)?;
             predictor_calls += 1;
             #[cfg(test)]
             output.trace.predict(state.label, pos, &p);
@@ -353,7 +351,8 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
         if joint_calls >= cap {
             return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
         }
-        let logp = join_scores::<CLASSES>(head.join, encoded.window(pos)?, prediction, cancel)?;
+        let logp =
+            join_scores::<CLASSES>(block.head.join, encoded.window(pos)?, prediction, cancel)?;
         joint_calls += 1;
         let count = WINDOW.min(encoded.valid - pos);
         #[cfg(test)]

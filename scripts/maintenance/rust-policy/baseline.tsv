@@ -355,7 +355,7 @@ crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_fu
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_native_engine_against_frozen_author_oracle | 1	1
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_saved_regression_roundtrips_archive_and_rejects_one_ulp | 1	1
 crates/gigastt-core/src/inference/v4/engine/tests.rs | function lines | test_v4_blank_window_reuses_prediction_and_commits_only_on_emission | 1	63
-crates/gigastt-core/src/inference/v4/engine/tests.rs | function lines | test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offset | 1	45
+crates/gigastt-core/src/inference/v4/engine/tests.rs | function lines | test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offset | 1	44
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_vad_in_slot | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_with_gigaam_vad | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | function lines | assemble | 1	82
@@ -819,7 +819,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	42978
+crates/gigastt-core | crate lines | - | 1	42977
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

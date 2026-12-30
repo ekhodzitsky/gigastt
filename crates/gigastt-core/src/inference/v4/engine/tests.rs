@@ -97,8 +97,7 @@ fn test_v4_padded_physical_clamp_and_valid_only_scan() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let data: Vec<f32> = (0..768).flat_map(|_| [0.0, 1.0]).collect();
     let encoded =
-        decode::Encoded::from_outputs(vec![f32s(&[1, 768, 2], data), i64s(&[1], vec![1])], &grid)
-            .unwrap();
+        mock::encoded(vec![f32s(&[1, 768, 2], data), i64s(&[1], vec![1])], &grid).unwrap();
     let predict = MockSession(|inputs: &[Tensor]| {
         assert_eq!(inputs[0].view().data().as_i64().unwrap(), &[1024]);
         Ok(predictor_outputs(0.))
@@ -121,21 +120,21 @@ fn test_v4_padded_physical_clamp_and_valid_only_scan() {
 fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     assert!(
-        decode::Encoded::from_outputs(
+        mock::encoded(
             vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
             &grid
         )
         .is_err()
     );
     assert!(
-        decode::Encoded::from_outputs(
+        mock::encoded(
             vec![f32s(&[1, 768, 2], vec![0.; 1536]), i64s(&[1], vec![2])],
             &grid
         )
         .is_err()
     );
     assert!(
-        decode::Encoded::from_outputs(
+        mock::encoded(
             vec![
                 f32s(&[1, 768, 2], vec![f32::NAN; 1536]),
                 i64s(&[1], vec![1])
@@ -149,7 +148,7 @@ fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() {
 #[test]
 fn test_v4_first_argmax_tie_and_max_ten_labels() {
     let grid = V4FrameGrid::new(320, 320).unwrap();
-    let encoded = decode::Encoded::from_outputs(
+    let encoded = mock::encoded(
         vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
         &grid,
     )
@@ -180,7 +179,7 @@ fn test_v4_first_argmax_tie_and_max_ten_labels() {
 #[test]
 fn test_v4_cancel_after_native_call_returns_no_trajectory() {
     let grid = V4FrameGrid::new(320, 320).unwrap();
-    let encoded = decode::Encoded::from_outputs(
+    let encoded = mock::encoded(
         vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
         &grid,
     )
@@ -205,7 +204,7 @@ fn test_v4_blank_window_reuses_prediction_and_commits_only_on_emission() {
     let grid = V4FrameGrid::new(8_000, 8_000).unwrap();
     let t = grid.encoder_frames();
     assert!(t > 9);
-    let encoded = decode::Encoded::from_outputs(
+    let encoded = mock::encoded(
         vec![
             f32s(&[1, 768, t], vec![0.; 768 * t]),
             i64s(&[1], vec![t as i64]),
@@ -300,7 +299,7 @@ fn test_v4_cancelled_slot_and_encoder_do_not_call_native() {
 #[test]
 fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
     let grid = V4FrameGrid::new(320, 320).unwrap();
-    let encoded = decode::Encoded::from_outputs(
+    let encoded = mock::encoded(
         vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
         &grid,
     )
@@ -330,10 +329,9 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
 fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offset() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let data: Vec<f32> = (0..768).flat_map(|_| [3.0, 99.0]).collect();
-    let encoded =
-        decode::Encoded::from_outputs(vec![f32s(&[1, 768, 2], data), i64s(&[1], vec![1])], &grid)
-            .unwrap()
-            .valid_prefix();
+    let encoded = mock::encoded(vec![f32s(&[1, 768, 2], data), i64s(&[1], vec![1])], &grid)
+        .unwrap()
+        .valid_prefix();
     let predicts = Arc::new(AtomicUsize::new(0));
     let pc = predicts.clone();
     let predict = MockSession(move |inputs: &[Tensor]| {

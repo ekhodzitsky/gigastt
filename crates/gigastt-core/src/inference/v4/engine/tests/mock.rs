@@ -1,4 +1,4 @@
-use super::LanguageHint;
+use super::{LanguageHint, V4FrameGrid, decode};
 use crate::runtime::{
     RuntimeError, RuntimeSession,
     tensor::{Shape, Tensor, TensorData},
@@ -31,4 +31,8 @@ pub(super) fn multilingual_encoder(hint: LanguageHint) -> impl RuntimeSession {
             i64s(&[1], vec![1]),
         ])
     })
+}
+
+pub(super) fn encoded(outputs: Vec<Tensor>, grid: &V4FrameGrid) -> anyhow::Result<decode::Encoded> {
+    decode::Encoded::from_profile_outputs(outputs, grid, 768)
 }
