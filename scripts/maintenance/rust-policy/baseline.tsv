@@ -34,11 +34,6 @@ crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | t
 crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_preserves_header_io_precedence_and_interrupted_reads | 1	1
 crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_public_budget_and_cancel | 1	1
 crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_send_and_drop | 1	1
-crates/gigastt-core/src/inference/audio/aac/buffered.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/audio/aac/buffered.rs | inline test | test_absolute_au_seeks_reuse_buffer_without_changing_bytes | 1	1
-crates/gigastt-core/src/inference/audio/aac/buffered.rs | inline test | test_current_end_and_eof_match_unbuffered_reader | 1	1
-crates/gigastt-core/src/inference/audio/aac/buffered.rs | inline test | test_force_rewind_invalidates_cache_after_shared_offset_moves | 1	1
-crates/gigastt-core/src/inference/audio/aac/buffered.rs | inline test | test_read_and_seek_failures_invalidate_relative_position | 1	1
 crates/gigastt-core/src/inference/audio/aac/channels.rs | arguments | new_layout | 1	5
 crates/gigastt-core/src/inference/audio/aac/channels.rs | arguments | process_transport | 1	5
 crates/gigastt-core/src/inference/audio/aac/channels.rs | arguments | push_planes | 1	5
@@ -527,7 +522,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	37497
+crates/gigastt-core | crate lines | - | 1	37361
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
