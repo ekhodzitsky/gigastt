@@ -1,5 +1,5 @@
 use super::*;
-use gigastt_core::inference::EndpointMode;
+use gigastt_core::inference::{CommitPolicy, EndpointMode, EndpointSilence};
 use gigastt_core::test_support::{
     FailingStreamFactory, load_rnnt_engine_with_factory, write_rnnt_layout,
 };
