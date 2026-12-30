@@ -362,8 +362,10 @@ pub(super) fn acquire_request_slot<'a>(
 }
 
 #[cfg(all(test, not(miri)))]
+#[path = "engine/tests/multilingual_oracle.rs"]
 mod multilingual_oracle;
 #[cfg(all(test, not(miri)))]
+#[path = "engine/tests/oracle.rs"]
 mod oracle;
 #[cfg(all(test, not(miri)))]
 mod tests;
