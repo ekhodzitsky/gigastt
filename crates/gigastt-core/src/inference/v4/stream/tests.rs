@@ -334,58 +334,29 @@ fn test_v4_streaming_runtime_errors_and_post_native_cancellation_require_reset()
 fn test_v4_streaming_malformed_cache_and_position_outputs_fail_closed() {
     let shapes: &[&[usize]] = &[&[1, 2]];
     let data = || f32_tensor(&[1, 1, 1], vec![0.]).unwrap();
-    let scalar_one = || scalar(1).unwrap();
-    let good = || f32_tensor(&[1, 2], vec![0.; 2]).unwrap();
-    assert!(
-        acoustic_outputs(
-            vec![data(), scalar_one(), scalar_one(), scalar_one(), good()],
-            &[1, 1, 1],
-            1,
-            shapes,
-            Some((1, 1))
-        )
-        .is_ok()
-    );
-    assert!(
-        acoustic_outputs(
-            vec![
-                data(),
-                scalar_one(),
-                scalar(2).unwrap(),
-                scalar_one(),
-                good()
-            ],
-            &[1, 1, 1],
-            1,
-            shapes,
-            Some((1, 1))
-        )
-        .is_err()
-    );
-    assert!(
-        acoustic_outputs(
-            vec![data(), scalar_one(), f32_tensor(&[2], vec![0.; 2]).unwrap()],
-            &[1, 1, 1],
-            1,
-            shapes,
-            None
-        )
-        .is_err()
-    );
-    assert!(
-        acoustic_outputs(
-            vec![
-                data(),
-                scalar_one(),
-                f32_tensor(&[1, 2], vec![f32::NAN; 2]).unwrap()
-            ],
-            &[1, 1, 1],
-            1,
-            shapes,
-            None
-        )
-        .is_err()
-    );
+    let check_step = |length, position, cache_valid| {
+        let cache = f32_tensor(&[1, 2], vec![0.; 2]).unwrap();
+        let outputs = vec![
+            data(),
+            scalar(length).unwrap(),
+            scalar(position).unwrap(),
+            scalar(cache_valid).unwrap(),
+            cache,
+        ];
+        acoustic_outputs(outputs, &[1, 1, 1], 1, shapes, Some((33, 32)))
+    };
+    assert!(check_step(1, 33, 32).is_ok());
+    assert!(check_step(2, 33, 32).is_err());
+    assert!(check_step(1, 34, 32).is_err());
+    assert!(check_step(1, 33, 31).is_err());
+
+    for cache in [
+        f32_tensor(&[2], vec![0.; 2]).unwrap(),
+        f32_tensor(&[1, 2], vec![f32::NAN; 2]).unwrap(),
+    ] {
+        let outputs = vec![data(), scalar(1).unwrap(), cache];
+        assert!(acoustic_outputs(outputs, &[1, 1, 1], 1, shapes, None).is_err());
+    }
 }
 
 #[test]

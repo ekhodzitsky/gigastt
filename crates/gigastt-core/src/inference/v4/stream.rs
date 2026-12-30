@@ -1089,16 +1089,12 @@ fn acoustic_outputs(
         shape,
         "v4 streaming acoustic output",
     )?;
-    expect_scalar(outputs.next().context("missing v4 encoded length")?, valid)?;
+    let mut check_scalar =
+        |name: &'static str, expected| expect_scalar(outputs.next().context(name)?, expected);
+    check_scalar("missing v4 encoded length", valid)?;
     if let Some((position, cache_valid)) = step {
-        expect_scalar(
-            outputs.next().context("missing v4 next_position")?,
-            position,
-        )?;
-        expect_scalar(
-            outputs.next().context("missing v4 next_cache_valid")?,
-            cache_valid,
-        )?;
+        check_scalar("missing v4 next_position", position)?;
+        check_scalar("missing v4 next_cache_valid", cache_valid)?;
     }
     let mut caches = Vec::with_capacity(cache_shapes.len());
     for (tensor, shape) in outputs.zip(cache_shapes) {

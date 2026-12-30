@@ -389,8 +389,7 @@ crates/gigastt-core/src/inference/v4/stream.rs | arguments | advance | 2	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | encode | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | process | 1	7
 crates/gigastt-core/src/inference/v4/stream.rs | arguments | start_internal | 1	5
-crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1160
-crates/gigastt-core/src/inference/v4/stream.rs | function lines | acoustic_outputs | 1	43
+crates/gigastt-core/src/inference/v4/stream.rs | file lines | - | 1	1156
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | advance | 2	116
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | encode | 1	87
 crates/gigastt-core/src/inference/v4/stream.rs | function lines | process | 1	96
@@ -421,7 +420,7 @@ crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_strea
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_v4_ctc_streaming_native_against_frozen_official_helpers | 1	1
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_v4_streaming_native_against_frozen_official_helpers | 1	1
 crates/gigastt-core/src/inference/v4/stream/tests.rs | arguments | advance_native_word_timing | 1	6
-crates/gigastt-core/src/inference/v4/stream/tests.rs | file lines | - | 1	1180
+crates/gigastt-core/src/inference/v4/stream/tests.rs | file lines | - | 1	1151
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_engine | 1	46
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_multilingual_native_word_timing_engine | 1	41
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_native_word_timing_head | 1	60
@@ -430,7 +429,6 @@ crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_mul
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_multilingual_real_state_path_keeps_two_hints_and_resets_after_eof_and_fault | 1	138
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_ctc_collapse_across_packets_and_blank | 1	45
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_ctc_streaming_state_reset_and_independent_heads | 1	84
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_malformed_cache_and_position_outputs_fail_closed | 1	56
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_publication_and_independent_context_reset | 1	53
 crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_runtime_errors_and_post_native_cancellation_require_reset | 1	43
 crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_multilingual_sentencepiece_and_language_reference | 1	71
@@ -840,7 +838,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	43045
+crates/gigastt-core | crate lines | - | 1	43041
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
