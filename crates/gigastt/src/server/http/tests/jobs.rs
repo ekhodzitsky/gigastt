@@ -30,21 +30,15 @@ async fn test_submit_job_disabled_is_404() {
 async fn test_invalid_job_options_never_enqueue_or_mask_earlier_errors() {
     let state = jobs_state(Default::default());
     let conflict = "channels=split&diarization=true";
+    let bad_format = format!("{conflict}&format=bogus");
+    let bad_codec = format!("{conflict}&codec=bogus");
     for (query, body, code) in [
         ("", Bytes::new(), "empty_body"),
         ("format=bogus", Bytes::new(), "empty_body"),
         ("codec=bogus", Bytes::new(), "empty_body"),
         (conflict, short_wav(), "conflicting_modes"),
-        (
-            &format!("{conflict}&format=bogus"),
-            short_wav(),
-            "conflicting_modes",
-        ),
-        (
-            &format!("{conflict}&codec=bogus"),
-            short_wav(),
-            "conflicting_modes",
-        ),
+        (&bad_format, short_wav(), "conflicting_modes"),
+        (&bad_codec, short_wav(), "conflicting_modes"),
         ("codec=bad&format=bogus", short_wav(), "unsupported_codec"),
         ("codec=pcmu", short_wav(), "invalid_sample_rate"),
         (
@@ -161,8 +155,18 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
         });
         let body = Bytes::from(vec![0; size]);
         let submit = |query| submit_job(State(state.clone()), job_query(query), body.clone());
+        for (query, code) in [
+            ("vad=true", "vad_not_loaded"),
+            ("variant=e2e_rnnt", "variant_not_loaded"),
+        ] {
+            let error = submit(query).await.unwrap_err();
+            assert_eq!(error.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["code"], code);
+        }
         assert_eq!(submit("").await.unwrap().status(), StatusCode::ACCEPTED);
-        for query in ["", "format=bogus", "codec=bogus"] {
+        for query in ["", "format=bogus", "codec=bogus", "vad=true"] {
             assert_queue_full(submit(query).await.unwrap_err()).await;
         }
     }
@@ -229,13 +233,13 @@ async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
             .await?;
         jobs.store.create(job).await
     };
-    let error = submit(jobs, &limits, params.clone(), short_wav(), race)
+    let error = submit(jobs, &limits, (params.clone(), short_wav()), None, race)
         .await
         .unwrap_err();
     assert_queue_full(error).await;
     // A known-full store must reject before reaching create.
     let unexpected = |_| async { panic!("create called on a full store") };
-    let error = submit(jobs, &limits, params, short_wav(), unexpected)
+    let error = submit(jobs, &limits, (params, short_wav()), None, unexpected)
         .await
         .unwrap_err();
     assert_queue_full(error).await;
@@ -259,8 +263,8 @@ async fn test_shutdown_drains_pending_creates_and_rejects_late_uploads() {
         Ok(id)
     };
     let params = ExportParams::default();
-    let first = submit(jobs, &limits, params.clone(), short_wav(), create);
-    let blocked = submit(jobs, &limits, params, short_wav(), |_| pending());
+    let first = submit(jobs, &limits, (params.clone(), short_wav()), None, create);
+    let blocked = submit(jobs, &limits, (params, short_wav()), None, |_| pending());
     let mut second = Box::pin(blocked);
     tokio::pin!(first);
     assert!(poll!(&mut first).is_pending());

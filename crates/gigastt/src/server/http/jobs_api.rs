@@ -11,6 +11,7 @@ use serde::Serialize;
 use std::sync::Arc;
 
 use super::super::config::{RuntimeLimits, pool_retry_after_ms, pool_retry_after_secs};
+use super::super::file_transcribe::FileTranscribeOpts;
 use super::super::jobs::{
     Job, JobStatus, JobStoreFull, JobTransition, TransitionOutcome, job_event_channel,
 };
@@ -50,13 +51,13 @@ fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, Api
         )),
         Err(e) => {
             tracing::error!("Failed to get job {id}: {e:#}");
-            Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to read job status",
-                "internal",
-            ))
+            Err(internal("Failed to read job status"))
         }
     }
+}
+
+fn internal(message: &str) -> ApiError {
+    api_error(StatusCode::INTERNAL_SERVER_ERROR, message, "internal")
 }
 
 fn queue_full(limits: &RuntimeLimits) -> ApiError {
@@ -85,22 +86,15 @@ pub async fn submit_job(
 ) -> Result<Response, ApiError> {
     let jobs = require_jobs(&state)?;
     let limits = state.limits.load();
-    submit_job_for(jobs, &limits, params, body).await
-}
-pub(super) async fn submit_job_for(
-    jobs: &JobServerState,
-    limits: &RuntimeLimits,
-    params: ExportParams,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    submit_job_for_using(jobs, limits, params, body, |job| jobs.store.create(job)).await
+    let create = |job| jobs.store.create(job);
+    submit_job_for_using(jobs, &limits, (params, body), Some(&state.engine), create).await
 }
 
 pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<String>>>(
     jobs: &JobServerState,
     limits: &RuntimeLimits,
-    params: ExportParams,
-    body: Bytes,
+    (params, body): (ExportParams, Bytes),
+    engine: Option<&arc_swap::ArcSwap<gigastt_core::inference::Engine>>,
     create: impl FnOnce(Job) -> Fut,
 ) -> Result<Response, ApiError> {
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
@@ -112,8 +106,13 @@ pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<Str
     if jobs.store.is_full().await {
         return Err(queue_full(limits));
     }
-    super::resolve_file_input(&params)?;
+    let raw = super::resolve_file_input(&params)?;
     super::export::export_format(&params)?;
+    if let Some(engine) = engine {
+        let max_secs = limits.max_audio_secs_opt();
+        FileTranscribeOpts::validated(&params, &engine.load(), raw, max_secs)
+            .map_err(super::transcribe::file_option_error)?;
+    }
     let _write = jobs.queue.begin_create().ok_or_else(stopping)?;
     let job = Job::queued(body, params);
     let created_at = job.created_at;
@@ -122,11 +121,7 @@ pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<Str
             return queue_full(limits);
         }
         tracing::error!("Failed to create job: {e:#}");
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to enqueue job",
-            "internal",
-        )
+        internal("Failed to enqueue job")
     })?;
     let response = JobSubmitResponse {
         job_id,
@@ -171,11 +166,7 @@ pub(super) async fn get_job_result_for(
     }
     let Some(result) = job.result else {
         tracing::error!(job_id = %id, "Done job is missing result");
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Job result is missing",
-            "internal",
-        ));
+        return Err(internal("Job result is missing"));
     };
     render_transcript(result, &job.params, job.diarization)
 }

@@ -203,7 +203,7 @@ pub(super) async fn run_file_transcription(
     file_result(completion, metrics, timeout)
 }
 
-fn file_option_error(error: FileOptionError) -> ApiError {
+pub(super) fn file_option_error(error: FileOptionError) -> ApiError {
     match error {
         FileOptionError::Variant => api_error(
             StatusCode::CONFLICT,
