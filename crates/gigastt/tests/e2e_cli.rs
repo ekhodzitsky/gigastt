@@ -1,10 +1,6 @@
 //! End-to-end CLI tests: drive the actual `gigastt` binary as a subprocess.
 //!
-//! The e2e_rest / e2e_ws suites exercise the server through the *library*
-//! (`run_with_config_listener`), which bypasses `main()` and the CLI command
-//! dispatch entirely. These tests close that gap by spawning the built binary
-//! via `CARGO_BIN_EXE_gigastt` and asserting on exit status / output, so the
-//! command handlers run through their real entry points.
+//! Exercise `main` and CLI dispatch via `CARGO_BIN_EXE_gigastt`.
 //!
 //! Help / version / arg-validation / quantize overwrite tests need no model.
 //! Transcribe / serve tests are `#[ignore]` (require the GigaAM INT8 model
@@ -29,9 +25,8 @@ fn bin() -> &'static str {
 /// Real speech fixture shipped with the gigastt crate.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golos_00.wav");
 
-/// Grab a free TCP port by binding to :0 and immediately releasing it.
-/// A small TOCTOU window, acceptable for a test that hands the port to a
-/// freshly-spawned child.
+/// Bind to port zero, then release it just before starting the child.
+/// Another process can still claim it in between.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -214,7 +209,7 @@ fn assert_preflight_error(args: &[&str], exit: i32, expected: &[&str]) {
     let output = tmp.path().join("output.txt");
     std::fs::write(&output, "keep").unwrap();
     std::fs::write(tmp.path().join("empty.wav"), []).unwrap();
-    std::fs::create_dir(tmp.path().join("audio")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("audio/.ready")).unwrap();
     let out = Command::new(bin())
         .current_dir(tmp.path())
         .env_remove("GIGASTT_SAMPLE_RATE")
@@ -250,6 +245,11 @@ fn test_transcribe_invalid_paths_fail_before_model_setup() {
         for input in ["missing", "output.txt"] {
             let reason = ["failed to read directory", input];
             assert_preflight_error(&[cmd, input, "out"], 1, &reason);
+        }
+        for dest in ["output.txt", "output.txt/sub"] {
+            let reason = ["expected a directory", dest];
+            assert_preflight_error(&[cmd, "audio", dest], 1, &reason);
+            assert_preflight_error(&[cmd, "audio", "out", "--move-to", dest], 1, &reason);
         }
     }
 }

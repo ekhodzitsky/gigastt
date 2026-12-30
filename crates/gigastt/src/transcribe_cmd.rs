@@ -161,22 +161,16 @@ impl OfflineEngineArgs {
 
 impl RenderArgs {
     pub(crate) fn options(&self) -> RenderOpts {
-        let defaults = RenderOpts::default();
+        let base = RenderOpts::default();
         RenderOpts {
-            max_chars_per_line: self
-                .max_chars_per_line
-                .unwrap_or(defaults.max_chars_per_line),
-            max_words_per_line: self
-                .max_words_per_line
-                .unwrap_or(defaults.max_words_per_line),
+            max_chars_per_line: self.max_chars_per_line.unwrap_or(base.max_chars_per_line),
+            max_words_per_line: self.max_words_per_line.unwrap_or(base.max_words_per_line),
             include_word_timestamps: self.word_timestamps,
         }
     }
 }
 
-/// Build the synchronous transcribe closure injected into the batch / watch
-/// runners: check out a pool triplet (blocking — the runner calls it from a
-/// blocking thread) and transcribe one file.
+/// Batch and watch run this synchronous checkout on a blocking thread.
 fn make_transcribe_fn(engine: inference::Engine) -> batch::TranscribeFn {
     std::sync::Arc::new(move |path: std::path::PathBuf| {
         let path_str = path
@@ -204,8 +198,7 @@ fn ctrl_c_token() -> tokio_util::sync::CancellationToken {
     token
 }
 
-/// Build the [`batch::BatchOptions`] shared by `transcribe-batch` and `watch`
-/// from the parsed CLI flags.
+/// Check destinations without creating directories before the model is ready.
 fn build_batch_options(
     input_dir: String,
     output_dir: String,
@@ -214,10 +207,17 @@ fn build_batch_options(
 ) -> anyhow::Result<batch::BatchOptions> {
     std::fs::read_dir(&input_dir)
         .with_context(|| format!("failed to read directory {input_dir}"))?;
+    let formats = batch::parse_formats(&out.format).map_err(anyhow::Error::msg)?;
+    for dir in std::iter::once(&output_dir).chain(&out.move_to) {
+        let path = std::path::Path::new(dir).components().as_path();
+        let existing = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+        let blocked = dir.is_empty() || existing.is_some_and(|p| !p.is_dir());
+        anyhow::ensure!(!blocked, "expected a directory for {dir}");
+    }
     Ok(batch::BatchOptions {
         input_dir: input_dir.into(),
         output_dir: output_dir.into(),
-        formats: batch::parse_formats(&out.format).map_err(|e| anyhow::anyhow!("{e}"))?,
+        formats,
         render_opts: out.render.options(),
         move_to: out.move_to.map(Into::into),
         delete_source: out.delete_source,
