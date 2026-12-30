@@ -119,6 +119,12 @@ pub(crate) struct BatchOutputArgs {
     #[arg(long, env = "GIGASTT_BATCH_RETRIES")]
     pub(crate) retries: Option<u32>,
 
+    #[command(flatten)]
+    render: RenderArgs,
+}
+
+#[derive(Args, Default)]
+pub(crate) struct RenderArgs {
     /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
     #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
     pub(crate) max_chars_per_line: Option<usize>,
@@ -153,17 +159,18 @@ impl OfflineEngineArgs {
     }
 }
 
-/// Apply the same subtitle and Markdown defaults across offline commands.
-pub(crate) fn render_opts(
-    max_chars: Option<usize>,
-    max_words: Option<usize>,
-    word_timestamps: bool,
-) -> RenderOpts {
-    let defaults = RenderOpts::default();
-    RenderOpts {
-        max_chars_per_line: max_chars.unwrap_or(defaults.max_chars_per_line),
-        max_words_per_line: max_words.unwrap_or(defaults.max_words_per_line),
-        include_word_timestamps: word_timestamps,
+impl RenderArgs {
+    pub(crate) fn options(&self) -> RenderOpts {
+        let defaults = RenderOpts::default();
+        RenderOpts {
+            max_chars_per_line: self
+                .max_chars_per_line
+                .unwrap_or(defaults.max_chars_per_line),
+            max_words_per_line: self
+                .max_words_per_line
+                .unwrap_or(defaults.max_words_per_line),
+            include_word_timestamps: self.word_timestamps,
+        }
     }
 }
 
@@ -211,11 +218,7 @@ fn build_batch_options(
         input_dir: input_dir.into(),
         output_dir: output_dir.into(),
         formats: batch::parse_formats(&out.format).map_err(|e| anyhow::anyhow!("{e}"))?,
-        render_opts: render_opts(
-            out.max_chars_per_line,
-            out.max_words_per_line,
-            out.word_timestamps,
-        ),
+        render_opts: out.render.options(),
         move_to: out.move_to.map(Into::into),
         delete_source: out.delete_source,
         concurrency,

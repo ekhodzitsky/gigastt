@@ -114,17 +114,11 @@ fn test_cli_transcribe_subtitle_options() {
         "--word-timestamps",
     ]);
     match cli.command {
-        Commands::Transcribe(TranscribeArgs {
-            format,
-            max_chars_per_line,
-            max_words_per_line,
-            word_timestamps,
-            ..
-        }) => {
+        Commands::Transcribe(TranscribeArgs { format, render, .. }) => {
             assert_eq!(format, "vtt");
-            assert_eq!(max_chars_per_line, Some(60));
-            assert_eq!(max_words_per_line, Some(10));
-            assert!(word_timestamps);
+            assert_eq!(render.max_chars_per_line, Some(60));
+            assert_eq!(render.max_words_per_line, Some(10));
+            assert!(render.word_timestamps);
         }
         _ => panic!("expected Transcribe"),
     }

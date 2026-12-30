@@ -1,5 +1,5 @@
 //! Single-file input routing and rendering for the offline CLI.
-use super::{OfflineEngineArgs, render_opts};
+use super::OfflineEngineArgs;
 use crate::{TranscribeArgs, v4_cli::V4Selection};
 use anyhow::Context;
 use gigastt_core::{
@@ -26,11 +26,7 @@ pub(crate) async fn run_transcribe(
     let meta = fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
     anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
     let format = args.format.parse::<ExportFormat>()?;
-    let opts = render_opts(
-        args.max_chars_per_line,
-        args.max_words_per_line,
-        args.word_timestamps,
-    );
+    let opts = args.render.options();
     let output = args.output.take();
     let input = match &output {
         Some(path) if meta.is_file() => Some(check_output(file, path)?),

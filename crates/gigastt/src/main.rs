@@ -14,7 +14,7 @@ mod transcribe_cmd;
 mod v4_cli;
 mod v4_pack;
 use serve::ServeArgs;
-use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs};
+use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs, RenderArgs};
 use v4_cli::FamilyArgs;
 
 #[derive(Parser)]
@@ -283,17 +283,8 @@ struct TranscribeArgs {
     #[arg(short, long, env = "GIGASTT_OUTPUT")]
     output: Option<String>,
 
-    /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
-    #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
-    max_chars_per_line: Option<usize>,
-
-    /// Maximum words per subtitle/caption line (SRT/VTT) [default: 14]
-    #[arg(long, env = "GIGASTT_MAX_WORDS_PER_LINE")]
-    max_words_per_line: Option<usize>,
-
-    /// Include per-word timestamps in Markdown output
-    #[arg(long, env = "GIGASTT_WORD_TIMESTAMPS", default_value_t = false)]
-    word_timestamps: bool,
+    #[command(flatten)]
+    render: RenderArgs,
 
     /// Treat distinct left and right channels as separate speakers.
     #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
