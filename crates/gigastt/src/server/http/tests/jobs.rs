@@ -39,6 +39,7 @@ async fn test_invalid_job_options_never_enqueue_or_mask_earlier_errors() {
         (conflict, short_wav(), "conflicting_modes"),
         (&bad_format, short_wav(), "conflicting_modes"),
         (&bad_codec, short_wav(), "conflicting_modes"),
+        ("channels=splti", short_wav(), "invalid_channels"),
         ("codec=bad&format=bogus", short_wav(), "unsupported_codec"),
         ("codec=pcmu", short_wav(), "invalid_sample_rate"),
         (

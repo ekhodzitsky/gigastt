@@ -727,8 +727,8 @@ them in.
 
 `/v1/transcribe` accepts the following query parameters:
 
-- `channels` (optional, string) — use `split` to transcribe the left and right channels
-  as separate speakers (integer labels `0` and `1`). Defaults to mono mix.
+- `channels` — omit or use `mono` to mix channels. Use `split` on REST or Jobs
+  to label left and right as speakers `0` and `1`. File SSE accepts only mono.
 - `diarization` (optional, boolean) — set to `true` to request polyvoice speaker
   diarization. The mutual-exclusion check with `channels=split` treats `diarization=true`
   as an explicit request; returns `400` with code `conflicting_modes` if both are set.
@@ -973,12 +973,11 @@ Operators who want an explicit duration limit can start the server with
 `--max-audio-secs <N>` (env `GIGASTT_MAX_AUDIO_SECS`, default `0` = unlimited);
 audio longer than `N` seconds is rejected with `413 Payload Too Large` and code
 `audio_too_long` before any inference runs. `?vad=true` streams too — the VAD
-runs causally inside the window loop — so it carries no ceiling of its own,
-OGG/Opus uploads stream packet-wise like every other container,
-`POST /v1/transcribe/stream` (SSE) decodes on demand as it emits, and
-`?channels=split` streams as well: the stereo-vs-dual-mono decision is made in
-one pass and each channel is then decoded in windows — except on a VAD-enabled
-server, where it keeps the whole-buffer path. Speaker diarization and the
+runs causally inside the window loop and has no duration ceiling of its own.
+OGG/Opus uploads stream packet-wise and file SSE decodes on demand.
+For REST and Jobs, `?channels=split` distinguishes stereo from dual mono in
+one pass and decodes each channel in windows, except on a VAD-enabled
+server where it keeps the whole-buffer path. Speaker diarization and the
 raw telephony codecs still hold the whole decoded buffer in memory, so
 those paths always enforce a fixed
 ~30-minute safety ceiling regardless of `--max-audio-secs`, returning the same
@@ -995,6 +994,7 @@ mid-job.
 | 400 | `unsupported_codec` | Unknown `codec` query value (supported: `pcmu`, `pcma`, `g722`) |
 | 400 | `invalid_sample_rate` | `sample_rate` missing with `codec`, or outside the accepted range |
 | 400 | `conflicting_modes` | Both `channels=split` and `diarization=true` were requested |
+| 400 | `invalid_channels` | Unknown or empty `channels` value, or `split` on file SSE |
 | 404 | — (no JSON body) | `/v1/jobs/*` routes are not registered when `--enable-jobs` is off |
 | 404 | `job_not_found` | Unknown or expired job id |
 | 409 | `job_not_finished` | `GET /v1/jobs/{id}/result` called before the job is done |

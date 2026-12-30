@@ -57,20 +57,18 @@ async fn test_transcribe_invalid_format_before_pool_checkout() {
 }
 
 #[tokio::test]
-async fn test_transcribe_channels_split_diarization_conflict_returns_400() {
+async fn test_transcribe_rejects_invalid_channel_options() {
     let state = bare_state(test_engine());
-    let params = ExportParams {
-        channels: Some("split".into()),
-        diarization: Some(true),
-        ..ExportParams::default()
-    };
-    let resp = transcribe(State(state), Query(params), minimal_wav())
-        .await
-        .unwrap_err();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["code"], "conflicting_modes");
+    for (options, code) in [
+        ("channels=split&diarization=true", "conflicting_modes"),
+        ("channels=splti", "invalid_channels"),
+        ("channels=", "invalid_channels"),
+    ] {
+        let uri = format!("/?{options}").parse().unwrap();
+        let query = Query::try_from_uri(&uri).unwrap();
+        let result = transcribe(State(state.clone()), query, minimal_wav()).await;
+        assert_bad_query(result.unwrap_err(), code).await;
+    }
 }
 
 #[tokio::test]
@@ -128,23 +126,29 @@ async fn test_transcribe_stream_invalid_audio() {
 }
 
 #[tokio::test]
-async fn test_transcribe_stream_invalid_commit_policy_is_bad_request() {
-    let query = serde_json::from_value(serde_json::json!({"commit_policy":"unknown"})).unwrap();
-    let Err(error) = transcribe_stream(
-        State(bare_state(test_engine())),
-        axum::extract::Query(query),
-        Bytes::new(),
-    )
-    .await
-    else {
-        panic!("invalid policy must be rejected before audio decoding");
-    };
+async fn test_transcribe_stream_rejects_invalid_options_before_decoding() {
+    let state = bare_state(test_engine());
+    for (options, code) in [
+        ("commit_policy=unknown", "invalid_commit_policy"),
+        ("channels=split", "invalid_channels"),
+        ("channels=splti", "invalid_channels"),
+    ] {
+        let uri = format!("/?{options}").parse().unwrap();
+        let query = Query::try_from_uri(&uri).unwrap();
+        let request = transcribe_stream(State(state.clone()), query, Bytes::new());
+        let Err(error) = request.await else {
+            panic!("accepted {options}")
+        };
+        assert_bad_query(error, code).await;
+    }
+}
+
+async fn assert_bad_query(error: super::super::error::ApiError, code: &str) {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(error.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let body = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
     let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["code"], "invalid_commit_policy");
+    assert_eq!(payload["code"], code);
+    assert!(!payload["error"].as_str().unwrap().contains("splti"));
 }
 
 #[tokio::test]

@@ -339,10 +339,11 @@ paths:
           required: false
           schema:
             type: string
-            enum: [split]
+            enum: [mono, split]
           description: >-
             Use `split` to transcribe the left and right channels as separate
-            speakers (`speaker_0` and `speaker_1`). Defaults to mono mix.
+            speakers (labels `0` and `1`). Omit or use `mono` to mix.
+            Unsupported values return 400 with code invalid_channels.
         - name: diarization
           in: query
           required: false
@@ -508,6 +509,12 @@ paths:
         without native streaming or tentative output.
       operationId: transcribeStream
       parameters:
+        - name: channels
+          in: query
+          schema:
+            type: string
+            enum: [mono]
+          description: Omit or use mono. Other values including split return 400 invalid_channels.
         - name: commit_policy
           in: query
           required: false
@@ -1114,8 +1121,8 @@ components:
       in: query
       schema:
         type: string
-        enum: [split]
-      description: Transcribe left/right channels as separate speakers
+        enum: [mono, split]
+      description: Omit or use mono to mix. Use split for separate speakers. Other values return 400 invalid_channels.
     Diarization:
       name: diarization
       in: query
