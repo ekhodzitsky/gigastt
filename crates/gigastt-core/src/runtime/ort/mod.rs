@@ -11,3 +11,6 @@ pub use session::{OrtRuntime, OrtSession};
 
 #[cfg(v4_inference)]
 pub(crate) mod v4;
+
+#[cfg(test)]
+mod tests;
