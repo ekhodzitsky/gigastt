@@ -246,6 +246,25 @@ fn test_log_rss_does_not_panic() {
     log_rss();
 }
 
+#[cfg(feature = "ane")]
+#[test]
+fn test_model_variant_alone_does_not_claim_ane_selection() {
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        log_ane_backend(ModelVariant::Rnnt);
+        log_ane_backend(ModelVariant::E2eRnnt);
+    });
+    let text = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(text.matches("ANE support compiled").count(), 2, "{text}");
+    assert!(
+        !text.contains("active") && !text.contains("requested"),
+        "{text}"
+    );
+}
+
 #[test]
 fn test_build_vad_config_defaults_when_unset() {
     // Both overrides None → library defaults pass through untouched.
