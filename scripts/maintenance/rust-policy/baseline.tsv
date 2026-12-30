@@ -335,17 +335,7 @@ crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_fil
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_file_with_limit | 1	5
 crates/gigastt-core/src/inference/v4/engine/multilingual.rs | arguments | transcribe | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_with_gigaam_vad | 1	5
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | file lines | - | 1	671
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | forward | 1	78
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | load | 1	44
 crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | namespace_paths | 1	49
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | validate_runtime_dir | 1	52
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_artifact_hash_size_and_regular_file_are_required | 1	1
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_failed_attempt_cannot_reload_another_directory | 1	1
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_namespace_rejects_unknown_paths_without_loading | 1	1
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_status_c_layout_and_missing_symbol | 1	1
-crates/gigastt-core/src/inference/v4/frontend/mkl.rs | inline test | test_mkl_wrong_abi_and_runtime_version_are_rejected | 1	1
 crates/gigastt-core/src/inference/windows.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/inference/windows.rs | inline test | test_chunk_constants_sane | 1	1
 crates/gigastt-core/src/inference/windows.rs | inline test | test_chunk_window_samples_backend_aware | 1	1
@@ -743,7 +733,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	39601
+crates/gigastt-core | crate lines | - | 1	39570
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
