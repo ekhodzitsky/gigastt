@@ -7,6 +7,10 @@ fn flat_rows(labels: &[usize], classes: usize) -> Vec<f32> {
         .collect()
 }
 
+fn ids_and_frames(out: &V4CtcTranscription) -> Vec<(usize, usize)> {
+    out.tokens.iter().map(|t| (t.id, t.frame)).collect()
+}
+
 #[test]
 fn test_ctc_collapse_keeps_repetitions_separated_by_blank_and_literal_spaces() {
     let grid = V4FrameGrid::new(6400, 6400).unwrap();
@@ -16,11 +20,7 @@ fn test_ctc_collapse_keeps_repetitions_separated_by_blank_and_literal_spaces() {
     let output = interpret(&data, &vocab, TranscriptStyle::Raw, grid).unwrap();
     assert_eq!(output.text, "aa !!");
     assert_eq!(
-        output
-            .tokens
-            .iter()
-            .map(|t| (t.id, t.frame))
-            .collect::<Vec<_>>(),
+        ids_and_frames(&output),
         [(1, 0), (1, 3), (0, 4), (2, 6), (2, 8)]
     );
     assert_eq!(
@@ -49,14 +49,7 @@ fn test_ctc_valid_prefix_and_first_argmax_tie() {
     assert_eq!(output.text, " ");
     assert!(output.words.is_empty());
     assert_eq!(output.confidence, None);
-    assert_eq!(
-        output
-            .tokens
-            .iter()
-            .map(|t| (t.id, t.frame))
-            .collect::<Vec<_>>(),
-        [(0, 0)]
-    );
+    assert_eq!(ids_and_frames(&output), [(0, 0)]);
     assert_eq!(output.duration_s, 641.0 / 16000.0);
     assert!(interpret(&data[..4], &[' ', 'a', '!'], TranscriptStyle::E2e, grid).is_err());
     data[1] = f32::NAN;
