@@ -1,9 +1,9 @@
 //! Independently pinned, language-conditioned Multilingual-v2 streaming pack.
 
 #[cfg(v4_inference)]
-use super::multilingual::read_checked;
-use super::multilingual::{
-    FilePin, checked_bytes, open_regular, parse_external_index, verify_file,
+use super::multilingual::external::read_checked;
+use super::multilingual::external::{
+    FilePin, checked_bytes, read_index, read_manifest, verify_file,
 };
 use super::*;
 use crate::model::{
@@ -17,9 +17,6 @@ pub use abi::{
     MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES, MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
 };
 
-const MODEL: &str = "ai-sage/GigaAM-Multilingual-v2";
-const REVISION: &str = "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8";
-const CHECKPOINT: &str = "1ea6b24faa308791b02e6916450a63b2a2ff401a7d890e08deaf34fc2acfe869";
 const ABI: &str = "multilingual_v2_rnnt_streaming_split_v1";
 const STATE: &str = "multilingual_v2_zapformer_cache_v1";
 const INDEX_BYTES: u64 = 92_685;
@@ -94,8 +91,8 @@ pub const fn multilingual_streaming_graph_specs(
         Role::Frontend => Some((abi::FRONTEND_INPUTS, abi::FRONTEND_OUTPUTS)),
         Role::Step => Some((abi::STEP_INPUTS, abi::STEP_OUTPUTS)),
         Role::RawDecoder | Role::E2eDecoder => Some((abi::DECODER_INPUTS, abi::DECODER_OUTPUTS)),
-        Role::RawJoint => Some((abi::RAW_JOINT_INPUTS, abi::RAW_JOINT_OUTPUTS)),
-        Role::E2eJoint => Some((abi::E2E_JOINT_INPUTS, abi::E2E_JOINT_OUTPUTS)),
+        Role::RawJoint => Some((abi::JOINT_INPUTS, abi::RAW_JOINT_OUTPUTS)),
+        Role::E2eJoint => Some((abi::JOINT_INPUTS, abi::E2E_JOINT_OUTPUTS)),
         _ => None,
     }
 }
@@ -139,14 +136,18 @@ pub struct MultilingualStreamingPackDescriptor {
 impl MultilingualStreamingPackDescriptor {
     /// Parse a bounded manifest without loading model bytes.
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_with_names(text).map(|(descriptor, _)| descriptor)
+    }
+
+    fn parse_with_names(text: &str) -> Result<(Self, BTreeSet<String>)> {
         ensure!(
             text.len() as u64 <= MAX_DESCRIPTOR_BYTES,
             "Multilingual streaming manifest is too large"
         );
         let value: Self =
             toml::from_str(text).context("invalid Multilingual-v2 streaming manifest")?;
-        value.validate()?;
-        Ok(value)
+        let names = value.validate()?;
+        Ok((value, names))
     }
     fn validate(&self) -> Result<BTreeSet<String>> {
         ensure!(
@@ -161,9 +162,7 @@ impl MultilingualStreamingPackDescriptor {
             "unsupported Multilingual-v2 streaming profile"
         );
         ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
+            both_styles(&self.styles),
             "both Multilingual streaming styles are required"
         );
         ensure!(
@@ -171,16 +170,14 @@ impl MultilingualStreamingPackDescriptor {
                 && self.left_context_frames == V4_STREAMING_LEFT_CONTEXT_FRAMES,
             "unqualified Multilingual streaming context"
         );
-        let p = &self.provenance;
         ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL
-                && p.model_revision == REVISION
-                && p.checkpoint_sha256 == CHECKPOINT
-                && p.license == "MIT",
+            multilingual::qualified_provenance(&self.provenance),
             "unqualified Multilingual streaming provenance"
         );
+        self.validate_artifacts()
+    }
+
+    fn validate_artifacts(&self) -> Result<BTreeSet<String>> {
         ensure!(
             self.artifacts.len() == PINS.len(),
             "eleven Multilingual streaming artifacts required"
@@ -211,20 +208,9 @@ impl MultilingualStreamingPackDescriptor {
     fn identity(&self) -> String {
         let mut hash = Sha256::new();
         hash_field(&mut hash,b"gigastt/versioned-pack/schema-1/gigaam-multilingual-v2/rnnt/raw+e2e/streaming/fp32/cpu/conditioned-windowed-v1/160+320+640/left32/zapformer-4+100-v1");
-        for field in [
-            &self.provenance.source_repository,
-            &self.provenance.source_revision,
-            &self.provenance.model_repository,
-            &self.provenance.model_revision,
-            &self.provenance.checkpoint_sha256,
-            &self.provenance.license,
-        ] {
-            hash_field(&mut hash, field.as_bytes());
-        }
+        hash_provenance(&mut hash, &self.provenance);
         for (role, a) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &a.bytes.to_le_bytes());
-            hash_field(&mut hash, a.sha256.as_bytes());
+            hash_artifact(&mut hash, role.as_str(), a);
         }
         hash_field(&mut hash, &INDEX_BYTES.to_le_bytes());
         hash_field(&mut hash, INDEX_SHA256.as_bytes());
@@ -250,15 +236,14 @@ impl QualifiedMultilingualStreamingPack {
             "pack root must be a real directory"
         );
         let dir = dir.canonicalize()?;
-        let mut manifest = String::new();
-        open_regular(&dir.join(MANIFEST_FILE), MAX_DESCRIPTOR_BYTES)?
-            .take(MAX_DESCRIPTOR_BYTES + 1)
-            .read_to_string(&mut manifest)?;
-        let descriptor = MultilingualStreamingPackDescriptor::parse(&manifest)?;
-        let names = descriptor.validate()?;
-        let index = &descriptor.encoder_external_index;
-        let bytes = checked_bytes(&dir.join(&index.file), INDEX_BYTES, INDEX_SHA256)?;
-        let external = parse_external_index(&bytes, EXTERNAL_COUNT, EXTERNAL_BYTES, names)?;
+        let manifest = read_manifest(&dir)?;
+        let (descriptor, names) = MultilingualStreamingPackDescriptor::parse_with_names(&manifest)?;
+        let external = read_index(
+            &dir,
+            &descriptor.encoder_external_index,
+            names,
+            (EXTERNAL_COUNT, EXTERNAL_BYTES),
+        )?;
         for (role, a) in &descriptor.artifacts {
             verify_file(&dir.join(&a.file), a.bytes, &a.sha256).with_context(|| {
                 format!("invalid {} Multilingual streaming role", role.as_str())
@@ -348,5 +333,4 @@ impl VerifiedMultilingualStreamingGraph {
 }
 
 #[cfg(test)]
-#[path = "multilingual_streaming_tests.rs"]
 mod tests;

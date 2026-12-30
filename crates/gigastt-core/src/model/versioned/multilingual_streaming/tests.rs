@@ -1,7 +1,7 @@
 use super::*;
 
 const EXAMPLE: &str =
-    include_str!("../../../../../models/templates/gigaam-multilingual-v2-streaming.toml");
+    include_str!("../../../../../../models/templates/gigaam-multilingual-v2-streaming.toml");
 
 #[test]
 fn test_multilingual_streaming_descriptor_rejects_family_role_mode_and_index_conflicts() {
@@ -41,6 +41,17 @@ fn test_multilingual_stream_abi_distinct_language_and_cache_roles() {
     assert_eq!(i[5].shape, &[1, 32]);
     assert_eq!(MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES.len(), 4);
     assert_eq!(MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES.len(), 100);
+    for (input, shape) in i[6..].iter().zip(MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES) {
+        assert!(
+            input
+                .shape
+                .iter()
+                .copied()
+                .eq(shape.iter().map(|&dim| dim as i64)),
+            "{}",
+            input.name
+        );
+    }
     let (_, raw) = multilingual_streaming_graph_specs(Role::RawJoint).unwrap();
     let (_, e2e) = multilingual_streaming_graph_specs(Role::E2eJoint).unwrap();
     assert_eq!(raw[0].shape[3], 2027);

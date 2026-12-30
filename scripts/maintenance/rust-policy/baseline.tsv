@@ -35,16 +35,6 @@ crates/gigastt-core/src/inference/v4/frontend/mkl.rs | function lines | namespac
 crates/gigastt-core/src/lexicon.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotword_pairs_unit_weight | 1	1
 crates/gigastt-core/src/lexicon.rs | inline test | test_default_hotwords_non_empty_and_unique | 1	1
-crates/gigastt-core/src/model/versioned/multilingual.rs | file lines | - | 1	487
-crates/gigastt-core/src/model/versioned/multilingual.rs | function lines | multilingual_v2_abi | 1	47
-crates/gigastt-core/src/model/versioned/multilingual.rs | function lines | parse_external_index | 1	60
-crates/gigastt-core/src/model/versioned/multilingual.rs | function lines | validate | 1	57
-crates/gigastt-core/src/model/versioned/multilingual/tests.rs | function lines | multilingual_manifest_rejects_v4_and_rejects_misdeclared_index | 1	44
-crates/gigastt-core/src/model/versioned/multilingual_streaming.rs | function lines | validate | 1	60
-crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_missing_multilingual_native_pack_root_diagnostic | 1	1
-crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_stream_abi_distinct_language_and_cache_roles | 1	1
-crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_descriptor_rejects_family_role_mode_and_index_conflicts | 1	1
-crates/gigastt-core/src/model/versioned/multilingual_streaming_tests.rs | inline test | test_multilingual_streaming_exact_local_pack | 1	1
 crates/gigastt-core/src/protocol/native_v4.rs | arguments | with_evidence_confidence | 1	5
 crates/gigastt-core/src/punctuation/mod.rs | arguments | label_word_range | 1	5
 crates/gigastt-core/src/punctuation/mod.rs | file lines | - | 1	440
@@ -380,7 +370,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35681
+crates/gigastt-core | crate lines | - | 1	35602
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

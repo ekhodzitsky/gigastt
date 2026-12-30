@@ -1,8 +1,12 @@
 //! Independent trust profile for the exact full-context Multilingual-v2 split export.
 
 use super::*;
-use serde::de::{MapAccess, Visitor};
-use std::fs::{File, OpenOptions};
+pub(super) mod external;
+#[cfg(test)]
+use external::parse_external_index;
+#[cfg(any(test, v4_inference))]
+use external::read_checked;
+use external::{FilePin, checked_bytes, read_index, read_manifest, verify_file};
 
 const MODEL_REPOSITORY: &str = "ai-sage/GigaAM-Multilingual-v2";
 const MODEL_REVISION: &str = "c21483b5e185ff32f6fb2e2c801f92f4e7fbfee8";
@@ -51,30 +55,30 @@ const PINS: [ArtifactPin<'static>; 7] = [
     },
 ];
 
+const ENCODER_INPUTS: &[TensorSpec] = &[
+    tensor("audio_signal", F32, &[Batch, Fixed(64), MelFrames]),
+    tensor("length", I64, &[Batch]),
+    tensor("language_vector", F32, &[Batch, Fixed(32)]),
+];
+const ENCODER_OUTPUTS: &[TensorSpec] = &[
+    tensor("encoded", F32, &[Batch, Fixed(1024), Frames]),
+    tensor("encoded_len", I64, &[Batch]),
+];
+const JOINT_INPUTS: &[TensorSpec] = &[
+    tensor("enc", F32, &[Batch, Fixed(1024), Frames]),
+    tensor("dec", F32, &[Batch, Fixed(320), Fixed(1)]),
+];
+const COMMON: SplitAbi = SplitAbi {
+    encoder_channels: 1024,
+    max_symbols_per_step: 3,
+    encoder_inputs: ENCODER_INPUTS,
+    encoder_outputs: ENCODER_OUTPUTS,
+    joint_inputs: JOINT_INPUTS,
+    ..V4_RNNT_SPLIT_ABI
+};
 /// Semantic Multilingual-v2 tensor contract; raw and e2e have different blank
 /// and class IDs even though they share a single acoustic encoder.
 pub const fn multilingual_v2_abi(style: TranscriptStyle) -> &'static SplitAbi {
-    const ENCODER_INPUTS: &[TensorSpec] = &[
-        tensor("audio_signal", F32, &[Batch, Fixed(64), MelFrames]),
-        tensor("length", I64, &[Batch]),
-        tensor("language_vector", F32, &[Batch, Fixed(32)]),
-    ];
-    const ENCODER_OUTPUTS: &[TensorSpec] = &[
-        tensor("encoded", F32, &[Batch, Fixed(1024), Frames]),
-        tensor("encoded_len", I64, &[Batch]),
-    ];
-    const JOINT_INPUTS: &[TensorSpec] = &[
-        tensor("enc", F32, &[Batch, Fixed(1024), Frames]),
-        tensor("dec", F32, &[Batch, Fixed(320), Fixed(1)]),
-    ];
-    const COMMON: SplitAbi = SplitAbi {
-        encoder_channels: 1024,
-        max_symbols_per_step: 3,
-        encoder_inputs: ENCODER_INPUTS,
-        encoder_outputs: ENCODER_OUTPUTS,
-        joint_inputs: JOINT_INPUTS,
-        ..V4_RNNT_SPLIT_ABI
-    };
     const RAW: SplitAbi = SplitAbi {
         vocabulary_pieces: 2026,
         blank_id: 2026,
@@ -99,6 +103,10 @@ pub const fn multilingual_v2_abi(style: TranscriptStyle) -> &'static SplitAbi {
         TranscriptStyle::Raw => &RAW,
         TranscriptStyle::E2e => &E2E,
     }
+}
+
+pub(super) fn qualified_provenance(source: &PackProvenance) -> bool {
+    source.matches(MODEL_REPOSITORY, MODEL_REVISION, CHECKPOINT_SHA256)
 }
 
 /// Separately bounded explicit Multilingual-v2 manifest.
@@ -137,14 +145,18 @@ pub struct MultilingualV2PackDescriptor {
 impl MultilingualV2PackDescriptor {
     /// Parse and verify release declarations without opening large files.
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_with_names(text).map(|(descriptor, _)| descriptor)
+    }
+
+    fn parse_with_names(text: &str) -> Result<(Self, BTreeSet<String>)> {
         ensure!(
             text.len() as u64 <= MAX_DESCRIPTOR_BYTES,
             "Multilingual-v2 manifest is too large"
         );
         let descriptor: Self =
             toml::from_str(text).context("invalid Multilingual-v2 pack manifest")?;
-        descriptor.validate()?;
-        Ok(descriptor)
+        let names = descriptor.validate()?;
+        Ok((descriptor, names))
     }
 
     fn validate(&self) -> Result<BTreeSet<String>> {
@@ -159,21 +171,17 @@ impl MultilingualV2PackDescriptor {
             "unsupported Multilingual-v2 pack profile; require explicit full-context RNNT FP32 CPU"
         );
         ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
+            both_styles(&self.styles),
             "Multilingual-v2 pack requires distinct raw and e2e styles"
         );
-        let p = &self.provenance;
         ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL_REPOSITORY
-                && p.model_revision == MODEL_REVISION
-                && p.checkpoint_sha256 == CHECKPOINT_SHA256
-                && p.license == "MIT",
+            qualified_provenance(&self.provenance),
             "unqualified Multilingual-v2 source/checkpoint provenance"
         );
+        self.validate_artifacts()
+    }
+
+    fn validate_artifacts(&self) -> Result<BTreeSet<String>> {
         ensure!(
             self.artifacts.len() == PINS.len(),
             "expected seven Multilingual-v2 artifact roles"
@@ -209,148 +217,11 @@ impl MultilingualV2PackDescriptor {
         let mut hash = Sha256::new();
         hash_field(&mut hash, b"gigastt/versioned-pack/schema-1/gigaam-multilingual-v2/rnnt/raw+e2e/full-context/fp32/cpu/multilingual-v2-rnnt-split-v1");
         for (role, artifact) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &artifact.bytes.to_le_bytes());
-            hash_field(&mut hash, artifact.sha256.as_bytes());
+            hash_artifact(&mut hash, role.as_str(), artifact);
         }
         hash_field(&mut hash, INDEX_SHA256.as_bytes());
         hex_lower(&hash.finalize())
     }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct FilePin {
-    pub(super) bytes: u64,
-    pub(super) sha256: String,
-}
-
-pub(super) fn parse_external_index(
-    bytes: &[u8],
-    expected_count: usize,
-    expected_bytes: u64,
-    names: BTreeSet<String>,
-) -> Result<BTreeMap<String, FilePin>> {
-    struct IndexVisitor {
-        expected_count: usize,
-        expected_bytes: u64,
-        names: BTreeSet<String>,
-    }
-    impl<'de> Visitor<'de> for IndexVisitor {
-        type Value = BTreeMap<String, FilePin>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded map of unique external initializer basenames")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Self::Value, A::Error> {
-            use serde::de::Error as _;
-            let mut files = BTreeMap::new();
-            let mut bytes = 0u64;
-            while let Some((name, pin)) = map.next_entry::<String, FilePin>()? {
-                if files.len() >= self.expected_count
-                    || !valid_basename(&name)
-                    || !self.names.insert(name.to_ascii_lowercase())
-                    || pin.bytes == 0
-                    || !valid_digest(&pin.sha256)
-                {
-                    return Err(A::Error::custom(
-                        "invalid, duplicate, or excessive initializer declaration",
-                    ));
-                }
-                bytes = bytes
-                    .checked_add(pin.bytes)
-                    .filter(|&n| n <= self.expected_bytes)
-                    .ok_or_else(|| A::Error::custom("bounded initializer byte total exceeded"))?;
-                files.insert(name, pin);
-            }
-            if files.len() == self.expected_count && bytes == self.expected_bytes {
-                Ok(files)
-            } else {
-                Err(A::Error::custom(
-                    "unexpected initializer count or byte total",
-                ))
-            }
-        }
-    }
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let files = serde::Deserializer::deserialize_map(
-        &mut de,
-        IndexVisitor {
-            expected_count,
-            expected_bytes,
-            names,
-        },
-    )?;
-    de.end()?;
-    Ok(files)
-}
-
-pub(super) fn open_regular(path: &Path, max: u64) -> Result<File> {
-    let meta = std::fs::symlink_metadata(path).context("missing Multilingual-v2 pack file")?;
-    ensure!(
-        meta.is_file() && meta.len() <= max,
-        "pack file must be a bounded regular file"
-    );
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let opened = file.metadata()?;
-    ensure!(
-        opened.is_file() && opened.len() == meta.len(),
-        "pack file changed before opening"
-    );
-    Ok(file)
-}
-
-pub(super) fn checked_bytes(path: &Path, length: u64, digest: &str) -> Result<Vec<u8>> {
-    let file = open_regular(path, length)?;
-    ensure!(file.metadata()?.len() == length, "pack file size mismatch");
-    let limit = length.checked_add(1).context("pack file size overflow")?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(usize::try_from(limit)?)
-        .context("allocate verified pack bytes")?;
-    file.take(limit).read_to_end(&mut bytes)?;
-    let mut hash = Sha256::new();
-    hash.update(&bytes);
-    ensure!(
-        bytes.len() as u64 == length && hex_lower(&hash.finalize()) == digest,
-        "pack file changed or SHA-256 mismatch"
-    );
-    Ok(bytes)
-}
-
-#[cfg(any(test, v4_inference))]
-pub(super) fn read_checked(path: &Path, pin: &FilePin) -> Result<Vec<u8>> {
-    checked_bytes(path, pin.bytes, &pin.sha256)
-}
-
-pub(super) fn verify_file(path: &Path, bytes: u64, sha256: &str) -> Result<()> {
-    let file = open_regular(path, bytes)?;
-    ensure!(file.metadata()?.len() == bytes, "pack file size mismatch");
-    let mut reader = file.take(bytes.checked_add(1).context("pack file size overflow")?);
-    let mut hash = Sha256::new();
-    let mut buffer = [0u8; 64 * 1024];
-    let mut count = 0;
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        count += read as u64;
-        hash.update(&buffer[..read]);
-    }
-    ensure!(
-        count == bytes && hex_lower(&hash.finalize()) == sha256,
-        "pack file changed or SHA-256 mismatch"
-    );
-    Ok(())
 }
 
 /// A local Multilingual-v2 pack verified against the fixed release profile.
@@ -377,15 +248,14 @@ impl QualifiedMultilingualV2Pack {
         let dir = dir
             .canonicalize()
             .context("Multilingual-v2 pack directory is unavailable")?;
-        let mut manifest = String::new();
-        open_regular(&dir.join(MANIFEST_FILE), MAX_DESCRIPTOR_BYTES)?
-            .take(MAX_DESCRIPTOR_BYTES + 1)
-            .read_to_string(&mut manifest)?;
-        let descriptor = MultilingualV2PackDescriptor::parse(&manifest)?;
-        let names = descriptor.validate()?;
-        let index = &descriptor.encoder_external_index;
-        let data = checked_bytes(&dir.join(&index.file), INDEX_BYTES, INDEX_SHA256)?;
-        let external = parse_external_index(&data, EXTERNAL_COUNT, EXTERNAL_BYTES, names)?;
+        let manifest = read_manifest(&dir)?;
+        let (descriptor, names) = MultilingualV2PackDescriptor::parse_with_names(&manifest)?;
+        let external = read_index(
+            &dir,
+            &descriptor.encoder_external_index,
+            names,
+            (EXTERNAL_COUNT, EXTERNAL_BYTES),
+        )?;
         for (role, artifact) in &descriptor.artifacts {
             verify_file(&dir.join(&artifact.file), artifact.bytes, &artifact.sha256)
                 .with_context(|| format!("invalid Multilingual-v2 {} artifact", role.as_str()))?;
