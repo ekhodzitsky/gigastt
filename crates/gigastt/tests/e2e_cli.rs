@@ -205,10 +205,8 @@ fn cli_transcribe_to_file_srt_with_hotwords() {
     assert!(out.status.success(), "{out:?}");
     let body = std::fs::read_to_string(&outp).expect("srt output file");
     assert!(!body.trim().is_empty(), "srt file should not be empty");
-    assert_eq!(
-        String::from_utf8(stdout.stdout).unwrap().trim_end(),
-        body.trim_end()
-    );
+    let expected = String::from_utf8(stdout.stdout).unwrap();
+    assert_eq!(expected.trim_end(), body.trim_end());
 }
 
 fn assert_preflight_error(args: &[&str], exit: i32, expected: &[&str]) {
@@ -244,6 +242,10 @@ fn test_transcribe_invalid_paths_fail_before_model_setup() {
     assert_preflight_error(&args, 1, &["empty.wav is empty"]);
     args.push("--format=bogus");
     assert_preflight_error(&args, 1, &["unsupported export format"]);
+    for path in ["audio", "out/", "out/t.txt", "output.txt/t.txt"] {
+        let args = ["transcribe", FIXTURE, "--output", path];
+        assert_preflight_error(&args, 1, &["--output", path]);
+    }
     for cmd in ["transcribe-batch", "watch"] {
         for input in ["missing", "output.txt"] {
             let reason = ["failed to read directory", input];
@@ -261,8 +263,6 @@ fn test_transcribe_rejects_bad_format_before_model_setup() {
         assert_preflight_error(&[cmd, "audio", "out", "-f", "txt,bogus"], 1, &[reason]);
     }
 }
-
-// ─── no-model: quantize overwrite protection ────────────────────────────────
 
 #[cfg(feature = "quantize")]
 #[test]

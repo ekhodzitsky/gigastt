@@ -1,7 +1,7 @@
 //! Single-file input routing and rendering for the offline CLI.
 use super::OfflineEngineArgs;
 use crate::{TranscribeArgs, v4_cli::V4Selection};
-use anyhow::{Context, Error, Result};
+use anyhow::{Context, Error, Result, ensure};
 use gigastt_core::{
     error::GigasttError,
     export::ExportFormat,
@@ -11,10 +11,9 @@ use gigastt_core::{
     },
 };
 use same_file::Handle;
-use std::fs;
 use std::io::{ErrorKind::NotFound, Write, stdout};
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::{fs, path::Path};
 
 type RawCodec = (TelephonyCodec, u32);
 
@@ -27,7 +26,7 @@ pub(crate) async fn run_transcribe(
     }
     let file = args.file.as_str();
     let meta = fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
-    anyhow::ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
+    ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
     let format = args.format.parse::<ExportFormat>()?;
     let opts = args.render.options();
     let output = args.output.take();
@@ -36,7 +35,14 @@ pub(crate) async fn run_transcribe(
     let parse = |name| raw_codec(name, args.sample_rate);
     let raw = args.codec.as_deref().map(parse).transpose()?;
     let empty = meta.is_file() && meta.len() == 0;
-    anyhow::ensure!(!empty, "{file} is empty. Pass a non-empty recording.");
+    ensure!(!empty, "{file} is empty. Pass a non-empty recording.");
+    if let Some(path) = &output {
+        let directory = Path::new(path).is_dir() || path.ends_with(std::path::is_separator);
+        ensure!(!directory, "--output {path} needs a filename");
+        let parent = Path::new(path).parent().context("--output needs a file")?;
+        let valid = parent.as_os_str().is_empty() || parent.is_dir();
+        ensure!(valid, "--output {path} needs an existing parent directory");
+    }
     let rendered = format.render(&transcribe_file(args, raw).await?, &opts);
     if let Some(path) = output {
         write_output(&path, input, &rendered).with_context(|| format!("failed to write {path}"))?;
@@ -89,8 +95,7 @@ fn raw_codec(name: &str, sample_rate: Option<u32>) -> Result<RawCodec> {
 fn telephony_samples(file: &str, (codec, rate): RawCodec) -> Result<Vec<f32>> {
     let raw = fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
     let mut samples = audio::decode_telephony_raw(&raw, codec, rate)?;
-    // Match the historical PCM16 WAV round trip. Passing the raw f32 values
-    // directly changed 153 tokens on a nine-minute call.
+    // Keep PCM16 rounding. Direct f32 changed 153 tokens on a nine-minute call.
     audio::quantize_wav_pcm16_in_place(&mut samples);
     Ok(samples)
 }
@@ -104,9 +109,7 @@ fn stereo(engine: &Engine, file: &str, guard: &mut SessionTriplet) -> Result<Tra
         pair @ [_, _] => return Ok(engine.transcribe_channels(pair, guard)?),
         _ => "more than two channels",
     };
-    tracing::warn!(
-        "--stereo-speakers requested but {reason} detected; falling back to mono transcription"
-    );
+    tracing::warn!("--stereo-speakers: {reason} detected; falling back to mono");
     Ok(engine.transcribe_file(file, guard)?)
 }
 
@@ -149,21 +152,20 @@ struct OutputGuard {
 }
 
 fn check_output(file: &str, path: &str) -> Result<OutputGuard> {
-    let audio = Handle::from_path(file).with_context(|| format!("Cannot open {file}"))?;
-    let target = if Path::new(path).is_file() {
+    let mut pin = OutputGuard {
+        source: file.to_owned(),
+        audio: Handle::from_path(file).with_context(|| format!("Cannot open {file}"))?,
+        target: None,
+    };
+    if Path::new(path).is_file() {
         let out = Handle::from_path(path)
             .or_else(|_| Handle::from_file(fs::File::options().write(true).open(path)?))
             .with_context(|| format!("Cannot inspect --output {path}"))?;
-        anyhow::ensure!(out != audio, "--output {path} points to the input audio");
-        Some(out)
-    } else {
-        None
-    };
-    Ok(OutputGuard {
-        source: file.to_owned(),
-        audio,
-        target,
-    })
+        let alias = out == pin.audio;
+        ensure!(!alias, "--output {path} points to the input audio");
+        pin.target = Some(out);
+    }
+    Ok(pin)
 }
 
 fn write_output(path: &str, input: Option<OutputGuard>, text: &str) -> Result<()> {
@@ -188,13 +190,11 @@ fn write_output(path: &str, input: Option<OutputGuard>, text: &str) -> Result<()
         }
         Err(e) => return Err(e.into()),
     };
-    if input.as_ref().is_some_and(|g| g.audio == out) || current.as_ref() == Some(&out) {
-        anyhow::bail!("--output {path} points to the input audio");
-    }
+    let alias = input.as_ref().is_some_and(|g| g.audio == out) || current.as_ref() == Some(&out);
+    ensure!(!alias, "--output {path} points to the input audio");
     if out.as_file().metadata()?.is_file() {
-        if input.is_some_and(|g| g.target.as_ref() != Some(&out)) {
-            anyhow::bail!("--output {path} changed during transcription");
-        }
+        let changed = input.is_some_and(|g| g.target.as_ref() != Some(&out));
+        ensure!(!changed, "--output {path} changed during transcription");
         out.as_file().set_len(0)?;
     }
     Ok(out.as_file_mut().write_all(text.as_bytes())?)
