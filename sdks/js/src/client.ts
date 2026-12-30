@@ -188,10 +188,14 @@ export class GigasttClient {
     options: ClientOptions = {},
   ): Promise<GigasttClient> {
     if (options.signal?.aborted === true) throw abortError();
-    // Keep native selection fixed through reconnects, regardless of later
-    // mutations to the caller's options object.
-    const selected = options.nativeV4 === undefined ? options
+    // Validate the same rate we send, even if the caller later edits options.
+    const selected = options.nativeV4 === undefined ? { ...options }
       : { ...options, nativeV4: { ...options.nativeV4 } };
+    const rate = selected.sampleRate;
+    if (selected.nativeV4 === undefined && rate !== undefined &&
+        (!Number.isInteger(rate) || rate <= 0 || rate > 0xffffffff)) {
+      throw new ServerError({ code: "invalid_sample_rate", message: "sampleRate must be a positive uint32" });
+    }
     const client = new GigasttClient(nativeV4URL(url, selected), selected);
     client.registerAbortHandler();
     try {
@@ -456,6 +460,13 @@ export class GigasttClient {
         if (msg.type === "ready") {
           if (native !== undefined && !matchesNativeV4(msg, native)) {
             fail(nativeV4Mismatch());
+            return;
+          }
+          const rate = this.opts.sampleRate;
+          const rates = msg.supported_rates;
+          if (native === undefined && rate !== undefined && Array.isArray(rates) &&
+              rates.length > 0 && !rates.includes(rate)) {
+            fail(new ServerError({ code: "invalid_sample_rate", message: `Server does not support ${rate} Hz` }));
             return;
           }
           settled = true;

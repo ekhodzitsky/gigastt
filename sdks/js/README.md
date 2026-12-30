@@ -85,10 +85,10 @@ client.stop(); // ask the server to flush and emit the final transcript
 
 ## Behavior notes
 
-- **Configure first.** `connect` always sends a `configure` frame pinning
-  `protocol_version` (plus `sample_rate` / `diarization` when set) and resolves
-  only after the server's `ready`. A version mismatch rejects with a
-  `ServerError` whose `code` is `unsupported_protocol_version`.
+- **Configure first.** `connect` sends `configure` with `protocol_version` and any
+  requested rate and diarization, then waits for `ready`. An explicit rate outside
+  a nonempty `supported_rates` list rejects with `ServerError` code `invalid_sample_rate`
+  before `onReady`. A version mismatch rejects with `unsupported_protocol_version`.
 - **Stop requests completion.** `stop()` sends one terminal request; repeating
   it while that request is outstanding does not send another. Sending Stop
   successfully is not proof of finalization. The SDK never reconnects after

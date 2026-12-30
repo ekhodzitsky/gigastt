@@ -129,6 +129,56 @@ function withTimeout<T>(promise: Promise<T>, ms = 5000): Promise<T> {
 // ---------------------------------------------------------------------------
 
 describe("GigasttClient", () => {
+  it("rejects an unadvertised sample rate before Ready and without retry", async () => {
+    const disconnected = deferred<void>();
+    let ready = 0;
+    const options = {
+      sampleRate: 12000, reconnect: { minDelayMs: 1, maxAttempts: 1 },
+      handlers: { onReady: () => ready++ },
+    };
+    const server = await MockServer.create((ws) => {
+      ws.once("close", () => disconnected.resolve());
+      void expectConfigure(ws).then(() => {
+        options.sampleRate = 16000;
+        sendJson(ws, READY_PAYLOAD);
+      });
+    });
+    try {
+      await expect(GigasttClient.connect(server.url, options)).rejects.toMatchObject({
+        name: "ServerError", code: "invalid_sample_rate",
+      });
+      await withTimeout(disconnected.promise);
+      expect([ready, server.connections]).toEqual([0, 1]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity, 2 ** 32])("rejects invalid rate %s before dialing", async (sampleRate) => {
+    let opened = false;
+    await expect(GigasttClient.connect("ws://test.invalid", {
+      sampleRate, webSocketFactory: () => { opened = true; throw new Error("unexpected dial"); },
+    })).rejects.toMatchObject({ code: "invalid_sample_rate" });
+    expect(opened).toBe(false);
+  });
+
+  it("accepts legacy rate omissions and server-specific rates", async () => {
+    const lists = [undefined, [], [12000]];
+    const server = await MockServer.create((ws, n) => {
+      void expectConfigure(ws).then(() => {
+        sendJson(ws, { ...READY_PAYLOAD, supported_rates: lists[n - 1] });
+      });
+    });
+    try {
+      for (const _ of lists) {
+        const client = await GigasttClient.connect(server.url, { sampleRate: 12000 });
+        client.close();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("sends configure with protocol pinning and receives ready", async () => {
     const configureSeen = deferred<Record<string, unknown>>();
     const server = await MockServer.create((ws) => {
@@ -286,6 +336,29 @@ describe("GigasttClient", () => {
       expect(elapsed).toBeGreaterThanOrEqual(200);
 
       client.close();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("ends reconnect when the new server no longer supports the rate", async () => {
+    const closed = deferred<unknown>();
+    const server = await MockServer.create((ws, n) => {
+      void expectConfigure(ws).then(() => {
+        sendJson(ws, n === 1 ? READY_PAYLOAD : { ...READY_PAYLOAD, supported_rates: [8000] });
+        if (n === 1) void nextBinary(ws).then(() => ws.terminate());
+      });
+    });
+    try {
+      let ready = 0;
+      const client = await GigasttClient.connect(server.url, {
+        sampleRate: 16000,
+        reconnect: { minDelayMs: 1, maxAttempts: 2 },
+        handlers: { onReady: () => ready++, onClose: info => closed.resolve(info.error) },
+      });
+      client.sendPCM(new Int16Array(1));
+      await expect(withTimeout(closed.promise)).resolves.toMatchObject({ code: "invalid_sample_rate" });
+      expect([server.connections, ready, client.connected]).toEqual([2, 1, false]);
     } finally {
       await server.close();
     }
