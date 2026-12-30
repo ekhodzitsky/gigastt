@@ -292,7 +292,7 @@ fn test_v4_cancelled_slot_and_encoder_do_not_call_native() {
         panic!("cancelled encoder must not run")
     });
     assert!(matches!(
-        decode::encode_features(&encoder, vec![0.; 64], &grid, Some(&flag)),
+        decode::Encoder::Bilingual(&encoder).run(vec![0.; 64], &grid, Some(&flag)),
         Err(GigasttError::Cancelled)
     ));
     flag.store(false, Ordering::Relaxed);

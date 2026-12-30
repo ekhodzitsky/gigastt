@@ -126,9 +126,8 @@ impl Encoded {
         self
     }
     fn window(&self, pos: usize) -> Result<Tensor, GigasttError> {
-        // The upstream gather clamps to the physical final frame, not the
-        // valid final frame. The
-        // valid prefix is applied only when searching the joiner outputs.
+        // Gather through the physical tail, including padding. Only the
+        // valid prefix participates in token selection.
         let mut values = Vec::with_capacity(self.channels * WINDOW);
         for channel in self.data.chunks_exact(self.physical) {
             for offset in 0..WINDOW {
@@ -137,15 +136,6 @@ impl Encoded {
         }
         f32_tensor(&[1, self.channels, WINDOW], values)
     }
-}
-
-pub(in crate::inference::v4) fn encode_features(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    Encoder::Bilingual(session).run(values, grid, cancel)
 }
 
 pub(super) enum Encoder<'a> {

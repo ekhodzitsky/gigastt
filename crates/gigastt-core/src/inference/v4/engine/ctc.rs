@@ -269,7 +269,8 @@ impl V4CtcEngine {
         grid: &V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<Tensor, GigasttError> {
-        let encoded = decode::encode_features(self.encoder.as_ref(), values, grid, cancel)?;
+        let encoded =
+            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
         decode::f32_tensor(&[1, decode::CHANNELS, encoded.physical], encoded.data)
     }
 

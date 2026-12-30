@@ -278,7 +278,8 @@ impl V4Engine {
     ) -> Result<V4DualTranscription, GigasttError> {
         #[cfg(test)]
         let features = values.clone();
-        let encoded = decode::encode_features(self.encoder.as_ref(), values, &grid, cancel)?;
+        let encoded =
+            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
         let raw = self.raw.decode(&encoded, grid, cancel)?;
         let e2e = self.e2e.decode(&encoded, grid, cancel)?;
         decode::check_cancel(cancel)?;
@@ -312,7 +313,8 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
         let V4Features { values, grid, .. } = native_features(&self.frontend, input, cancel)?;
-        let encoded = decode::encode_features(self.encoder.as_ref(), values, &grid, cancel)?;
+        let encoded =
+            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
             TranscriptStyle::E2e => &self.e2e,
