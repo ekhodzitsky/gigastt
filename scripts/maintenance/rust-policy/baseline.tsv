@@ -47,19 +47,6 @@ crates/gigastt-core/src/inference/audio/aac/input.rs | function lines | compare_
 crates/gigastt-core/src/inference/audio/aac/input.rs | function lines | test_aac_classified_unsupported_m4a_rewinds_then_push_preserves_typed_error | 1	55
 crates/gigastt-core/src/inference/audio/aac/input.rs | inline test | test_aac_classified_unsupported_m4a_rewinds_then_push_preserves_typed_error | 1	1
 crates/gigastt-core/src/inference/audio/aac/input.rs | inline test | test_aac_known_streaming_file_bytes_id3_remove_duplicate_reads_seeks | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | file lines | - | 1	705
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | function lines | next_block | 1	87
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | function lines | strict_open | 1	56
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | function lines | test_legacy_matroska_aac_lc_without_asc | 1	91
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | function lines | test_matroska_aac_laced_block_padding_and_delay | 1	76
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | function lines | track_asc | 1	43
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_legacy_matroska_aac_lc_without_asc | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_matroska_aac_corrupt_header_crc_is_not_retried | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_matroska_aac_demux_selection_and_native_count | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_matroska_aac_laced_block_padding_and_delay | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_matroska_aac_late_crc_is_not_retried | 1	1
-crates/gigastt-core/src/inference/audio/aac/matroska.rs | inline test | test_matroska_aac_native_trim_integral_and_once | 1	1
 crates/gigastt-core/src/inference/audio/aac/probe.rs | function lines | probe_file | 1	44
 crates/gigastt-core/src/inference/audio/aac/probe.rs | inline test | test_aac_transport_classification_keeps_isobmff_priority_for_ambiguous_prefix | 1	1
 crates/gigastt-core/src/inference/audio/aac/probe.rs | inline test | test_aac_transport_classification_preserves_bare_id3_m4a_and_rewind | 1	1
@@ -522,7 +509,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	37361
+crates/gigastt-core | crate lines | - | 1	37136
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
