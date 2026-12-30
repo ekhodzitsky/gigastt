@@ -18,15 +18,11 @@ crates/gigastt-core/src/inference/audio/opus.rs | function lines | decode_opus_c
 crates/gigastt-core/src/inference/audio/opus/framing.rs | function lines | split_opus_packet | 1	127
 crates/gigastt-core/src/inference/audio/resample.rs | arguments | resample_with_cache | 1	5
 crates/gigastt-core/src/inference/audio/telephony.rs | arguments | decode_telephony_raw_bounded_with_abort | 1	5
-crates/gigastt-core/src/inference/audio/telephony.rs | function lines | decode_telephony_raw_bounded_with_abort | 1	54
 crates/gigastt-core/src/inference/audio/tests/opus.rs | file lines | - | 1	580
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | eager_opus_reference | 1	49
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_decode_audio_bytes_truncated_opus_headers_only_still_errors | 1	44
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opura_stereo_multiframe_matches_unsplit_packets | 1	56
 crates/gigastt-core/src/inference/audio/tests/opus.rs | function lines | test_opus_container_rate_tag_does_not_change_decoded_pcm | 1	95
-crates/gigastt-core/src/inference/audio/tests/telephony.rs | file lines | - | 1	556
-crates/gigastt-core/src/inference/audio/tests/telephony.rs | function lines | test_g726_wave_matches_independent_reference_and_streaming | 1	51
-crates/gigastt-core/src/inference/audio/tests/telephony.rs | function lines | test_raw_budget_uses_audio_rate_and_exact_sample_boundaries | 1	60
 crates/gigastt-core/src/inference/audio/unlace.rs | arguments | document_with_tracks | 1	5
 crates/gigastt-core/src/inference/audio/unlace.rs | file lines | - | 1	848
 crates/gigastt-core/src/inference/audio/unlace.rs | function lines | document_with_tracks | 1	52
@@ -460,7 +456,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	36324
+crates/gigastt-core | crate lines | - | 1	36301
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

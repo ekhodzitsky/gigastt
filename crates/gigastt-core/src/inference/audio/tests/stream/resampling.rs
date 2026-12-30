@@ -5,8 +5,7 @@ use super::*;
 /// input for the streaming-resample equivalence tests.
 pub(super) fn fixture_tone_pcm() -> Vec<i16> {
     let wav = include_bytes!("../../../../../tests/fixtures/telephony/tone_src.wav");
-    let data = crate::inference::audio::telephony::find_riff_chunk(wav, b"data")
-        .expect("fixture data chunk");
+    let data = find_riff_chunk(wav, b"data").expect("fixture data chunk");
     data.as_chunks::<2>()
         .0
         .iter()
@@ -247,4 +246,26 @@ pub(super) fn check_pcm16_passthrough() {
     for (c, raw) in [&pcm, &right].iter().enumerate() {
         assert_pcm16(&channels[c], raw, &format!("channel {c}"));
     }
+}
+
+/// Locate a RIFF chunk payload by 4-byte id, tolerating a truncated final
+/// chunk (clamped to the buffer end so decoders see the bytes that actually
+/// arrived). Test helper for fixtures that are not WAVE-decoded end-to-end.
+fn find_riff_chunk<'a>(data: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]> {
+    if data.len() < 12 {
+        return None;
+    }
+    let mut pos = 12usize;
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
+            as usize;
+        let start = pos + 8;
+        let end = start.saturating_add(size).min(data.len());
+        if id == want {
+            return Some(&data[start..end]);
+        }
+        pos = start.saturating_add(size).saturating_add(size & 1);
+    }
+    None
 }

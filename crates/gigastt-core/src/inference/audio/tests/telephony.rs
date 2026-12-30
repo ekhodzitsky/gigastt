@@ -1,30 +1,15 @@
 use super::*;
+#[cfg(feature = "file-decode")]
+mod fixtures;
+#[cfg(feature = "file-decode")]
+use crate::error::GigasttError;
+#[cfg(feature = "file-decode")]
+use fixtures::*;
 
 #[cfg(feature = "file-decode")]
 #[test]
 fn test_g726_wave_matches_independent_reference_and_streaming() {
-    use super::super::pcm_source::{ChannelSelect, PcmSource};
-    use bytes::Bytes;
-
-    let fixtures: [(&[u8], &[u8]); 4] = [
-        (
-            include_bytes!("../../../../tests/fixtures/telephony/g726_16k.wav"),
-            include_bytes!("../../../../tests/fixtures/telephony/g726_16k_reference.wav"),
-        ),
-        (
-            include_bytes!("../../../../tests/fixtures/telephony/g726_24k.wav"),
-            include_bytes!("../../../../tests/fixtures/telephony/g726_24k_reference.wav"),
-        ),
-        (
-            include_bytes!("../../../../tests/fixtures/telephony/g726_32k.wav"),
-            include_bytes!("../../../../tests/fixtures/telephony/g726_32k_reference.wav"),
-        ),
-        (
-            include_bytes!("../../../../tests/fixtures/telephony/g726_40k.wav"),
-            include_bytes!("../../../../tests/fixtures/telephony/g726_40k_reference.wav"),
-        ),
-    ];
-    for (encoded, reference) in fixtures {
+    for (encoded, reference) in G726 {
         // Both signals use the same production resampler; the reference PCM
         // was decoded independently by FFmpeg, never by the updated library.
         let expected = decode_audio_bytes(reference).unwrap();
@@ -34,22 +19,11 @@ fn test_g726_wave_matches_independent_reference_and_streaming() {
         let actual = decode_audio_bytes(encoded).unwrap();
         assert!(!actual.is_empty());
         assert_eq!(actual, expected);
-        assert_eq!(
-            PcmSource::from_bytes(Bytes::copy_from_slice(encoded), None, ChannelSelect::Mono)
-                .and_then(|s| s.drain_to_vec(None))
-                .unwrap(),
-            expected
-        );
-        let error = PcmSource::from_bytes(
-            Bytes::copy_from_slice(encoded),
-            Some(0.05),
-            ChannelSelect::Mono,
-        )
-        .and_then(|s| s.drain_to_vec(None))
-        .unwrap_err();
+        assert_eq!(stream(encoded, None).unwrap(), expected);
+        let error = stream(encoded, Some(0.05)).unwrap_err();
         assert!(matches!(
-            error.downcast_ref::<crate::error::GigasttError>(),
-            Some(crate::error::GigasttError::AudioTooLong { .. })
+            error.downcast_ref::<GigasttError>(),
+            Some(GigasttError::AudioTooLong { .. })
         ));
     }
 }
@@ -57,50 +31,31 @@ fn test_g726_wave_matches_independent_reference_and_streaming() {
 #[cfg(feature = "file-decode")]
 #[test]
 fn test_wave_ambiguous_0064_is_rejected_in_both_decode_paths() {
-    use super::super::pcm_source::{ChannelSelect, PcmSource};
-    use bytes::Bytes;
-
     // A 32 kbit/s header could mean G.726; interpreting it as G.722 would
     // silently return the wrong signal. Valid 64 kbit/s aliases are covered
     // by test_decode_audio_bytes_g722_wav_fallback.
     let wav = make_compressed_wav(0x0064, 8000, 4000, &[0x55; 80]);
-    for result in [
-        decode_audio_bytes(&wav),
-        PcmSource::from_bytes(Bytes::from(wav), None, ChannelSelect::Mono)
-            .and_then(|s| s.drain_to_vec(None)),
-    ] {
+    for result in [decode_audio_bytes(&wav), stream(&wav, None)] {
         assert!(result.is_err(), "ambiguous codec must not be guessed");
     }
 }
 
 #[test]
 fn test_telephony_codec_from_name() {
-    assert_eq!(
-        TelephonyCodec::from_name("pcmu"),
-        Some(TelephonyCodec::Pcmu)
-    );
-    assert_eq!(
-        TelephonyCodec::from_name("PCMU"),
-        Some(TelephonyCodec::Pcmu)
-    );
-    assert_eq!(
-        TelephonyCodec::from_name("ulaw"),
-        Some(TelephonyCodec::Pcmu)
-    );
-    assert_eq!(
-        TelephonyCodec::from_name("pcma"),
-        Some(TelephonyCodec::Pcma)
-    );
-    assert_eq!(
-        TelephonyCodec::from_name("alaw"),
-        Some(TelephonyCodec::Pcma)
-    );
-    assert_eq!(
-        TelephonyCodec::from_name("G722"),
-        Some(TelephonyCodec::G722)
-    );
-    assert_eq!(TelephonyCodec::from_name("g729"), None);
-    assert_eq!(TelephonyCodec::from_name(""), None);
+    use TelephonyCodec::*;
+    for (name, codec) in [
+        ("pcmu", Pcmu),
+        ("PCMU", Pcmu),
+        ("ulaw", Pcmu),
+        ("pcma", Pcma),
+        ("alaw", Pcma),
+        ("G722", G722),
+    ] {
+        assert_eq!(TelephonyCodec::from_name(name), Some(codec));
+    }
+    for unknown in ["g729", ""] {
+        assert_eq!(TelephonyCodec::from_name(unknown), None);
+    }
 }
 
 #[test]
@@ -131,29 +86,7 @@ fn test_decode_telephony_raw_pcmu_roundtrip() {
         "unexpected decoded length {}",
         decoded.len()
     );
-    // G.711 is lossy but near-transparent: compare against the source
-    // (resampled) with a loose bound instead of the raw encoded bytes.
-    let expected = resample(
-        &source
-            .iter()
-            .map(|&s| f32::from(s) / 32768.0)
-            .collect::<Vec<_>>(),
-        SampleRate(8000),
-        SampleRate(16000),
-    )
-    .unwrap();
-    let n = decoded.len().min(expected.len());
-    let mse: f64 = decoded[..n]
-        .iter()
-        .zip(&expected[..n])
-        .map(|(a, b)| f64::from((a - b) * (a - b)))
-        .sum::<f64>()
-        / n as f64;
-    assert!(
-        mse.sqrt() < 0.02,
-        "G.711 μ-law roundtrip RMSE {}",
-        mse.sqrt()
-    );
+    assert_pcmu_quality(&source, &decoded);
 }
 
 #[cfg(feature = "file-decode")]
@@ -174,12 +107,7 @@ fn test_decode_telephony_raw_g722_roundtrip() {
     // 1 s of 16 kHz tone natively; G.722 output stays at its native 16 kHz.
     // Miri uses a tenth of a second. The QMF delay and the RMSE bound are the
     // same either way.
-    let n = if cfg!(miri) { 1_600 } else { 16_000 };
-    let source: Vec<i16> = (0..n)
-        .map(|i| ((i as f32 * 0.03).sin() * 10000.0) as i16)
-        .collect();
-    let mut encoder = audio_codec::g722::G722Encoder::new();
-    let encoded = encode_telephony(&mut encoder, &source);
+    let (source, encoded) = g722_tone();
     assert_eq!(encoded.len(), source.len() / 2, "64 kbit/s over 16 kHz");
     let decoded = decode_telephony_raw(&encoded, TelephonyCodec::G722, 8000).unwrap();
     assert_eq!(decoded.len(), source.len(), "G.722 stays at native 16 kHz");
@@ -209,36 +137,14 @@ fn test_decode_telephony_raw_invalid_rate_errors() {
 #[test]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_decode_audio_bytes_g711_alaw_wav() {
-    // G.711 A-law in WAV (tag 0x0006) is decoded by ryf.
-    let source = test_tone_8k(8000);
-    let mut encoder = audio_codec::pcma::PcmaEncoder::new();
-    let encoded = encode_telephony(&mut encoder, &source);
-    let wav = make_compressed_wav(0x0006, 8000, 8000, &encoded);
-    let decoded = decode_audio_bytes(&wav).unwrap();
-    assert!(
-        decoded.len() > 12_000 && decoded.len() <= 16_000,
-        "unexpected decoded length {}",
-        decoded.len()
-    );
-    assert!(decoded.iter().all(|s| s.is_finite()));
+    check_g711_wave(0x0006, audio_codec::pcma::PcmaEncoder::new());
 }
 
 #[cfg(feature = "file-decode")]
 #[test]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_decode_audio_bytes_g711_mulaw_wav() {
-    // G.711 μ-law in WAV (tag 0x0007), same ryf WAVE path.
-    let source = test_tone_8k(8000);
-    let mut encoder = audio_codec::pcmu::PcmuEncoder::new();
-    let encoded = encode_telephony(&mut encoder, &source);
-    let wav = make_compressed_wav(0x0007, 8000, 8000, &encoded);
-    let decoded = decode_audio_bytes(&wav).unwrap();
-    assert!(
-        decoded.len() > 12_000 && decoded.len() <= 16_000,
-        "unexpected decoded length {}",
-        decoded.len()
-    );
-    assert!(decoded.iter().all(|s| s.is_finite()));
+    check_g711_wave(0x0007, audio_codec::pcmu::PcmuEncoder::new());
 }
 
 #[cfg(feature = "file-decode")]
@@ -247,12 +153,7 @@ fn test_decode_audio_bytes_g722_wav_fallback() {
     // G.722-in-WAV (tags 0x0064 / 0x0065 / 0x028F) is decoded by ryf
     // and produces 2 samples per encoded byte at native 16 kHz.
     // One second natively. A tenth of a second is the same codec path under Miri.
-    let n = if cfg!(miri) { 1_600 } else { 16_000 };
-    let source: Vec<i16> = (0..n)
-        .map(|i| ((i as f32 * 0.03).sin() * 10000.0) as i16)
-        .collect();
-    let mut encoder = audio_codec::g722::G722Encoder::new();
-    let encoded = encode_telephony(&mut encoder, &source);
+    let (source, encoded) = g722_tone();
     for tag in [0x0064u16, 0x0065, 0x028F] {
         let wav = make_compressed_wav(tag, 16000, 8000, &encoded);
         let decoded = decode_audio_bytes(&wav)
@@ -298,40 +199,8 @@ fn test_wave_g722_malformed_inputs() {
 )]
 #[cfg(feature = "file-decode")]
 fn test_decode_audio_bytes_g722_wav_ffmpeg_fixture_matches_reference() {
-    // Independent-reference verification: `g722_tone.wav` was ENCODED by
-    // ffmpeg (libavcodec G.722, tag 0x028F) and `g722_tone_ffmpeg.pcm` is
-    // ffmpeg's own DECODE of it (see scripts/fixtures/generate_telephony_fixtures.sh).
-    // Our ryf G.722 decode is compared against ffmpeg's decode, so the
-    // fixed-point port is validated against a second implementation rather
-    // than against itself. Tolerance: RMSE below 1% of full scale.
-    let wav = include_bytes!("../../../../tests/fixtures/telephony/g722_tone.wav");
-    let reference_pcm = include_bytes!("../../../../tests/fixtures/telephony/g722_tone_ffmpeg.pcm");
-    let ours = decode_audio_bytes(wav).expect("ffmpeg G.722 WAV must decode");
-    let reference: Vec<f32> = reference_pcm
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| f32::from(i16::from_le_bytes(*c)) / 32768.0)
-        .collect();
-    assert_eq!(
-        ours.len(),
-        reference.len(),
-        "sample count must match ffmpeg's decode exactly"
-    );
-    let mse: f64 = ours
-        .iter()
-        .zip(reference.iter())
-        .map(|(a, b)| {
-            let d = f64::from(a - b);
-            d * d
-        })
-        .sum::<f64>()
-        / ours.len() as f64;
-    assert!(
-        mse.sqrt() < 0.01,
-        "G.722 decode diverged from ffmpeg reference: RMSE {}",
-        mse.sqrt()
-    );
+    let (ours, reference) = g722_reference();
+    assert_g722_reference(&ours, &reference);
 }
 
 #[cfg(feature = "file-decode")]
@@ -395,53 +264,31 @@ fn test_raw_budget_uses_audio_rate_and_exact_sample_boundaries() {
         (TelephonyCodec::G722, 8000, 8000),
         (TelephonyCodec::G722, 16000, 8000),
     ] {
-        let data = vec![0xff; bytes_per_second];
-        let exact =
-            decode_telephony_raw_bounded_with_abort(&data, codec, rate, Some(1.0), None).unwrap();
-        let legacy = decode_telephony_raw(&data, codec, rate).unwrap();
-        assert_eq!(exact, legacy);
-        for (length, limit) in [
-            (bytes_per_second + 1, 1.0),
-            (bytes_per_second, f64::from_bits(1.0f64.to_bits() - 1)),
-        ] {
-            let err = decode_telephony_raw_bounded_with_abort(
+        let decode = |length, limit| {
+            decode_telephony_raw_bounded_with_abort(
                 &vec![0xff; length],
                 codec,
                 rate,
                 Some(limit),
                 None,
             )
-            .unwrap_err();
+        };
+        let legacy = decode_telephony_raw(&vec![0xff; bytes_per_second], codec, rate).unwrap();
+        assert_eq!(decode(bytes_per_second, 1.0).unwrap(), legacy);
+        for (length, limit) in [
+            (bytes_per_second + 1, 1.0),
+            (bytes_per_second, f64::from_bits(1.0f64.to_bits() - 1)),
+        ] {
+            let error = decode(length, limit).unwrap_err();
             assert!(matches!(
-                err.downcast_ref::<crate::error::GigasttError>(),
-                Some(crate::error::GigasttError::AudioTooLong { .. })
+                error.downcast_ref::<GigasttError>(),
+                Some(GigasttError::AudioTooLong { .. })
             ));
         }
-        // G.722's 8 kHz hint is an RTP clock: one byte still decodes two
-        // 16 kHz samples, so a one-sample budget cannot admit one byte.
+        // G.722 emits two 16 kHz samples per byte even with an 8 kHz RTP clock.
         if codec == TelephonyCodec::G722 {
-            assert!(
-                decode_telephony_raw_bounded_with_abort(
-                    &[0xff],
-                    codec,
-                    rate,
-                    Some(1.0 / 16000.0),
-                    None
-                )
-                .is_err()
-            );
-            assert_eq!(
-                decode_telephony_raw_bounded_with_abort(
-                    &[0xff],
-                    codec,
-                    rate,
-                    Some(2.0 / 16000.0),
-                    None
-                )
-                .unwrap()
-                .len(),
-                2
-            );
+            assert!(decode(1, 1.0 / 16000.0).is_err());
+            assert_eq!(decode(1, 2.0 / 16000.0).unwrap().len(), 2);
         }
     }
 }
@@ -505,8 +352,8 @@ fn test_raw_decode_cancels_before_codec_and_between_resampling_stages() {
         )
         .unwrap_err();
         assert!(matches!(
-            error.downcast_ref::<crate::error::GigasttError>(),
-            Some(crate::error::GigasttError::Cancelled)
+            error.downcast_ref::<GigasttError>(),
+            Some(GigasttError::Cancelled)
         ));
     }
     let error = decode_telephony_raw_bounded_with_abort(
@@ -518,28 +365,15 @@ fn test_raw_decode_cancels_before_codec_and_between_resampling_stages() {
     )
     .unwrap_err();
     assert!(matches!(
-        error.downcast_ref::<crate::error::GigasttError>(),
-        Some(crate::error::GigasttError::Cancelled)
+        error.downcast_ref::<GigasttError>(),
+        Some(GigasttError::Cancelled)
     ));
 }
 
 #[cfg(feature = "file-decode")]
 #[test]
 fn test_fixture_mulaw_encoder_preserves_independent_codepoints() {
-    // FFmpeg decoded every mu-law byte (0..=255) into this independent PCM
-    // reference. Both zero codes decode to zero, whose canonical encoding is FF.
-    let reference =
-        include_bytes!("../../../../tests/fixtures/telephony/pcmu_codepoints_ffmpeg.pcm");
-    assert_eq!(reference.len(), 256 * 2);
-    let pcm: Vec<i16> = reference
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|&pair| i16::from_le_bytes(pair))
-        .collect();
-    let canonical: Vec<u8> = (0..=u8::MAX)
-        .map(|code| if code == 0x7f { 0xff } else { code })
-        .collect();
+    let (pcm, canonical) = mulaw_codepoints();
     let encoded = encode_telephony(&mut audio_codec::pcmu::PcmuEncoder::new(), &pcm);
     assert_eq!(
         encoded, canonical,
