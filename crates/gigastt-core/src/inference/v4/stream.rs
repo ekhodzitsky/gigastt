@@ -385,6 +385,7 @@ impl MultilingualV2StreamingSession {
 }
 
 #[cfg(all(test, not(miri)))]
+#[path = "stream/tests/oracle/mod.rs"]
 mod oracle;
 #[cfg(all(test, not(miri)))]
 mod tests;
