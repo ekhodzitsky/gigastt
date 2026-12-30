@@ -100,23 +100,23 @@ pub(super) fn segments(probs: &[f32], samples: usize) -> Result<Vec<GigaamVadSeg
         }
     }
 
-    let mut groups: Vec<(usize, usize)> = Vec::new();
-    for q in 0..unmerged.len() {
-        if let Some((_, last)) = groups.last_mut()
-            && unmerged[q].0 - unmerged[*last].1 <= MERGE_GAP + 1e-9
-        {
-            *last = q;
-        } else {
-            groups.push((q, q));
-        }
+    let mut plan = Vec::new();
+    for group in unmerged.chunk_by(|left, right| right.0 - left.1 <= MERGE_GAP + 1e-9) {
+        append_group(&mut plan, group, samples)?;
     }
+    Ok(plan)
+}
 
-    let mut plan: Vec<GigaamVadSegment> = Vec::new();
+fn append_group(
+    plan: &mut Vec<GigaamVadSegment>,
+    group: &[(f64, f64)],
+    samples: usize,
+) -> Result<()> {
     let mut add = |start: f64, end: f64| -> Result<()> {
         let start = (start * RATE as f64).round_ties_even() as usize;
         let end = (end * RATE as f64).round_ties_even() as usize;
         ensure!(
-            plan.last().is_none_or(|p| p.samples().end <= start)
+            plan.last().is_none_or(|p| p.end <= start)
                 && start < end
                 && end <= samples
                 && end - start <= MAX_SEGMENT_SAMPLES,
@@ -125,30 +125,33 @@ pub(super) fn segments(probs: &[f32], samples: usize) -> Result<Vec<GigaamVadSeg
         plan.push(GigaamVadSegment { start, end });
         Ok(())
     };
-    for (i, j) in groups {
-        let mut start = (unmerged[i].0 - PAD).max(0.0);
-        let end = (unmerged[j].1 + PAD).min(duration);
-        let mut k = i;
-        while end - start > MAX_SEGMENT_SECONDS + 1e-9 {
-            // Match the author's tuple-max: pause, midpoint, then later index.
-            let mut best: Option<(f64, f64, usize)> = None;
-            for m in k..j {
-                let left = unmerged[m].1;
-                let right = unmerged[m + 1].0;
-                let middle = (left + right) / 2.0;
-                if middle - start > MAX_SEGMENT_SECONDS + 1e-9 {
-                    break;
-                }
-                let item = (right - left, middle, m);
-                if best.is_none_or(|b| item > b) {
-                    best = Some(item);
-                }
-            }
-            let (_, middle, m) = best.context("no duration-safe VAD split")?;
-            add(start, middle)?;
-            (start, k) = (middle, m + 1);
-        }
-        add(start, end)?;
+    let mut start = (group[0].0 - PAD).max(0.0);
+    let end = (group[group.len() - 1].1 + PAD).min(samples as f64 / RATE as f64);
+    let mut remaining = group;
+    while end - start > MAX_SEGMENT_SECONDS + 1e-9 {
+        let (middle, next) = pause_split(remaining, start)?;
+        add(start, middle)?;
+        start = middle;
+        remaining = &remaining[next..];
     }
-    Ok(plan)
+    add(start, end)
+}
+
+fn pause_split(group: &[(f64, f64)], start: f64) -> Result<(f64, usize)> {
+    // Match the author's tuple-max: pause, midpoint, then later index.
+    let mut best = None;
+    for (i, pair) in group.windows(2).enumerate() {
+        let left = pair[0].1;
+        let right = pair[1].0;
+        let middle = (left + right) / 2.0;
+        if middle - start > MAX_SEGMENT_SECONDS + 1e-9 {
+            break;
+        }
+        let item = (right - left, middle, i + 1);
+        if best.is_none_or(|b| item > b) {
+            best = Some(item);
+        }
+    }
+    let (_, middle, next) = best.context("no duration-safe VAD split")?;
+    Ok((middle, next))
 }

@@ -16,25 +16,31 @@ pub(in crate::inference::v4) fn local_env(name: &str) -> Result<PathBuf> {
         .map(PathBuf::from)
 }
 
-pub(in crate::inference::v4) fn local_json(path: &Path) -> Result<Value> {
-    serde_json::from_slice(&fs::read(path)?).context("parse local oracle")
+pub(in crate::inference::v4) fn local_json(name: &str) -> Result<Value> {
+    serde_json::from_slice(&fs::read(local_env(name)?)?).context("parse local oracle")
+}
+
+pub(in crate::inference::v4) fn write_json(path: PathBuf, data: &Value) -> Result<()> {
+    fs::write(path, serde_json::to_vec_pretty(data)?)?;
+    Ok(())
+}
+
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    crate::sha256::hex_lower(&Sha256::digest(bytes))
 }
 
 pub(in crate::inference::v4) fn local_pcm(asset: &Value) -> Result<Vec<f32>> {
-    let path = Path::new(
-        asset["path"]
-            .as_str()
-            .context("missing float32 asset path")?,
-    );
+    let path = asset["path"]
+        .as_str()
+        .context("missing float32 asset path")?;
     let bytes = fs::read(path)?;
     ensure!(
         asset["bytes"].as_u64() == Some(bytes.len() as u64),
         "float32 asset size"
     );
-    let mut h = crate::sha256::Sha256::new();
-    h.update(&bytes);
     ensure!(
-        asset["sha256"].as_str() == Some(crate::sha256::hex_lower(&h.finalize()).as_str()),
+        asset["sha256"].as_str() == Some(digest(&bytes).as_str()),
         "float32 asset SHA-256"
     );
     let (raw, rem) = bytes.as_chunks::<4>();
@@ -48,20 +54,17 @@ pub(in crate::inference::v4) fn local_pcm(asset: &Value) -> Result<Vec<f32>> {
 }
 
 fn equal_bins(actual: &[f32], expected: &[f32]) -> bool {
-    actual.len() == expected.len()
-        && actual.iter().zip(expected).all(|(&a, &b)| {
-            let bin = |x: f32| {
-                let x = f64::from(x);
-                if x >= 0.5 {
-                    2
-                } else if x < 0.35 {
-                    0
-                } else {
-                    1
-                }
-            };
-            bin(a) == bin(b)
-        })
+    let bin = |&x: &f32| {
+        let x = f64::from(x);
+        if x >= 0.5 {
+            2
+        } else if x < 0.35 {
+            0
+        } else {
+            1
+        }
+    };
+    actual.iter().map(bin).eq(expected.iter().map(bin))
 }
 
 fn numerical(actual: &[f32], wanted: &[f32], kind: &str) -> Result<Value> {
@@ -104,41 +107,29 @@ fn numerical(actual: &[f32], wanted: &[f32], kind: &str) -> Result<Value> {
     )
 }
 
-fn write_f32(path: &Path, data: &[f32]) -> Result<Value> {
-    let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
-    fs::write(path, &bytes)?;
-    let mut h = crate::sha256::Sha256::new();
-    h.update(&bytes);
-    Ok(json!({"path":path,"bytes":bytes.len(),"sha256":crate::sha256::hex_lower(&h.finalize())}))
+fn pcm_bytes(data: &[f32]) -> Vec<u8> {
+    data.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-fn qualified_row(
-    actual: &Scored,
-    segments: &[GigaamVadSegment],
-    reference: &Value,
-    out: &Path,
-) -> Result<Value> {
-    let windows = reference["windows"]
-        .as_array()
-        .context("reference windows")?;
-    ensure!(
-        actual.trace.len() == windows.len(),
-        "VAD forward schedule mismatch"
-    );
-    let n = reference["samples"].as_u64().context("source samples")? as usize;
-    let actual_speech =
-        segmentation::speech_intervals(&actual.probabilities, n as f64 / RATE as f64);
-    let speech_samples: Vec<_> = actual_speech
-        .iter()
-        .map(|(s, e)| {
-            [
-                (s * RATE as f64).round_ties_even() as usize,
-                (e * RATE as f64).round_ties_even() as usize,
-            ]
-        })
-        .collect();
-    let segment_samples: Vec<_> = segments.iter().map(|s| [s.start, s.end]).collect();
+fn write_f32(path: &Path, data: &[f32]) -> Result<Value> {
+    let bytes = pcm_bytes(data);
+    fs::write(path, &bytes)?;
+    Ok(json!({"path":path,"bytes":bytes.len(),"sha256":digest(&bytes)}))
+}
 
+fn sample_bounds(speech: &[(f64, f64)]) -> Vec<[usize; 2]> {
+    let sample = |s: f64| (s * RATE as f64).round_ties_even() as usize;
+    speech
+        .iter()
+        .map(|&(a, b)| [sample(a), sample(b)])
+        .collect()
+}
+
+fn sample_ranges(plan: &[GigaamVadSegment]) -> Vec<[usize; 2]> {
+    plan.iter().map(|s| [s.start, s.end]).collect()
+}
+
+fn compare_windows(actual: &Scored, windows: &[Value], out: &Path) -> Result<(bool, Vec<Value>)> {
     let mut pass = true;
     let mut samples = Vec::new();
     for (i, (trace, expected)) in actual.trace.iter().zip(windows).enumerate() {
@@ -167,21 +158,53 @@ fn qualified_row(
             "mel":write_f32(&out.join(format!("w{i:02}.mel.f32le")),&trace.mel)?,
             "logits":write_f32(&out.join(format!("w{i:02}.logits.f32le")),&trace.logits)?}));
     }
+    Ok((pass, samples))
+}
+
+fn compare_lane(
+    probs: &[f32],
+    r: &Value,
+    speech: &[[usize; 2]],
+    segments: &[[usize; 2]],
+) -> Result<Value> {
+    let want = local_pcm(&r["arrays"]["assembled_probabilities"])?;
+    let bins = equal_bins(probs, &want);
+    let numerics = numerical(probs, &want, "probabilities")?;
+    let exact = r["speech_samples"] == json!(speech) && r["segment_samples"] == json!(segments);
+    let pass = numerics["pass"] == true && bins && exact;
+    Ok(json!({"pass":pass,"probabilities":numerics,
+        "exact_threshold_bins":bins,"exact_sample_boundaries":exact}))
+}
+
+fn qualified_row(
+    actual: &Scored,
+    segments: &[GigaamVadSegment],
+    reference: &Value,
+    out: &Path,
+) -> Result<Value> {
+    let windows = reference["windows"]
+        .as_array()
+        .context("reference windows")?;
+    ensure!(
+        actual.trace.len() == windows.len(),
+        "VAD forward schedule mismatch"
+    );
+    let n = reference["samples"].as_u64().context("source samples")? as usize;
+    let actual_speech =
+        segmentation::speech_intervals(&actual.probabilities, n as f64 / RATE as f64);
+    let speech_samples = sample_bounds(&actual_speech);
+    let segment_samples = sample_ranges(segments);
+    let (mut pass, samples) = compare_windows(actual, windows, out)?;
     let mut lanes = serde_json::Map::new();
     for lane in ["author", "ort"] {
-        let r = &reference["results"][lane];
-        let want = local_pcm(&r["arrays"]["assembled_probabilities"])?;
-        let bins = equal_bins(&actual.probabilities, &want);
-        let numerics = numerical(&actual.probabilities, &want, "probabilities")?;
-        let exact = r["speech_samples"] == json!(speech_samples)
-            && r["segment_samples"] == json!(segment_samples);
-        let metrics_pass = numerics["pass"] == true && bins && exact;
-        pass &= metrics_pass;
-        lanes.insert(
-            lane.into(),
-            json!({"pass":metrics_pass,
-            "probabilities":numerics,"exact_threshold_bins":bins,"exact_sample_boundaries":exact}),
-        );
+        let report = compare_lane(
+            &actual.probabilities,
+            &reference["results"][lane],
+            &speech_samples,
+            &segment_samples,
+        )?;
+        pass &= report["pass"] == true;
+        lanes.insert(lane.into(), report);
     }
     Ok(
         json!({"pass":pass,"id":reference["id"],"comparison_batch_size":reference["batch_size"],
@@ -194,7 +217,7 @@ fn qualified_row(
 #[test]
 #[ignore = "private predeclared author probability fixtures; model-free"]
 fn test_gigaam_vad_pure_matches_all_fixed_author_boundaries() -> Result<()> {
-    let input = local_json(&local_env("GIGASTT_VAD_TEST_PURE")?)?;
+    let input = local_json("GIGASTT_VAD_TEST_PURE")?;
     let cases = input["cases"]
         .as_array()
         .context("missing pure VAD cases")?;
@@ -205,31 +228,19 @@ fn test_gigaam_vad_pure_matches_all_fixed_author_boundaries() -> Result<()> {
     for case in cases {
         let probabilities: Vec<f32> =
             serde_json::from_value(case["probabilities_f32_values"].clone())?;
-        let mut hash = crate::sha256::Sha256::new();
-        for sample in &probabilities {
-            hash.update(&sample.to_le_bytes());
-        }
+        let bytes = pcm_bytes(&probabilities);
         ensure!(
-            case["probabilities_sha256"] == crate::sha256::hex_lower(&hash.finalize()),
+            case["probabilities_sha256"] == digest(&bytes),
             "incorrect pure VAD bytes for {}",
             case["id"]
         );
         let n = case["samples"]
             .as_u64()
             .context("missing pure source samples")? as usize;
-        let speech: Vec<_> = segmentation::speech_intervals(&probabilities, n as f64 / RATE as f64)
-            .into_iter()
-            .map(|(a, b)| {
-                [
-                    (a * RATE as f64).round_ties_even() as usize,
-                    (b * RATE as f64).round_ties_even() as usize,
-                ]
-            })
-            .collect();
-        let segments: Vec<_> = segmentation::segments(&probabilities, n)?
-            .into_iter()
-            .map(|s| [s.start, s.end])
-            .collect();
+
+        let intervals = segmentation::speech_intervals(&probabilities, n as f64 / RATE as f64);
+        let speech = sample_bounds(&intervals);
+        let segments = sample_ranges(&segmentation::segments(&probabilities, n)?);
         ensure!(
             case["speech_sample_intervals"] == json!(speech)
                 && case["padded_or_split_sample_intervals"] == json!(segments),
@@ -241,58 +252,54 @@ fn test_gigaam_vad_pure_matches_all_fixed_author_boundaries() -> Result<()> {
     Ok(())
 }
 
-#[test]
-#[ignore = "private fixed VAD native parity; exact local graph and authorized protocol"]
-fn test_gigaam_vad_native_matches_fixed_author_oracle() -> Result<()> {
-    let source = local_json(&local_env("GIGASTT_VAD_TEST_ORACLE")?)?;
-    let output = local_env("GIGASTT_VAD_TEST_OUTPUT")?;
-    let rows = source["cases"]
-        .as_array()
-        .context("missing native reference cases")?;
-    let ids = [
-        "empty",
-        "n319",
-        "n320",
-        "silence_2s",
-        "true_net",
-        "true_da",
-        "ru_short",
-        "en_short",
-        "ru_long",
-        "golos_long",
-        "composed_long",
-    ];
+const IDS: [&str; 11] = [
+    "empty",
+    "n319",
+    "n320",
+    "silence_2s",
+    "true_net",
+    "true_da",
+    "ru_short",
+    "en_short",
+    "ru_long",
+    "golos_long",
+    "composed_long",
+];
+
+fn score_case(
+    vad: &GigaamVad,
+    reference: &Value,
+    id: &str,
+    forwards: &mut usize,
+) -> Result<(Scored, Vec<GigaamVadSegment>)> {
+    let pcm = local_pcm(&reference["pcm"])?;
     ensure!(
-        rows.len() == ids.len() && rows.iter().zip(ids).all(|(r, id)| r["id"] == id),
-        "unexpected case order"
+        reference["samples"] == pcm.len(),
+        "unexpected source sample count"
     );
-    fs::create_dir(&output)?;
-    let start = std::time::Instant::now();
-    let vad = GigaamVad::load(
-        &local_env("GIGASTT_VAD_TEST_GRAPH")?,
-        &local_env("GIGASTT_V4_MKL_RUNTIME_DIR")?,
-    )?;
-    let load_time = start.elapsed().as_secs_f64();
+    let planned = windows(pcm.len()).len();
+    ensure!(
+        *forwards + planned <= 17,
+        "native VAD call budget would be exceeded"
+    );
+    eprintln!("native VAD case {id}, planned windows {planned}");
+    let actual = vad.score(&pcm, None)?;
+    let segments = segmentation::segments(&actual.probabilities, pcm.len())?;
+    *forwards += actual.trace.len();
+    ensure!(*forwards <= 17, "native model call budget exceeded");
+    Ok((actual, segments))
+}
+
+fn compare_cases(
+    vad: &GigaamVad,
+    source: &Value,
+    rows: &[Value],
+    output: &Path,
+) -> Result<(Vec<Value>, usize)> {
     let mut results = Vec::new();
     let mut forwards = 0;
-    for (reference, id) in rows.iter().zip(ids) {
-        let pcm = local_pcm(&reference["pcm"])?;
-        ensure!(
-            reference["samples"] == pcm.len(),
-            "unexpected source sample count"
-        );
-        ensure!(
-            forwards + windows(pcm.len()).len() <= 17,
-            "native VAD call budget would be exceeded"
-        );
-        eprintln!(
-            "native VAD case {id}, planned windows {}",
-            windows(pcm.len()).len()
-        );
-        let actual = vad.score(&pcm, None)?;
-        let segments = segmentation::segments(&actual.probabilities, pcm.len())?;
-        forwards += actual.trace.len();
-        ensure!(forwards <= 17, "native model call budget exceeded");
+    for (reference, id) in rows.iter().zip(IDS) {
+        let (actual, segments) = score_case(vad, reference, id, &mut forwards)?;
         let dir = output.join(id);
         fs::create_dir(&dir)?;
         let mut row = qualified_row(&actual, &segments, reference, &dir)?;
@@ -305,15 +312,38 @@ fn test_gigaam_vad_native_matches_fixed_author_oracle() -> Result<()> {
             }
             row["also_exact_b1_comparison"] = extra;
         }
-        fs::write(dir.join("result.json"), serde_json::to_vec_pretty(&row)?)?;
+        write_json(dir.join("result.json"), &row)?;
         results.push(row);
     }
+    Ok((results, forwards))
+}
+
+#[test]
+#[ignore = "private fixed VAD native parity; exact local graph and authorized protocol"]
+fn test_gigaam_vad_native_matches_fixed_author_oracle() -> Result<()> {
+    let source = local_json("GIGASTT_VAD_TEST_ORACLE")?;
+    let output = local_env("GIGASTT_VAD_TEST_OUTPUT")?;
+    let rows = source["cases"]
+        .as_array()
+        .context("missing native reference cases")?;
+    ensure!(
+        rows.len() == IDS.len() && rows.iter().zip(IDS).all(|(r, id)| r["id"] == id),
+        "unexpected case order"
+    );
+    fs::create_dir(&output)?;
+    let start = std::time::Instant::now();
+    let vad = GigaamVad::load(
+        &local_env("GIGASTT_VAD_TEST_GRAPH")?,
+        &local_env("GIGASTT_V4_MKL_RUNTIME_DIR")?,
+    )?;
+    let load_time = start.elapsed().as_secs_f64();
+    let (results, forwards) = compare_cases(&vad, &source, rows, &output)?;
     let pass = forwards == 17 && results.iter().all(|r| r["pass"] == true);
-    fs::write(
+    write_json(
         output.join("result.json"),
-        serde_json::to_vec_pretty(&json!({"pass":pass,
+        &json!({"pass":pass,
         "mode":"fixed_11_native_b1_vad_no_asr","forwards":forwards,"asr_calls":0,"warmup":0,
-        "elapsed_seconds":start.elapsed().as_secs_f64(),"startup_seconds":load_time,"cases":results}))?,
+        "elapsed_seconds":start.elapsed().as_secs_f64(),"startup_seconds":load_time,"cases":results}),
     )?;
     ensure!(
         pass,

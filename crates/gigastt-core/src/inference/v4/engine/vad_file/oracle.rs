@@ -86,9 +86,9 @@ fn record_partition(
 #[test]
 #[ignore = "private fixed same-model non-VAD/VAD partition diagnostic; exact bounded scope"]
 fn test_gigaam_vad_same_pcm_rnnt_partition_qualification() -> Result<()> {
-    let input = local_json(&local_env("GIGASTT_VAD_TEST_ORACLE")?)?;
-    let native = local_json(&local_env("GIGASTT_VAD_TEST_NATIVERESULT")?)?;
-    let plan = local_json(&local_env("GIGASTT_VAD_TEST_ASR_PLAN")?)?;
+    let input = local_json("GIGASTT_VAD_TEST_ORACLE")?;
+    let native = local_json("GIGASTT_VAD_TEST_NATIVERESULT")?;
+    let plan = local_json("GIGASTT_VAD_TEST_ASR_PLAN")?;
     let output = local_env("GIGASTT_VAD_TEST_OUTPUT")?;
     ensure!(
         native["pass"] == true && native["forwards"] == 17 && native["asr_calls"] == 0,

@@ -10,51 +10,21 @@ fn parsed(count: usize, probabilities: &[f32]) -> Vec<std::ops::Range<usize>> {
 
 #[test]
 fn test_vad_windows_preserve_global_stft_grid_and_short_tail() {
+    let window = |first, last, mel| Window { first, last, mel };
     assert!(windows(319).is_empty());
-    assert_eq!(
-        windows(320),
-        vec![Window {
-            first: 0,
-            last: 320,
-            mel: 1
-        }]
-    );
+    assert_eq!(windows(320), [window(0, 320, 1)]);
     let w = windows(526_240);
     assert_eq!(
         w,
-        vec![
-            Window {
-                first: 0,
-                last: 160_160,
-                mel: 1_000
-            },
-            Window {
-                first: 160_000,
-                last: 320_160,
-                mel: 1_000
-            },
-            Window {
-                first: 320_000,
-                last: 480_160,
-                mel: 1_000
-            },
-            Window {
-                first: 480_000,
-                last: 526_240,
-                mel: 288
-            },
+        [
+            window(0, 160_160, 1_000),
+            window(160_000, 320_160, 1_000),
+            window(320_000, 480_160, 1_000),
+            window(480_000, 526_240, 288),
         ]
     );
     assert_eq!(w.iter().map(|x| x.mel.div_ceil(4)).sum::<usize>(), 822);
-    let odd = windows(18_941);
-    assert_eq!(
-        odd,
-        vec![Window {
-            first: 0,
-            last: 18_880,
-            mel: 117
-        }]
-    );
+    assert_eq!(windows(18_941), [window(0, 18_880, 117)]);
 }
 
 #[test]

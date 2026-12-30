@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     error::GigasttError,
-    inference::{HOP_LENGTH as HOP, N_FFT as FFT, SECONDS_PER_FRAME as STEP_SECONDS},
+    inference::{HOP_LENGTH as HOP, N_FFT as FFT, N_MELS, SECONDS_PER_FRAME as STEP_SECONDS},
     model::VerifiedGigaamVadGraph,
     runtime::{RuntimeSession, ort::v4::load_verified_vad_cpu},
 };
@@ -150,10 +150,12 @@ impl GigaamVad {
         validate_input(samples, cancel)?;
         let _request = acquire_request_slot(&self.request, cancel)?;
         let plan = windows(samples.len());
-        let mut probabilities =
-            Vec::with_capacity(plan.iter().map(|w| w.mel.div_ceil(SUBSAMPLING)).sum());
-        #[cfg(test)]
-        let mut trace = Vec::new();
+        let steps = plan.iter().map(|w| w.mel.div_ceil(SUBSAMPLING)).sum();
+        let mut scored = Scored {
+            probabilities: Vec::with_capacity(steps),
+            #[cfg(test)]
+            trace: Vec::new(),
+        };
         for window in plan {
             decode::check_cancel(cancel)?;
             let features = self
@@ -169,35 +171,42 @@ impl GigaamVad {
             }
             #[cfg(test)]
             let captured_mel = features.values.clone();
-            let input = [
-                decode::f32_tensor(&[1, 64, mel], features.values)?,
-                decode::i64_tensor(&[1], vec![mel as i64])?,
-            ];
-            let outputs = decode::run_session(self.session.as_ref(), &input, cancel)?;
-            let [output]: [_; 1] = outputs.try_into().map_err(|_| {
-                inference_error(anyhow::anyhow!("GigaAM VAD expected one logits tensor"))
-            })?;
-            let steps = mel.div_ceil(SUBSAMPLING);
-            let logits = decode::f32_output(output, &[1, steps], "GigaAM VAD logits")
-                .map_err(inference_error)?;
-            probabilities.extend(logits.iter().map(|&x| 1.0 / (1.0 + (-x).exp())));
+            let logits = self.logits(features.values, mel, cancel)?;
+            scored
+                .probabilities
+                .extend(logits.iter().map(|&x| 1.0 / (1.0 + (-x).exp())));
             #[cfg(test)]
-            trace.push(WindowTrace {
+            scored.trace.push(WindowTrace {
                 window,
                 mel: captured_mel,
                 logits,
             });
         }
         decode::check_cancel(cancel)?;
-        Ok(Scored {
-            probabilities,
-            #[cfg(test)]
-            trace,
-        })
+        Ok(scored)
+    }
+
+    fn logits(
+        &self,
+        values: Vec<f32>,
+        mel: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>, GigasttError> {
+        let input = [
+            decode::f32_tensor(&[1, N_MELS, mel], values)?,
+            decode::i64_tensor(&[1], vec![mel as i64])?,
+        ];
+        let outputs = decode::run_session(self.session.as_ref(), &input, cancel)?;
+        let [output]: [_; 1] = outputs.try_into().map_err(|_| {
+            inference_error(anyhow::anyhow!("GigaAM VAD expected one logits tensor"))
+        })?;
+        decode::f32_output(output, &[1, mel.div_ceil(SUBSAMPLING)], "GigaAM VAD logits")
+            .map_err(inference_error)
     }
 }
 
 #[cfg(all(test, not(miri)))]
+#[path = "vad/tests/oracle.rs"]
 pub(in crate::inference::v4) mod oracle;
 #[cfg(test)]
 mod tests;
