@@ -751,6 +751,9 @@ paths:
         accepts the same body and query parameters as `POST /v1/transcribe`.
         When the job API is disabled (`--enable-jobs` not set), this path returns
         `404`.
+        With `--jobs-file-zero-context`, split channels, diarization and nonempty
+        hotwords return `409 jobs_zero_context_conflict` before enqueueing.
+        Unavailable model options such as VAD retain their own conflict codes.
         The explicit v4 full-context file profile permits only supported file
         options and matching optional model selectors; incompatible requests
         are rejected. Maximum decoded duration is 30 seconds.

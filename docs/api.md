@@ -641,9 +641,9 @@ Jobs reside in memory. Cancelled uploads and jobs interrupted by restart cannot 
 An unavailable model or VAD returns `409 variant_not_loaded` or `409 vad_not_loaded` without taking a slot.
 Workers recheck options at execution in case the model changed while queued.
 See [long recordings](long-recordings.md) for measured limits and client examples.
-The default-off server option `--jobs-file-zero-context` is limited to ordinary
-mono-routing jobs; its restrictions, fallback and cancellation behavior are
-described in [experimental jobs zero context](long-recordings.md#experimental-jobs-zero-context).
+With `--jobs-file-zero-context`, incompatible routing returns `409 jobs_zero_context_conflict`
+before enqueueing. See [experimental jobs zero context](long-recordings.md#experimental-jobs-zero-context)
+for supported options, fallback and cancellation behavior.
 
 Poll for status:
 

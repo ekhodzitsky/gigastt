@@ -148,16 +148,21 @@ async fn test_get_job_result_returns_json_when_done() {
 #[tokio::test]
 async fn test_submit_job_capacity_returns_retryable_backpressure() {
     for (jobs_max, jobs_max_bytes, size) in [(1, 64, 8), (10, 8, 8), (10, 8, 11)] {
-        let state = jobs_state(RuntimeLimits {
+        let mut state = jobs_state(RuntimeLimits {
             jobs_max,
             jobs_max_bytes,
             ..RuntimeLimits::default()
         });
+        let jobs = Arc::get_mut(&mut state).unwrap().jobs.as_mut().unwrap();
+        Arc::get_mut(&mut jobs.queue).unwrap().file_zero_context = true;
         let body = Bytes::from(vec![0; size]);
         let submit = |query| submit_job(State(state.clone()), job_query(query), body.clone());
         for (query, code) in [
             ("vad=true", "vad_not_loaded"),
             ("variant=e2e_rnnt", "variant_not_loaded"),
+            ("channels=split", "jobs_zero_context_conflict"),
+            ("diarization=true", "jobs_zero_context_conflict"),
+            ("hotwords=word", "jobs_zero_context_conflict"),
         ] {
             let error = submit(query).await.unwrap_err();
             assert_eq!(error.status(), StatusCode::CONFLICT);
@@ -166,20 +171,17 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
             assert_eq!(json["code"], code);
         }
         assert_eq!(submit("").await.unwrap().status(), StatusCode::ACCEPTED);
-        for query in ["", "format=bogus", "codec=bogus", "vad=true"] {
+        for query in ["", "format=bogus", "codec=bogus", "vad=true", "hotwords=a"] {
             assert_queue_full(submit(query).await.unwrap_err()).await;
         }
     }
 }
 
 async fn assert_queue_full(error: crate::server::http::error::ApiError) {
-    let response = error.into_response();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    let retry = response.headers()[header::RETRY_AFTER].to_str().unwrap();
+    assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry = error.headers()[header::RETRY_AFTER].to_str().unwrap();
     assert!(retry.parse::<u64>().unwrap() > 0);
-    let bytes = axum::body::to_bytes(response.into_body(), 1024)
-        .await
-        .unwrap();
+    let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["code"], "queue_full");
     assert!(json["retry_after_ms"].as_u64().unwrap() > 0);

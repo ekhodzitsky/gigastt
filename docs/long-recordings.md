@@ -132,8 +132,8 @@ Enable with `serve --enable-jobs --jobs-file-zero-context` (or set
 RNN-T words near the ends of file windows. This is **off by default**. The
 resolved engine must be CPU INT8 `rnnt`, with `--file-window-concurrency 1`,
 VAD off and no configured hotwords. Incompatible startup and model reloads
-fail rather than silently enabling another path. A job requesting
-`channels=split`, diarization, VAD or nonempty hotwords fails explicitly.
+fail. Jobs requesting `channels=split`, diarization or nonempty hotwords return
+`409 jobs_zero_context_conflict` before enqueueing. VAD returns `409 vad_not_loaded`.
 Ordinary mono routing, including the existing channel downmix, is supported.
 REST, synchronous file transcription and WebSocket recognition are unchanged.
 
