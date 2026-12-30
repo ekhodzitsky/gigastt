@@ -71,13 +71,6 @@ crates/gigastt-core/src/runtime/coreml/bridge/tests.rs | function lines | popula
 crates/gigastt-core/src/runtime/coreml/encoder_session.rs | function lines | run_with_floor | 1	72
 crates/gigastt-core/src/runtime/coreml/encoder_session/tests.rs | function lines | test_file_mode_underfilled_window_routes_to_ort_fallback | 1	56
 crates/gigastt-core/src/runtime/coreml/runtime.rs | function lines | load_session | 1	51
-crates/gigastt-core/src/runtime/error.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_inference_failed_display | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_invalid_input_count_display | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_invalid_shape_display | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_load_failed_display | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_original_runtime_error_exhaustive_match_remains_compatible | 1	1
-crates/gigastt-core/src/runtime/error.rs | inline test | test_unsupported_element_type_display | 1	1
 crates/gigastt-core/src/runtime/ort/factory.rs | file lines | - | 1	500
 crates/gigastt-core/src/runtime/ort/factory.rs | function lines | execution_providers | 1	58
 crates/gigastt-core/src/runtime/ort/factory.rs | function lines | production_factory_variant_with_cache | 1	46
@@ -98,12 +91,6 @@ crates/gigastt-core/src/runtime/ort/session.rs | function lines | session_builde
 crates/gigastt-core/src/runtime/ort/session.rs | function lines | try_load_cached_encoder | 1	53
 crates/gigastt-core/src/runtime/ort/session/tests.rs | function lines | test_cache_concurrent_cold_loads_leave_reusable_graph | 1	41
 crates/gigastt-core/src/runtime/ort/session/tests.rs | function lines | test_cache_external_weights_changes_are_observed | 1	47
-crates/gigastt-core/src/runtime/ort/tensor.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/runtime/ort/tensor.rs | inline test | test_tensor_ort_roundtrip_f32 | 1	1
-crates/gigastt-core/src/runtime/ort/tensor.rs | inline test | test_tensor_ort_roundtrip_i32 | 1	1
-crates/gigastt-core/src/runtime/ort/tensor.rs | inline test | test_tensor_ort_roundtrip_i64 | 1	1
-crates/gigastt-core/src/runtime/ort/v4.rs | function lines | validate_outlets | 1	52
-crates/gigastt-core/src/runtime/ort/v4.rs | function lines | validate_streaming_outlets | 1	46
 crates/gigastt-core/src/runtime/session.rs | inline test module | tests | 1	1
 crates/gigastt-core/src/runtime/session.rs | inline test | test_f32_workspace_default_preserves_capacity_and_validates_before_write | 1	1
 crates/gigastt-core/src/sha256.rs | inline test module | tests | 1	1
@@ -356,7 +343,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	35445
+crates/gigastt-core | crate lines | - | 1	35341
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
