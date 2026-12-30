@@ -63,17 +63,7 @@ pub async fn run_with_shutdown(
     host: &str,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()> {
-    let config = ServerConfig {
-        port,
-        host: host.to_string(),
-        origin_policy: OriginPolicy::loopback_only(),
-        limits: RuntimeLimits::default(),
-        metrics_enabled: false,
-        metrics_listen: config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        batch_pool_size: 0,
-    };
+    let config = ServerConfig::for_bind(host, port);
     run_with_config(engine, config, shutdown).await
 }
 

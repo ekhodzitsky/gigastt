@@ -372,12 +372,16 @@ pub struct ServerConfig {
 }
 
 impl ServerConfig {
-    /// Sensible local-only default: listen on `127.0.0.1:9876`, deny
-    /// non-loopback origins, default runtime limits, metrics off.
+    /// Listen on `127.0.0.1` at the supplied port with loopback-only origins,
+    /// default runtime limits and metrics disabled.
     pub fn local(port: u16) -> Self {
+        Self::for_bind("127.0.0.1", port)
+    }
+
+    pub(super) fn for_bind(host: &str, port: u16) -> Self {
         Self {
             port,
-            host: "127.0.0.1".to_string(),
+            host: host.to_owned(),
             origin_policy: OriginPolicy::loopback_only(),
             limits: RuntimeLimits::default(),
             metrics_enabled: false,

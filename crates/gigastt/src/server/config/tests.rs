@@ -274,10 +274,19 @@ fn test_public_rate_limit_validation_matches_reload() {
 
 #[test]
 fn test_server_config_local_defaults() {
-    let cfg = ServerConfig::local(9876);
-    assert_eq!(cfg.port, 9876);
-    assert_eq!(cfg.host, "127.0.0.1");
-    assert!(!cfg.metrics_enabled);
-    assert!(!cfg.trust_proxy);
-    assert!(cfg.config_path.is_none());
+    for (cfg, host, port) in [
+        (ServerConfig::local(9876), "127.0.0.1", 9876),
+        (ServerConfig::for_bind("::1", 0), "::1", 0),
+    ] {
+        assert_eq!(cfg.port, port);
+        assert_eq!(cfg.host, host);
+        assert!(!cfg.origin_policy.allow_any);
+        assert!(cfg.origin_policy.allowed_origins.is_empty());
+        assert!(!cfg.limits.jobs_enabled);
+        assert!(!cfg.metrics_enabled);
+        assert_eq!(cfg.metrics_listen, "127.0.0.1:9090".parse().unwrap());
+        assert!(!cfg.trust_proxy);
+        assert!(cfg.config_path.is_none());
+        assert_eq!(cfg.batch_pool_size, 0);
+    }
 }
