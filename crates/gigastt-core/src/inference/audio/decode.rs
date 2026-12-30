@@ -31,11 +31,14 @@ pub use channels::{
     decode_audio_bytes_shared_channels_bounded_with_abort, load_audio_channels,
 };
 
+#[cfg(feature = "file-decode")]
+mod packets;
+#[cfg(feature = "file-decode")]
+type AudioTrack<'a> = (&'a Track, &'a AudioCodecParameters, u32, usize);
+
 /// Validate the container rate. Opus decoding uses its own PCM rate.
 #[cfg(feature = "file-decode")]
-pub(super) fn audio_track(
-    format: &dyn FormatReader,
-) -> Result<(&Track, &AudioCodecParameters, u32, usize)> {
+pub(super) fn audio_track(format: &dyn FormatReader) -> Result<AudioTrack<'_>> {
     let track = format
         .default_track(TrackType::Audio)
         .context("No audio track found")?;
@@ -108,12 +111,7 @@ pub(crate) fn decode_audio_file_bounded(
     path: &str,
     max_audio_secs: Option<f64>,
 ) -> Result<Vec<f32>> {
-    PcmSource::open(
-        path,
-        Some(whole_buffer_limit_secs(max_audio_secs)),
-        ChannelSelect::Mono,
-    )?
-    .drain_to_vec(None)
+    decode_audio_file_with_abort(path, max_audio_secs, None)
 }
 
 /// Decode audio from raw bytes in memory (no temp file needed).
@@ -172,12 +170,7 @@ pub fn decode_audio_bytes_shared_bounded(
     data: Bytes,
     max_audio_secs: Option<f64>,
 ) -> Result<Vec<f32>> {
-    PcmSource::from_bytes(
-        data,
-        Some(whole_buffer_limit_secs(max_audio_secs)),
-        ChannelSelect::Mono,
-    )?
-    .drain_to_vec(None)
+    decode_audio_bytes_with_abort(data, max_audio_secs, None)
 }
 
 /// Flat decode with cooperative packet/block boundaries and the existing ceiling.

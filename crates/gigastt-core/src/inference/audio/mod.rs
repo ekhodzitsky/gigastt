@@ -5,6 +5,8 @@ mod aac;
 #[cfg(feature = "file-decode")]
 mod chunks;
 mod decode;
+#[cfg(feature = "file-decode")]
+mod input;
 mod opus;
 mod pcm;
 #[cfg(feature = "file-decode")]
