@@ -122,6 +122,7 @@ export type ServerErrorCode =
   | "inference_timeout"
   | "configure_too_late"
   | "invalid_sample_rate"
+  | "invalid_endpoint_silence_ms"
   /** Pool saturation backpressure; the message carries `retry_after_ms`. */
   | "timeout"
   | "pool_closed"

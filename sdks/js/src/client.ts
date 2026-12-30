@@ -196,6 +196,14 @@ export class GigasttClient {
         (!Number.isInteger(rate) || rate <= 0 || rate > 0xffffffff)) {
       throw new ServerError({ code: "invalid_sample_rate", message: "sampleRate must be a positive uint32" });
     }
+    const silence = selected.endpointSilenceMs;
+    if (selected.nativeV4 === undefined && silence !== undefined &&
+        (!Number.isInteger(silence) || silence < 40 || silence > 2000)) {
+      throw new ServerError({
+        code: "invalid_endpoint_silence_ms",
+        message: "endpointSilenceMs must be an integer between 40 and 2000 ms",
+      });
+    }
     const client = new GigasttClient(nativeV4URL(url, selected), selected);
     client.registerAbortHandler();
     try {

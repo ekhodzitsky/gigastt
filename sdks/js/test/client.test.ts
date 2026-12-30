@@ -162,6 +162,41 @@ describe("GigasttClient", () => {
     expect(opened).toBe(false);
   });
 
+  it.each([-1, 0, 39, 40.5, 2001, NaN, Infinity])(
+    "rejects invalid endpoint silence %s before opening any socket", async (endpointSilenceMs) => {
+      let opened = 0, ready = 0;
+      await expect(GigasttClient.connect("ws://test.invalid", {
+        sampleRate: 16000, endpointSilenceMs,
+        reconnect: { minDelayMs: 1, maxAttempts: 2 },
+        handlers: { onReady: () => ready++ },
+        webSocketFactory: () => { opened++; throw new Error("unexpected dial"); },
+      })).rejects.toMatchObject({ name: "ServerError", code: "invalid_endpoint_silence_ms" });
+      expect([opened, ready]).toEqual([0, 0]);
+    },
+  );
+
+  it.each([undefined, 40, 41, 2000])(
+    "preserves endpoint silence %s and protocol selection", async (endpointSilenceMs) => {
+      const seen = deferred<Record<string, unknown>>();
+      const server = await MockServer.create((ws) => {
+        void expectConfigure(ws).then((msg) => {
+          seen.resolve(msg);
+          sendJson(ws, READY_PAYLOAD);
+        });
+      });
+      try {
+        const client = await GigasttClient.connect(server.url, { sampleRate: 16000, endpointSilenceMs });
+        client.close();
+        const msg = await withTimeout(seen.promise);
+        expect(msg.protocol_version).toBe(endpointSilenceMs === undefined ? PROTOCOL_VERSION : "1.3");
+        expect(msg.endpoint_silence_ms).toBe(endpointSilenceMs);
+        expect(msg.sample_rate).toBe(16000);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
   it("accepts legacy rate omissions and server-specific rates", async () => {
     const lists = [undefined, [], [12000]];
     const server = await MockServer.create((ws, n) => {
