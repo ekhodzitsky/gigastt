@@ -203,13 +203,6 @@ crates/gigastt-core/src/inference/engine/stream.rs | function lines | process_ch
 crates/gigastt-core/src/inference/engine/stream.rs | function lines | try_finish_stream | 1	56
 crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_decode_only_valid_frames | 1	42
 crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_typed_errors_before_beam_decode | 1	75
-crates/gigastt-core/src/inference/engine/tests/mock.rs | file lines | - | 1	1507
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | blank_run_engine | 1	91
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | blank_run_engine_window_cap_mode | 1	89
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | test_request_hotword_biaser_semantics | 1	46
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | test_stream_endpoint_duration_boot_default_and_session_isolation | 1	42
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | test_validate_overrides_truth_table | 1	110
-crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | tiny_mock_engine_variant | 1	81
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_channel_progress_accumulates_across_file_streams | 1	46
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_channel_progress_accumulates_across_sample_buffers | 1	50
 crates/gigastt-core/src/inference/engine/tests/paths.rs | function lines | test_engine_config_getters_and_builders | 1	54
