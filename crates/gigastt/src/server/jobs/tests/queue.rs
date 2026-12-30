@@ -188,17 +188,25 @@ struct SingleReadStore {
     fault: Mutex<Option<Fault>>,
 }
 
+fn test_store(fault: Option<Fault>) -> Arc<SingleReadStore> {
+    Arc::new(SingleReadStore {
+        inner: InMemoryJobStore::new(test_limits()),
+        last_attempt: Mutex::new(0),
+        fault: Mutex::new(fault),
+    })
+}
+
 impl JobStore for SingleReadStore {
     fn transition<'a>(
         &'a self,
         id: &str,
         transition: JobTransition,
     ) -> JobStoreFuture<'a, anyhow::Result<TransitionOutcome>> {
-        let start = matches!(transition, JobTransition::Start);
+        let inject = matches!(transition, JobTransition::Start | JobTransition::Cancel);
         let write = self.inner.transition(id, transition);
         let id = id.to_owned();
         Box::pin(async move {
-            let fault = if start { *self.fault.lock() } else { None };
+            let fault = if inject { *self.fault.lock() } else { None };
             if let Some(Fault::Before | Fault::After | Fault::Cancel) = fault {
                 self.fault.lock().take();
                 if !matches!(fault, Some(Fault::Before)) {
@@ -253,14 +261,31 @@ impl JobStore for SingleReadStore {
     }
 }
 
+#[tokio::test]
+async fn test_shutdown_recovers_one_failed_cancel_without_duplicate_events() {
+    for fault in [Fault::Before, Fault::After] {
+        let store = test_store(Some(fault));
+        let id = store.create(one_job()).await.unwrap();
+        let (tx, mut rx) = job_event_channel();
+        store.inner.subscribe(&id, tx).await.unwrap();
+        let token = tokio_util::sync::CancellationToken::new();
+        token.cancel();
+        JobQueue::new(store.clone(), 1, 0, token)
+            .cancel_all_queued()
+            .await;
+        let job = store.inner.get(&id).await.unwrap().unwrap();
+        assert_eq!(job.status, JobStatus::Cancelled);
+        assert!(job.body.is_empty());
+        assert_eq!(job.attempts, 0);
+        assert!(matches!(rx.try_recv(), Ok(JobEvent::Cancelled)));
+        assert!(rx.is_closed() && rx.is_empty());
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_queue_retry_limit_survives_repeated_read_failure() {
     for retries in [0, 1, 2] {
-        let store = Arc::new(SingleReadStore {
-            inner: InMemoryJobStore::new(test_limits()),
-            last_attempt: Mutex::new(0),
-            fault: Mutex::new(None),
-        });
+        let store = test_store(None);
         let mut results: Vec<_> = (0..=retries)
             .map(|_| Err(anyhow::anyhow!("worker thread panicked")))
             .collect();
@@ -280,11 +305,7 @@ async fn test_queue_retry_limit_survives_repeated_read_failure() {
 async fn test_claim_recovers_once_without_overriding_cancellation() {
     use Fault::*;
     for fault in [Before, After, Read, Cancel, Unreadable] {
-        let store = Arc::new(SingleReadStore {
-            inner: InMemoryJobStore::new(test_limits()),
-            last_attempt: Mutex::new(0),
-            fault: Mutex::new(Some(fault)),
-        });
+        let store = test_store(Some(fault));
         let id = store.inner.create(one_job()).await.unwrap();
         let (tx, mut rx) = job_event_channel();
         store.inner.subscribe(&id, tx).await.unwrap();

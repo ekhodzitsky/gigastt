@@ -1,4 +1,5 @@
 //! Job queue, workers, and shared helpers (broadcast / sanitize / retry).
+#![deny(clippy::let_underscore_must_use)]
 
 use bytes::Bytes;
 use std::sync::Arc;
@@ -81,7 +82,11 @@ impl JobQueue {
             self.creates.wait().await;
         }
         while let Ok(Some(id)) = self.store.next_queued().await {
-            let _ = self.store.transition(&id, JobTransition::Cancel).await;
+            // The ID is already dequeued. A committed cancellation rejects a replay.
+            let cancel = || self.store.transition(&id, JobTransition::Cancel);
+            if cancel().await.is_err() && cancel().await.is_err() {
+                tracing::error!(job_id = %id, "Could not confirm queued job cancellation");
+            }
         }
     }
 
@@ -185,16 +190,14 @@ pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
 }
 
 pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
-    // Preserve the typed length rejection so a client can tell "too long" (raise
-    // `--max-audio-secs` or split) from "corrupt" — the same distinction the REST
-    // path answers with 413. The blocking result reaches us via
-    // `anyhow::Error::from`, so the concrete variant survives the downcast.
-    if let Some(err) = e.downcast_ref::<gigastt_core::error::GigasttError>() {
+    use gigastt_core::error::GigasttError::{
+        self, AudioTooLong, Cancelled, InvalidAudio, InvalidInput,
+    };
+    // Preserve the REST distinction between a duration limit and corrupt audio.
+    if let Some(err) = e.downcast_ref::<GigasttError>() {
         match err {
-            gigastt_core::error::GigasttError::Cancelled => {
-                return "Transcription cancelled.".into();
-            }
-            gigastt_core::error::GigasttError::AudioTooLong {
+            Cancelled => return "Transcription cancelled.".into(),
+            AudioTooLong {
                 observed_secs,
                 limit_secs,
             } => {
@@ -202,19 +205,16 @@ pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
                     "Audio too long: {observed_secs:.0}s exceeds the maximum of {limit_secs:.0}s."
                 );
             }
-            gigastt_core::error::GigasttError::InvalidInput { message }
+            InvalidInput { message }
                 if message == super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR =>
             {
                 return super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR.into();
             }
-            gigastt_core::error::GigasttError::InvalidAudio { .. } => {
-                return "Failed to decode audio file. Check format.".into();
-            }
+            InvalidAudio { .. } => return "Failed to decode audio file. Check format.".into(),
             _ => {}
         }
     }
-    let msg = format!("{e:#}");
-    let lower = msg.to_ascii_lowercase();
+    let lower = format!("{e:#}").to_ascii_lowercase();
     if lower.contains("inference_timeout") {
         "Inference timed out.".into()
     } else if lower.contains("invalid audio") {
