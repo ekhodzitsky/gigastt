@@ -376,5 +376,6 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
     assert_eq!(predicts.load(Ordering::Relaxed), 2);
 }
 
+pub(super) mod fixtures;
 pub(super) mod word_timing;
 pub(super) use word_timing::{reference_weighted_confidence, word_report};

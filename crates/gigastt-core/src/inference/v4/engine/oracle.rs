@@ -1,51 +1,14 @@
 //! Opt-in local model-backed differential test with externally frozen author data.
 //! Inputs and outputs are private operator-supplied files, not test fixtures in git.
+pub(super) use super::tests::fixtures::{asset, digest, number, read_floats, string, write_floats};
 use super::{
     tests::{reference_weighted_confidence, word_report, word_timing::exact_full_context_archive},
     *,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 
-pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str> {
-    value[key]
-        .as_str()
-        .with_context(|| format!("missing string {key}"))
-}
-pub(super) fn number(value: &Value, key: &str) -> Result<usize> {
-    Ok(usize::try_from(
-        value[key]
-            .as_u64()
-            .with_context(|| format!("missing integer {key}"))?,
-    )?)
-}
-pub(super) fn digest(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut result = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
-        write!(&mut result, "{byte:02x}").expect("string write");
-    }
-    result
-}
-pub(super) fn read_floats(path: &Path, sha: &str) -> Result<Vec<f32>> {
-    let bytes = fs::read(path)?;
-    ensure!(digest(&bytes) == sha, "input SHA-256 mismatch");
-    let (chunks, remainder) = bytes.as_chunks::<4>();
-    ensure!(remainder.is_empty(), "unaligned float input");
-    let data: Vec<f32> = chunks.iter().map(|b| f32::from_le_bytes(*b)).collect();
-    ensure!(data.iter().all(|x| x.is_finite()), "nonfinite reference");
-    Ok(data)
-}
-pub(super) fn asset(value: &Value) -> Result<Vec<f32>> {
-    read_floats(Path::new(string(value, "path")?), string(value, "sha256")?)
-}
-pub(super) fn write_floats(path: &Path, data: &[f32]) -> Result<Value> {
-    let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
-    fs::write(path, &bytes)?;
-    Ok(json!({"path":path,"sha256":digest(&bytes),"bytes":bytes.len()}))
-}
 pub(super) fn numeric(data: &[f32], reference: &Value) -> Result<Value> {
     let expected = asset(reference)?;
     if data.len() != expected.len() || data.is_empty() {
@@ -365,11 +328,7 @@ fn test_v4_saved_regression_roundtrips_archive_and_rejects_one_ulp() -> Result<(
         Some(expected.to_bits())
     );
     assert!(exact_full_context_archive(&current, &archived));
-    let changed = make_summary(
-        f64::from_bits(expected.to_bits() - 1),
-        "actual-output.f32le",
-        1e-7,
-    );
+    let changed = make_summary(expected.next_down(), "actual-output.f32le", 1e-7);
     assert!(!exact_full_context_archive(&changed, &archived));
     Ok(())
 }
