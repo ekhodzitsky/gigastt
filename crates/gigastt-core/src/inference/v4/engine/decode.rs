@@ -5,15 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
+use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
 pub(super) const CHANNELS: usize = 768;
 const MULTILINGUAL_CHANNELS: usize = 1024;
 const HIDDEN: usize = 320;
-const BLANK: usize = 1024;
+const BLANK: usize = V4_RNNT_SPLIT_ABI.blank_id;
 const CLASSES: usize = BLANK + 1;
 const WINDOW: usize = 8;
-const MAX_SYMBOLS: usize = 10;
+const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
 
 pub(in crate::inference::v4) fn check_cancel(
     cancel: Option<&AtomicBool>,
@@ -282,35 +283,24 @@ pub(super) fn greedy_multilingual(
     predict: &dyn RuntimeSession,
     join: &dyn RuntimeSession,
     encoded: &Encoded,
-    style: crate::model::TranscriptStyle,
+    style: TranscriptStyle,
     cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
-    use crate::model::TranscriptStyle;
-    match style {
-        TranscriptStyle::Raw => {
-            greedy_profile::<2027, 3>(predict, join, encoded, &mut GreedyState::new(2026), cancel)
-        }
-        TranscriptStyle::E2e => {
-            greedy_profile::<4027, 3>(predict, join, encoded, &mut GreedyState::new(4026), cancel)
-        }
-    }
+    let mut state = GreedyState::new(multilingual_v2_abi(style).blank_id);
+    greedy_multilingual_block(predict, join, encoded, style, &mut state, cancel)
 }
 
 pub(in crate::inference::v4) fn greedy_multilingual_block(
     predict: &dyn RuntimeSession,
     join: &dyn RuntimeSession,
     encoded: &Encoded,
-    style: crate::model::TranscriptStyle,
+    style: TranscriptStyle,
     state: &mut GreedyState,
     cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
     match style {
-        crate::model::TranscriptStyle::Raw => {
-            greedy_profile::<2027, 3>(predict, join, encoded, state, cancel)
-        }
-        crate::model::TranscriptStyle::E2e => {
-            greedy_profile::<4027, 3>(predict, join, encoded, state, cancel)
-        }
+        TranscriptStyle::Raw => greedy_profile::<2027, 3>(predict, join, encoded, state, cancel),
+        TranscriptStyle::E2e => greedy_profile::<4027, 3>(predict, join, encoded, state, cancel),
     }
 }
 

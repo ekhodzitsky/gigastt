@@ -77,11 +77,10 @@ impl StreamProfile {
         }
     }
     const fn blank(self, style: TranscriptStyle) -> usize {
-        match (self, style) {
-            (Self::V4, _) => 1024,
-            (Self::Ctc, style) => crate::model::ctc_classes(style) - 1,
-            (Self::Multilingual, TranscriptStyle::Raw) => 2026,
-            (Self::Multilingual, TranscriptStyle::E2e) => 4026,
+        match self {
+            Self::V4 => crate::model::V4_RNNT_SPLIT_ABI.blank_id,
+            Self::Ctc => crate::model::ctc_classes(style) - 1,
+            Self::Multilingual => crate::model::multilingual_v2_abi(style).blank_id,
         }
     }
 }
