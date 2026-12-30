@@ -396,13 +396,13 @@ gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
     gigastt transcribe-batch inbox/ out/ --move-to inbox/done/
 
 gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
-  With --delete-source or --move-to, only INPUT_DIR/.ready is watched. Create
-  it first (no symlink). The archive cannot equal or contain .ready. Otherwise
-  watch scans INPUT_DIR. Write outside the watched tree, close, then rename
-  atomically on the same filesystem using a unique name. Never copy directly
-  or append after handoff. Polling cannot detect paused writes. Wait for the
-  "watching" log before publishing. Earlier files are skipped. Ctrl-C drains
-  active work. Conflicts keep the source. Never batch-process staging files.
+  With --delete-source or --move-to, create INPUT_DIR/.ready (no symlink). Only this
+  directory is watched. The archive cannot equal or contain it. Otherwise watch scans INPUT_DIR.
+  Write outside the tree, close, wait for "watching", then rename atomically on the same
+  filesystem with a unique name. Never copy directly or append. Polling misses paused writes.
+  A warning counts audio skipped at startup, including files published during model loading.
+  Once closed, recover each with gigastt transcribe <FILE>. Never batch-process staging files.
+  Ctrl-C drains active work. Conflicts keep the source.
   Same file extensions (including .opus) and options as transcribe-batch, plus:
   --poll-interval-ms <MS>     Poll interval [default: 1000].
                               Env: GIGASTT_WATCH_POLL_INTERVAL_MS.

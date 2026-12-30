@@ -156,21 +156,21 @@ pub async fn run_watch(
         "Atomically rename closed files into the watched directory. Polling cannot detect paused writes."
     );
     let backlog = watcher.known.len();
+    if backlog > 0 {
+        tracing::warn!("Skipped {backlog} file(s). Once closed, run gigastt transcribe <FILE>.");
+    }
     let poll_ms = opts.poll_interval.as_millis() as u64;
     tracing::info!(backlog, poll_ms, "watching {}", ctx.dirs.input.display());
     let mut ticker = tokio::time::interval(opts.poll_interval);
     while !shutdown.is_cancelled() {
         tokio::select! {
             () = shutdown.cancelled() => break,
-            _ = ticker.tick() => {
-                if let Err(e) = watcher.poll(&ctx, opts, WatchStatus::Pending(0)) {
-                    tracing::warn!(error = %format!("{e:#}"), "scan failed; retrying next poll");
-                }
-            }
+            _ = ticker.tick() => if let Err(e) = watcher.poll(&ctx, opts, WatchStatus::Pending(0)) {
+                tracing::warn!(error = %format!("{e:#}"), "scan failed; retrying next poll");
+            },
             // An empty JoinSet would wake immediately and starve the ticker.
-            Some(joined) = watcher.tasks.join_next(), if !watcher.tasks.is_empty() => {
-                watcher.complete(joined.context("watch task panicked")?);
-            }
+            Some(joined) = watcher.tasks.join_next(), if !watcher.tasks.is_empty() =>
+                watcher.complete(joined.context("watch task panicked")?),
         }
     }
     while let Some(joined) = watcher.tasks.join_next().await {
