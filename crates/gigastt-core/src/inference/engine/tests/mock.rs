@@ -88,7 +88,7 @@ fn tiny_mock_engine_variant(variant: crate::model::ModelVariant) -> (Engine, tem
     );
 
     let factory = Box::new(MockFactory::new(sessions));
-    let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
+    let engine = crate::test_support::load_rnnt_engine_with_factory(dir, 1, factory)
         .expect("engine should load with mock runtime");
     (engine, tmp)
 }
@@ -520,7 +520,7 @@ fn blank_run_engine() -> (Engine, tempfile::TempDir) {
     );
 
     let factory = Box::new(MockFactory::new(sessions));
-    let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
+    let engine = crate::test_support::load_rnnt_engine_with_factory(dir, 1, factory)
         .expect("engine should load with mock runtime");
     (engine, tmp)
 }
@@ -664,7 +664,7 @@ fn blank_run_engine_window_cap_mode(checked_encoder: bool) -> (Engine, tempfile:
         ),
     );
     let factory = Box::new(MockFactory::new(sessions));
-    let engine = Engine::load_with_factory(dir, None, 1, 1, 0, factory, 1, true, "cpu")
+    let engine = crate::test_support::load_rnnt_engine_with_factory(dir, 1, factory)
         .expect("engine should load with mock runtime");
     (engine, tmp)
 }
@@ -1303,17 +1303,17 @@ mod precision_greedy {
 
     fn precision_engine(int8: bool) -> (Engine, tempfile::TempDir) {
         let (engine, tmp) = tiny_mock_engine();
-        let engine = Engine::from_loaded_parts(
-            engine.pool,
-            engine.batch_pool,
-            engine.tokenizer,
-            crate::model::ModelVariant::E2eRnnt,
+        let engine = Engine::from_loaded_parts(crate::inference::engine::LoadedParts {
+            pool: engine.pool,
+            batch_pool: engine.batch_pool,
+            tokenizer: engine.tokenizer,
+            variant: crate::model::ModelVariant::E2eRnnt,
             int8,
-            false,
-            "cpu",
+            ane_encoder: false,
+            execution_provider: "cpu",
             #[cfg(feature = "diarization")]
-            None,
-        );
+            speaker_encoder: None,
+        });
         (engine, tmp)
     }
 

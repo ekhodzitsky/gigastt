@@ -3,7 +3,7 @@ use crate::inference::EndpointMode;
 
 #[test]
 fn test_split_pool_routes_items_to_two_pools() {
-    // Exercises the real split underlying `split_triplets` with a synthetic
+    // Exercises the real split underlying `split_pool` with a synthetic
     // `Pool<u32>` (no model). 4 items, batch 1 → interactive 3, batch 1.
     let (pool, batch) = Engine::split_pool(vec![1u32, 2, 3, 4], 1);
     assert_eq!(pool.total(), 3);
@@ -85,45 +85,22 @@ fn test_engine_load_empty_dir() {
 
 #[test]
 fn test_speech_endpoint_policy_matrix() {
-    // Auto: blank without VAD, or VAD fire.
-    assert!(Engine::speech_endpoint(
-        EndpointMode::Auto,
-        true,
-        false,
-        false
-    ));
-    assert!(Engine::speech_endpoint(
-        EndpointMode::Auto,
-        false,
-        true,
-        true
-    ));
-    assert!(!Engine::speech_endpoint(
-        EndpointMode::Auto,
-        true,
-        false,
-        true
-    )); // blank ignored w/ VAD
-    // Assistant: only VAD.
-    assert!(!Engine::speech_endpoint(
-        EndpointMode::Assistant,
-        true,
-        false,
-        false
-    ));
-    assert!(Engine::speech_endpoint(
-        EndpointMode::Assistant,
-        false,
-        true,
-        true
-    ));
-    // Manual: never auto.
-    assert!(!Engine::speech_endpoint(
-        EndpointMode::Manual,
-        true,
-        true,
-        true
-    ));
+    use EndpointMode::{Assistant, Auto, Manual};
+    // Auto uses the blank run only without VAD. Assistant requires VAD.
+    for (mode, blank, vad_fire, has_vad, expected) in [
+        (Auto, true, false, false, true),
+        (Auto, false, true, true, true),
+        (Auto, true, false, true, false),
+        (Assistant, true, false, false, false),
+        (Assistant, false, true, true, true),
+        (Manual, true, true, true, false),
+    ] {
+        assert_eq!(
+            Engine::speech_endpoint(mode, blank, vad_fire, has_vad),
+            expected,
+            "{mode:?}: blank={blank}, vad_fire={vad_fire}, has_vad={has_vad}"
+        );
+    }
 }
 
 #[test]

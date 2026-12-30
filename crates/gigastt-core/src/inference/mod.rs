@@ -43,6 +43,8 @@ pub use crate::transcript::{
     EndpointReason, TranscribeResult, TranscriptSegment, WordInfo, now_timestamp,
 };
 pub use engine::Engine;
+#[cfg(any(test, feature = "__internals"))]
+pub(crate) use engine::LoadOptions;
 pub use pool::{OwnedReservation, Pool, PoolError, PoolGuard, SessionPool, SessionTriplet};
 // Diarization adapter/types: all `#[allow(deprecated)]` polyvoice usage lives in
 // `diarization` — see that module's docs for the migration blocker.

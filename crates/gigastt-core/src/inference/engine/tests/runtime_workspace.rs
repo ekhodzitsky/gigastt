@@ -99,12 +99,130 @@ impl Runtime for MeasuredRuntime {
     }
 }
 
+type Measurement = (Engine, Timings);
+
+fn measurement(dir: &Path, variant: ModelVariant, legacy: bool) -> Measurement {
+    let timings = Arc::new(Mutex::new([Timing::default(); 3]));
+    let factory = MeasuredFactory {
+        legacy,
+        timings: timings.clone(),
+    };
+    let engine = Engine::load_with_factory(
+        dir,
+        Some(variant),
+        Box::new(factory),
+        LoadOptions::cpu(1, 4),
+    )
+    .unwrap();
+    (engine, timings)
+}
+
+fn compare_file(variant: ModelVariant, fixture: &str, path: &str, measurements: &[Measurement; 2]) {
+    let mut reference = None;
+    for iteration in 0..7 {
+        let order = if iteration % 2 == 0 { [0, 1] } else { [1, 0] };
+        for mode in order {
+            let (engine, timings) = &measurements[mode];
+            let mut guard = engine.pool.checkout_blocking().unwrap();
+            *timings.lock().unwrap() = [Timing::default(); 3];
+            let start = Instant::now();
+            let result = engine.transcribe_file(path, &mut guard).unwrap();
+            let elapsed = start.elapsed();
+            let serialized = serde_json::to_value(&result).unwrap();
+            if let Some(expected) = &reference {
+                assert_eq!(&serialized, expected);
+            } else {
+                reference = Some(serialized);
+            }
+            if iteration > 0 {
+                eprintln!(
+                    "{variant:?} {fixture} legacy={} iteration={iteration} total_us={} audio_s={} stages_encoder_decoder_joiner={:?}",
+                    mode == 0,
+                    elapsed.as_micros(),
+                    result.duration_s,
+                    *timings.lock().unwrap()
+                );
+            }
+        }
+    }
+}
+
+fn compare_decode(
+    measurements: &[Measurement; 2],
+    path: &str,
+    variant: ModelVariant,
+    fixture: &str,
+) {
+    let samples = crate::inference::audio::decode_audio_file(path).unwrap();
+    let engine = &measurements[0].0;
+    let (mel, frames) = engine.features.compute(&samples);
+    let mut legacy = engine.pool.checkout_blocking().unwrap();
+    let optimized = measurements[1].0.pool.checkout_blocking().unwrap();
+    let encoded = author_oracle::encoder_output(&mut legacy, &mel, frames);
+    let length = match encoded[1].view().data() {
+        TensorDataView::I64(v) => v[0] as usize,
+        TensorDataView::I32(v) => v[0] as usize,
+        _ => panic!("invalid length"),
+    };
+    let blank = engine.tokenizer.blank_id();
+    for abort_after in [3, usize::MAX] {
+        let mut previous = None;
+        for triplet in [&*legacy, &*optimized] {
+            let (emitted, snapshot) =
+                decode_fixture(triplet, (&encoded[0], length), blank, abort_after);
+            if abort_after == usize::MAX {
+                eprintln!("{variant:?} {fixture} full_decode_emitted_tokens={emitted}");
+            }
+            if let Some(expected) = &previous {
+                assert_eq!(&snapshot, expected);
+            } else {
+                previous = Some(snapshot);
+            }
+        }
+    }
+}
+
+fn decode_fixture(
+    triplet: &SessionTriplet,
+    (encoded, length): (&Tensor, usize),
+    blank: usize,
+    abort_after: usize,
+) -> (usize, impl std::fmt::Debug + PartialEq) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let checks = AtomicUsize::new(0);
+    let abort = || checks.fetch_add(1, Ordering::Relaxed) >= abort_after;
+    let mut state = DecoderState::new(blank);
+    let result = decode::greedy_decode(
+        triplet.decoder.as_deref().unwrap(),
+        triplet.joiner.as_deref().unwrap(),
+        &encoded.view(),
+        length,
+        blank,
+        &mut state,
+        None,
+        Some(&abort),
+    )
+    .unwrap();
+    let tokens: Vec<_> = result
+        .tokens
+        .iter()
+        .map(|t| (t.token_id, t.frame_index, t.confidence.to_bits()))
+        .collect();
+    let snapshot = (
+        tokens,
+        result.endpoint_detected,
+        state.h,
+        state.c,
+        state.prev_token,
+        state.consecutive_blanks,
+        checks.load(Ordering::Relaxed),
+    );
+    (result.tokens.len(), snapshot)
+}
+
 #[test]
 #[ignore = "full pipeline equivalence and timing; skips heads without an installed INT8 encoder"]
 fn test_installed_runtime_workspace_equivalence() {
-    use crate::inference::{DecoderState, decode::greedy_decode};
-    use crate::runtime::tensor::{Shape, TensorDataView};
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let model_dir = crate::model::default_model_dir();
     for variant in [
         crate::model::ModelVariant::Rnnt,
@@ -119,122 +237,16 @@ fn test_installed_runtime_workspace_equivalence() {
             );
             continue;
         }
-        let measurements: Vec<_> = [true, false]
-            .into_iter()
-            .map(|legacy| {
-                let timings = Arc::new(Mutex::new([Timing::default(); 3]));
-                let engine = Engine::load_with_factory(
-                    Path::new(&model_dir),
-                    Some(variant),
-                    1,
-                    1,
-                    0,
-                    Box::new(MeasuredFactory {
-                        legacy,
-                        timings: timings.clone(),
-                    }),
-                    4,
-                    true,
-                    "cpu",
-                )
-                .unwrap();
-                (engine, timings)
-            })
-            .collect();
+        let measurements =
+            [true, false].map(|legacy| measurement(Path::new(&model_dir), variant, legacy));
         for fixture in ["golos_00.wav", "golos_01.wav"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../gigastt/tests/fixtures")
                 .join(fixture);
             let path = path.to_str().unwrap();
-            let mut reference = None;
-            for iteration in 0..7 {
-                let order = if iteration % 2 == 0 { [0, 1] } else { [1, 0] };
-                for mode in order {
-                    let (engine, timings) = &measurements[mode];
-                    let mut guard = engine.pool.checkout_blocking().unwrap();
-                    *timings.lock().unwrap() = [Timing::default(); 3];
-                    let start = Instant::now();
-                    let result = engine.transcribe_file(path, &mut guard).unwrap();
-                    let elapsed = start.elapsed();
-                    let serialized = serde_json::to_value(&result).unwrap();
-                    if let Some(expected) = &reference {
-                        assert_eq!(&serialized, expected);
-                    } else {
-                        reference = Some(serialized);
-                    }
-                    if iteration > 0 {
-                        eprintln!(
-                            "{variant:?} {fixture} legacy={} iteration={iteration} total_us={} audio_s={} stages_encoder_decoder_joiner={:?}",
-                            mode == 0,
-                            elapsed.as_micros(),
-                            result.duration_s,
-                            *timings.lock().unwrap()
-                        );
-                    }
-                }
-            }
-            // Compare the exact same encoded activations through both decode
-            // paths, including cancellation between runtime calls.
-            let samples = crate::inference::audio::decode_audio_file(path).unwrap();
-            let (mel, frames) = measurements[0].0.features.compute(&samples);
-            let mut legacy = measurements[0].0.pool.checkout_blocking().unwrap();
-            let optimized = measurements[1].0.pool.checkout_blocking().unwrap();
-            legacy.encoder_inputs[0].resize_to(Shape::new(vec![1, 64, frames]));
-            legacy.encoder_inputs[0]
-                .as_f32_mut()
-                .unwrap()
-                .copy_from_slice(&mel);
-            legacy.encoder_inputs[1].as_i64_mut().unwrap()[0] = frames as i64;
-            let encoded = legacy.encoder.run(&legacy.encoder_inputs).unwrap();
-            let length = match encoded[1].view().data() {
-                TensorDataView::I64(v) => v[0] as usize,
-                TensorDataView::I32(v) => v[0] as usize,
-                _ => panic!("invalid length"),
-            };
-            let blank = measurements[0].0.tokenizer.blank_id();
-            for abort_after in [3, usize::MAX] {
-                let mut previous = None;
-                for triplet in [&*legacy, &*optimized] {
-                    let checks = AtomicUsize::new(0);
-                    let abort = || checks.fetch_add(1, Ordering::Relaxed) >= abort_after;
-                    let mut state = DecoderState::new(blank);
-                    let result = greedy_decode(
-                        triplet.decoder.as_deref().unwrap(),
-                        triplet.joiner.as_deref().unwrap(),
-                        &encoded[0].view(),
-                        length,
-                        blank,
-                        &mut state,
-                        None,
-                        Some(&abort),
-                    )
-                    .unwrap();
-                    if abort_after == usize::MAX {
-                        eprintln!(
-                            "{variant:?} {fixture} full_decode_emitted_tokens={}",
-                            result.tokens.len()
-                        );
-                    }
-                    let snapshot = (
-                        result
-                            .tokens
-                            .iter()
-                            .map(|t| (t.token_id, t.frame_index, t.confidence.to_bits()))
-                            .collect::<Vec<_>>(),
-                        result.endpoint_detected,
-                        state.h,
-                        state.c,
-                        state.prev_token,
-                        state.consecutive_blanks,
-                        checks.load(Ordering::Relaxed),
-                    );
-                    if let Some(expected) = &previous {
-                        assert_eq!(&snapshot, expected);
-                    } else {
-                        previous = Some(snapshot);
-                    }
-                }
-            }
+            compare_file(variant, fixture, path, &measurements);
+            // Compare the same activations under both decode paths, including cancellation.
+            compare_decode(&measurements, path, variant, fixture);
         }
     }
 }

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::GigasttError;
 use crate::model::ModelVariant;
-#[allow(unused_imports)]
 use crate::runtime::factory::RuntimeFactory;
 use crate::runtime::production_factory_variant_with_cache;
 use crate::runtime::tensor::{Shape, TensorDataView};
@@ -224,8 +223,13 @@ mod config;
 mod file_stream;
 mod infer;
 #[cfg(test)]
+#[path = "tests/live_probe/mod.rs"]
 mod live_probe;
 mod load;
+#[cfg(any(test, feature = "__internals"))]
+pub(crate) use load::LoadOptions;
+#[cfg(test)]
+pub(crate) use load::LoadedParts;
 mod speech_admission;
 mod stream;
 #[cfg(test)]

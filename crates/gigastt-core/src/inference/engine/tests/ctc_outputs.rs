@@ -49,7 +49,7 @@ vocab = "vocab.txt"
         ])),
     )]));
     let engine =
-        Engine::load_with_factory(dir, None, 1, 1, 0, Box::new(factory), 1, true, "cpu").unwrap();
+        Engine::load_with_factory(dir, None, Box::new(factory), LoadOptions::cpu(1, 1)).unwrap();
     assert_eq!(engine.variant, ModelVariant::MlCtc);
     assert_eq!(engine.tokenizer.vocab_size(), 3);
     (engine, tmp)

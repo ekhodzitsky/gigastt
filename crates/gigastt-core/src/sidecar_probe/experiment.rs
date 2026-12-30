@@ -108,13 +108,8 @@ fn benchmark_sidecar_contention() {
     let mut engine = Engine::load_with_factory(
         Path::new(&crate::model::default_model_dir()),
         Some(crate::model::ModelVariant::Rnnt),
-        pool,
-        pool,
-        0,
         crate::runtime::cpu_factory(),
-        4,
-        true,
-        "cpu",
+        crate::inference::LoadOptions::cpu(pool, 4),
     )
     .unwrap()
     .with_itn(true);

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::error::GigasttError;
-use crate::inference::{Engine, PRED_HIDDEN};
+use crate::inference::{Engine, LoadOptions, PRED_HIDDEN};
 use crate::runtime::mock::{MockFactory, MockSession};
 use crate::runtime::tensor::{Shape, Tensor, TensorData};
 
@@ -117,7 +117,15 @@ pub fn load_rnnt_engine_with_factory(
     pool_size: usize,
     factory: Box<dyn crate::runtime::factory::RuntimeFactory>,
 ) -> Result<Engine, GigasttError> {
-    Engine::load_with_factory(dir, None, pool_size.max(1), 1, 0, factory, 1, true, "cpu")
+    Engine::load_with_factory(
+        dir,
+        None,
+        factory,
+        LoadOptions {
+            min_size: 1,
+            ..LoadOptions::cpu(pool_size.max(1), 1)
+        },
+    )
 }
 
 /// Private scheduling benchmark loader with a caller-controlled mock runtime.
@@ -131,13 +139,13 @@ pub fn load_scheduling_engine(
     Engine::load_with_factory(
         dir,
         None,
-        pool_size,
-        1,
-        batch_pool_size,
         factory,
-        1,
-        false,
-        "cpu",
+        LoadOptions {
+            min_size: 1,
+            batch_pool_size,
+            allow_cpu_fallback: false,
+            ..LoadOptions::cpu(pool_size, 1)
+        },
     )
 }
 

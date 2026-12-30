@@ -190,22 +190,10 @@ crates/gigastt-core/src/inference/engine/infer.rs | arguments | run_inference | 
 crates/gigastt-core/src/inference/engine/infer.rs | arguments | run_inference_with_token_limit | 1	10
 crates/gigastt-core/src/inference/engine/infer.rs | function lines | ctc_encoder_outputs | 1	55
 crates/gigastt-core/src/inference/engine/infer.rs | function lines | run_inference_with_token_limit | 1	140
-crates/gigastt-core/src/inference/engine/live_probe.rs | inline test | test_live_probe_stride_override_is_thread_local_and_inactive_by_default | 1	1
-crates/gigastt-core/src/inference/engine/live_probe/experiment.rs | function lines | benchmark_endpoint_duration | 1	92
-crates/gigastt-core/src/inference/engine/live_probe/experiment.rs | function lines | benchmark_live_window_workload | 1	124
-crates/gigastt-core/src/inference/engine/live_probe/experiment.rs | function lines | stream | 1	56
-crates/gigastt-core/src/inference/engine/live_probe/experiment.rs | inline test | benchmark_endpoint_duration | 1	1
-crates/gigastt-core/src/inference/engine/live_probe/experiment.rs | inline test | benchmark_live_window_workload | 1	1
-crates/gigastt-core/src/inference/engine/load.rs | arguments | from_loaded_parts | 1	8
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_execution_provider | 1	8
-crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_factory | 1	9
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads | 1	5
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant | 1	6
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant_cache | 1	7
-crates/gigastt-core/src/inference/engine/load.rs | file lines | - | 1	524
-crates/gigastt-core/src/inference/engine/load.rs | function lines | from_loaded_parts | 1	42
-crates/gigastt-core/src/inference/engine/load.rs | function lines | load_with_execution_provider | 1	68
-crates/gigastt-core/src/inference/engine/load.rs | function lines | load_with_factory | 1	159
 crates/gigastt-core/src/inference/engine/speech_admission.rs | function lines | observe_ctc_window | 1	87
 crates/gigastt-core/src/inference/engine/stream.rs | file lines | - | 1	804
 crates/gigastt-core/src/inference/engine/stream.rs | function lines | create_state | 1	55
@@ -213,16 +201,8 @@ crates/gigastt-core/src/inference/engine/stream.rs | function lines | decode_win
 crates/gigastt-core/src/inference/engine/stream.rs | function lines | finalize_stream_segment | 1	41
 crates/gigastt-core/src/inference/engine/stream.rs | function lines | process_chunk | 1	172
 crates/gigastt-core/src/inference/engine/stream.rs | function lines | try_finish_stream | 1	56
-crates/gigastt-core/src/inference/engine/tests/backends.rs | file lines | - | 1	678
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | ane_concurrent_prediction_deterministic | 1	77
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | ane_e2e_rtfx | 1	69
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | ane_measurement_engines | 1	44
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | ane_ort_transcription_parity | 1	137
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | candle_ort_streaming_parity | 1	103
-crates/gigastt-core/src/inference/engine/tests/backends.rs | function lines | candle_ort_transcription_parity | 1	66
 crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_decode_only_valid_frames | 1	42
 crates/gigastt-core/src/inference/engine/tests/ctc_outputs.rs | function lines | test_legacy_ctc_outputs_typed_errors_before_beam_decode | 1	75
-crates/gigastt-core/src/inference/engine/tests/load.rs | function lines | test_speech_endpoint_policy_matrix | 1	41
 crates/gigastt-core/src/inference/engine/tests/mock.rs | file lines | - | 1	1507
 crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | blank_run_engine | 1	91
 crates/gigastt-core/src/inference/engine/tests/mock.rs | function lines | blank_run_engine_window_cap_mode | 1	89
@@ -238,7 +218,6 @@ crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | arguments | 
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | decode_from | 1	41
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | fullpass_probe | 1	51
 crates/gigastt-core/src/inference/engine/tests/predictor_probe.rs | function lines | predictor_probe | 1	167
-crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | function lines | test_installed_runtime_workspace_equivalence | 1	137
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | finish_transcribe_result | 1	5
 crates/gigastt-core/src/inference/engine/transcribe.rs | arguments | transcribe_samples_with_overrides | 1	8
 crates/gigastt-core/src/inference/engine/transcribe.rs | function lines | transcribe_request | 1	155
@@ -484,7 +463,7 @@ crates/gigastt-core/src/sha256.rs | inline test | test_sha256_chunking_is_transp
 crates/gigastt-core/src/sha256.rs | inline test | test_sha256_matches_nist_vectors | 1	1
 crates/gigastt-core/src/sha256.rs | inline test | test_sha256_million_a | 1	1
 crates/gigastt-core/src/sidecar_probe.rs | inline test | test_probe_records_separate_wait_and_execution_intervals | 1	1
-crates/gigastt-core/src/sidecar_probe/experiment.rs | function lines | benchmark_sidecar_contention | 1	133
+crates/gigastt-core/src/sidecar_probe/experiment.rs | function lines | benchmark_sidecar_contention | 1	128
 crates/gigastt-core/src/sidecar_probe/experiment.rs | inline test | benchmark_sidecar_contention | 1	1
 crates/gigastt-core/src/sidecar_probe/experiment.rs | inline test | test_recognition_comparison_ignores_only_wall_clock_timestamp | 1	1
 crates/gigastt-core/src/test_support.rs | function lines | rnnt_factory | 1	55
@@ -728,7 +707,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	39570
+crates/gigastt-core | crate lines | - | 1	39130
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

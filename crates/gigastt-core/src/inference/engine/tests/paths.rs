@@ -15,13 +15,12 @@ fn test_rnnt_precision_uses_selected_backend_not_build_features() {
         let engine = Engine::load_with_factory(
             tmp.path(),
             Some(ModelVariant::Rnnt),
-            1,
-            1,
-            0,
             Box::new(test_support::rnnt_factory()),
-            1,
-            false,
-            backend,
+            LoadOptions {
+                allow_cpu_fallback: false,
+                execution_provider: backend,
+                ..LoadOptions::cpu(1, 1)
+            },
         )
         .expect("mock engine");
         assert_eq!(engine.execution_provider(), backend);
