@@ -429,6 +429,7 @@ components:
             - inference_timeout
             - cancelled
             - configure_too_late
+            - invalid_configure
             - invalid_commit_policy
             - invalid_sample_rate
             - invalid_endpoint_mode
@@ -449,6 +450,11 @@ components:
 
     ConfigureMessage:
       type: object
+      description: >-
+        Invalid field types and duplicate known fields reject the message without
+        changing the session. The server reports invalid_configure or the specific
+        invalid_sample_rate or invalid_endpoint_silence_ms error. The client may
+        retry before sending audio.
       required:
         - type
       properties:

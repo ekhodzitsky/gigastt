@@ -68,11 +68,8 @@ pub(crate) async fn ws_handler(
 ) -> Response {
     use axum::{http::StatusCode, response::IntoResponse};
     let reject = |status: StatusCode, code: &str, error: &str| {
-        (
-            status,
-            axum::Json(serde_json::json!({ "code": code, "error": error })),
-        )
-            .into_response()
+        let body = serde_json::json!({ "code": code, "error": error });
+        (status, axum::Json(body)).into_response()
     };
     if native_protocol_requested(&headers) {
         return reject(
@@ -147,9 +144,7 @@ async fn handle_ws(
             return;
         }
     };
-    if let Some(reg) = &state.metrics_registry
-        && !matches!(checkout, Ok(Err(_)))
-    {
+    if let (Some(reg), Ok(Ok(_)) | Err(_)) = (&state.metrics_registry, &checkout) {
         let elapsed = checkout_start.elapsed().as_secs_f64();
         reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], elapsed);
     }
@@ -211,13 +206,16 @@ async fn drain_session(
         .map_err(|_| anyhow::anyhow!("WebSocket session did not finish within 500 ms"))?
 }
 
-// The peer may already be gone. Close must not mask a failed final write.
-async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str) {
-    let frame = axum::extract::ws::CloseFrame {
+fn close_frame(code: u16, reason: &'static str) -> WsMessage {
+    WsMessage::Close(Some(axum::extract::ws::CloseFrame {
         code,
         reason: reason.into(),
-    };
-    let _ = sink.send(WsMessage::Close(Some(frame))).await;
+    }))
+}
+
+// The peer may already be gone. Close must not mask a failed final write.
+async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str) {
+    let _ = sink.send(close_frame(code, reason)).await;
 }
 
 // A ping cancels this wait. Only an inbound frame starts a fresh idle period.
@@ -385,13 +383,12 @@ async fn handle_ws_inner(
                     WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
                         Ok(ClientMessage::Stop) => handle_stop_message(&mut sink, &mut session).await,
                         Ok(message) => handle_configure_message(&mut sink, &mut session, message).await,
-                        Err(_) => {
-                            tracing::debug!(
-                                "Unrecognized text message from {peer}: {}",
-                                diagnostic_prefix(&text, 100)
-                            );
+                        Err(_) => if let Some(error) = frames::malformed_configure(&text) {
+                            send_server_message(&mut sink, &error).await.map(|_| FrameOutcome::Continue)
+                        } else {
+                            tracing::debug!(%peer, preview = diagnostic_prefix(&text, 100), "Unrecognized text message");
                             Ok(FrameOutcome::Continue)
-                        }
+                        },
                     },
                     WsMessage::Close(_) => Ok(FrameOutcome::Break),
                     _ => Ok(FrameOutcome::Continue), // ignore ping/pong

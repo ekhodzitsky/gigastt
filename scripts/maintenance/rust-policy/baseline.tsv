@@ -739,14 +739,14 @@ crates/gigastt/src/server/tests/live.rs | function lines | test_live_ws_ready_au
 crates/gigastt/src/server/tests/live.rs | function lines | test_live_ws_tail_error_preserves_partial_without_final | 1	77
 crates/gigastt/src/server/tests/upload_admission.rs | function lines | test_upload_admission_bounds_server_memory_at_pool_saturation | 1	142
 crates/gigastt/src/server/transcription_control.rs | arguments | await_transcription_watchdog | 1	5
-crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	578
-crates/gigastt/src/server/ws/frames.rs | function lines | handle_binary_frame | 1	112
+crates/gigastt/src/server/ws/frames.rs | file lines | - | 1	548
+crates/gigastt/src/server/ws/frames.rs | function lines | handle_binary_frame | 1	102
 crates/gigastt/src/server/ws/frames.rs | function lines | handle_configure_message | 1	99
 crates/gigastt/src/server/ws/mod.rs | arguments | handle_ws_inner | 1	7
-crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	414
-crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	69
-crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	126
-crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	46
+crates/gigastt/src/server/ws/mod.rs | file lines | - | 1	411
+crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws | 1	67
+crates/gigastt/src/server/ws/mod.rs | function lines | handle_ws_inner | 1	125
+crates/gigastt/src/server/ws/mod.rs | function lines | ws_handler | 1	43
 crates/gigastt/src/server/ws/native_v4.rs | arguments | await_packet | 1	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | new | 2	6
 crates/gigastt/src/server/ws/native_v4.rs | arguments | publication | 1	5
@@ -801,11 +801,10 @@ crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_poo
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_during_sse_stream | 1	51
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_sse_stream_terminates_cleanly | 1	49
 crates/gigastt/tests/e2e_shutdown.rs | function lines | test_shutdown_ws_emits_final_and_close | 1	58
-crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1457
+crates/gigastt/tests/e2e_ws.rs | file lines | - | 1	1406
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_close_during_decode_releases_pool | 1	49
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_commit_policies_preserve_legacy_text_through_window_slides | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_endpoint_override_survives_reconfigure_and_file_output_unchanged | 1	80
-crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_final_punctuated_with_punctuator | 1	46
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_max_session_precheck | 1	64
 crates/gigastt/tests/e2e_ws.rs | function lines | test_ws_punctuation_override_survives_diarization_reconfigure | 1	44
 crates/gigastt/tests/load_test.rs | function lines | test_load_4_concurrent_rest_transcribe | 1	64

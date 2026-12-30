@@ -189,8 +189,8 @@ including when empty.
 
 #### `configure`
 
-Optional; must be sent **before the first audio frame** (otherwise the server
-replies with `configure_too_late` and keeps the previous settings).
+Send optional settings **before the first audio frame**. Late changes get
+`configure_too_late` and leave settings unchanged.
 
 ```json
 {"type": "configure", "sample_rate": 16000, "punctuation": false, "itn": false}
@@ -208,8 +208,10 @@ replies with `configure_too_late` and keeps the previous settings).
 | `min_silence_ms` | integer | Per-session VAD trailing silence (ms); ignored if server has no VAD |
 | `commit_policy` | string | `auto` \| `on_finalize` \| `stable_prefix`; omitted = keep the current policy (initially `auto`). Invalid values yield `invalid_commit_policy` without changing the configuration |
 
-All fields are optional. Omitting a field keeps the server default; repeated
-`configure` messages compose (an absent field leaves the previous value).
+Omitted fields keep their previous values, initially the server defaults.
+Unknown fields are ignored.
+Wrong field types and integers outside the unsigned 32-bit range reject the whole message.
+Correct the field and resend `configure` before sending audio.
 
 #### `stop`
 
@@ -217,14 +219,11 @@ All fields are optional. Omitting a field keeps the server default; repeated
 {"type": "stop"}
 ```
 
-Asks the server to **finalize the session**: it decodes any audio still buffered
-since the last partial (trailing words are not lost), emits one last `final`
-message — possibly with empty `text` if nothing was pending — then attempts a
-normal WebSocket close (1000) with a bounded write. The correct end-of-stream
-pattern is: send `stop`, wait for the terminal `final`, then complete the
-server's close handshake or close the socket yourself. Do **not** close
-immediately after the last audio frame or insert a fixed drain delay — the
-`final` after `stop` is the explicit, lossless end marker.
+Send `stop` to **finalize the session**. The server decodes the buffered tail,
+emits a terminal `final` (possibly with empty `text`), then attempts a normal
+WebSocket close (1000) with a bounded write. Wait for that `final` before
+completing the close handshake or closing the socket yourself. Closing after
+the last audio frame or using a fixed delay can lose trailing words.
 
 #### Binary audio frames
 
@@ -260,6 +259,7 @@ frame). The same enum is declared in [`docs/asyncapi.yaml`](asyncapi.yaml).
 | `inference_error` | continues for chunk errors; closes on failed stop | A failed stop preserves readable partial text, emits this error, and closes with code 1011 without a successful `final` |
 | `inference_panic` | continues for chunk panics, state reset; closes on failed stop | A chunk panic resets decoder context; already-received `final`s remain valid. A stop panic preserves readable partial text and closes with code 1011 without a successful `final` |
 | `configure_too_late` | continues | `configure` arrived after the first audio frame; previous settings kept |
+| `invalid_configure` | continues | Invalid field type or duplicate field in `configure`. No changes applied. Malformed `sample_rate` and `endpoint_silence_ms` use their specific codes below. |
 | `invalid_commit_policy` | continues | Unknown text commitment policy; previous settings kept. Native SSE returns HTTP 400 before decoding |
 | `invalid_sample_rate` | continues | Rate not in `supported_rates`; previous rate kept |
 | `invalid_endpoint_silence_ms` | continues | `endpoint_silence_ms` outside 40–2000; configure message not applied |

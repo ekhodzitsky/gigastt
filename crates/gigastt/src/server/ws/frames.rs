@@ -1,18 +1,18 @@
 //! Per-frame WebSocket handlers (binary PCM, configure, stop, flush).
 
-use super::super::config::SUPPORTED_RATES;
-use super::super::json_text;
-use anyhow::Result;
+use super::super::{config::SUPPORTED_RATES, json_text};
+use super::close_frame;
+use anyhow::{Context, Result};
 use axum::extract::ws::{Message as WsMessage, WebSocket};
+pub(super) use configure::malformed_configure;
 use configure::{ConfigureError, validate_configure};
 use futures_util::SinkExt;
-use gigastt_core::inference::audio;
 use gigastt_core::inference::{
-    EndpointMode, Engine, SessionTriplet, StreamingState, TranscriptSegment,
+    EndpointMode, Engine, SessionTriplet, StreamingState, TranscriptSegment, audio,
 };
 use gigastt_core::protocol::ServerMessage;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 mod configure;
 
@@ -71,26 +71,18 @@ async fn await_decode<T>(
     mut handle: tokio::task::JoinHandle<T>,
     control: &StreamControl<'_>,
 ) -> Result<Result<T, tokio::task::JoinError>, StreamAbort> {
-    let timeout = async {
-        if control.timeout_secs == 0 {
-            std::future::pending::<()>().await;
-        } else {
-            tokio::time::sleep(std::time::Duration::from_secs(control.timeout_secs)).await;
-        }
-    };
+    let timeout = std::time::Duration::from_secs(control.timeout_secs);
     let reason = tokio::select! {
         biased;
         _ = control.shutdown.cancelled() => StreamAbort::Shutdown,
         _ = control.disconnected.cancelled() => StreamAbort::Cancelled,
         _ = tokio::time::sleep_until(control.deadline) => StreamAbort::SessionLimit,
         joined = &mut handle => return Ok(joined),
-        _ = timeout => StreamAbort::Timeout,
+        _ = tokio::time::sleep(timeout), if !timeout.is_zero() => StreamAbort::Timeout,
     };
     // The encoder Run itself cannot be interrupted. Its owner publishes the
     // interrupted hypothesis and returns the triplet at the next decode step.
-    control
-        .abort
-        .store(true, std::sync::atomic::Ordering::Relaxed);
+    control.abort.store(true, Ordering::Relaxed);
     Err(reason)
 }
 
@@ -118,19 +110,15 @@ async fn send_abort(
         retry_after_ms: None,
     };
     send_server_message(sink, &error).await?;
-    sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-        code: details.close_code,
-        reason: details.message.into(),
-    })))
-    .await?;
+    sink.send(close_frame(details.close_code, details.message))
+        .await?;
     Ok(())
 }
 
 /// Serialize once and propagate write failures to the session loop.
 pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) -> Result<()> {
-    sink.send(WsMessage::Text(json_text(msg).into()))
-        .await
-        .map_err(Into::into)
+    sink.send(WsMessage::Text(json_text(msg).into())).await?;
+    Ok(())
 }
 
 const MAX_EMPTY_FRAMES: usize = 1_000;
@@ -147,10 +135,8 @@ impl AudioInput {
     fn decode(&mut self, data: &[u8], peer: SocketAddr) -> Result<Option<Vec<f32>>> {
         if data.is_empty() {
             self.empty_frames += 1;
-            anyhow::ensure!(
-                self.empty_frames <= MAX_EMPTY_FRAMES,
-                "Empty frame limit exceeded"
-            );
+            let within_limit = self.empty_frames <= MAX_EMPTY_FRAMES;
+            anyhow::ensure!(within_limit, "Empty frame limit exceeded");
             tracing::debug!(%peer, count = self.empty_frames, "Skipping empty binary frame");
             return Ok(None);
         }
@@ -244,7 +230,7 @@ impl Decoder {
             .map_err(StopFailure::Join)?
             .map_err(|_| StopFailure::Panic)?
             .map_err(StopFailure::Decode)?;
-        if control.abort.load(std::sync::atomic::Ordering::Relaxed) {
+        if control.abort.load(Ordering::Relaxed) {
             return Err(StopFailure::Abort(StreamAbort::Cancelled));
         }
         Ok(tail.unwrap_or_else(TranscriptSegment::empty_final))
@@ -281,9 +267,7 @@ pub(super) async fn handle_binary_frame(
             return Err(error);
         }
     };
-    let mut work = decoder
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("Streaming decoder lost"))?;
+    let mut work = decoder.take().context("Streaming decoder lost")?;
     let state = &mut work.state;
     let client_sample_rate = input.rate.unwrap_or(super::DEFAULT_SAMPLE_RATE);
     let samples_16k = if client_sample_rate == 16000 {
@@ -308,9 +292,7 @@ pub(super) async fn handle_binary_frame(
     let join_result = match await_decode(handle, control).await {
         Ok(joined) => joined,
         Err(reason) => {
-            if reason == StreamAbort::Timeout
-                && let Some(reg) = metrics
-            {
+            if let (StreamAbort::Timeout, Some(reg)) = (&reason, metrics) {
                 reg.counter_inc("gigastt_inference_timeouts_total", &[], 1);
             }
             send_abort(sink, control, reason).await?;
@@ -327,15 +309,12 @@ pub(super) async fn handle_binary_frame(
         tracing::error!(%peer, "WS inference panic, triplet recovered and state reset");
         work.reset(engine);
         *decoder = Some(work);
-        send_server_message(
-            sink,
-            &ServerMessage::Error {
-                message: "Inference failed unexpectedly. Session reset.".into(),
-                code: "inference_panic".into(),
-                retry_after_ms: None,
-            },
-        )
-        .await?;
+        let error = ServerMessage::Error {
+            message: "Inference failed unexpectedly. Session reset.".into(),
+            code: "inference_panic".into(),
+            retry_after_ms: None,
+        };
+        send_server_message(sink, &error).await?;
         return Ok(FrameOutcome::Continue);
     };
     *decoder = Some(work);
@@ -357,15 +336,12 @@ pub(super) async fn handle_binary_frame(
                 return Ok(FrameOutcome::Break);
             }
             tracing::error!("Inference error for {peer}: {e:#}");
-            send_server_message(
-                sink,
-                &ServerMessage::Error {
-                    message: "Inference failed. Please check audio format.".into(),
-                    code: "inference_error".into(),
-                    retry_after_ms: None,
-                },
-            )
-            .await?;
+            let error = ServerMessage::Error {
+                message: "Inference failed. Please check audio format.".into(),
+                code: "inference_error".into(),
+                retry_after_ms: None,
+            };
+            send_server_message(sink, &error).await?;
         }
     }
     Ok(FrameOutcome::Continue)
@@ -510,10 +486,7 @@ pub(super) async fn handle_stop_message(
     };
     send_server_message(sink, &ServerMessage::Final(segment)).await?;
     // A slow peer must not delay teardown indefinitely.
-    let close = sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-        code: 1000,
-        reason: "finished".into(),
-    })));
+    let close = sink.send(close_frame(1000, "finished"));
     match tokio::time::timeout(std::time::Duration::from_secs(5), close).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => tracing::debug!(%peer, %error, "Stop close frame not delivered"),
@@ -554,12 +527,9 @@ async fn send_finish_error(
         retry_after_ms: None,
     };
     send_server_message(sink, &error).await?;
-    sink.send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-        code: 1011,
-        reason: "final transcription failed".into(),
-    })))
-    .await
-    .map_err(Into::into)
+    sink.send(close_frame(1011, "final transcription failed"))
+        .await?;
+    Ok(())
 }
 
 /// On shutdown or expiry, send Final even for an empty stream. Report failures

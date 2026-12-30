@@ -85,3 +85,36 @@ pub(super) fn validate_configure(
         .transpose()?;
     Ok((silence, policy))
 }
+
+/// Only inspect JSON after typed deserialization failed. Never echo submitted values.
+pub(in crate::server::ws) fn malformed_configure(text: &str) -> Option<ServerMessage> {
+    let msg: serde_json::Value = serde_json::from_str(text).ok()?;
+    if msg.get("type")? != "configure" {
+        return None;
+    }
+    let field = msg.as_object()?.iter().find_map(|(key, value)| {
+        let valid = match key.as_str() {
+            "sample_rate" | "endpoint_silence_ms" | "min_silence_ms" => {
+                value.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+            }
+            "protocol_version" | "endpoint_mode" | "commit_policy" => value.is_string(),
+            "punctuation" | "itn" | "diarization" => value.is_boolean(),
+            _ => return None,
+        };
+        (!valid && !value.is_null()).then_some(key.as_str())
+    });
+    let message = format!("Invalid value for {}", field.unwrap_or("configure"));
+    Some(match field {
+        Some("endpoint_silence_ms") => ConfigureError::Silence(message).into_message(),
+        Some("sample_rate") => ServerMessage::Error {
+            code: "invalid_sample_rate".into(),
+            message,
+            retry_after_ms: None,
+        },
+        _ => ServerMessage::Error {
+            code: "invalid_configure".into(),
+            message,
+            retry_after_ms: None,
+        },
+    })
+}

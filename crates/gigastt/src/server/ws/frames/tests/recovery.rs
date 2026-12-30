@@ -67,14 +67,8 @@ async fn check_blocked_decode(engine: &Engine, disconnect: bool) {
         drop(decoder);
     });
     ready.await.unwrap();
-    let control = StreamControl {
-        abort: &Arc::new(AtomicBool::new(false)),
-        partial: &Default::default(),
-        shutdown: &CancellationToken::new(),
-        disconnected: &CancellationToken::new(),
-        timeout_secs: 1,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(10),
-    };
+    let signals = Signals::default();
+    let control = signals.control(1, 10);
     let pending = await_decode(handle, &control);
     tokio::pin!(pending);
     assert!(futures_util::poll!(&mut pending).is_pending());
@@ -118,6 +112,26 @@ fn test_configured_vad_survives_reconfiguration_but_not_decoder_recovery() {
 }
 
 #[test]
+fn test_malformed_configure_reports_only_the_invalid_field() {
+    for (field, value, expected) in [
+        ("endpoint_silence_ms", "-1", "invalid_endpoint_silence_ms"),
+        ("sample_rate", "4294967296", "invalid_sample_rate"),
+        ("sample_rate", r#""16000""#, "invalid_sample_rate"),
+        ("punctuation", r#""secret""#, "invalid_configure"),
+    ] {
+        let text = format!(r#"{{"type":"configure","{field}":{value}}}"#);
+        assert!(serde_json::from_str::<crate::server::ws::ClientMessage>(&text).is_err());
+        let Some(ServerMessage::Error { code, message, .. }) = malformed_configure(&text) else {
+            panic!("Expected error for {field}");
+        };
+        assert_eq!(code, expected);
+        assert_eq!(message, format!("Invalid value for {field}"));
+    }
+    assert!(malformed_configure(r#"{"type":"other","sample_rate":-1}"#).is_none());
+    assert!(malformed_configure("not JSON").is_none());
+}
+
+#[test]
 fn test_configure_rejects_whole_message_in_protocol_order() {
     let check = |started, version: &str, silence| {
         validate_configure(
@@ -155,14 +169,8 @@ fn test_configure_absence_and_explicit_replacement_are_distinct() {
 #[cfg(feature = "diarization")]
 #[tokio::test]
 async fn test_configure_initialization_keeps_reactor_responsive() {
-    let control = StreamControl {
-        abort: &Arc::new(AtomicBool::new(false)),
-        partial: &Default::default(),
-        shutdown: &CancellationToken::new(),
-        disconnected: &CancellationToken::new(),
-        timeout_secs: 0,
-        deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(10),
-    };
+    let signals = Signals::default();
+    let control = signals.control(0, 10);
     let (release, gate) = std::sync::mpsc::channel();
     let gate = Arc::new(std::sync::Mutex::new(gate));
     let loaded = Arc::new(std::sync::OnceLock::new());

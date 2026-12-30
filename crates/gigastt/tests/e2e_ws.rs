@@ -9,6 +9,12 @@ use futures_util::{SinkExt, StreamExt};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
+async fn default_session() -> (WsSink, WsStream, tokio::sync::oneshot::Sender<()>) {
+    let (port, shutdown) = common::start_server(&common::model_dir()).await;
+    let (sink, stream, _) = common::ws_connect(port).await;
+    (sink, stream, shutdown)
+}
+
 async fn send_stop(sink: &mut WsSink) {
     sink.send(Message::Text(r#"{"type":"stop"}"#.into()))
         .await
@@ -166,8 +172,7 @@ async fn test_ws_close_during_decode_releases_pool() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_connect_receives_ready() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
+    let (port, _shutdown) = common::start_server(&common::model_dir()).await;
 
     let (_sink, _stream, ready) = common::ws_connect(port).await;
 
@@ -239,8 +244,7 @@ async fn test_ws_accepts_legacy_protocol_configure() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_audio_produces_final() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
+    let (port, _shutdown) = common::start_server(&common::model_dir()).await;
 
     use tokio_tungstenite::tungstenite::{Error, client::IntoClientRequest, http::HeaderValue};
     let mut reserved = format!("ws://127.0.0.1:{port}/v1/ws")
@@ -281,10 +285,7 @@ async fn test_ws_audio_produces_final() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_stop_without_audio() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     send_stop(&mut sink).await;
 
@@ -314,10 +315,7 @@ async fn test_ws_stop_without_audio() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_valid_sample_rate() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Configure to 16kHz
     configure_rate(&mut sink, 16000).await;
@@ -340,14 +338,47 @@ async fn test_ws_configure_valid_sample_rate() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_invalid_sample_rate() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     configure_rate(&mut sink, 7000).await;
 
     expect_config_error(&mut stream, "invalid_sample_rate").await;
+}
+
+#[ignore = "requires model"]
+#[tokio::test]
+async fn test_ws_malformed_configure_keeps_prior_rate_and_allows_correction() {
+    let (port, _shutdown) = common::start_server_with_pool(&common::model_dir(), 1).await;
+    let mut control = None;
+    for bad in [
+        None,
+        Some("endpoint_silence_ms"),
+        Some("sample_rate"),
+        Some("itn"),
+    ] {
+        let (mut sink, mut stream, _) = common::ws_connect(port).await;
+        configure_rate(&mut sink, 16000).await;
+        if let Some(field) = bad {
+            let mut cfg = serde_json::json!({"type":"configure", "sample_rate":48000});
+            let (value, code) = match field {
+                "endpoint_silence_ms" => (serde_json::json!(-1), "invalid_endpoint_silence_ms"),
+                "sample_rate" => (serde_json::json!(4294967296u64), "invalid_sample_rate"),
+                _ => (serde_json::json!("false"), "invalid_configure"),
+            };
+            cfg[field] = value;
+            sink.send(Message::Text(cfg.to_string().into()))
+                .await
+                .unwrap();
+            expect_config_error(&mut stream, code).await;
+            if field == "sample_rate" {
+                configure_rate(&mut sink, 16000).await;
+            }
+        }
+        let (_, result) = stream_golos_and_collect(&mut sink, &mut stream).await;
+        let words = joined_words(&result);
+        assert!(!words.is_empty());
+        assert_eq!(&words, control.get_or_insert_with(|| words.clone()));
+    }
 }
 
 async fn expect_config_error(stream: &mut WsStream, code: &str) {
@@ -367,8 +398,7 @@ async fn expect_config_error(stream: &mut WsStream, code: &str) {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_after_audio() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
+    let (port, _shutdown) = common::start_server(&common::model_dir()).await;
     // Even a byte carried into the next frame closes the configuration window.
     for audio in [vec![1], common::generate_pcm16_silence(0.1, 48000)] {
         let (mut sink, mut stream, _) = common::ws_connect(port).await;
@@ -385,10 +415,7 @@ async fn test_ws_configure_after_audio() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_malformed_json() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Send garbage text that is not valid JSON
     sink.send(Message::Text("not json at all {{".to_string().into()))
@@ -409,8 +436,7 @@ async fn test_ws_malformed_json() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_client_disconnect_midstream() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
+    let (port, _shutdown) = common::start_server(&common::model_dir()).await;
 
     // First client: send audio then abruptly disconnect (drop sink + stream)
     {
@@ -470,10 +496,7 @@ async fn test_ws_concurrent_4_clients() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_empty_frame_spam_closes_connection() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // The next empty frame after the session limit must trigger closure.
     for _ in 0..1001 {
@@ -501,32 +524,14 @@ async fn test_ws_empty_frame_spam_closes_connection() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_protocol_version_mismatch() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
-    let (mut sink, mut stream, _) = common::ws_connect(port).await;
-
-    // Configure with an unsupported protocol version
     sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({
-            "type": "configure",
-            "protocol_version": "0.1",
-        }))
-        .unwrap()
-        .into(),
+        r#"{"type":"configure","protocol_version":"0.1"}"#.into(),
     ))
     .await
-    .expect("send configure");
-
-    let msg = tokio::time::timeout(Duration::from_secs(5), stream.next())
-        .await
-        .expect("timeout waiting for protocol version error")
-        .expect("stream ended")
-        .expect("ws error");
-    let text = msg.into_text().unwrap();
-    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["type"], "error");
-    assert_eq!(v["code"], "unsupported_protocol_version");
+    .unwrap();
+    expect_config_error(&mut stream, "unsupported_protocol_version").await;
 }
 
 // ---------------------------------------------------------------------------
@@ -536,10 +541,7 @@ async fn test_ws_configure_protocol_version_mismatch() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_unrecognized_text_message_ignored() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Send a text message that is valid JSON but not a recognized ClientMessage variant
     sink.send(Message::Text(
@@ -578,10 +580,7 @@ async fn test_ws_unrecognized_text_message_ignored() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_client_close_frame_ends_session() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Send Close frame from client side
     sink.send(Message::Close(None)).await.expect("send close");
@@ -672,8 +671,8 @@ async fn test_ws_max_session_precheck() {
 /// Drive one full configure→audio→stop cycle at the given client sample rate
 /// and assert the session ends with a Final (never an Error). Exercises the
 /// resample-vs-passthrough split inside `handle_binary_frame` for each rate.
-async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+async fn run_sample_rate_roundtrip(rate: u32) {
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     configure_rate(&mut sink, rate).await;
 
@@ -689,33 +688,25 @@ async fn run_sample_rate_roundtrip(port: u16, rate: u32) {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_8khz_roundtrip() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-    run_sample_rate_roundtrip(port, 8000).await;
+    run_sample_rate_roundtrip(8000).await;
 }
 
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_24khz_roundtrip() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-    run_sample_rate_roundtrip(port, 24000).await;
+    run_sample_rate_roundtrip(24000).await;
 }
 
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_44100hz_roundtrip() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-    run_sample_rate_roundtrip(port, 44100).await;
+    run_sample_rate_roundtrip(44100).await;
 }
 
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_48khz_roundtrip() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-    run_sample_rate_roundtrip(port, 48000).await;
+    run_sample_rate_roundtrip(48000).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -725,10 +716,7 @@ async fn test_ws_configure_48khz_roundtrip() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_audio_before_configure_uses_default_rate() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // No Configure at all — server must fall back to DEFAULT_SAMPLE_RATE (48k)
     // and resample. 0.3 s of silence at 48kHz.
@@ -747,10 +735,7 @@ async fn test_ws_audio_before_configure_uses_default_rate() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_stop_then_more_audio_session_ends() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Send a little audio, then Stop — Stop breaks the session loop.
     let silence = common::generate_pcm16_silence(0.1, 48000);
@@ -785,10 +770,7 @@ async fn test_ws_stop_then_more_audio_session_ends() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_empty_frames_below_cap_are_skipped() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // Empty frames up to the limit must still allow configuration.
     for _ in 0..1000 {
@@ -813,10 +795,7 @@ async fn test_ws_empty_frames_below_cap_are_skipped() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_client_ping_keeps_session_alive() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // tokio-tungstenite auto-replies to Pings with Pongs at the protocol layer,
     // so we assert liveness functionally: after a Ping the session is still
@@ -857,10 +836,7 @@ async fn test_ws_client_ping_keeps_session_alive() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_multiple_configure_last_wins() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // First configure 8kHz, then re-configure to 16kHz before any audio.
     for rate in [8000u32, 16000u32] {
@@ -882,10 +858,7 @@ async fn test_ws_multiple_configure_last_wins() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_configure_with_diarization_field() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // diarization=false is a no-op in the default build but must not error and
     // must leave the session fully usable.
@@ -915,10 +888,7 @@ async fn test_ws_configure_with_diarization_field() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_tone_audio_produces_final_text() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
+    let (mut sink, mut stream, _shutdown) = default_session().await;
 
     // A real (non-silent) tone at 16kHz so the encoder genuinely runs.
     configure_rate(&mut sink, 16000).await;
@@ -1065,13 +1035,7 @@ async fn test_ws_final_punctuated_with_punctuator() {
     }
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let (_partials, final_seg) = stream_golos_and_collect(&mut sink, &mut stream).await;
     let text = final_seg["text"].as_str().unwrap_or_default();
@@ -1116,13 +1080,7 @@ async fn test_ws_partials_stay_raw_with_punctuator() {
     }
 
     let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    configure_rate(&mut sink, 16000).await;
 
     let (partials, _final_seg) = stream_golos_and_collect(&mut sink, &mut stream).await;
     assert!(
@@ -1335,17 +1293,8 @@ async fn test_ws_ready_reports_configured_session_limits() {
 #[ignore]
 #[tokio::test]
 async fn test_ws_final_carries_segment_confidence() {
-    let model_dir = common::model_dir();
-    let (port, _shutdown) = common::start_server(&model_dir).await;
-
-    let (mut sink, mut stream, _ready) = common::ws_connect(port).await;
-    sink.send(Message::Text(
-        serde_json::to_string(&serde_json::json!({"type": "configure", "sample_rate": 16000}))
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
+    let (mut sink, mut stream, _shutdown) = default_session().await;
+    configure_rate(&mut sink, 16000).await;
 
     let (_partials, final_seg) = stream_golos_and_collect(&mut sink, &mut stream).await;
     assert!(
