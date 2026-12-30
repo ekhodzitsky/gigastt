@@ -194,17 +194,17 @@ impl HeadState {
         let mismatch = || inference_error(anyhow::anyhow!("streaming decoder profile mismatch"));
         match (&mut self.decoder, head) {
             (StreamDecoder::Rnnt(state), StreamHead::Rnnt(head)) => {
-                let predict = head.predictor.as_ref();
-                let join = head.joiner.as_ref();
-                let trajectory = match block.profile {
-                    StreamProfile::V4 => {
-                        decode::greedy_block(predict, join, encoded, state, cancel)
-                    }
-                    StreamProfile::Multilingual => decode::greedy_multilingual_block(
-                        predict, join, encoded, style, state, cancel,
-                    ),
+                let multilingual = match block.profile {
+                    StreamProfile::V4 => None,
+                    StreamProfile::Multilingual => Some(style),
                     StreamProfile::Ctc => return Err(mismatch()),
-                }?;
+                };
+                let rnnt = decode::Rnnt {
+                    predict: head.predictor.as_ref(),
+                    join: head.joiner.as_ref(),
+                    multilingual,
+                };
+                let trajectory = rnnt.block(encoded, state, cancel)?;
                 Ok(V4StreamingDelta {
                     tokens: trajectory.tokens,
                     #[cfg(test)]

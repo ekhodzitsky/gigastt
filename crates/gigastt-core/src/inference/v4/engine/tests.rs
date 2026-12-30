@@ -2,6 +2,7 @@ mod mock;
 use super::*;
 use crate::runtime::{RuntimeError, Tensor};
 use mock::{MockSession, f32s, i64s, multilingual_encoder};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 fn rnnt<'a>(
@@ -178,7 +179,6 @@ fn test_v4_first_argmax_tie_and_max_ten_labels() {
 
 #[test]
 fn test_v4_cancel_after_native_call_returns_no_trajectory() {
-    use std::sync::Arc;
     let grid = V4FrameGrid::new(320, 320).unwrap();
     let encoded = decode::Encoded::from_outputs(
         vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
@@ -202,7 +202,6 @@ fn test_v4_cancel_after_native_call_returns_no_trajectory() {
 
 #[test]
 fn test_v4_blank_window_reuses_prediction_and_commits_only_on_emission() {
-    use std::sync::Arc;
     let grid = V4FrameGrid::new(8_000, 8_000).unwrap();
     let t = grid.encoder_frames();
     assert!(t > 9);
@@ -321,7 +320,7 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
         Ok(vec![f32s(&[1, 8, 1, 1025], scores)])
     });
     let mut state = decode::GreedyState::default();
-    let result = decode::greedy_block(&correct, &invalid_score, &encoded, &mut state, None);
+    let result = rnnt(&correct, &invalid_score, None).block(&encoded, &mut state, None);
     assert!(matches!(result, Err(GigasttError::Inference { .. })));
     assert_eq!(state.frame_offset, 0);
     assert_eq!(state.label, 1024);
@@ -329,7 +328,6 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
 
 #[test]
 fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offset() {
-    use std::sync::Arc;
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let data: Vec<f32> = (0..768).flat_map(|_| [3.0, 99.0]).collect();
     let encoded =
@@ -361,15 +359,16 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
         Ok(vec![logits(labels)])
     });
     let mut state = decode::GreedyState::default();
-    let first = decode::greedy_block(&predict, &join, &encoded, &mut state, None).unwrap();
+    let head = rnnt(&predict, &join, None);
+    let first = head.block(&encoded, &mut state, None).unwrap();
     assert!(first.tokens.is_empty());
     assert_eq!(predicts.load(Ordering::Relaxed), 1);
-    let second = decode::greedy_block(&predict, &join, &encoded, &mut state, None).unwrap();
+    let second = head.block(&encoded, &mut state, None).unwrap();
     assert_eq!(second.tokens.len(), 1);
     assert_eq!((second.tokens[0].id, second.tokens[0].frame), (7, 1));
     assert_eq!(predicts.load(Ordering::Relaxed), 2);
     assert_eq!(second.trace.predictor_inputs, [[7, 0]]);
-    let third = decode::greedy_block(&predict, &join, &encoded, &mut state, None).unwrap();
+    let third = head.block(&encoded, &mut state, None).unwrap();
     assert!(third.tokens.is_empty());
     assert_eq!(predicts.load(Ordering::Relaxed), 2);
 }

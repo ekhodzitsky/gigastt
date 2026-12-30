@@ -274,38 +274,24 @@ impl Rnnt<'_> {
         encoded: &Encoded,
         cancel: Option<&AtomicBool>,
     ) -> Result<Trajectory, GigasttError> {
-        let (predict, join) = (self.predict, self.join);
-        if let Some(style) = self.multilingual {
-            let mut state = GreedyState::new(multilingual_v2_abi(style).blank_id);
-            greedy_multilingual_block(predict, join, encoded, style, &mut state, cancel)
-        } else {
-            greedy_block(predict, join, encoded, &mut GreedyState::default(), cancel)
+        let blank = self
+            .multilingual
+            .map_or(BLANK, |style| multilingual_v2_abi(style).blank_id);
+        self.block(encoded, &mut GreedyState::new(blank), cancel)
+    }
+
+    pub(in crate::inference::v4) fn block(
+        &self,
+        encoded: &Encoded,
+        state: &mut GreedyState,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Trajectory, GigasttError> {
+        match self.multilingual {
+            None => greedy_profile::<CLASSES, MAX_SYMBOLS>(self, encoded, state, cancel),
+            Some(TranscriptStyle::Raw) => greedy_profile::<2027, 3>(self, encoded, state, cancel),
+            Some(TranscriptStyle::E2e) => greedy_profile::<4027, 3>(self, encoded, state, cancel),
         }
     }
-}
-
-pub(in crate::inference::v4) fn greedy_multilingual_block(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    style: TranscriptStyle,
-    state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    match style {
-        TranscriptStyle::Raw => greedy_profile::<2027, 3>(predict, join, encoded, state, cancel),
-        TranscriptStyle::E2e => greedy_profile::<4027, 3>(predict, join, encoded, state, cancel),
-    }
-}
-
-pub(in crate::inference::v4) fn greedy_block(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    greedy_profile::<CLASSES, MAX_SYMBOLS>(predict, join, encoded, state, cancel)
 }
 
 fn join_scores<const CLASSES: usize>(
@@ -338,8 +324,7 @@ fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize,
 }
 
 fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
+    head: &Rnnt<'_>,
     encoded: &Encoded,
     state: &mut GreedyState,
     cancel: Option<&AtomicBool>,
@@ -359,7 +344,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
             if predictor_calls >= cap {
                 return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
             }
-            let p = predictor(predict, state, cancel)?;
+            let p = predictor(head.predict, state, cancel)?;
             predictor_calls += 1;
             #[cfg(test)]
             output.trace.predict(state.label, pos, &p);
@@ -368,7 +353,7 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
         if joint_calls >= cap {
             return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
         }
-        let logp = join_scores::<CLASSES>(join, encoded.window(pos)?, prediction, cancel)?;
+        let logp = join_scores::<CLASSES>(head.join, encoded.window(pos)?, prediction, cancel)?;
         joint_calls += 1;
         let count = WINDOW.min(encoded.valid - pos);
         #[cfg(test)]
