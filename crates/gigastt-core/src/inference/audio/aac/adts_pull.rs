@@ -5,7 +5,7 @@ use anyhow::Result;
 use syom::{AacError, Decoder, Frame};
 
 use super::super::pcm_source::ChannelSelect;
-use super::{AacBlock, BATCH_FRAMES, append_plane, map_aac, stream_options};
+use super::{AacBlock, BATCH_FRAMES, map_aac, stream_options};
 
 const READ_BYTES: usize = 4096;
 const LOOKAHEAD: usize = 5;
@@ -67,48 +67,33 @@ impl<R: Read> AdtsPull<R> {
             if self.finished {
                 return Ok(self.batch.take());
             }
-            let piece = match self.next_piece() {
-                Ok(piece) => piece,
-                Err(error) => {
-                    self.fail(error);
-                    continue;
-                }
-            };
-            let result = match piece {
-                Some((start, end)) => {
-                    self.fed = end;
-                    #[cfg(test)]
-                    {
-                        self.feed_calls += 1;
-                        if let Some(bytes) = &mut self.forwarded {
-                            bytes.extend_from_slice(&self.stash[start..end]);
-                        }
-                    }
-                    let (batch, ready, channel) = (&mut self.batch, &mut self.ready, self.channel);
-                    self.decoder
-                        .feed(&self.stash[start..end], |frame| {
-                            accept(batch, ready, channel, frame)
-                        })
-                        .map(|_| ())
-                }
-                None => {
-                    self.finished = true;
-                    let (batch, ready, channel) = (&mut self.batch, &mut self.ready, self.channel);
-                    self.decoder
-                        .finish(|frame| accept(batch, ready, channel, frame))
-                        .map(|_| ())
-                }
-            };
-            if let Err(error) = result {
-                self.fail(map_aac(error));
+            if let Err(error) = self.decode_next() {
+                self.finished = true;
+                self.batch = None; // Completed blocks still precede the error.
+                self.error = Some(error);
             }
         }
     }
 
-    fn fail(&mut self, error: anyhow::Error) {
-        self.finished = true;
-        self.batch = None; // Only complete logical blocks precede real errors.
-        self.error = Some(error);
+    fn decode_next(&mut self) -> Result<()> {
+        let piece = self.next_piece()?;
+        let emit = |frame: Frame<'_>| accept(&mut self.batch, &mut self.ready, self.channel, frame);
+        if let Some((start, end)) = piece {
+            self.fed = end;
+            let bytes = &self.stash[start..end];
+            #[cfg(test)]
+            {
+                self.feed_calls += 1;
+                if let Some(forwarded) = &mut self.forwarded {
+                    forwarded.extend_from_slice(bytes);
+                }
+            }
+            self.decoder.feed(bytes, emit).map_err(map_aac)?;
+        } else {
+            self.finished = true;
+            self.decoder.finish(emit).map_err(map_aac)?;
+        }
+        Ok(())
     }
 
     /// All bytes are forwarded exactly once. Already-fed lookahead can frame
@@ -133,51 +118,10 @@ impl<R: Read> AdtsPull<R> {
             if self.input_eof && self.fed == len {
                 return Ok(None);
             }
-            if len - self.scan >= 6 {
-                let header =
-                    (self.scan..=len - 6).find(|&at| syom::sniff_is_adts(&self.stash[at..]));
-                if let Some(at) = header {
-                    if at > self.fed {
-                        self.scan = at;
-                        return Ok(Some((self.fed, at)));
-                    }
-                    // Public 13-bit framing length only; no AAC/header validation here.
-                    let h = &self.stash[at..];
-                    let size = (usize::from(h[3] & 3) << 11)
-                        | (usize::from(h[4]) << 3)
-                        | (usize::from(h[5]) >> 5);
-                    let mut end = at + size;
-                    // Coalesce at most three complete, contiguous AUs already
-                    // in the stash. Even at the maximum native expansion, the
-                    // ready block cannot be reached before the final AU. This
-                    // preserves the no-prefetch return point and does not
-                    // introduce any reads, validation or new buffering.
-                    if at == self.fed && end <= len {
-                        let partial = self.batch.as_ref().map_or(0, |block| block.frames);
-                        let mut units = 1;
-                        while units < 3
-                            && partial + units * MAX_NATIVE_SAMPLES_PER_AU < BATCH_FRAMES
-                        {
-                            let h = &self.stash[end..];
-                            if !syom::sniff_is_adts(h) {
-                                break;
-                            }
-                            let next = (usize::from(h[3] & 3) << 11)
-                                | (usize::from(h[4]) << 3)
-                                | (usize::from(h[5]) >> 5);
-                            if next > len - end {
-                                break;
-                            }
-                            end += next;
-                            units += 1;
-                        }
-                    }
-                    let available_end = end.min(len);
-                    anyhow::ensure!(available_end > self.fed, "ADTS framing made no progress");
-                    self.remaining = end - available_end;
-                    self.scan = available_end;
-                    return Ok(Some((self.fed, available_end)));
-                }
+            if let Some((at, size)) = (self.scan..len.saturating_sub(LOOKAHEAD))
+                .find_map(|at| unit_size(&self.stash[at..]).map(|size| (at, size)))
+            {
+                return self.frame_piece(at, size).map(Some);
             }
             // Do not cross back into a previously framed AU when retaining
             // the last five unframed bytes. They have already reached feed().
@@ -190,6 +134,40 @@ impl<R: Read> AdtsPull<R> {
             }
             self.refill()?;
         }
+    }
+
+    fn frame_piece(&mut self, at: usize, size: usize) -> Result<(usize, usize)> {
+        if at > self.fed {
+            self.scan = at;
+            return Ok((self.fed, at));
+        }
+        let mut end = at + size;
+        if at == self.fed && end <= self.stash.len() {
+            end = self.group_end(end);
+        }
+        let available = end.min(self.stash.len());
+        anyhow::ensure!(available > self.fed, "ADTS framing made no progress");
+        self.remaining = end - available;
+        self.scan = available;
+        Ok((self.fed, available))
+    }
+
+    /// Group up to three complete AUs already buffered. Even at maximum
+    /// expansion only the final AU may complete a batch, so no read or feed
+    /// crosses the first ready block.
+    fn group_end(&self, mut end: usize) -> usize {
+        let partial = self.batch.as_ref().map_or(0, |block| block.frames);
+        for units in 1..3 {
+            if partial + units * MAX_NATIVE_SAMPLES_PER_AU >= BATCH_FRAMES {
+                break;
+            }
+            let rest = &self.stash[end..];
+            let Some(next) = unit_size(rest).filter(|&size| size <= rest.len()) else {
+                break;
+            };
+            end += next;
+        }
+        end
     }
 
     fn refill(&mut self) -> Result<()> {
@@ -220,26 +198,23 @@ impl<R: Read> AdtsPull<R> {
     }
 }
 
+// syom recognizes the header and validates the stream. We only need the
+// 13-bit frame length to stop feeding at a logical batch boundary.
+fn unit_size(header: &[u8]) -> Option<usize> {
+    syom::sniff_is_adts(header).then(|| {
+        (usize::from(header[3] & 3) << 11)
+            | (usize::from(header[4]) << 3)
+            | (usize::from(header[5]) >> 5)
+    })
+}
+
 fn accept(
     batch: &mut Option<AacBlock>,
     ready: &mut Option<AacBlock>,
     channel: ChannelSelect,
     frame: Frame<'_>,
 ) -> syom::Result<()> {
-    if let Some(block) = batch
-        && (block.rate, block.channels) != (frame.sample_rate, frame.planar.len())
-    {
-        return Err(AacError::decode("AAC rate or channel count changed"));
-    }
-    let block = batch.get_or_insert_with(|| AacBlock {
-        frames: 0,
-        samples: Vec::with_capacity(BATCH_FRAMES),
-        rate: frame.sample_rate,
-        channels: frame.planar.len(),
-    });
-    block.frames += frame.samples;
-    append_plane(&mut block.samples, &frame, channel);
-    if block.frames >= BATCH_FRAMES {
+    if AacBlock::append(batch, frame, channel)? {
         if ready.is_some() {
             return Err(AacError::decode("ADTS feed exceeded one ready block"));
         }
@@ -249,5 +224,4 @@ fn accept(
 }
 
 #[cfg(test)]
-#[path = "adts_pull_tests.rs"]
 mod tests;

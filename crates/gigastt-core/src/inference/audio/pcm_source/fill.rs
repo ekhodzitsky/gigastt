@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::packet::Packet;
 
-use super::super::aac::{AacRecv, AacSource};
+use super::super::aac::AacSource;
 use super::super::check_decode_abort;
 use super::super::input::Abort;
 use super::super::opus::next_demux_packet;
@@ -146,7 +146,7 @@ fn read_aac<'a>(aac: &'a mut AacSource, abort: Abort<'_>) -> Result<Option<&'a m
     check_decode_abort(abort)?;
     let block = aac.recv_block(abort)?;
     check_decode_abort(abort)?;
-    let AacRecv::Block(block) = block else {
+    let Some(block) = block else {
         return Ok(None);
     };
     aac.source_frames = aac

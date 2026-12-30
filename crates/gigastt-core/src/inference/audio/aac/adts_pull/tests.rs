@@ -1,84 +1,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+mod fixtures;
+
 use super::*;
+use crate::{
+    error::GigasttError,
+    inference::audio::{decode, decode_audio_bytes_shared_bounded},
+};
 use bytes::Bytes;
+use fixtures::{Chunked, boundaries, crc_frame, fixture, four_blocks, header_size};
 use std::io::{Cursor, Error, Write};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-type Block = (usize, u32, usize, Vec<u32>);
-type Outcome = (Vec<Block>, Option<String>);
-fn block(block: AacBlock) -> Block {
-    (
-        block.frames,
-        block.rate,
-        block.channels,
-        block.samples.into_iter().map(f32::to_bits).collect(),
-    )
-}
-fn error_tag(error: anyhow::Error) -> String {
-    error
-        .downcast_ref::<AacError>()
-        .map_or_else(|| format!("{error:?}"), |e| format!("{e:?}"))
-}
-fn collect(mut next: impl FnMut() -> Result<Option<AacBlock>>) -> Outcome {
-    let mut blocks = Vec::new();
-    loop {
-        match next() {
-            Ok(Some(value)) => blocks.push(block(value)),
-            Ok(None) => return (blocks, None),
-            Err(error) => return (blocks, Some(error_tag(error))),
-        }
-    }
-}
-fn bare(bytes: Vec<u8>) -> Vec<u8> {
-    let at = if bytes.starts_with(b"ID3") {
-        10 + bytes[6..10]
-            .iter()
-            .fold(0usize, |n, b| (n << 7) | usize::from(*b))
-            + if bytes[5] & 0x10 != 0 { 10 } else { 0 }
-    } else {
-        0
-    };
-    let bytes = bytes[at..].to_vec();
-    assert!(syom::sniff_is_adts(&bytes));
-    bytes
-}
-fn fixture(rate: u32, channels: usize, profile: u8) -> Vec<u8> {
-    let pcm: Vec<Vec<f32>> = (0..channels)
-        .map(|ch| {
-            (0..rate * 2 + 13)
-                .map(|i| (i as f32 * (0.03 + ch as f32 * 0.01)).sin() * 0.1)
-                .collect()
-        })
-        .collect();
-    let options =
-        syom::EncodeOptions::adts().with_bitrate_bps(48_000.min(rate * channels as u32 * 4));
-    let options = match profile {
-        1 => options.with_he(true),
-        2 => options.with_he_v2(true).with_bitrate_bps(32_000),
-        _ => options,
-    };
-    let bytes = bare(syom::encode_with(&pcm, rate, &options).unwrap());
-    if profile != 0 {
-        assert_eq!((bytes[2] >> 2) & 15, 6, "HE core must be24kHz");
-    }
-    bytes
-}
-fn boundaries(bytes: &[u8]) -> Vec<usize> {
-    let mut result = vec![0];
-    let mut at = 0;
-    while at < bytes.len() {
-        assert!(syom::sniff_is_adts(&bytes[at..]));
-        at += (usize::from(bytes[at + 3] & 3) << 11)
-            | (usize::from(bytes[at + 4]) << 3)
-            | (usize::from(bytes[at + 5]) >> 5);
-        assert!(at <= bytes.len());
-        result.push(at);
-    }
-    result
-}
+use super::super::append_plane;
+use super::super::support::{Outcome, block, collect, error_tag};
+
 fn old(bytes: Vec<u8>) -> Outcome {
     let mut worker = super::super::spawn_worker(
         super::super::input::Reader::bytes(Bytes::from(bytes)),
@@ -122,46 +60,6 @@ fn test_aac_bare_adts_pull_native_batches_bits_file_bytes_profiles() {
         let (actual, disk) = pull(std::fs::File::open(file.path()).unwrap());
         assert_eq!(actual, expected);
         assert_eq!(disk.forwarded.unwrap(), bytes);
-    }
-}
-
-struct Chunked {
-    bytes: Cursor<Vec<u8>>,
-    chunk: usize,
-    fail: bool,
-    interrupt: bool,
-    dropped: Arc<AtomicBool>,
-    reads: Arc<AtomicUsize>,
-}
-impl Chunked {
-    fn new(bytes: Vec<u8>, chunk: usize, fail: bool) -> Self {
-        Self {
-            bytes: Cursor::new(bytes),
-            chunk,
-            fail,
-            interrupt: false,
-            dropped: Arc::new(AtomicBool::new(false)),
-            reads: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-}
-impl Read for Chunked {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        self.reads.fetch_add(1, Ordering::Relaxed);
-        if self.interrupt {
-            self.interrupt = false;
-            return Err(Error::from(ErrorKind::Interrupted));
-        }
-        if self.fail && self.bytes.position() as usize == self.bytes.get_ref().len() {
-            return Err(Error::from(ErrorKind::PermissionDenied));
-        }
-        let n = out.len().min(self.chunk);
-        self.bytes.read(&mut out[..n])
-    }
-}
-impl Drop for Chunked {
-    fn drop(&mut self) {
-        self.dropped.store(true, Ordering::Relaxed);
     }
 }
 
@@ -229,37 +127,6 @@ fn test_aac_bare_adts_pull_forwards_junk_and_split_headers_exactly_once() {
     }
 }
 
-fn header_size(header: &mut [u8], len: usize) {
-    header[3] = (header[3] & !3) | ((len >> 11) as u8 & 3);
-    header[4] = (len >> 3) as u8;
-    header[5] = (header[5] & 31) | (((len & 7) as u8) << 5);
-}
-fn crc_frame(raw: &[u8]) -> Vec<u8> {
-    let end = boundaries(raw)[1];
-    let payload = &raw[7..end];
-    assert_eq!(payload[0] >> 5, 0);
-    assert!(payload.len() * 8 >= 195);
-    let mut header = raw[..7].to_vec();
-    header[1] &= !1;
-    header_size(&mut header, end + 2);
-    // This authored mono encoder fixture starts with an SCE exceeding192bodybits.
-    // ADTS protects the56headerbits and192SCEbodybits afterthe3-bit elementID.
-    let bits = (0..56)
-        .map(|i| (header[i / 8] >> (7 - i % 8)) & 1)
-        .chain((3..195).map(|i| (payload[i / 8] >> (7 - i % 8)) & 1));
-    let mut crc = 0xffffu16;
-    for bit in bits {
-        let feedback = (crc >> 15) ^ u16::from(bit);
-        crc <<= 1;
-        if feedback != 0 {
-            crc ^= 0x8005;
-        }
-    }
-    header.extend_from_slice(&crc.to_be_bytes());
-    header.extend_from_slice(payload);
-    header
-}
-
 #[test]
 fn test_aac_bare_adts_pull_partial_crc_multirdb_and_completed_before_error() {
     let raw = fixture(48_000, 1, 0);
@@ -275,30 +142,15 @@ fn test_aac_bare_adts_pull_partial_crc_multirdb_and_completed_before_error() {
     let mut corrupt = protected;
     corrupt[8] ^= 1;
     assert_eq!(pull(Cursor::new(corrupt.clone())).0, old(corrupt));
-    let mut multi = raw[..7].to_vec();
-    multi[6] = (multi[6] & !3) | 3;
-    let payload = &raw[7..edges[1]];
-    header_size(&mut multi, 7 + payload.len() * 4);
-    for _ in 0..4 {
-        multi.extend_from_slice(payload);
-    }
-    let expected = old(multi.clone());
-    assert!(expected.1.is_none(), "{expected:?}");
-    assert_eq!(expected.0[0].0, 4096);
-    assert_eq!(pull(Cursor::new(multi)).0, expected);
-    for profile in [1, 2] {
-        let he = fixture(48_000, 2, profile);
-        let first_end = boundaries(&he)[1];
-        let payload = &he[7..first_end];
-        let mut multi = he[..7].to_vec();
-        multi[6] = (multi[6] & !3) | 3;
-        header_size(&mut multi, 7 + payload.len() * 4);
-        for _ in 0..4 {
-            multi.extend_from_slice(payload);
-        }
+    for (bytes, frames) in [
+        (raw.clone(), 4096),
+        (fixture(48_000, 2, 1), 8192),
+        (fixture(48_000, 2, 2), 8192),
+    ] {
+        let multi = four_blocks(&bytes);
         let expected = old(multi.clone());
         assert!(expected.1.is_none(), "{expected:?}");
-        assert_eq!(expected.0[0].0, 8192);
+        assert_eq!(expected.0[0].0, frames);
         assert_eq!(pull(Cursor::new(multi)).0, expected);
     }
     let mut broken = raw[..edges[24]].to_vec();
@@ -358,47 +210,28 @@ fn test_aac_bare_adts_pull_public_budget_and_cancel() {
     let raw = fixture(48_000, 1, 0);
     let mut file = tempfile::NamedTempFile::new().unwrap();
     file.write_all(&raw).unwrap();
+    let path = file.path().to_str().unwrap();
+    let bytes = Bytes::from(raw);
     for result in [
-        crate::inference::audio::decode_audio_bytes_shared_bounded(
-            Bytes::from(raw.clone()),
-            Some(0.1),
-        ),
-        crate::inference::audio::decode::decode_audio_file_bounded(
-            file.path().to_str().unwrap(),
-            Some(0.1),
-        ),
+        decode_audio_bytes_shared_bounded(bytes.clone(), Some(0.1)),
+        decode::decode_audio_file_bounded(path, Some(0.1)),
     ] {
         assert!(matches!(
-            result
-                .unwrap_err()
-                .downcast_ref::<crate::error::GigasttError>(),
-            Some(crate::error::GigasttError::AudioTooLong { .. })
+            result.unwrap_err().downcast_ref::<GigasttError>(),
+            Some(GigasttError::AudioTooLong { .. })
         ));
     }
     let calls = AtomicUsize::new(0);
     let abort = || calls.fetch_add(1, Ordering::Relaxed) >= 3;
-    let error = crate::inference::audio::decode::decode_audio_bytes_with_abort(
-        Bytes::from(raw.clone()),
-        None,
-        Some(&abort),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<crate::error::GigasttError>(),
-        Some(crate::error::GigasttError::Cancelled)
-    ));
-    let calls = AtomicUsize::new(0);
-    let abort = || calls.fetch_add(1, Ordering::Relaxed) >= 3;
-    let error = crate::inference::audio::decode::decode_audio_file_with_abort(
-        file.path().to_str().unwrap(),
-        None,
-        Some(&abort),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error.downcast_ref::<crate::error::GigasttError>(),
-        Some(crate::error::GigasttError::Cancelled)
-    ));
+    let memory = decode::decode_audio_bytes_with_abort(bytes, None, Some(&abort));
+    calls.store(0, Ordering::Relaxed);
+    let disk = decode::decode_audio_file_with_abort(path, None, Some(&abort));
+    for result in [memory, disk] {
+        assert!(matches!(
+            result.unwrap_err().downcast_ref::<GigasttError>(),
+            Some(GigasttError::Cancelled)
+        ));
+    }
 }
 
 #[test]
@@ -468,14 +301,7 @@ fn test_aac_bare_adts_pull_groups_complete_aus_without_prefetch() {
 fn test_aac_bare_adts_pull_grouping_keeps_ready_boundary_for_four_rdb() {
     for profile in [0, 1, 2] {
         let raw = fixture(48_000, if profile == 0 { 1 } else { 2 }, profile);
-        let first_end = boundaries(&raw)[1];
-        let payload = &raw[7..first_end];
-        let mut multi = raw[..7].to_vec();
-        multi[6] = (multi[6] & !3) | 3;
-        header_size(&mut multi, 7 + payload.len() * 4);
-        for _ in 0..4 {
-            multi.extend_from_slice(payload);
-        }
+        let multi = four_blocks(&raw);
         let many = multi.repeat(10);
         let reader = Chunked::new(many.clone(), READ_BYTES, false);
         let reads = reader.reads.clone();

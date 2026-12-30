@@ -11,38 +11,6 @@ crates/gigastt-core/benches/raw_telephony.rs | function lines | parity | 1	96
 crates/gigastt-core/benches/transcript_snapshot.rs | function lines | main | 1	47
 crates/gigastt-core/examples/native_ctc_probe.rs | function lines | main | 1	85
 crates/gigastt-core/src/error/tests.rs | function lines | test_error_code_maps_variants | 1	44
-crates/gigastt-core/src/inference/audio/aac.rs | file lines | - | 1	578
-crates/gigastt-core/src/inference/audio/aac.rs | function lines | spawn_worker_with_mode | 1	51
-crates/gigastt-core/src/inference/audio/aac.rs | function lines | test_aac_mono_planes_preserve_add_then_divide_bits | 1	46
-crates/gigastt-core/src/inference/audio/aac.rs | inline test | test_aac_mono_planes_preserve_add_then_divide_bits | 1	1
-crates/gigastt-core/src/inference/audio/aac.rs | inline test | test_aac_worker_packet_queue_has_explicit_two_block_bound | 1	1
-crates/gigastt-core/src/inference/audio/aac.rs | inline test | test_aac_worker_packets_flush_completed_blocks_before_typed_error | 1	1
-crates/gigastt-core/src/inference/audio/aac.rs | inline test | test_aac_worker_packets_keep_first_block_immediate_and_drop_unblocks_sender | 1	1
-crates/gigastt-core/src/inference/audio/aac.rs | inline test | test_aac_worker_packets_preserve_odd_even_full_partial_eof | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull.rs | function lines | next_piece | 1	78
-crates/gigastt-core/src/inference/audio/aac/adts_pull.rs | function lines | recv | 1	48
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | file lines | - | 1	527
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | function lines | test_aac_bare_adts_pull_partial_crc_multirdb_and_completed_before_error | 1	50
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | function lines | test_aac_bare_adts_pull_public_budget_and_cancel | 1	46
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_forwards_junk_and_split_headers_exactly_once | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_grouping_interior_crc_short_reads_and_public_errors | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_grouping_keeps_ready_boundary_for_four_rdb | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_groups_complete_aus_without_prefetch | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_he_ps_small_stack | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_native_batches_bits_file_bytes_profiles | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_partial_crc_multirdb_and_completed_before_error | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_preserves_header_io_precedence_and_interrupted_reads | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_public_budget_and_cancel | 1	1
-crates/gigastt-core/src/inference/audio/aac/adts_pull_tests.rs | inline test | test_aac_bare_adts_pull_send_and_drop | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | function lines | test_aac_m4a_pull_refuses_real_completion_errors_and_budget_excess | 1	50
-crates/gigastt-core/src/inference/audio/aac/pull.rs | function lines | test_aac_transport_classification_preserves_public_raw_id3_file_bytes_batches | 1	43
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a_pull_fallback_rewinds_shared_file_cursor | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a_pull_preserves_worker_batches_and_native_bits | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a_pull_refuses_real_completion_errors_and_budget_excess | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_m4a_pull_restores_on_small_stack_without_worker | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_keeps_non_aac_mp4_fallthrough | 1	1
-crates/gigastt-core/src/inference/audio/aac/pull.rs | inline test | test_aac_transport_classification_preserves_public_raw_id3_file_bytes_batches | 1	1
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels | 1	5
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_opus_channels_with_abort | 1	6
 crates/gigastt-core/src/inference/audio/opus.rs | arguments | decode_packet_interleaved | 1	5
@@ -492,7 +460,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	36764
+crates/gigastt-core | crate lines | - | 1	36324
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

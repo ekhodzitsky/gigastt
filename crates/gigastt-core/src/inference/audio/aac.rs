@@ -7,41 +7,34 @@ use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
-use syom::{AacError, DecodeOptions, Frame};
+use syom::{AacError, DecodeOptions};
 
+use super::input::Abort;
 use super::pcm_source::ChannelSelect;
 use super::resample::{ResampleTo16k, SampleRate};
 use super::{MAX_SAMPLE_RATE, resolve_budget};
 use crate::error::GigasttError;
 
 mod adts_pull;
+mod block;
 mod buffered;
 mod channels;
 mod input;
 mod matroska;
 mod probe;
 mod pull;
+#[cfg(test)]
+use block::append_plane;
+use block::{AacBlock, append_mono_planes};
 pub(super) use channels::{try_decode_planes_bytes, try_decode_planes_path, try_scan_bytes};
 use input::{Reader, decode_reader_with_mode};
+use probe::Transport;
 pub(super) use probe::{ProbeHit, probe_bytes, probe_file, sniff_file};
-use probe::{Transport, classify_file, classify_slice};
 
 // Logical cuts never change: the resampler observes each block individually.
 const BATCH_FRAMES: usize = 24 * 1024;
 type WorkerPacket = (AacBlock, Option<AacBlock>);
 const WORKER_MESSAGE_CAPACITY: usize = 1;
-
-pub(super) struct AacBlock {
-    pub(super) frames: usize,
-    pub(super) samples: Vec<f32>,
-    rate: u32,
-    channels: usize,
-}
-
-pub(super) enum AacRecv {
-    Block(AacBlock),
-    Eof,
-}
 
 /// Own the worker even during initialization and error exits.
 struct Worker {
@@ -92,6 +85,14 @@ struct BlockSender {
     first: bool,
 }
 impl BlockSender {
+    fn new(tx: SyncSender<Result<WorkerPacket>>) -> Self {
+        Self {
+            tx,
+            held: None,
+            first: true,
+        }
+    }
+
     fn send(&mut self, block: AacBlock) -> syom::Result<()> {
         if self.first {
             self.first = false;
@@ -145,18 +146,11 @@ pub(super) struct AacSource {
 }
 
 impl AacSource {
-    pub(super) fn recv_block(
-        &mut self,
-        abort: Option<&(dyn Fn() -> bool + Sync)>,
-    ) -> Result<AacRecv> {
-        let next = match self.pending.take() {
-            Some(block) => Some(block),
-            None => self.producer.recv(abort)?,
-        };
-        Ok(match next {
-            Some(block) => AacRecv::Block(block),
-            None => AacRecv::Eof,
-        })
+    pub(super) fn recv_block(&mut self, abort: Abort<'_>) -> Result<Option<AacBlock>> {
+        match self.pending.take() {
+            Some(block) => Ok(Some(block)),
+            None => self.producer.recv(abort),
+        }
     }
 }
 
@@ -165,10 +159,10 @@ pub(super) fn try_open_bytes(
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
 ) -> Result<Option<AacSource>> {
-    let Some(transport) = classify_slice(&data) else {
+    let Some((transport, input)) = Reader::classify_bytes(data) else {
         return Ok(None);
     };
-    open_input(Reader::bytes(data), transport, channel, max_audio_secs)
+    open_input(input, transport, channel, max_audio_secs)
 }
 
 pub(super) fn try_open_path(
@@ -176,10 +170,7 @@ pub(super) fn try_open_path(
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
 ) -> Result<Option<AacSource>> {
-    let file =
-        std::fs::File::open(path).with_context(|| format!("Failed to open audio file: {path}"))?;
-    let mut input = Reader::File(file);
-    let Some(transport) = classify_file(&mut input)? else {
+    let Some((transport, input)) = Reader::classify_path(path)? else {
         return Ok(None);
     };
     open_input(input, transport, channel, max_audio_secs)
@@ -191,32 +182,24 @@ fn open_input(
     channel: ChannelSelect,
     max_audio_secs: Option<f64>,
 ) -> Result<Option<AacSource>> {
-    if transport == Transport::Matroska {
-        return open_matroska(input, channel, max_audio_secs);
-    }
-    let pull = match if transport == Transport::SeekableM4a {
-        pull::try_open(&mut input, channel, max_audio_secs)
-    } else {
-        Ok(None)
-    } {
-        Err(error) if matches!(error.downcast_ref::<AacError>(), Some(AacError::NotAac)) => {
-            return Ok(None);
+    match transport {
+        Transport::Matroska => return open_matroska(input, channel, max_audio_secs),
+        Transport::BareAdts => {
+            let source = adts_pull::AdtsPull::new(input, channel, max_audio_secs);
+            return finish_open(Producer::Adts(Box::new(source)), max_audio_secs);
         }
-        other => other?,
-    };
-    let producer = match pull {
-        Some(source) => Producer::Pull(Box::new(source)),
-        None if transport == Transport::BareAdts => Producer::Adts(Box::new(
-            adts_pull::AdtsPull::new(input, channel, max_audio_secs),
-        )),
-        None => Producer::Worker(spawn_worker_with_mode(
-            input,
-            channel,
-            max_audio_secs,
-            true,
-        )?),
-    };
-    finish_open(producer, max_audio_secs)
+        Transport::SeekableM4a => match pull::try_open(&mut input, channel, max_audio_secs) {
+            Ok(Some(source)) => {
+                return finish_open(Producer::Pull(Box::new(source)), max_audio_secs);
+            }
+            Ok(None) => {} // Unsupported seek mode falls back to the push decoder.
+            Err(error) if is_not_aac(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        },
+        Transport::Streaming => {}
+    }
+    let worker = spawn_worker_with_mode(input, channel, max_audio_secs, true)?;
+    finish_open(Producer::Worker(worker), max_audio_secs)
 }
 
 fn open_matroska(
@@ -230,13 +213,15 @@ fn open_matroska(
     finish_open(Producer::Matroska(Box::new(source), channel), limit)
 }
 
+fn is_not_aac(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<AacError>(), Some(AacError::NotAac))
+}
+
 fn finish_open(mut producer: Producer, max_audio_secs: Option<f64>) -> Result<Option<AacSource>> {
     let first = match producer.recv(None) {
         Ok(Some(block)) => block,
         Ok(None) => anyhow::bail!("No audio track found"),
-        Err(error) if matches!(error.downcast_ref::<AacError>(), Some(AacError::NotAac)) => {
-            return Ok(None);
-        }
+        Err(error) if is_not_aac(&error) => return Ok(None),
         Err(error) => return Err(error),
     };
     anyhow::ensure!(
@@ -270,7 +255,7 @@ enum Producer {
     Matroska(Box<matroska::MatroskaSource>, ChannelSelect),
 }
 impl Producer {
-    fn recv(&mut self, abort: Option<&(dyn Fn() -> bool + Sync)>) -> Result<Option<AacBlock>> {
+    fn recv(&mut self, abort: Abort<'_>) -> Result<Option<AacBlock>> {
         match self {
             Self::Worker(worker) => worker.recv(),
             Self::Pull(source) => source.recv(),
@@ -301,31 +286,14 @@ fn spawn_worker_with_mode(
     let join = thread::Builder::new()
         .name("gigastt-aac".into())
         .spawn(move || {
-            let mut sender = BlockSender {
-                tx,
-                held: None,
-                first: true,
-            };
+            let mut sender = BlockSender::new(tx);
             let mut batch: Option<AacBlock> = None;
             let result = decode_reader_with_mode(
                 &mut input,
                 stream_options(max_audio_secs),
                 known_push,
                 |frame| {
-                    if let Some(block) = &batch
-                        && (block.rate, block.channels) != (frame.sample_rate, frame.planar.len())
-                    {
-                        return Err(AacError::decode("AAC rate or channel count changed"));
-                    }
-                    let block = batch.get_or_insert_with(|| AacBlock {
-                        frames: 0,
-                        samples: Vec::with_capacity(BATCH_FRAMES),
-                        rate: frame.sample_rate,
-                        channels: frame.planar.len(),
-                    });
-                    block.frames += frame.samples;
-                    append_plane(&mut block.samples, &frame, channel);
-                    if block.frames >= BATCH_FRAMES
+                    if AacBlock::append(&mut batch, frame, channel)?
                         && let Some(block) = batch.take()
                     {
                         sender.send(block)?;
@@ -341,17 +309,6 @@ fn spawn_worker_with_mode(
         join: Some(join),
         pending: None,
     })
-}
-
-fn append_plane(out: &mut Vec<f32>, frame: &Frame<'_>, channel: ChannelSelect) {
-    match channel {
-        ChannelSelect::One(index) => {
-            if let Some(plane) = frame.planar.get(index) {
-                out.extend_from_slice(plane);
-            }
-        }
-        ChannelSelect::Mono => append_mono_planes(out, frame.planar),
-    }
 }
 
 fn stream_options(max_audio_secs: Option<f64>) -> DecodeOptions {
@@ -376,203 +333,12 @@ fn map_aac(error: AacError) -> anyhow::Error {
     }
 }
 
-// Preserve the existing add-then-divide order, with one output pass for stereo.
-// Unequal planes retain the defensive historical zip behavior.
-fn append_mono_planes(out: &mut Vec<f32>, planes: &[&[f32]]) {
-    if let [mono] = planes {
-        out.extend_from_slice(mono);
-        return;
-    }
-    if let [left, right] = planes
-        && left.len() == right.len()
-    {
-        out.extend(left.iter().zip(*right).map(|(a, b)| (*a + *b) / 2.0));
-        return;
-    }
-    let Some(first) = planes.first() else { return };
-    let start = out.len();
-    out.extend_from_slice(first);
-    for plane in planes.iter().skip(1) {
-        for (sample, value) in out[start..].iter_mut().zip(plane.iter()) {
-            *sample += value;
-        }
-    }
-    let count = planes.len() as f32;
-    for sample in &mut out[start..] {
-        *sample /= count;
-    }
-}
-
 #[cfg(test)]
-mod worker_packet_tests {
-    use super::*;
-
-    fn block(id: usize, frames: usize) -> AacBlock {
-        AacBlock {
-            frames,
-            samples: vec![id as f32, -0.0],
-            rate: 48_000,
-            channels: 1,
-        }
-    }
-    fn worker(count: usize, tail: bool, fail: bool) -> Worker {
-        let (tx, rx) = mpsc::sync_channel(WORKER_MESSAGE_CAPACITY);
-        let join = thread::spawn(move || {
-            let mut sender = BlockSender {
-                tx,
-                held: None,
-                first: true,
-            };
-            for i in 0..count {
-                if sender.send(block(i, BATCH_FRAMES)).is_err() {
-                    return;
-                }
-            }
-            let result = if fail {
-                Err(AacError::decode("original decoder failure"))
-            } else {
-                Ok(())
-            };
-            sender.finish(result, tail.then(|| block(count, 137)));
-        });
-        Worker {
-            rx: Some(rx),
-            join: Some(join),
-            pending: None,
-        }
-    }
-
-    #[test]
-    fn test_aac_worker_packets_preserve_odd_even_full_partial_eof() {
-        for count in 0..6 {
-            for tail in [false, true] {
-                let mut worker = worker(count, tail, false);
-                for i in 0..count + usize::from(tail) {
-                    let actual = worker.recv().unwrap().unwrap();
-                    assert_eq!(actual.frames, if i < count { BATCH_FRAMES } else { 137 });
-                    assert_eq!(
-                        actual
-                            .samples
-                            .iter()
-                            .map(|s| s.to_bits())
-                            .collect::<Vec<_>>(),
-                        [i as f32, -0.0].map(f32::to_bits)
-                    );
-                }
-                assert!(worker.recv().unwrap().is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn test_aac_worker_packets_flush_completed_blocks_before_typed_error() {
-        for count in 0..6 {
-            let mut worker = worker(count, true, true);
-            for i in 0..count {
-                assert_eq!(worker.recv().unwrap().unwrap().samples[0], i as f32);
-            }
-            let error = worker.recv().err().unwrap();
-            assert!(error.downcast_ref::<AacError>().is_some());
-            assert!(error.to_string().contains("original decoder failure"));
-            assert!(
-                worker.recv().unwrap().is_none(),
-                "partial tail must be discarded"
-            );
-        }
-    }
-
-    #[test]
-    fn test_aac_worker_packets_keep_first_block_immediate_and_drop_unblocks_sender() {
-        let mut worker = worker(1000, true, false);
-        assert_eq!(worker.recv().unwrap().unwrap().samples[0], 0.0);
-        assert!(worker.pending.is_none(), "the first block is sent alone");
-        let (done, completion) = mpsc::channel();
-        thread::spawn(move || {
-            drop(worker);
-            done.send(()).unwrap();
-        });
-        completion
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-    }
-
-    #[test]
-    fn test_aac_worker_packet_queue_has_explicit_two_block_bound() {
-        let (tx, _rx) = mpsc::sync_channel::<Result<WorkerPacket>>(WORKER_MESSAGE_CAPACITY);
-        assert!(
-            tx.try_send(Ok((block(0, BATCH_FRAMES), Some(block(1, BATCH_FRAMES)))))
-                .is_ok()
-        );
-        assert!(matches!(
-            tx.try_send(Ok((block(2, BATCH_FRAMES), None))),
-            Err(mpsc::TrySendError::Full(_))
-        ));
-    }
-}
-
+#[path = "aac/tests/mono.rs"]
+mod mono_plane_tests;
 #[cfg(test)]
-mod mono_plane_tests {
-    use super::append_mono_planes;
-
-    fn original(out: &mut Vec<f32>, planes: &[&[f32]]) {
-        let Some(first) = planes.first() else { return };
-        let start = out.len();
-        out.extend_from_slice(first);
-        for plane in planes.iter().skip(1) {
-            for (sample, value) in out[start..].iter_mut().zip(plane.iter()) {
-                *sample += value;
-            }
-        }
-        for sample in &mut out[start..] {
-            *sample /= planes.len() as f32;
-        }
-    }
-
-    #[test]
-    fn test_aac_mono_planes_preserve_add_then_divide_bits() {
-        let left = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            f32::MIN_POSITIVE,
-            f32::from_bits(1),
-            f32::MAX,
-            f32::INFINITY,
-            f32::NEG_INFINITY,
-            f32::NAN,
-            f32::from_bits(0x7fc0_0001),
-            f32::from_bits(0xffc1_2345),
-        ];
-        let right = [
-            -0.0,
-            -0.0,
-            -0.5,
-            0.5,
-            -f32::MIN_POSITIVE,
-            f32::from_bits(1),
-            -f32::MAX,
-            f32::NEG_INFINITY,
-            f32::INFINITY,
-            1.0,
-            f32::from_bits(0x7fc0_0001),
-            f32::from_bits(0xffc1_2345),
-        ];
-        for planes in [
-            vec![],
-            vec![&left[..]],
-            vec![&left[..], &right[..]],
-            vec![&left[..], &right[..], &left[..]],
-            vec![&left[..], &right[..3]],
-        ] {
-            let mut actual = vec![17.0, -0.0];
-            let mut expected = actual.clone();
-            original(&mut expected, &planes);
-            append_mono_planes(&mut actual, &planes);
-            assert_eq!(
-                actual.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-                expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
-            );
-        }
-    }
-}
+#[path = "aac/tests/support.rs"]
+mod support;
+#[cfg(test)]
+#[path = "aac/tests/worker.rs"]
+mod worker_packet_tests;
