@@ -1,7 +1,11 @@
-use super::{LanguageHint, V4FrameGrid, decode};
+use super::{LanguageHint, V4FrameGrid, decode, logits, predictor_outputs};
 use crate::runtime::{
     RuntimeError, RuntimeSession,
     tensor::{Shape, Tensor, TensorData},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 pub(super) struct MockSession<F>(pub(super) F);
@@ -35,4 +39,35 @@ pub(super) fn multilingual_encoder(hint: LanguageHint) -> impl RuntimeSession {
 
 pub(super) fn encoded(outputs: Vec<Tensor>, grid: &V4FrameGrid) -> anyhow::Result<decode::Encoded> {
     decode::Encoded::from_profile_outputs(outputs, grid, 768)
+}
+
+pub(super) fn cached_predictor(
+    calls: Arc<AtomicUsize>,
+    emitted: i64,
+    committed: [f32; 2],
+    base: f32,
+) -> impl RuntimeSession {
+    MockSession(move |inputs: &[Tensor]| {
+        let n = calls.fetch_add(1, Ordering::Relaxed);
+        let label = if n == 0 { 1024 } else { emitted };
+        let [h, c] = if n == 0 { [0., 0.] } else { committed };
+        assert_eq!(inputs[0].view().data().as_i64().unwrap(), &[label]);
+        assert_eq!(inputs[1].view().data().as_f32().unwrap()[0], h);
+        assert_eq!(inputs[2].view().data().as_f32().unwrap()[0], c);
+        Ok(predictor_outputs(base + n as f32))
+    })
+}
+
+pub(super) fn blank_then_emission() -> impl RuntimeSession {
+    let calls = AtomicUsize::new(0);
+    MockSession(move |inputs: &[Tensor]| {
+        let n = calls.fetch_add(1, Ordering::Relaxed);
+        let prediction = inputs[1].view().data().as_f32().unwrap()[0];
+        assert_eq!(prediction, if n < 2 { 0. } else { 1. });
+        let mut labels = [1024; 8];
+        if n == 1 {
+            labels[1] = 17;
+        }
+        Ok(vec![logits(labels)])
+    })
 }

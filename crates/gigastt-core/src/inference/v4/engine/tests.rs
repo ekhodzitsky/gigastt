@@ -215,37 +215,8 @@ fn test_v4_blank_window_reuses_prediction_and_commits_only_on_emission() {
     // Repeat a new invocation with fresh mock state to prove no cross-request
     // predictor state is carried by the greedy function.
     for _ in 0..2 {
-        let n = AtomicUsize::new(0);
-        let predict = MockSession(move |inputs: &[Tensor]| {
-            let k = n.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(
-                inputs[0].view().data().as_i64().unwrap(),
-                &[if k == 0 { 1024 } else { 17 }]
-            );
-            assert_eq!(
-                inputs[1].view().data().as_f32().unwrap()[0],
-                if k == 0 { 0. } else { 1. }
-            );
-            assert_eq!(
-                inputs[2].view().data().as_f32().unwrap()[0],
-                if k == 0 { 0. } else { 2. }
-            );
-            Ok(predictor_outputs(k as f32))
-        });
-        let n = Arc::new(AtomicUsize::new(0));
-        let c = n.clone();
-        let join = MockSession(move |inputs: &[Tensor]| {
-            let k = c.fetch_add(1, Ordering::Relaxed);
-            assert_eq!(
-                inputs[1].view().data().as_f32().unwrap()[0],
-                if k < 2 { 0. } else { 1. }
-            );
-            let mut labels = [1024; 8];
-            if k == 1 {
-                labels[1] = 17;
-            }
-            Ok(vec![logits(labels)])
-        });
+        let predict = mock::cached_predictor(Arc::default(), 17, [1., 2.], 0.);
+        let join = mock::blank_then_emission();
         let r = rnnt(&predict, &join, None).run(&encoded, None).unwrap();
         assert_eq!(
             r.tokens.iter().map(|t| (t.id, t.frame)).collect::<Vec<_>>(),
@@ -333,19 +304,7 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
         .unwrap()
         .valid_prefix();
     let predicts = Arc::new(AtomicUsize::new(0));
-    let pc = predicts.clone();
-    let predict = MockSession(move |inputs: &[Tensor]| {
-        let n = pc.fetch_add(1, Ordering::Relaxed);
-        assert_eq!(
-            inputs[0].view().data().as_i64().unwrap(),
-            &[if n == 0 { 1024 } else { 7 }]
-        );
-        assert_eq!(
-            inputs[1].view().data().as_f32().unwrap()[0],
-            if n == 0 { 0. } else { 11. }
-        );
-        Ok(predictor_outputs(10. + n as f32))
-    });
+    let predict = mock::cached_predictor(predicts.clone(), 7, [11., 12.], 10.);
     let calls = AtomicUsize::new(0);
     let join = MockSession(move |inputs: &[Tensor]| {
         assert_eq!(&inputs[0].view().data().as_f32().unwrap()[..8], &[3.0; 8]);

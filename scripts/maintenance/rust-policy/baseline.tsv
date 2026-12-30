@@ -353,8 +353,6 @@ crates/gigastt-core/src/inference/v4/engine/oracle.rs | function lines | test_v4
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_full_context_ru_short_streaming_refactor_regression | 1	1
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_native_engine_against_frozen_author_oracle | 1	1
 crates/gigastt-core/src/inference/v4/engine/oracle.rs | inline test | test_v4_saved_regression_roundtrips_archive_and_rejects_one_ulp | 1	1
-crates/gigastt-core/src/inference/v4/engine/tests.rs | function lines | test_v4_blank_window_reuses_prediction_and_commits_only_on_emission | 1	63
-crates/gigastt-core/src/inference/v4/engine/tests.rs | function lines | test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offset | 1	44
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_vad_in_slot | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | arguments | transcribe_with_gigaam_vad | 1	5
 crates/gigastt-core/src/inference/v4/engine/vad_file.rs | function lines | assemble | 1	82
