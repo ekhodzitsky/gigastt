@@ -397,18 +397,6 @@ crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_multi
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_streaming_finished_noop_reference_uses_exact_profile_schema | 1	1
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_v4_ctc_streaming_native_against_frozen_official_helpers | 1	1
 crates/gigastt-core/src/inference/v4/stream/oracle.rs | inline test | test_v4_streaming_native_against_frozen_official_helpers | 1	1
-crates/gigastt-core/src/inference/v4/stream/tests.rs | arguments | advance_native_word_timing | 1	6
-crates/gigastt-core/src/inference/v4/stream/tests.rs | file lines | - | 1	1142
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_engine | 1	46
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_multilingual_native_word_timing_engine | 1	41
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | mock_native_word_timing_head | 1	60
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_multilingual_public_native_timing_publishes_once_with_context_and_reset | 1	78
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_multilingual_raw_native_corrects_wire_onset_and_preserves_confidence | 1	142
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_multilingual_real_state_path_keeps_two_hints_and_resets_after_eof_and_fault | 1	138
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_ctc_collapse_across_packets_and_blank | 1	45
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_ctc_streaming_state_reset_and_independent_heads | 1	84
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_publication_and_independent_context_reset | 1	53
-crates/gigastt-core/src/inference/v4/stream/tests.rs | function lines | test_v4_streaming_runtime_errors_and_post_native_cancellation_require_reset | 1	43
 crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_multilingual_sentencepiece_and_language_reference | 1	71
 crates/gigastt-core/src/inference/v4/tests.rs | function lines | test_v4_pinned_author_tokenizer_parity | 1	105
 crates/gigastt-core/src/inference/v4/vad.rs | function lines | score | 1	49
