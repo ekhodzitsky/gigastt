@@ -648,20 +648,7 @@ impl V4StreamingSession {
             return Ok(state.empty_packet());
         }
         decode::check_cancel(cancel)?;
-        if pcm.len() > V4_STREAM_MAX_PACKET_SAMPLES || pcm.iter().any(|x| !x.is_finite()) {
-            return Err(GigasttError::InvalidAudio {
-                reason: "v4 streaming packet must be finite mono 16 kHz PCM, at most 16000 samples"
-                    .into(),
-            });
-        }
-        let samples = state
-            .samples
-            .checked_add(pcm.len())
-            .filter(|&n| n <= V4_STREAM_MAX_SESSION_SAMPLES)
-            .ok_or_else(|| GigasttError::AudioTooLong {
-                observed_secs: (state.samples as f64 + pcm.len() as f64) / SAMPLE_RATE as f64,
-                limit_secs: V4_STREAM_MAX_SESSION_SAMPLES as f64 / SAMPLE_RATE as f64,
-            })?;
+        let samples = state.samples_after(pcm)?;
         let slot = acquire_request_slot(&self.engine.request, cancel)?;
         let result = state.process(
             &self.engine,
@@ -853,6 +840,22 @@ impl State {
             }),
         })
     }
+    fn samples_after(&self, pcm: &[f32]) -> Result<usize, GigasttError> {
+        if pcm.len() > V4_STREAM_MAX_PACKET_SAMPLES || pcm.iter().any(|x| !x.is_finite()) {
+            return Err(GigasttError::InvalidAudio {
+                reason: "v4 streaming packet must be finite mono 16 kHz PCM, at most 16000 samples"
+                    .into(),
+            });
+        }
+        self.samples
+            .checked_add(pcm.len())
+            .filter(|&n| n <= V4_STREAM_MAX_SESSION_SAMPLES)
+            .ok_or_else(|| GigasttError::AudioTooLong {
+                observed_secs: (self.samples as f64 + pcm.len() as f64) / SAMPLE_RATE as f64,
+                limit_secs: V4_STREAM_MAX_SESSION_SAMPLES as f64 / SAMPLE_RATE as f64,
+            })
+    }
+
     fn empty_packet(&self) -> V4StreamingPacket {
         V4StreamingPacket {
             raw: self.raw.as_ref().map(|_| V4StreamingDelta::empty()),
@@ -922,7 +925,7 @@ impl State {
                     .collect();
                 trace.padded_mel = ready.values.clone();
             }
-            let encoded = self.encode(
+            Some(self.encode(
                 engine,
                 context,
                 hint,
@@ -930,39 +933,23 @@ impl State {
                 cancel,
                 #[cfg(test)]
                 &mut trace,
-            )?;
-            Some(encoded)
+            )?)
         };
         // Match the official saved head order. Neither head is returned if
         // the other selected head fails or cancellation arrives.
-        let e2e = self
-            .e2e
-            .as_mut()
-            .map(|state| {
-                state.advance(
-                    &engine.e2e,
-                    (engine.profile, TranscriptStyle::E2e),
-                    encoded.as_ref(),
-                    samples,
-                    final_packet,
-                    cancel,
-                )
-            })
-            .transpose()?;
-        let raw = self
-            .raw
-            .as_mut()
-            .map(|state| {
-                state.advance(
-                    &engine.raw,
-                    (engine.profile, TranscriptStyle::Raw),
-                    encoded.as_ref(),
-                    samples,
-                    final_packet,
-                    cancel,
-                )
-            })
-            .transpose()?;
+        let advance = |state: &mut Option<HeadState>, head: &StreamHead, style| {
+            let state = state.as_mut()?;
+            Some(state.advance(
+                head,
+                (engine.profile, style),
+                encoded.as_ref(),
+                samples,
+                final_packet,
+                cancel,
+            ))
+        };
+        let e2e = advance(&mut self.e2e, &engine.e2e, TranscriptStyle::E2e).transpose()?;
+        let raw = advance(&mut self.raw, &engine.raw, TranscriptStyle::Raw).transpose()?;
         decode::check_cancel(cancel)?;
         self.samples = samples;
         self.finished = final_packet;
