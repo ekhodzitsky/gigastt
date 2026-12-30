@@ -46,7 +46,7 @@ fn observed(total: usize, spec: WindowSpec) -> Vec<(usize, usize)> {
 
 /// The ort long-form geometry, spelled out so this test pins the numbers the
 /// engine feeds rather than following it.
-fn ort_spec() -> WindowSpec {
+pub(super) fn ort_spec() -> WindowSpec {
     WindowSpec::new(16000 * 30, 16000 * 24, 16000 * 2)
 }
 
@@ -82,17 +82,10 @@ fn test_window_spec_degenerate_overlap_still_advances() {
     assert_eq!(observed(5000, spec).len(), 8);
 }
 
-#[test]
-fn test_slice_windows_match_anchored_geometry_swept() {
-    let spec = ort_spec();
+fn geometry_lengths(spec: WindowSpec) -> Vec<usize> {
     let (window, stride) = (spec.window(), spec.stride());
-    let mut lengths: Vec<usize> = Vec::new();
-    // Coarse sweep across 0..3x window.
-    let mut n = 0usize;
-    while n <= 3 * window {
-        lengths.push(n);
-        n += 4_001; // deliberately coprime with the stride/frame grid
-    }
+    // Keep the step coprime with the stride/frame grid.
+    let mut lengths: Vec<_> = (0..=3 * window).step_by(4001).collect();
     // Exact boundaries: window/stride multiples ± 1, the single-pass
     // threshold, and the degenerate sub-frame tail band.
     for anchor in [
@@ -117,7 +110,14 @@ fn test_slice_windows_match_anchored_geometry_swept() {
     lengths.sort_unstable();
     lengths.dedup();
 
-    for total in lengths {
+    lengths
+}
+
+#[test]
+fn test_slice_windows_match_anchored_geometry_swept() {
+    let spec = ort_spec();
+    let window = spec.window();
+    for total in geometry_lengths(spec) {
         let seq = observed(total, spec);
         assert_eq!(
             seq,

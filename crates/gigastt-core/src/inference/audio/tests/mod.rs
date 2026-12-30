@@ -179,7 +179,7 @@ mod decode;
 mod opus;
 mod pcm;
 mod resample;
-mod stream;
+pub(super) mod stream;
 mod telephony;
 
 #[cfg(feature = "file-decode")]

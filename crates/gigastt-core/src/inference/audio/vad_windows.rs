@@ -59,13 +59,12 @@ impl<'a> VadWindows<'a> {
         vad: &'a SileroVad,
         cfg: &VadConfig,
         spec: WindowSpec,
-        abort: Option<&'a dyn Fn() -> bool>,
     ) -> Self {
         Self {
             raw,
             vad,
             seg: VadSegmenter::new(cfg),
-            abort,
+            abort: None,
             buf: Vec::new(),
             buf_start_abs: 0,
             compressed_total: 0,
@@ -74,6 +73,11 @@ impl<'a> VadWindows<'a> {
             blocks: 0,
             cursor: WindowCursor::new(spec),
         }
+    }
+
+    pub(crate) fn with_abort(mut self, abort: Option<&'a dyn Fn() -> bool>) -> Self {
+        self.abort = abort;
+        self
     }
 
     /// Window geometry for the flat container reads this source performs:
@@ -106,46 +110,40 @@ impl<'a> VadWindows<'a> {
     /// Decode and score until `target` compressed samples are available (or the
     /// stream ends).
     fn fill_to(&mut self, target: usize) -> Result<(), GigasttError> {
-        let Self {
-            raw,
-            vad,
-            seg,
-            abort,
-            buf,
-            compressed_total,
-            eof,
-            vad_failed,
-            blocks,
-            ..
-        } = self;
-        while !*eof && *compressed_total < target {
-            if let Some(abort) = abort {
-                *blocks += 1;
-                if *blocks >= ABORT_POLL_BLOCKS {
-                    *blocks = 0;
-                    if abort() {
-                        return Err(GigasttError::Cancelled);
-                    }
-                }
-            }
-            let before = buf.len();
-            let scanned = match raw.next_window()? {
-                Some(w) => seg.push(vad, w.samples, buf),
+        while !self.eof && self.compressed_total < target {
+            self.poll_abort()?;
+            let before = self.buf.len();
+            let scanned = match self.raw.next_window()? {
+                Some(w) => self.seg.push(self.vad, w.samples, &mut self.buf),
                 None => {
-                    *eof = true;
-                    seg.finish(vad, raw.total_16k_samples(), buf)
+                    self.eof = true;
+                    self.seg
+                        .finish(self.vad, self.raw.total_16k_samples(), &mut self.buf)
                 }
             };
             if let Err(e) = scanned {
-                // Same policy as the batch path: a VAD failure never fails the
-                // request, it drops VAD for this clip.
+                // A failed VAD scan falls back to full audio without publishing a partial block.
                 tracing::warn!("VAD failed mid-stream, decoding full audio: {e:#}");
-                *vad_failed = true;
-                *eof = true;
-                buf.truncate(before);
+                self.vad_failed = true;
+                self.eof = true;
+                self.buf.truncate(before);
                 return Ok(());
             }
-            *compressed_total += buf.len() - before;
+            self.compressed_total += self.buf.len() - before;
+        }
+        Ok(())
+    }
+
+    fn poll_abort(&mut self) -> Result<(), GigasttError> {
+        let Some(abort) = self.abort else {
+            return Ok(());
+        };
+        self.blocks += 1;
+        if self.blocks >= ABORT_POLL_BLOCKS {
+            self.blocks = 0;
+            if abort() {
+                return Err(GigasttError::Cancelled);
+            }
         }
         Ok(())
     }

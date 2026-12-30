@@ -106,8 +106,8 @@ impl Engine {
             vad,
             &self.vad_config,
             window_spec(self.ane_encoder, self.variant.is_ctc()),
-            ctl.abort.map(|a| a as &dyn Fn() -> bool),
-        );
+        )
+        .with_abort(ctl.abort.map(|a| a as &dyn Fn() -> bool));
         let mut words = self
             .word_decoder(triplet, biaser, ctl)
             .windows(&mut windows)?;

@@ -100,6 +100,11 @@ fn alternating(n: usize, on_frames: usize, off_frames: usize) -> Vec<f32> {
         .collect()
 }
 
+fn windows<'a>(wav: Bytes, vad: &'a SileroVad, cfg: &VadConfig) -> VadWindows<'a> {
+    let raw = FileWindows::from_bytes(wav, VadWindows::pull_spec(), None).expect("open pull");
+    VadWindows::new(raw, vad, cfg, ort_spec())
+}
+
 fn assert_matches_batch(n: usize, probs: &[f32], cfg: &VadConfig) {
     let samples = signal(n);
     let wav = Bytes::from(encode_wav_pcm16(&samples, 16000));
@@ -116,13 +121,7 @@ fn assert_matches_batch(n: usize, probs: &[f32], cfg: &VadConfig) {
     let (want_regions, want_windows) = batch(&decoded, probs, cfg);
 
     let vad = scripted_vad(probs);
-    let mut src = VadWindows::new(
-        FileWindows::from_bytes(wav, VadWindows::pull_spec(), None).expect("open pull"),
-        &vad,
-        cfg,
-        ort_spec(),
-        None,
-    );
+    let mut src = windows(wav, &vad, cfg);
     let got_windows = drain(&mut src);
     assert_eq!(src.regions(), want_regions, "regions diverged at n={n}");
     let geometry = |w: &[OwnedWindow]| w.iter().map(|(s, v)| (*s, v.len())).collect::<Vec<_>>();
@@ -221,13 +220,7 @@ fn test_vad_windows_all_speech_is_the_plain_stream() {
     let probs = vec![0.9f32; n.div_ceil(VAD_FRAME_SAMPLES)];
     let vad = scripted_vad(&probs);
     let cfg = VadConfig::default();
-    let mut src = VadWindows::new(
-        FileWindows::from_bytes(wav.clone(), VadWindows::pull_spec(), None).expect("pull"),
-        &vad,
-        &cfg,
-        ort_spec(),
-        None,
-    );
+    let mut src = windows(wav.clone(), &vad, &cfg);
     let got = drain(&mut src);
     let want = drain(&mut FileWindows::from_bytes(wav, ort_spec(), None).expect("plain"));
     assert_eq!(src.regions(), &[(0, n)]);
@@ -247,13 +240,7 @@ fn test_vad_windows_no_speech_asks_for_fallback() {
     let probs = vec![0.1f32; n.div_ceil(VAD_FRAME_SAMPLES)];
     let vad = scripted_vad(&probs);
     let cfg = VadConfig::default();
-    let mut src = VadWindows::new(
-        FileWindows::from_bytes(wav, VadWindows::pull_spec(), None).expect("pull"),
-        &vad,
-        &cfg,
-        ort_spec(),
-        None,
-    );
+    let mut src = windows(wav, &vad, &cfg);
     assert!(drain(&mut src).is_empty());
     assert!(src.regions().is_empty());
     assert!(
@@ -267,13 +254,7 @@ fn test_vad_windows_empty_clip_needs_no_fallback() {
     let wav = Bytes::from(encode_wav_pcm16(&[], 16000));
     let vad = scripted_vad(&[0.1]);
     let cfg = VadConfig::default();
-    let mut src = VadWindows::new(
-        FileWindows::from_bytes(wav, VadWindows::pull_spec(), None).expect("pull"),
-        &vad,
-        &cfg,
-        ort_spec(),
-        None,
-    );
+    let mut src = windows(wav, &vad, &cfg);
     drain(&mut src);
     assert_eq!(src.total_16k_samples(), 0);
     assert!(!src.needs_fallback());
@@ -292,13 +273,7 @@ fn test_vad_windows_cancellation_stops_the_scan() {
     let vad = scripted_vad(&probs);
     let cfg = VadConfig::default();
     let flag = || true;
-    let mut src = VadWindows::new(
-        FileWindows::from_bytes(wav, VadWindows::pull_spec(), None).expect("pull"),
-        &vad,
-        &cfg,
-        ort_spec(),
-        Some(&flag),
-    );
+    let mut src = windows(wav, &vad, &cfg).with_abort(Some(&flag));
     assert!(matches!(
         src.next_window(),
         Err(crate::error::GigasttError::Cancelled)
