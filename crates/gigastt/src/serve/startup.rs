@@ -4,6 +4,7 @@ use super::{ServeArgs, ServeProfile, ensure_bind_allowed, ensure_metrics_bind_al
 use anyhow::{Context, Result};
 use clap::{ArgMatches, parser::ValueSource};
 use gigastt::boot::EngineRecipe;
+use gigastt::server::config::LimitOverrides;
 use gigastt::server::{self, EngineBuilder, OriginPolicy, RuntimeLimits, ServerConfig};
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::Engine;
@@ -13,7 +14,7 @@ pub(super) fn jobs_override(serve: &ArgMatches, enabled: bool) -> Option<bool> {
     (serve.value_source("enable_jobs")? != ValueSource::DefaultValue).then_some(enabled)
 }
 
-fn configure(args: &mut ServeArgs, serve_m: &ArgMatches) -> Result<ServerConfig> {
+fn configure(args: &mut ServeArgs, serve_m: &ArgMatches) -> Result<(ServerConfig, LimitOverrides)> {
     if args.profile == ServeProfile::Edge {
         if serve_m.value_source("pool_size") == Some(ValueSource::DefaultValue) {
             args.pool_size = 1;
@@ -28,7 +29,8 @@ fn configure(args: &mut ServeArgs, serve_m: &ArgMatches) -> Result<ServerConfig>
         );
     }
     ensure_bind_allowed(&args.host, args.bind_all)?;
-    let limits = build_limits(args, jobs_override(serve_m, args.enable_jobs))?;
+    let overrides = limit_overrides(args, jobs_override(serve_m, args.enable_jobs));
+    let limits = build_limits(args, overrides)?;
     anyhow::ensure!(
         !args.jobs_file_zero_context || limits.jobs_enabled,
         "--jobs-file-zero-context requires --enable-jobs"
@@ -45,7 +47,7 @@ fn configure(args: &mut ServeArgs, serve_m: &ArgMatches) -> Result<ServerConfig>
         .metrics_listen
         .unwrap_or_else(server::config::default_metrics_listen);
     ensure_metrics_bind_allowed(args.metrics, &metrics_listen, args.bind_all)?;
-    Ok(take_server_config(args, limits, metrics_listen))
+    Ok((take_server_config(args, limits, metrics_listen), overrides))
 }
 
 pub(crate) async fn run_serve(
@@ -58,7 +60,7 @@ pub(crate) async fn run_serve(
         "--v4-streaming-model-dir requires --model-family gigaam_v4"
     );
     let serve_m = matches.subcommand_matches("serve").context("serve args")?;
-    let server_config = configure(&mut args, serve_m)?;
+    let (server_config, overrides) = configure(&mut args, serve_m)?;
     if let Some(selection) = v4_selection {
         let models = crate::v4_cli::ServerModels {
             model_dir: args.model_dir,
@@ -74,13 +76,13 @@ pub(crate) async fn run_serve(
     let recipe = engine_recipe(args);
     validate_stream_ctc_recipe(&recipe, sidecar.as_deref())?;
     let build_engine = make_engine_builder(recipe.clone(), sidecar);
-    server::run_with_config_loading_reloadable_and_job_context(
-        server_config,
-        None,
-        load_engine(recipe, build_engine.clone()),
-        Some(build_engine),
+    let load = load_engine(recipe, build_engine.clone());
+    server::ServerStartup {
+        engine_builder: Some(build_engine),
         jobs_file_zero_context,
-    )
+        overrides,
+    }
+    .run(server_config, None, load)
     .await
 }
 
@@ -178,36 +180,34 @@ pub(super) fn validate_stream_ctc_recipe(
     Ok(())
 }
 
-pub(super) fn build_limits(args: &ServeArgs, jobs_enabled: Option<bool>) -> Result<RuntimeLimits> {
+pub(super) fn limit_overrides(args: &ServeArgs, jobs_enabled: Option<bool>) -> LimitOverrides {
+    LimitOverrides {
+        idle_timeout_secs: args.idle_timeout_secs,
+        ws_frame_max_bytes: args.ws_frame_max_bytes,
+        body_limit_bytes: args.body_limit_bytes,
+        rate_limit_per_minute: args.rate_limit_per_minute,
+        rate_limit_burst: args.rate_limit_burst,
+        max_session_secs: args.max_session_secs,
+        shutdown_drain_secs: args.shutdown_drain_secs,
+        pool_checkout_timeout_secs: args.pool_checkout_timeout_secs,
+        inference_timeout_secs: args.inference_timeout_secs,
+        max_audio_secs: args.max_audio_secs,
+        jobs_enabled,
+        jobs_ttl_secs: args.jobs_ttl_secs,
+        jobs_max: args.jobs_max,
+        jobs_max_bytes: args.jobs_max_bytes,
+        jobs_retry: args.jobs_retry,
+    }
+}
+
+pub(super) fn build_limits(args: &ServeArgs, overrides: LimitOverrides) -> Result<RuntimeLimits> {
     let mut limits = if let Some(path) = &args.config {
         server::config::load_config_file(std::path::Path::new(path))?
     } else {
         RuntimeLimits::default()
     };
-    limits.idle_timeout_secs = args.idle_timeout_secs.unwrap_or(limits.idle_timeout_secs);
-    limits.ws_frame_max_bytes = args.ws_frame_max_bytes.unwrap_or(limits.ws_frame_max_bytes);
-    limits.body_limit_bytes = args.body_limit_bytes.unwrap_or(limits.body_limit_bytes);
-    limits.rate_limit_per_minute = args
-        .rate_limit_per_minute
-        .unwrap_or(limits.rate_limit_per_minute);
-    limits.rate_limit_burst = args.rate_limit_burst.unwrap_or(limits.rate_limit_burst);
+    overrides.apply(&mut limits);
     limits.validate_rate_limit()?;
-    limits.max_session_secs = args.max_session_secs.unwrap_or(limits.max_session_secs);
-    limits.shutdown_drain_secs = args
-        .shutdown_drain_secs
-        .unwrap_or(limits.shutdown_drain_secs);
-    limits.pool_checkout_timeout_secs = args
-        .pool_checkout_timeout_secs
-        .unwrap_or(limits.pool_checkout_timeout_secs);
-    limits.inference_timeout_secs = args
-        .inference_timeout_secs
-        .unwrap_or(limits.inference_timeout_secs);
-    limits.max_audio_secs = args.max_audio_secs.unwrap_or(limits.max_audio_secs);
-    limits.jobs_enabled = jobs_enabled.unwrap_or(limits.jobs_enabled);
-    limits.jobs_ttl_secs = args.jobs_ttl_secs.unwrap_or(limits.jobs_ttl_secs);
-    limits.jobs_max = args.jobs_max.unwrap_or(limits.jobs_max);
-    limits.jobs_max_bytes = args.jobs_max_bytes.unwrap_or(limits.jobs_max_bytes);
-    limits.jobs_retry = args.jobs_retry.unwrap_or(limits.jobs_retry);
     Ok(limits)
 }
 

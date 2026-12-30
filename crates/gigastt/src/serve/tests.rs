@@ -1,11 +1,14 @@
 use super::bind::is_loopback_host;
 use super::startup::{
-    build_limits, jobs_override, make_engine_builder, take_server_config,
-    validate_stream_ctc_recipe,
+    jobs_override, make_engine_builder, take_server_config, validate_stream_ctc_recipe,
 };
 use super::{ServeArgs, ensure_bind_allowed, ensure_metrics_bind_allowed};
 use crate::test_env::isolated_env_test;
 use gigastt::server::RuntimeLimits;
+
+fn build_limits(args: &ServeArgs, jobs: Option<bool>) -> anyhow::Result<RuntimeLimits> {
+    super::startup::build_limits(args, super::startup::limit_overrides(args, jobs))
+}
 
 #[test]
 fn test_is_loopback_host_recognises_common_forms() {

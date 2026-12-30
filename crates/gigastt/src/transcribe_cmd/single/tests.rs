@@ -55,6 +55,39 @@ fn test_diarization_requires_positive_confirmation_and_preserves_limits() {
 }
 
 #[test]
+fn test_renamed_recording_allows_distinct_output_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let audio = dir.path().join("input.wav");
+    let moved = dir.path().join("archive.wav");
+    let result = dir.path().join("result.json");
+    let (input, output) = (audio.to_str().unwrap(), result.to_str().unwrap());
+    fs::write(input, "audio").unwrap();
+    let checked = || Some(check_output(input, output).unwrap());
+    let (guard, race, unexpected) = (checked(), checked(), checked());
+    #[cfg(unix)]
+    let (denied, dangling) = (checked(), checked());
+    fs::rename(input, &moved).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(input, input).unwrap();
+        assert!(write_output(output, denied, "bad").is_err());
+        assert!(!result.exists());
+        fs::remove_file(input).unwrap();
+        symlink(input, output).unwrap();
+        assert!(write_output(output, dangling, "bad").is_err());
+        assert!(result.is_symlink() && !audio.exists());
+        fs::remove_file(output).unwrap();
+    }
+    write_output(output, guard, "{}").unwrap();
+    assert!(write_output(output, unexpected, "bad").is_err());
+    fs::hard_link(output, input).unwrap();
+    assert!(write_output(output, race, "bad").is_err());
+    assert_eq!(fs::read(output).unwrap(), b"{}");
+    assert_eq!(fs::read(moved).unwrap(), b"audio");
+}
+
+#[test]
 fn test_output_aliases_and_replacement_during_transcription_preserve_audio() {
     let dir = tempfile::tempdir().unwrap();
     let audio = dir.path().join("audio.wav");

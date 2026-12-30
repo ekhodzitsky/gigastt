@@ -1,24 +1,25 @@
 //! Single-file input routing and rendering for the offline CLI.
 use super::OfflineEngineArgs;
 use crate::{TranscribeArgs, v4_cli::V4Selection};
-use anyhow::Context;
+use anyhow::{Context, Result};
 use gigastt_core::{
     error::GigasttError,
     export::ExportFormat,
     inference::{
         DiarizationOutcome, Engine, SessionTriplet, TranscribeRequest, TranscribeResult,
-        TranscribeSource, audio,
+        TranscribeSource, audio, audio::TelephonyCodec,
     },
 };
 use same_file::Handle;
 use std::fs;
-use std::io::{Write, stdout};
+use std::io::{ErrorKind::NotFound, Write, stdout};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) async fn run_transcribe(
     mut args: TranscribeArgs,
     selection: Option<V4Selection>,
-) -> anyhow::Result<()> {
+) -> Result<()> {
     if let Some(selection) = selection {
         return crate::v4_cli::transcribe(selection, args).await;
     }
@@ -42,14 +43,11 @@ pub(crate) async fn run_transcribe(
     Ok(())
 }
 
-async fn transcribe_file(args: TranscribeArgs) -> anyhow::Result<TranscribeResult> {
+async fn transcribe_file(args: TranscribeArgs) -> Result<TranscribeResult> {
     let file = args.file.as_str();
-    let raw = args
-        .codec
-        .as_deref()
-        .map(|name| raw_codec(name, args.sample_rate))
-        .transpose()?;
-    let concurrency = args.file_window_concurrency.max(1);
+    let parse = |name| raw_codec(name, args.sample_rate);
+    let raw = args.codec.as_deref().map(parse).transpose()?;
+    let windows = args.file_window_concurrency.max(1);
     let settings = OfflineEngineArgs {
         model: args.model,
         punctuation: args.punctuation,
@@ -60,11 +58,9 @@ async fn transcribe_file(args: TranscribeArgs) -> anyhow::Result<TranscribeResul
         v4_gigaam_vad_model: args.v4_gigaam_vad_model,
         silero: args.silero,
         encoder_intra_threads: args.encoder_intra_threads,
-        pool_size: concurrency,
+        pool_size: windows,
     };
-    let recipe = settings
-        .into_recipe()
-        .with_file_window_concurrency(concurrency);
+    let recipe = settings.into_recipe().with_file_window_concurrency(windows);
     let engine = recipe.load_offline_engine().await?;
     let mut guard = engine.pool_for_batch().checkout().await?;
     if let Some(codec) = raw {
@@ -72,16 +68,16 @@ async fn transcribe_file(args: TranscribeArgs) -> anyhow::Result<TranscribeResul
         let request = TranscribeRequest::new(TranscribeSource::Samples(&samples));
         Ok(engine.transcribe_request(request, &mut guard)?)
     } else if args.stereo_speakers {
-        transcribe_stereo(&engine, file, &mut guard)
+        stereo(&engine, file, &mut guard)
     } else if args.diarization {
-        transcribe_diarized(&engine, file, &mut guard)
+        diarized(&engine, file, &mut guard)
     } else {
         Ok(engine.transcribe_file(file, &mut guard)?)
     }
 }
 
-fn raw_codec(name: &str, sample_rate: Option<u32>) -> anyhow::Result<(audio::TelephonyCodec, u32)> {
-    let codec = audio::TelephonyCodec::from_name(name).ok_or_else(|| {
+fn raw_codec(name: &str, sample_rate: Option<u32>) -> Result<(TelephonyCodec, u32)> {
+    let codec = TelephonyCodec::from_name(name).ok_or_else(|| {
         anyhow::anyhow!("unsupported codec '{name}' (supported: pcmu, pcma, g722)")
     })?;
     let rate = sample_rate.context("--sample-rate is required with --codec")?;
@@ -91,10 +87,7 @@ fn raw_codec(name: &str, sample_rate: Option<u32>) -> anyhow::Result<(audio::Tel
     Ok((codec, rate))
 }
 
-fn telephony_samples(
-    file: &str,
-    (codec, rate): (audio::TelephonyCodec, u32),
-) -> anyhow::Result<Vec<f32>> {
+fn telephony_samples(file: &str, (codec, rate): (TelephonyCodec, u32)) -> Result<Vec<f32>> {
     let raw = fs::read(file).with_context(|| format!("Failed to open audio file: {file}"))?;
     let mut samples = audio::decode_telephony_raw(&raw, codec, rate)?;
     // Match the historical PCM16 WAV round trip. Passing the raw f32 values
@@ -103,11 +96,7 @@ fn telephony_samples(
     Ok(samples)
 }
 
-fn transcribe_stereo(
-    engine: &Engine,
-    file: &str,
-    guard: &mut SessionTriplet,
-) -> anyhow::Result<TranscribeResult> {
+fn stereo(engine: &Engine, file: &str, guard: &mut SessionTriplet) -> Result<TranscribeResult> {
     // Keep decoded channels only for this match so mono fallback can reopen the file without them.
     let reason = match audio::load_audio_channels(file)?.as_slice() {
         [] => "no channels",
@@ -122,11 +111,7 @@ fn transcribe_stereo(
     Ok(engine.transcribe_file(file, guard)?)
 }
 
-fn transcribe_diarized(
-    engine: &Engine,
-    file: &str,
-    guard: &mut SessionTriplet,
-) -> anyhow::Result<TranscribeResult> {
+fn diarized(engine: &Engine, file: &str, guard: &mut SessionTriplet) -> Result<TranscribeResult> {
     let outcome = Arc::new(OnceLock::new());
     let request = TranscribeRequest::new(TranscribeSource::Path(file))
         .with_diarization(true)
@@ -157,28 +142,60 @@ fn require_diarization(outcome: Option<DiarizationOutcome>) -> Result<(), Gigast
     }
 }
 
-fn check_output(file: &str, path: &str) -> anyhow::Result<(String, Handle)> {
+#[derive(Debug)]
+struct OutputGuard {
+    source: String,
+    audio: Handle,
+    target: Option<Handle>,
+}
+
+fn check_output(file: &str, path: &str) -> Result<OutputGuard> {
     let audio = Handle::from_path(file).with_context(|| format!("Cannot open {file}"))?;
-    if std::path::Path::new(path).is_file() {
+    let target = if Path::new(path).is_file() {
         let out = Handle::from_path(path)
             .or_else(|_| Handle::from_file(fs::File::options().write(true).open(path)?))
             .with_context(|| format!("Cannot inspect --output {path}"))?;
         anyhow::ensure!(out != audio, "--output {path} points to the input audio");
-    }
-    Ok((file.to_owned(), audio))
+        Some(out)
+    } else {
+        None
+    };
+    Ok(OutputGuard {
+        source: file.to_owned(),
+        audio,
+        target,
+    })
 }
 
-fn write_output(path: &str, input: Option<(String, Handle)>, text: &str) -> anyhow::Result<()> {
-    // Check and truncate the same handle, even if a link changed during inference.
-    let mut opts = fs::File::options();
-    let file = opts.write(true).create(true).truncate(false).open(path)?;
-    let mut out = Handle::from_file(file)?;
-    if let Some((file, original)) = input
-        && (out == original || out == Handle::from_path(file)?)
-    {
+fn write_output(path: &str, input: Option<OutputGuard>, text: &str) -> Result<()> {
+    // Pin the destination before rechecking the input. A rename can remove its old name.
+    let dest = fs::File::options().write(true).open(path);
+    let reopened = input.as_ref().map(|guard| Handle::from_path(&guard.source));
+    let current = match reopened.transpose() {
+        Err(e) if e.kind() == NotFound => None,
+        other => other?,
+    };
+    let mut out = match dest {
+        Ok(file) => Handle::from_file(file)?,
+        Err(e) if e.kind() == NotFound => {
+            let mut tmp = tempfile::Builder::new();
+            #[cfg(unix)]
+            tmp.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+            let parent = Path::new(path).parent().context("missing output parent")?;
+            let mut staged = tmp.prefix(".gigastt-").tempfile_in(parent)?;
+            staged.write_all(text.as_bytes())?;
+            staged.persist_noclobber(path)?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if input.as_ref().is_some_and(|g| g.audio == out) || current.as_ref() == Some(&out) {
         anyhow::bail!("--output {path} points to the input audio");
     }
     if out.as_file().metadata()?.is_file() {
+        if input.is_some_and(|g| g.target.as_ref() != Some(&out)) {
+            anyhow::bail!("--output {path} changed during transcription");
+        }
         out.as_file().set_len(0)?;
     }
     Ok(out.as_file_mut().write_all(text.as_bytes())?)

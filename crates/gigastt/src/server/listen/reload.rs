@@ -1,20 +1,28 @@
 //! Hot configuration reload and rate limiter maintenance for a running listener.
 
-use super::super::{RuntimeLimits, ServerConfig, http::AppState, rate_limit::RateLimiter};
+use super::super::{
+    RuntimeLimits, ServerConfig, config::LimitOverrides, http::AppState, rate_limit::RateLimiter,
+};
 use arc_swap::ArcSwapOption;
 use std::sync::Arc;
 use std::time::Duration;
 
 type LiveLimiter = Arc<ArcSwapOption<RateLimiter>>;
 
-pub(super) fn start(config: &ServerConfig, state: &AppState) -> Option<LiveLimiter> {
+pub(super) fn start(
+    config: &ServerConfig,
+    state: &AppState,
+    overrides: LimitOverrides,
+) -> Option<LiveLimiter> {
     // A reloadable listener needs the layer even when its initial limit is zero.
     let initial = configured_limiter(&config.limits);
     let limiter = (initial.is_some() || (cfg!(unix) && config.config_path.is_some()))
         .then(|| Arc::new(ArcSwapOption::from(initial)));
+    #[cfg(not(unix))]
+    let _ = overrides;
     #[cfg(unix)]
     tokio::spawn(watch_config(
-        config.config_path.clone(),
+        config.config_path.clone().map(|path| (path, overrides)),
         state.limits.clone(),
         limiter.clone(),
         state.shutdown.clone(),
@@ -54,19 +62,25 @@ fn configured_limiter(limits: &RuntimeLimits) -> Option<Arc<RateLimiter>> {
 
 /// Serialize reloads without making Tokio shutdown wait for a stalled filesystem.
 #[cfg(unix)]
-async fn read_limits(path: std::path::PathBuf, jobs: bool) -> anyhow::Result<RuntimeLimits> {
+async fn read_limits(
+    path: std::path::PathBuf,
+    active: Arc<RuntimeLimits>,
+    overrides: LimitOverrides,
+) -> anyhow::Result<RuntimeLimits> {
     use anyhow::Context;
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
         // Shutdown may drop the receiver. The reader never owns live server state.
-        let _ = tx.send(super::super::config::load_reload_config(&path, jobs));
+        let _ = tx.send(super::super::config::load_reload_config(
+            &path, &active, overrides,
+        ));
     })?;
     rx.await.context("configuration reader stopped")?
 }
 
 #[cfg(unix)]
 async fn watch_config(
-    path: Option<std::path::PathBuf>,
+    source: Option<(std::path::PathBuf, LimitOverrides)>,
     limits: Arc<arc_swap::ArcSwap<RuntimeLimits>>,
     limiter: Option<LiveLimiter>,
     shutdown: tokio_util::sync::CancellationToken,
@@ -77,11 +91,11 @@ async fn watch_config(
         Err(e) => return tracing::error!("Failed to register SIGHUP handler: {e}"),
     };
     while let Some(Some(())) = shutdown.run_until_cancelled(hup.recv()).await {
-        let Some(path) = path.as_ref() else {
+        let Some((path, overrides)) = &source else {
             tracing::info!("No config file specified, ignoring SIGHUP");
             continue;
         };
-        let read = read_limits(path.clone(), limits.load().jobs_enabled);
+        let read = read_limits(path.clone(), limits.load_full(), *overrides);
         let next = match shutdown.run_until_cancelled(read).await {
             Some(Err(e)) => {
                 tracing::error!("Failed to reload config on SIGHUP: {e:#}");

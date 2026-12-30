@@ -209,13 +209,11 @@ gigastt serve [OPTIONS]
                                 413 audio_too_long. Env: GIGASTT_MAX_AUDIO_SECS.
   --jobs-max <N>                Max jobs kept in memory; POST /v1/jobs returns 429 when
                                 full [default: 100]. Env: GIGASTT_JOBS_MAX.
-  --jobs-max-bytes <N>          Max total bytes of buffered job uploads kept in memory;
-                                bounds RAM independently of --jobs-max, a submission over
-                                budget returns 429 [default: 536870912 = 512 MiB].
+  --jobs-max-bytes <N>          Soft upload threshold. At or above it, new jobs get 429.
+                                One upload may cross it [default: 536870912 = 512 MiB].
                                 Env: GIGASTT_JOBS_MAX_BYTES.
-  --jobs-retry <N>              Max retries for a job that panics (a deterministic
-                                inference_timeout is not retried) [default: 3].
-                                Env: GIGASTT_JOBS_RETRY.
+  --jobs-retry <N>              Retries after a panic, none for inference_timeout
+                                [default: 3]. Env: GIGASTT_JOBS_RETRY.
   --inference-timeout-secs <N>  Per-request inference timeout; a run exceeding it returns
                                 inference_timeout (REST 504 / WS close). 0 disables
                                 [default: 600]. Env: GIGASTT_INFERENCE_TIMEOUT_SECS.
@@ -223,8 +221,10 @@ gigastt serve [OPTIONS]
                                 Env: GIGASTT_MAX_SESSION_SECS.
   --shutdown-drain-secs <S>     Max wait for in-flight sessions on SIGTERM [default: 10].
                                 Env: GIGASTT_SHUTDOWN_DRAIN_SECS.
-  --config <FILE>               Reload TOML limits with SIGHUP. Omit jobs_enabled to keep its
-                                active value. Changing it requires a restart. Invalid limits reject the reload.
+  --config <FILE>               Legacy SIGHUP reload uses startup flags > startup env > TOML.
+                                Omitted jobs_enabled keeps its active value. Invalid limits
+                                reject the reload, as do effective changes to jobs_*,
+                                body_limit_bytes or shutdown_drain_secs. These require a restart.
 
 gigastt download [OPTIONS]
   --pack <PACK>            Explicit signed GigaAM FP32 release pack ID.
