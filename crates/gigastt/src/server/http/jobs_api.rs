@@ -2,8 +2,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json, Response};
 use futures_util::stream::{Stream, unfold};
@@ -13,7 +12,8 @@ use std::sync::Arc;
 use super::super::config::{RuntimeLimits, pool_retry_after_ms, pool_retry_after_secs};
 use super::super::file_transcribe::FileTranscribeOpts;
 use super::super::jobs::{
-    Job, JobStatus, JobStoreFull, JobTransition, TransitionOutcome, job_event_channel,
+    FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT, Job, JobStatus, JobStoreFull, JobTransition,
+    TransitionOutcome, job_event_channel, validate_file_zero_context_params as check_context,
 };
 
 use super::error::{ApiError, api_error};
@@ -44,16 +44,16 @@ fn require_jobs(state: &AppState) -> Result<&JobServerState, ApiError> {
 fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, ApiError> {
     match result {
         Ok(Some(job)) => Ok(job),
-        Ok(None) => Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Job not found",
-            "job_not_found",
-        )),
+        Ok(None) => Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to get job {id}: {e:#}");
             Err(internal("Failed to read job status"))
         }
     }
+}
+
+fn not_found() -> ApiError {
+    api_error(StatusCode::NOT_FOUND, "Job not found", "job_not_found")
 }
 
 fn internal(message: &str) -> ApiError {
@@ -113,22 +113,28 @@ pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<Str
         FileTranscribeOpts::validated(&params, &engine.load(), raw, max_secs)
             .map_err(super::transcribe::file_option_error)?;
     }
+    if jobs.queue.file_zero_context && check_context(&params).is_err() {
+        let code = "jobs_zero_context_conflict";
+        return Err(api_error(StatusCode::CONFLICT, ZERO_CONTEXT, code));
+    }
     let _write = jobs.queue.begin_create().ok_or_else(stopping)?;
     let job = Job::queued(body, params);
     let created_at = job.created_at;
-    let job_id = create(job).await.map_err(|e| {
-        if e.is::<JobStoreFull>() {
-            return queue_full(limits);
-        }
-        tracing::error!("Failed to create job: {e:#}");
-        internal("Failed to enqueue job")
-    })?;
+    let job_id = create(job).await.map_err(|e| enqueue_error(e, limits))?;
     let response = JobSubmitResponse {
         job_id,
         status: "queued",
         created_at,
     };
     Ok((StatusCode::ACCEPTED, Json(response)).into_response())
+}
+
+fn enqueue_error(error: anyhow::Error, limits: &RuntimeLimits) -> ApiError {
+    if error.is::<JobStoreFull>() {
+        return queue_full(limits);
+    }
+    tracing::error!("Failed to create job: {error:#}");
+    internal("Failed to enqueue job")
 }
 
 /// GET /v1/jobs/{id} — poll job status and progress.
@@ -192,20 +198,10 @@ pub(super) async fn cancel_job_for(
                 "job_not_cancellable",
             ));
         }
-        Ok(TransitionOutcome::Missing) => {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "Job not found",
-                "job_not_found",
-            ));
-        }
+        Ok(TransitionOutcome::Missing) => return Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to cancel job {id}: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to cancel job",
-                "internal",
-            ));
+            return Err(internal("Failed to cancel job"));
         }
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -226,20 +222,10 @@ pub(super) async fn job_events_for(
     let (tx, rx) = job_event_channel();
     match jobs.store.subscribe(&id, tx).await {
         Ok(true) => {}
-        Ok(false) => {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "Job not found",
-                "job_not_found",
-            ));
-        }
+        Ok(false) => return Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to subscribe to job {id}: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to subscribe to job",
-                "internal",
-            ));
+            return Err(internal("Failed to subscribe to job"));
         }
     }
 

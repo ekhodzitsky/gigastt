@@ -4,6 +4,7 @@
 use bytes::Bytes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
 use super::super::file_input::ExportParams;
@@ -29,8 +30,9 @@ pub struct JobQueue {
     store: Arc<dyn JobStore>,
     creates: TaskTracker,
     workers: AtomicUsize,
+    pub(in crate::server) file_zero_context: bool,
     max_retries: u32,
-    shutdown: tokio_util::sync::CancellationToken,
+    shutdown: CancellationToken,
 }
 
 impl JobQueue {
@@ -39,15 +41,25 @@ impl JobQueue {
         store: Arc<dyn JobStore>,
         concurrency: usize,
         max_retries: u32,
-        shutdown: tokio_util::sync::CancellationToken,
+        shutdown: CancellationToken,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::unshared(store, concurrency, max_retries, shutdown))
+    }
+
+    pub(crate) fn unshared(
+        store: Arc<dyn JobStore>,
+        concurrency: usize,
+        max_retries: u32,
+        shutdown: CancellationToken,
+    ) -> Self {
+        Self {
             store,
             creates: TaskTracker::new(),
             workers: concurrency.max(1).into(),
+            file_zero_context: false,
             max_retries,
             shutdown,
-        })
+        }
     }
 
     /// Track in-flight jobs during shutdown. Call once per queue.
@@ -58,6 +70,7 @@ impl JobQueue {
                 store: self.store.clone(),
                 creates: self.creates.clone(),
                 workers: 0.into(),
+                file_zero_context: self.file_zero_context,
                 max_retries: self.max_retries,
                 shutdown: self.shutdown.clone(),
             };

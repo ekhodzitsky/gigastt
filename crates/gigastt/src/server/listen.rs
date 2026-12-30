@@ -205,13 +205,12 @@ fn start_jobs(
     let concurrency = job_workers(&state.engine.load(), batch_pool_size);
     let max_retries = limits.jobs_retry;
     let shutdown = state.shutdown.clone();
-    let queue = jobs::JobQueue::new(store.clone(), concurrency, max_retries, shutdown);
-    let executor = jobs::RealJobExecutor::new(
-        state.engine.clone(),
-        state.limits.clone(),
-        state.shutdown.clone(),
-    )
-    .with_file_zero_context(file_zero_context);
+    let mut queue = jobs::JobQueue::unshared(store.clone(), concurrency, max_retries, shutdown);
+    queue.file_zero_context = file_zero_context;
+    let queue = Arc::new(queue);
+    let engine = state.engine.clone();
+    let executor = jobs::RealJobExecutor::new(engine, state.limits.clone(), state.shutdown.clone())
+        .with_file_zero_context(queue.file_zero_context);
     queue.spawn(executor, &state.tracker);
     tracing::info!(concurrency, max_retries, "/v1/jobs enabled");
     Some(http::JobServerState { store, queue })
