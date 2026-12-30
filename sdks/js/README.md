@@ -114,17 +114,17 @@ client.stop(); // ask the server to flush and emit the final transcript
 
 ## Stop completion by wire dialect
 
-The actual `ready.version` determines this policy, not the version sent in
-Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement requires
-a valid Final received on the current connection after Stop with
-`is_final: true` and `endpoint_reason: "stop"` (the optional
-`Transcript.endpoint_reason` is absent on older servers). Automatic finals,
-malformed finals, and earlier finals do not acknowledge Stop. Close code 1000
-completes a confirmed Stop; for older legacy servers advertising 1.0–1.3,
-code 1006 after the qualifying Final is also accepted for compatibility.
-Native protocol 1.4/1.5 does not accept abnormal closure as success. This
-wire lifecycle policy does not expand the SDK's supported model-selection
-profiles.
+`onFinal` delivers interrupted text with `truncated: true`. Trailing words
+may be missing. Such a Final never acknowledges Stop, even with
+`endpoint_reason: "stop"`. To recover, reconnect, replay the buffered
+utterance, call `stop()` and replace the incomplete text with the new result.
+For `ready.version` 1.3, 1.4 or 1.5, acknowledgement requires a valid Final
+on the current connection after Stop with `is_final: true` and
+`endpoint_reason: "stop"`. Automatic, malformed and earlier finals do not
+acknowledge Stop. Close code 1000 completes a confirmed Stop. Only protocols
+1.0–1.3 also accept code 1006 after a qualifying Final. Native 1.4 and 1.5
+reject abnormal closure. These rules do not expand the SDK's supported
+model-selection profiles.
 
 For advertised versions 1.0–1.2 only, an otherwise valid Final without an
 endpoint reason received after Stop followed by 1000 or 1006 is accepted as

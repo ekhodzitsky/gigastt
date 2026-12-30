@@ -37,7 +37,7 @@ export interface ClientHandlers {
   onReady?: (msg: ReadyMessage) => void;
   /** Called for every partial (interim) transcript. */
   onPartial?: (t: Transcript) => void;
-  /** Called for every final transcript (utterance complete). */
+  /** Called for every final transcript, including interrupted utterances. */
   onFinal?: (t: Transcript) => void;
   /** Called for every server error message. */
   onError?: (err: ServerError) => void;
@@ -136,11 +136,13 @@ function legacyStopDialect(version: string): boolean {
 function validFinal(final: Transcript): boolean {
   return final.is_final === true && typeof final.text === "string" &&
     typeof final.timestamp === "number" && Number.isFinite(final.timestamp) &&
+    (!Object.hasOwn(final, "truncated") || typeof final.truncated === "boolean") &&
     (!Object.hasOwn(final, "endpoint_reason") || typeof final.endpoint_reason === "string") &&
     (final.words === undefined || final.words === null || Array.isArray(final.words));
 }
 
 function stopFinalAcknowledges(version: string, final: Transcript): boolean {
+  if (final.truncated) return false;
   if (final.endpoint_reason !== undefined) return final.endpoint_reason === "stop";
   // Older dialects cannot distinguish an in-flight automatic Final from a
   // Stop Final. This fallback is legacy compatibility, not a verified ack.
