@@ -155,34 +155,7 @@ crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_executi
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads | 1	5
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant | 1	6
 crates/gigastt-core/src/inference/engine/load.rs | arguments | load_with_pools_threads_variant_cache | 1	7
-crates/gigastt-core/src/inference/features.rs | arguments | compute_with_buffers | 1	5
-crates/gigastt-core/src/inference/features.rs | arguments | compute_with_policy | 1	5
-crates/gigastt-core/src/inference/features.rs | arguments | create_mel_filterbank | 1	5
-crates/gigastt-core/src/inference/features.rs | function lines | compute_with_policy | 1	71
-crates/gigastt-core/src/inference/features.rs | function lines | create_mel_filterbank | 1	48
-crates/gigastt-core/src/inference/features/cache_probe.rs | function lines | benchmark_frontend_reuse_on_recorded_windows | 1	46
-crates/gigastt-core/src/inference/features/cache_probe.rs | inline test | benchmark_frontend_reuse_on_recorded_windows | 1	1
-crates/gigastt-core/src/inference/features/cache_probe.rs | inline test | test_frontend_reuse_matches_fresh_frames_and_invalidates_reanchoring | 1	1
-crates/gigastt-core/src/inference/features/tests.rs | function lines | test_fp32_golos_00_mel_matches_author_preprocessor | 1	49
-crates/gigastt-core/src/inference/features/tests.rs | function lines | test_golos_00_mel_matches_author_preprocessor | 1	49
-crates/gigastt-core/src/inference/features/tests.rs | function lines | test_sparse_compute_matches_dense_reference | 1	52
 crates/gigastt-core/src/inference/state.rs | arguments | compute_mel | 1	5
-crates/gigastt-core/src/inference/state.rs | arguments | covered_committed_prefix_len | 1	5
-crates/gigastt-core/src/inference/state.rs | file lines | - | 1	546
-crates/gigastt-core/src/inference/state.rs | function lines | covered_committed_prefix_len | 1	42
-crates/gigastt-core/src/inference/state/snapshot.rs | arguments | publish | 1	6
-crates/gigastt-core/src/inference/state/snapshot.rs | file lines | - | 1	408
-crates/gigastt-core/src/inference/state/snapshot.rs | function lines | get | 1	46
-crates/gigastt-core/src/inference/state/snapshot.rs | function lines | publish | 1	42
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test module | tests | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_first_publication_on_later_channel_replaces_previous_request | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_independent_publishers_share_snapshot_without_mixing_histories | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_channel_updates_preserve_ties_and_completed_channels | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_concurrent_readers_see_complete_consistent_updates | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_deep_chain_drop_and_truncation_are_bounded | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_empty_word_spacing_matches_legacy_assembler | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_replacements_match_full_rebuild_after_every_update | 1	1
-crates/gigastt-core/src/inference/state/snapshot.rs | inline test | test_snapshot_truncated_chunk_does_not_retain_abandoned_storage | 1	1
 crates/gigastt-core/src/inference/v4/engine/ctc.rs | arguments | transcribe_bytes_with_limit | 1	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes | 2	5
 crates/gigastt-core/src/inference/v4/engine/file.rs | arguments | transcribe_bytes_with_gigaam_vad | 1	5
@@ -586,7 +559,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	38116
+crates/gigastt-core | crate lines | - | 1	37761
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1

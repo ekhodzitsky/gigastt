@@ -14,13 +14,9 @@ pub(super) struct FileRequest<'a> {
 fn partial_updates(sink: &crate::inference::TranscriptSnapshot) -> impl Fn(WordUpdate) + '_ {
     let publisher = std::cell::RefCell::new(super::super::state::SnapshotPublisher::default());
     move |update| {
-        publisher.borrow_mut().publish(
-            sink,
-            update.retained,
-            update.words,
-            update.channel,
-            now_timestamp(),
-        )
+        publisher
+            .borrow_mut()
+            .publish(sink, update, now_timestamp())
     }
 }
 

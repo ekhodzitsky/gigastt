@@ -25,15 +25,7 @@ impl PcmWindows for MappedWindows {
 
 fn sink(snapshot: &TranscriptSnapshot) -> impl Fn(WordUpdate) + '_ {
     let writer = std::cell::RefCell::new(crate::inference::state::SnapshotPublisher::default());
-    move |update: WordUpdate| {
-        writer.borrow_mut().publish(
-            snapshot,
-            update.retained,
-            update.words,
-            update.channel,
-            123.0,
-        )
-    }
+    move |update: WordUpdate| writer.borrow_mut().publish(snapshot, update, 123.0)
 }
 
 #[test]

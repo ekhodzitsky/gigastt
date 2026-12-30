@@ -18,6 +18,38 @@ struct SparseMelBand {
     weights: Vec<f32>,
 }
 
+/// Reusable working storage, distinct from the channel-major mel output.
+pub(super) struct MelBuffers<'a> {
+    pub(super) fft_input: &'a mut Vec<Complex<f32>>,
+    pub(super) power: &'a mut Vec<f32>,
+}
+
+impl MelBuffers<'_> {
+    fn prepare(&mut self, mel: &MelSpectrogram) {
+        let fft_len = mel.n_fft + mel.fft.get_inplace_scratch_len();
+        if self.fft_input.len() < fft_len {
+            self.fft_input.resize(fft_len, Complex::default());
+        }
+        let bins = mel.n_fft / 2 + 1;
+        if self.power.len() < bins {
+            self.power.resize(bins, 0.0);
+        }
+    }
+
+    fn spectrum(&mut self, mel: &MelSpectrogram, frame: &[f32]) -> &[f32] {
+        let (input, scratch) = self.fft_input.split_at_mut(mel.n_fft);
+        for ((bin, sample), weight) in input.iter_mut().zip(frame).zip(&mel.window) {
+            *bin = Complex::new(sample * weight, 0.0);
+        }
+        mel.fft.process_with_scratch(input, scratch);
+        let power = &mut self.power[..mel.n_fft / 2 + 1];
+        for (value, bin) in power.iter_mut().zip(input) {
+            *value = bin.norm_sqr();
+        }
+        power
+    }
+}
+
 pub struct MelSpectrogram {
     n_fft: usize,
     hop_length: usize,
@@ -37,33 +69,12 @@ impl Default for MelSpectrogram {
 impl MelSpectrogram {
     pub fn new() -> Self {
         let n_fft = super::N_FFT;
-        let hop_length = super::HOP_LENGTH;
-        let n_mels = super::N_MELS;
-        let sample_rate = 16000.0_f32;
-        let fmin = 0.0_f32;
-        let fmax = sample_rate / 2.0;
-
         // Hann window
         let window: Vec<f32> = (0..n_fft)
             .map(|n| 0.5 * (1.0 - (2.0 * PI * n as f32 / (n_fft - 1) as f32).cos()))
             .collect();
 
-        // HTK mel filterbank (dense build → sparse bands for apply)
-        let mel_filterbank = Self::create_mel_filterbank(n_fft, n_mels, sample_rate, fmin, fmax);
-        let mel_bands = Self::sparsify_mel_filterbank(&mel_filterbank, n_mels, n_fft / 2 + 1);
-
-        // Pre-plan FFT
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(n_fft);
-
-        Self {
-            n_fft,
-            hop_length,
-            window,
-            mel_bands,
-            fft,
-            author_frontend: false,
-        }
+        Self::from_coefficients(window, &Self::create_mel_filterbank(), false)
     }
 
     fn hz_to_mel(hz: f32) -> f32 {
@@ -74,31 +85,19 @@ impl MelSpectrogram {
         700.0 * (10.0_f32.powf(mel / 2595.0) - 1.0)
     }
 
-    fn create_mel_filterbank(
-        n_fft: usize,
-        n_mels: usize,
-        sample_rate: f32,
-        fmin: f32,
-        fmax: f32,
-    ) -> Vec<f32> {
-        let n_freqs = n_fft / 2 + 1; // 161
+    fn create_mel_filterbank() -> Vec<f32> {
+        let n_fft = super::N_FFT;
+        let n_mels = super::N_MELS;
+        let sample_rate = 16000.0_f32;
+        let n_freqs = n_fft / 2 + 1;
+        let mel_min = Self::hz_to_mel(0.0);
+        let mel_max = Self::hz_to_mel(sample_rate / 2.0);
 
-        let mel_min = Self::hz_to_mel(fmin);
-        let mel_max = Self::hz_to_mel(fmax);
-
-        // n_mels + 2 equally spaced points in mel space
-        let mel_points: Vec<f32> = (0..=(n_mels + 1))
+        // Equally spaced HTK mel points mapped to fractional FFT bin indices.
+        let bin_points: Vec<f32> = (0..=(n_mels + 1))
             .map(|i| mel_min + (mel_max - mel_min) * i as f32 / (n_mels + 1) as f32)
+            .map(|mel| Self::mel_to_hz(mel) * n_fft as f32 / sample_rate)
             .collect();
-
-        let hz_points: Vec<f32> = mel_points.iter().map(|&m| Self::mel_to_hz(m)).collect();
-
-        // Convert Hz to FFT bin indices (float for interpolation)
-        let bin_points: Vec<f32> = hz_points
-            .iter()
-            .map(|&hz| hz * n_fft as f32 / sample_rate)
-            .collect();
-
         let mut filterbank = vec![0.0_f32; n_mels * n_freqs];
 
         for m in 0..n_mels {
@@ -126,12 +125,15 @@ impl MelSpectrogram {
     /// Exact checkpoint frontend, selected only for the E2E recognition head.
     pub(crate) fn new_e2e_rnnt() -> Self {
         let n_fft = super::N_FFT;
-        let hop_length = super::HOP_LENGTH;
-        let n_mels = super::N_MELS;
         // Checkpoint buffers are BF16-rounded, including the periodic Hann window.
         let window = Self::decode_frontend_coefficients(&Self::FRONTEND[..n_fft * 2]);
-        let mel_filterbank = Self::checkpoint_mel_filterbank();
-        let mel_bands = Self::sparsify_mel_filterbank(&mel_filterbank, n_mels, n_fft / 2 + 1);
+        Self::from_coefficients(window, &Self::checkpoint_mel_filterbank(), true)
+    }
+
+    fn from_coefficients(window: Vec<f32>, filterbank: &[f32], author_frontend: bool) -> Self {
+        let n_fft = super::N_FFT;
+        let hop_length = super::HOP_LENGTH;
+        let mel_bands = Self::sparsify_mel_filterbank(filterbank, super::N_MELS, n_fft / 2 + 1);
 
         // Pre-plan FFT
         let mut planner = FftPlanner::<f32>::new();
@@ -143,7 +145,7 @@ impl MelSpectrogram {
             window,
             mel_bands,
             fft,
-            author_frontend: true,
+            author_frontend,
         }
     }
 
@@ -195,45 +197,22 @@ impl MelSpectrogram {
     /// Compute log-mel spectrogram from f32 audio samples.
     /// Returns features in shape [n_mels, num_frames] as a flat Vec.
     pub fn compute(&self, samples: &[f32]) -> (Vec<f32>, usize) {
-        let n_freqs = self.n_fft / 2 + 1;
-        let mut fft_input = Vec::new();
-        let mut power = vec![0.0_f32; n_freqs];
+        let buffers = MelBuffers {
+            fft_input: &mut Vec::new(),
+            power: &mut Vec::new(),
+        };
         let mut output = Vec::new();
-        let num_frames =
-            self.compute_with_buffers(samples, &mut fft_input, &mut power, &mut output);
+        let num_frames = self.compute_with_buffers(samples, buffers, &mut output);
         (output, num_frames)
     }
 
-    /// Compute log-mel spectrogram reusing pre-allocated FFT and power buffers.
-    ///
-    /// `fft_input` retains both the FFT input and the plan-specific scratch storage;
-    /// `power` retains the power spectrum. Both grow automatically when needed.
-    pub fn compute_with_buffers(
+    /// Compute log-mel features for full frames only (center=false).
+    pub(super) fn compute_with_buffers(
         &self,
         samples: &[f32],
-        fft_input: &mut Vec<Complex<f32>>,
-        power: &mut Vec<f32>,
+        mut buffers: MelBuffers<'_>,
         output: &mut Vec<f32>,
     ) -> usize {
-        // Select the log policy once; keep both frame loops free of a runtime
-        // frontend branch without changing their floating-point arithmetic.
-        if self.author_frontend {
-            self.compute_with_policy::<true>(samples, fft_input, power, output)
-        } else {
-            self.compute_with_policy::<false>(samples, fft_input, power, output)
-        }
-    }
-
-    fn compute_with_policy<const AUTHOR: bool>(
-        &self,
-        samples: &[f32],
-        fft_input: &mut Vec<Complex<f32>>,
-        power: &mut Vec<f32>,
-        output: &mut Vec<f32>,
-    ) -> usize {
-        let n_freqs = self.n_fft / 2 + 1;
-
-        // Number of frames (center=false)
         let n_mels = self.mel_bands.len();
         if samples.len() < self.n_fft {
             output.resize(n_mels, 0.0);
@@ -241,50 +220,33 @@ impl MelSpectrogram {
             return 1;
         }
         let num_frames = (samples.len() - self.n_fft) / self.hop_length + 1;
+        output.resize(n_mels * num_frames, 0.0);
+        buffers.prepare(self);
 
-        output.resize(n_mels * num_frames, 0.0_f32);
-
-        // Ensure reusable buffers are large enough
-        let fft_buffer_len = self.n_fft + self.fft.get_inplace_scratch_len();
-        if fft_input.len() < fft_buffer_len {
-            fft_input.resize(fft_buffer_len, Complex::new(0.0_f32, 0.0));
+        // Select the log policy once, outside the per-frame loop.
+        if self.author_frontend {
+            self.compute_with_policy::<true>(samples, buffers, output)
+        } else {
+            self.compute_with_policy::<false>(samples, buffers, output)
         }
-        let (fft_input, scratch) = fft_input.split_at_mut(self.n_fft);
-        if power.len() < n_freqs {
-            power.resize(n_freqs, 0.0_f32);
-        }
+        num_frames
+    }
 
-        for frame_idx in 0..num_frames {
-            let start = frame_idx * self.hop_length;
-
-            // Apply window and fill FFT input in-place
-            for i in 0..self.n_fft {
-                let sample = if start + i < samples.len() {
-                    samples[start + i]
-                } else {
-                    0.0
-                };
-                fft_input[i] = Complex::new(sample * self.window[i], 0.0);
-            }
-
-            // FFT
-            self.fft.process_with_scratch(fft_input, scratch);
-
-            // Power spectrum (first n_fft/2 + 1 bins)
-            for k in 0..n_freqs {
-                power[k] = fft_input[k].norm_sqr();
-            }
-
-            // Sparse mel filterbank + log (identical to dense row dot-products)
+    fn compute_with_policy<const AUTHOR: bool>(
+        &self,
+        samples: &[f32],
+        mut buffers: MelBuffers<'_>,
+        output: &mut [f32],
+    ) {
+        let num_frames = output.len() / self.mel_bands.len();
+        let frames = samples.windows(self.n_fft).step_by(self.hop_length);
+        for (frame_idx, frame) in frames.enumerate() {
+            let power = buffers.spectrum(self, frame);
             for (m, band) in self.mel_bands.iter().enumerate() {
                 let mut mel_energy: f32 = 0.0;
-                let end = band.start + band.weights.len();
-                // Safety: sparsify only keeps bins in 0..n_freqs.
-                debug_assert!(end <= n_freqs);
                 for (i, &w) in band.weights.iter().enumerate() {
                     mel_energy += w * power[band.start + i];
                 }
-                // Log with floor
                 output[m * num_frames + frame_idx] = if AUTHOR {
                     mel_energy.clamp(1e-9, 1e9).ln()
                 } else {
@@ -292,8 +254,6 @@ impl MelSpectrogram {
                 };
             }
         }
-
-        num_frames
     }
 }
 
@@ -308,4 +268,5 @@ impl MelSpectrogram {
 mod tests;
 
 #[cfg(all(test, not(miri)))]
+#[path = "features/tests/cache_probe.rs"]
 mod cache_probe;

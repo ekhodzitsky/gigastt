@@ -175,9 +175,11 @@ impl SnapshotBenchPublisher {
     ) {
         self.publisher.publish(
             &self.snapshot,
-            retained,
-            words[retained..].to_vec(),
-            channel,
+            crate::inference::WordUpdate {
+                retained,
+                words: words[retained..].to_vec(),
+                channel,
+            },
             0.0,
         );
     }

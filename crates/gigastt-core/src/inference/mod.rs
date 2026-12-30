@@ -19,7 +19,7 @@ mod pool;
 mod sizing;
 mod state;
 #[cfg(any(test, feature = "__internals"))]
-pub(crate) use state::SnapshotPublisher;
+pub(crate) use state::{SnapshotPublisher, WordUpdate};
 mod token_format;
 mod types;
 pub mod v4;

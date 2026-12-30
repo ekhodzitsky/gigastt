@@ -6,8 +6,8 @@ use super::PRED_HIDDEN;
 use super::audio;
 #[cfg(feature = "diarization")]
 use super::diarization::StreamingDiarizationState;
-use super::features::MelSpectrogram;
-use crate::transcript::{EndpointReason, TranscriptSegment, WordInfo, aggregate_confidence};
+use super::features::{MelBuffers, MelSpectrogram};
+use crate::transcript::WordInfo;
 
 /// Validated decoder blank-run duration for streaming auto mode without VAD.
 /// This measures absence of decoded tokens, not acoustic silence. Values are
@@ -161,6 +161,13 @@ impl StreamingState {
     }
 }
 
+/// File-window suffix replacement, scoped to one optional channel.
+pub(crate) struct WordUpdate {
+    pub(crate) retained: usize,
+    pub(crate) words: Vec<WordInfo>,
+    pub(crate) channel: Option<usize>,
+}
+
 mod snapshot;
 pub(crate) use snapshot::SnapshotPublisher;
 pub use snapshot::TranscriptSnapshot;
@@ -217,8 +224,14 @@ impl FeatureExtractor {
         power_buf: &mut Vec<f32>,
         output_buf: &mut Vec<f32>,
     ) -> usize {
-        self.mel
-            .compute_with_buffers(samples, fft_buf, power_buf, output_buf)
+        self.mel.compute_with_buffers(
+            samples,
+            MelBuffers {
+                fft_input: fft_buf,
+                power: power_buf,
+            },
+            output_buf,
+        )
     }
 
     /// One-shot mel computation (for file transcription where buffer reuse is unnecessary).
@@ -296,13 +309,14 @@ impl CommitPolicy {
 
 /// Streaming transcript assembler.
 ///
-/// Accumulates recognized words and builds partial / final [`TranscriptSegment`]
+/// Accumulates recognized words and builds partial / final [`crate::transcript::TranscriptSegment`]
 /// payloads. Separated from `Engine` so the segment-building policy can be tested
 /// in isolation without loading ONNX models.
 ///
 /// Holds a **committed** (stable) prefix plus a **live** tail. Window-cap slides
 /// move the live tail into the committed prefix without ending the utterance;
 /// true endpoints (`finalize`) take both and reset.
+#[derive(Default)]
 pub struct TranscriptAssembler {
     committed_text: String,
     committed_words: Vec<WordInfo>,
@@ -310,237 +324,7 @@ pub struct TranscriptAssembler {
     words: Vec<WordInfo>,
 }
 
-impl Default for TranscriptAssembler {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl TranscriptAssembler {
-    /// Create a new, empty transcript assembler.
-    pub fn new() -> Self {
-        Self {
-            committed_text: String::new(),
-            committed_words: Vec::new(),
-            text: String::new(),
-            words: Vec::new(),
-        }
-    }
-
-    /// Append new words to the **live** tail of the transcript.
-    pub fn append(&mut self, new_words: Vec<WordInfo>) {
-        for w in &new_words {
-            if !self.text.is_empty() {
-                self.text.push(' ');
-            }
-            self.text.push_str(&w.word);
-        }
-        self.words.extend(new_words);
-    }
-
-    /// Replace the **live** tail with a freshly decoded hypothesis.
-    ///
-    /// The sliding-window streaming path re-decodes its whole context window on
-    /// every chunk, so it overwrites (rather than appends) the current tail.
-    /// The committed (stable) prefix is left untouched.
-    pub fn set_words(&mut self, words: Vec<WordInfo>) {
-        self.text = words
-            .iter()
-            .map(|w| w.word.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.words = words;
-    }
-
-    /// Move the live tail into the committed (stable) prefix without ending the
-    /// utterance. Used when the encoder window slides: words that leave the
-    /// re-decode context must not reappear, but the client must not see a
-    /// `final` (that would mean "command complete" for voice assistants).
-    pub fn commit_live(&mut self) {
-        if self.words.is_empty() {
-            return;
-        }
-        if !self.committed_text.is_empty() && !self.text.is_empty() {
-            self.committed_text.push(' ');
-        }
-        self.committed_text.push_str(&self.text);
-        self.committed_words.append(&mut self.words);
-        self.text.clear();
-    }
-
-    /// The live (uncommitted) tail words, most recent window hypothesis.
-    pub(crate) fn live_words(&self) -> &[WordInfo] {
-        &self.words
-    }
-
-    /// Absolute end time (seconds) of the last committed word — the coverage
-    /// boundary of the stable prefix. `None` when nothing is committed.
-    pub(crate) fn committed_coverage_end(&self) -> Option<f64> {
-        self.committed_words.last().map(|w| w.end)
-    }
-
-    /// The last committed word (stable-prefix boundary), if any.
-    pub(crate) fn committed_last(&self) -> Option<&WordInfo> {
-        self.committed_words.last()
-    }
-
-    /// Match the entire committed suffix whose predicted intervals remain in
-    /// this PCM window. This is a lexical reconciliation heuristic, not proof
-    /// that re-decoded words describe the same acoustic occurrences. Leading
-    /// words already rejected by time coverage may precede the match. Returns
-    /// the full consumed prefix length, choosing the first eligible match.
-    pub(crate) fn covered_committed_prefix_len(
-        &self,
-        raw: &[WordInfo],
-        window_start_samples: usize,
-        window_end_samples: usize,
-        context_boundary_s: f64,
-    ) -> usize {
-        let start = window_start_samples as f64 / 16000.0;
-        let end = window_end_samples as f64 / 16000.0;
-        let count = self
-            .committed_words
-            .iter()
-            .rev()
-            .take_while(|word| {
-                word.start.is_finite()
-                    && word.end.is_finite()
-                    && word.start >= 0.0
-                    && word.start <= word.end
-                    && word.start >= start
-                    && word.end <= end
-            })
-            .count();
-        if count == 0 || raw.len() < count {
-            return 0;
-        }
-        let anchors = &self.committed_words[self.committed_words.len() - count..];
-        for offset in 0..=raw.len() - count {
-            if anchors
-                .iter()
-                .zip(&raw[offset..])
-                .all(|(old, new)| old.word == new.word)
-            {
-                return offset + count;
-            }
-            // Advance only across words rejected by the existing time-coverage
-            // filter. A live or straddling word prevents any later match.
-            if context_boundary_s <= 0.0 || raw[offset].end > context_boundary_s + f64::EPSILON {
-                break;
-            }
-        }
-        0
-    }
-
-    /// Move only the first `n` live words into the committed prefix
-    /// (stable-prefix commit): words two consecutive window decodes agreed on.
-    /// The rest of the tail stays live and revisable by the next decode.
-    /// Returns how many words were committed.
-    pub fn commit_prefix(&mut self, n: usize) -> usize {
-        let n = n.min(self.words.len());
-        if n == 0 {
-            return 0;
-        }
-        let rest = self.words.split_off(n);
-        for w in &self.words {
-            if !self.committed_text.is_empty() {
-                self.committed_text.push(' ');
-            }
-            self.committed_text.push_str(&w.word);
-        }
-        self.committed_words.append(&mut self.words);
-        self.words = rest;
-        self.text = self
-            .words
-            .iter()
-            .map(|w| w.word.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
-        n
-    }
-
-    /// Full utterance text (committed prefix + live tail).
-    fn full_text(&self) -> String {
-        if self.committed_text.is_empty() {
-            self.text.clone()
-        } else if self.text.is_empty() {
-            self.committed_text.clone()
-        } else {
-            format!("{} {}", self.committed_text, self.text)
-        }
-    }
-
-    /// Full utterance words (committed prefix + live tail).
-    fn full_words(&self) -> Vec<WordInfo> {
-        let mut out = Vec::with_capacity(self.committed_words.len() + self.words.len());
-        out.extend_from_slice(&self.committed_words);
-        out.extend_from_slice(&self.words);
-        out
-    }
-
-    /// Build a **final** segment for a true utterance endpoint and reset.
-    pub fn finalize(&mut self, timestamp: f64) -> TranscriptSegment {
-        self.finalize_with_reason(timestamp, EndpointReason::Stop)
-    }
-
-    /// Build a **final** segment with an explicit endpoint reason and reset.
-    pub fn finalize_with_reason(
-        &mut self,
-        timestamp: f64,
-        reason: EndpointReason,
-    ) -> TranscriptSegment {
-        self.commit_live();
-        let words = std::mem::take(&mut self.committed_words);
-        let text = std::mem::take(&mut self.committed_text);
-        let confidence = aggregate_confidence(&words);
-        self.text.clear();
-        self.words.clear();
-        TranscriptSegment {
-            committed: text.clone(),
-            tentative: String::new(),
-            text,
-            words,
-            is_final: true,
-            speech_final: true,
-            endpoint_reason: Some(reason),
-            timestamp,
-            confidence,
-            truncated: false,
-        }
-    }
-
-    /// Build a **partial** segment from committed + live without resetting.
-    pub fn partial(&self, timestamp: f64) -> TranscriptSegment {
-        let words = self.full_words();
-        let text = self.full_text();
-        let confidence = aggregate_confidence(&words);
-        TranscriptSegment {
-            committed: self.committed_text.clone(),
-            // The separator belongs to the tentative tail so concatenation
-            // needs no trimming, and the committed bytes never change.
-            tentative: text[self.committed_text.len()..].to_owned(),
-            text,
-            words,
-            is_final: false,
-            speech_final: false,
-            endpoint_reason: None,
-            timestamp,
-            confidence,
-            truncated: false,
-        }
-    }
-
-    /// True if neither the committed prefix nor the live tail has words.
-    pub fn is_empty(&self) -> bool {
-        self.committed_text.is_empty() && self.text.is_empty()
-    }
-
-    /// Number of words in the live (uncommitted) tail — used for
-    /// decoded/suppressed/replaced/committed streaming diagnostics.
-    pub(crate) fn live_word_count(&self) -> usize {
-        self.words.len()
-    }
-}
+mod assembler;
 
 #[cfg(test)]
 mod tests;

@@ -127,8 +127,7 @@ impl Engine {
             let origin = state.window_start_samples;
             state.assembler.covered_committed_prefix_len(
                 &words,
-                origin,
-                origin.saturating_add(state.audio_buffer.len()),
+                origin..origin.saturating_add(state.audio_buffer.len()),
                 boundary,
             )
         } else {

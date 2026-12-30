@@ -85,6 +85,29 @@ fn test_frontend_reuse_matches_fresh_frames_and_invalidates_reanchoring() {
 }
 
 #[cfg(feature = "file-decode")]
+fn wav_rows(
+    raw: &serde_json::Value,
+) -> impl Iterator<Item = (&str, Vec<f32>, &[serde_json::Value])> {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gigastt/tests/fixtures");
+    raw["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(move |row| {
+            let name = row["file"].as_str().unwrap();
+            if !name.ends_with(".wav") {
+                return None;
+            }
+            let samples =
+                crate::inference::audio::decode_audio_file(fixtures.join(name).to_str().unwrap())
+                    .unwrap();
+            let windows = row["probe"]["windows"].as_array().unwrap().as_slice();
+            Some((name, samples, windows))
+        })
+}
+
+#[cfg(feature = "file-decode")]
 #[test]
 #[ignore = "local frontend replay; requires GIGASTT_LIVE_REPLAY baseline artifact"]
 fn benchmark_frontend_reuse_on_recorded_windows() {
@@ -93,24 +116,15 @@ fn benchmark_frontend_reuse_on_recorded_windows() {
         return;
     };
     let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../gigastt/tests/fixtures");
     let mel = MelSpectrogram::new();
     let mut fresh_ns = 0;
     let mut cached_ns = 0;
     let mut total_frames = 0;
     let mut reused_frames = 0;
     let mut reanchors = 0;
-    for row in raw["rows"].as_array().unwrap() {
-        let name = row["file"].as_str().unwrap();
-        if !name.ends_with(".wav") {
-            continue;
-        }
-        let samples =
-            crate::inference::audio::decode_audio_file(fixtures.join(name).to_str().unwrap())
-                .unwrap();
+    for (name, samples, windows) in wav_rows(&raw) {
         let mut cache = FrameCache::default();
-        for window in row["probe"]["windows"].as_array().unwrap() {
+        for window in windows {
             let start = window["start"].as_u64().unwrap() as usize;
             let end = start + window["samples"].as_u64().unwrap() as usize;
             if cache.frames > 0 && start % mel.hop_length != cache.start % mel.hop_length {

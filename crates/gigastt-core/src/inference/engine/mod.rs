@@ -25,7 +25,8 @@ use super::load_files::{
 use super::pool::{Pool, PoolError, PoolGuard, SessionPool, SessionTriplet};
 use super::sizing;
 use super::state::{
-    CommitPolicy, DecoderState, EndpointMode, FeatureExtractor, StreamingState, TranscriptAssembler,
+    CommitPolicy, DecoderState, EndpointMode, FeatureExtractor, StreamingState,
+    TranscriptAssembler, WordUpdate,
 };
 use super::token_format::{TokenFormatter, overlap_seconds, stitch_chunk_words_retained};
 use super::tokenizer::Tokenizer;
@@ -42,12 +43,6 @@ use super::{ENCODER_SUBSAMPLING, HOP_LENGTH, N_FFT, N_MELS, SECONDS_PER_FRAME, n
 
 #[cfg(feature = "diarization")]
 use super::diarization::{self, LazySpeakerEncoder};
-
-pub(crate) struct WordUpdate {
-    pub(crate) retained: usize,
-    pub(crate) words: Vec<WordInfo>,
-    pub(crate) channel: Option<usize>,
-}
 
 type PartialSink<'a> = &'a dyn Fn(WordUpdate);
 
