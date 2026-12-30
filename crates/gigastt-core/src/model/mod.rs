@@ -90,5 +90,21 @@ pub use variant::ModelVariant;
 #[cfg(feature = "diarization")]
 pub use variant::SPEAKER_MODEL_FILE;
 
+/// Count the bytes actually read as well as hashing them. Callers that
+/// validate pinned sizes pass a reader bounded to the expected size plus one.
+fn hash_reader(mut reader: impl std::io::Read) -> std::io::Result<(u64, String)> {
+    let mut hash = crate::sha256::Sha256::new();
+    let mut buf = [0; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok((bytes, crate::sha256::hex_lower(&hash.finalize())));
+        }
+        bytes += n as u64;
+        hash.update(&buf[..n]);
+    }
+}
+
 #[cfg(test)]
 mod tests;

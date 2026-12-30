@@ -46,56 +46,58 @@ fn test_progress_mode_from_str() {
 /// `phase` as the discriminator, exactly the fields sidecars match on.
 #[test]
 fn test_progress_event_ndjson_schema() {
-    let cases: Vec<(ProgressEvent, &str)> = vec![
-        (
-            ProgressEvent::Download {
-                file: "v3_rnnt_encoder.onnx".to_string(),
-                bytes_done: 50,
-                bytes_total: 100,
-            },
-            "{\"phase\":\"download\",\"file\":\"v3_rnnt_encoder.onnx\",\"bytes_done\":50,\"bytes_total\":100}",
-        ),
-        (
-            ProgressEvent::Quantize {
-                file: "v3_rnnt_encoder.onnx".to_string(),
-            },
-            "{\"phase\":\"quantize\",\"file\":\"v3_rnnt_encoder.onnx\"}",
-        ),
-        (
-            ProgressEvent::Verify {
-                file: "v3_vocab.txt".to_string(),
-            },
-            "{\"phase\":\"verify\",\"file\":\"v3_vocab.txt\"}",
-        ),
-        (
-            ProgressEvent::Done {
-                model_dir: "/home/u/.gigastt/models".to_string(),
-            },
-            "{\"phase\":\"done\",\"model_dir\":\"/home/u/.gigastt/models\"}",
-        ),
-        (
-            ProgressEvent::Error {
-                kind: ProgressErrorKind::Network,
-                message: "connection refused".to_string(),
-            },
-            "{\"phase\":\"error\",\"kind\":\"network\",\"message\":\"connection refused\"}",
-        ),
-        (
-            ProgressEvent::Error {
-                kind: ProgressErrorKind::Interrupted,
-                message: "SIGINT".to_string(),
-            },
-            "{\"phase\":\"error\",\"kind\":\"interrupted\",\"message\":\"SIGINT\"}",
-        ),
-    ];
-    for (event, want) in cases {
-        let line = event.to_ndjson();
-        assert_eq!(line, want);
-        // Every line must round-trip as a JSON object with a `phase` tag.
-        let parsed: serde_json::Value =
-            serde_json::from_str(&line).expect("NDJSON line must parse");
-        assert!(parsed.get("phase").is_some(), "phase tag missing: {line}");
-    }
+    assert_ndjson(
+        ProgressEvent::Download {
+            file: "v3_rnnt_encoder.onnx".to_string(),
+            bytes_done: 50,
+            bytes_total: 100,
+        },
+        "{\"phase\":\"download\",\"file\":\"v3_rnnt_encoder.onnx\",\"bytes_done\":50,\"bytes_total\":100}",
+    );
+    assert_ndjson(
+        ProgressEvent::Quantize {
+            file: "v3_rnnt_encoder.onnx".to_string(),
+        },
+        "{\"phase\":\"quantize\",\"file\":\"v3_rnnt_encoder.onnx\"}",
+    );
+    assert_ndjson(
+        ProgressEvent::Verify {
+            file: "v3_vocab.txt".to_string(),
+        },
+        "{\"phase\":\"verify\",\"file\":\"v3_vocab.txt\"}",
+    );
+    assert_ndjson(
+        ProgressEvent::Done {
+            model_dir: "/home/u/.gigastt/models".to_string(),
+        },
+        "{\"phase\":\"done\",\"model_dir\":\"/home/u/.gigastt/models\"}",
+    );
+    assert_error_events();
+}
+
+fn assert_error_events() {
+    assert_ndjson(
+        ProgressEvent::Error {
+            kind: ProgressErrorKind::Network,
+            message: "connection refused".to_string(),
+        },
+        "{\"phase\":\"error\",\"kind\":\"network\",\"message\":\"connection refused\"}",
+    );
+    assert_ndjson(
+        ProgressEvent::Error {
+            kind: ProgressErrorKind::Interrupted,
+            message: "SIGINT".to_string(),
+        },
+        "{\"phase\":\"error\",\"kind\":\"interrupted\",\"message\":\"SIGINT\"}",
+    );
+}
+
+fn assert_ndjson(event: ProgressEvent, want: &str) {
+    let line = event.to_ndjson();
+    assert_eq!(line, want);
+    // Every line must round-trip as a JSON object with a `phase` tag.
+    let parsed: serde_json::Value = serde_json::from_str(&line).expect("NDJSON line must parse");
+    assert!(parsed.get("phase").is_some(), "phase tag missing: {line}");
 }
 
 #[test]
