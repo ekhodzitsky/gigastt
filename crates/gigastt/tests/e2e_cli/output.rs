@@ -1,6 +1,25 @@
 //! CLI stdout failures and cache maintenance reports.
 use std::process::Command;
 
+#[ignore = "requires a local speech model"]
+#[test]
+fn test_offline_missing_punctuation_warns_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let punct = tmp.path().join("missing");
+    let out = Command::new(super::bin())
+        .args(["--offline", "transcribe", super::FIXTURE, "--model-dir"])
+        .arg(super::common::model_dir())
+        .args(["--punctuation", "on", "--punct-model-dir"])
+        .arg(&punct)
+        .env_remove("GIGASTT_OUTPUT")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success() && !out.stdout.is_empty(), "{log}");
+    assert_eq!(log.matches("Punctuation model").count(), 1, "{log}");
+    assert!(!log.contains("downloading") && !punct.exists(), "{log}");
+}
+
 pub(super) fn expect_closed_stdout_error(mut cmd: Command) {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);

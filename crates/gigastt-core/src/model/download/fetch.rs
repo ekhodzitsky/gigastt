@@ -124,7 +124,7 @@ pub fn enable_offline_mode() {
 /// `""` / `"0"`. In this mode every would-be network fetch fails fast with an
 /// instruction naming the missing file instead of a connect timeout.
 #[cfg(feature = "net")]
-fn offline_mode() -> bool {
+pub fn offline_mode() -> bool {
     OFFLINE_MODE.load(std::sync::atomic::Ordering::Relaxed)
         || std::env::var_os("GIGASTT_OFFLINE").is_some_and(|v| !v.is_empty() && v != "0")
 }

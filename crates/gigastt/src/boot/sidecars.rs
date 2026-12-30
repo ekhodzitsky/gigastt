@@ -2,60 +2,41 @@
 
 use anyhow::Context;
 use gigastt_core::model::{self, ModelVariant};
+use gigastt_core::punctuation::Punctuator;
 
 use super::{PunctuationMode, resolve_punctuation};
 
-// ---------------------------------------------------------------------------
-// Punctuation / VAD / hotwords loaders
-// ---------------------------------------------------------------------------
-
-/// Load the punctuation restorer when the pass resolves to ENABLED.
-///
-/// Graceful fallback: when the punct model dir / files are absent or the model
-/// fails to load, a warning is logged once and `None` is returned so
-/// transcription proceeds with bare text — the punct pass is strictly optional
-/// and never blocks recognition.
+/// Missing or invalid punctuation files never block recognition.
 pub fn maybe_load_punctuator(
     mode: PunctuationMode,
     punct_model_dir: &str,
     variant: ModelVariant,
-) -> Option<gigastt_core::punctuation::Punctuator> {
+) -> Option<Punctuator> {
     if !resolve_punctuation(mode, variant) {
         return None;
     }
-    let factory = gigastt_core::cpu_factory();
-    match gigastt_core::punctuation::Punctuator::load_with_factory(
-        std::path::Path::new(punct_model_dir),
-        &*factory,
-    ) {
+    match Punctuator::load(punct_model_dir.as_ref()) {
         Ok(p) => {
             tracing::info!("Punctuation restoration enabled (model dir: {punct_model_dir})");
             Some(p)
         }
         Err(e) => {
             tracing::warn!(
-                "Punctuation model unavailable at {punct_model_dir} ({e:#}); \
-                 continuing without punctuation restoration"
+                "Punctuation model unavailable ({e}). Continuing without punctuation. \
+                 Point --punct-model-dir to a complete local model."
             );
             None
         }
     }
 }
 
-/// When the punctuation pass resolves to ENABLED and the punct model files are
-/// absent in `punct_model_dir`, auto-download them from the
-/// `ekhodzitsky/rupunct-small-onnx` HuggingFace repo so the pass works out of
-/// the box.
-///
-/// Graceful: a download failure is logged as a warning and swallowed — the
-/// subsequent [`maybe_load_punctuator`] call then falls back to bare text. The
-/// punct pass never blocks transcription.
+/// Offline, leave diagnostics to [`maybe_load_punctuator`] and use any local model.
 pub async fn maybe_download_punct_model(
     mode: PunctuationMode,
     punct_model_dir: &str,
     variant: ModelVariant,
 ) {
-    if !resolve_punctuation(mode, variant) {
+    if model::offline_mode() || !resolve_punctuation(mode, variant) {
         return;
     }
     if let Err(e) = model::ensure_punct_model(punct_model_dir).await {
