@@ -1,10 +1,11 @@
 //! Polling, settling and in-flight file changes for watch-folder transcription.
 
 use super::{
-    FileSignature, ProcessCtx, TranscribeFn, WatchOptions, WatchSummary, process_with_retries,
+    BatchSummary, FileSignature, ProcessCtx, TranscribeFn, WatchOptions, WatchSummary,
+    process_with_retries,
 };
-use anyhow::Context;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use anyhow::{Context, Result, ensure};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -17,7 +18,6 @@ enum WatchStatus {
     /// The file changed before its previous transcription finished.
     Dirty,
     Done,
-    Failed,
 }
 
 impl WatchStatus {
@@ -50,32 +50,52 @@ impl WatchEntry {
     }
 }
 
-type Completion = (PathBuf, anyhow::Result<()>);
+type Completion = (PathBuf, Result<()>);
 
 #[derive(Default)]
 struct Watcher {
     known: HashMap<PathBuf, WatchEntry>,
     tasks: JoinSet<Completion>,
-    summary: WatchSummary,
+    summary: BatchSummary,
+}
+
+impl WatchOptions {
+    /// For move/delete, producers close files outside `.ready` and atomically rename
+    /// them into that directory on the same filesystem. Never copy directly into it.
+    pub fn validated_input_dir(&self) -> Result<PathBuf> {
+        super::paths::validate_formats(&self.batch.formats).map_err(anyhow::Error::msg)?;
+        if self.poll_interval.is_zero() {
+            anyhow::bail!("poll_interval must be positive");
+        }
+        let batch = &self.batch;
+        if !batch.delete_source && batch.move_to.is_none() {
+            return Ok(batch.input_dir.clone());
+        }
+        let ready = batch.input_dir.join(".ready");
+        ensure!(
+            ready.symlink_metadata().is_ok_and(|m| m.is_dir()),
+            "watch with --delete-source or --move-to requires a real directory at {}. Create it and atomically rename closed files into it",
+            ready.display()
+        );
+        let ready = ready.canonicalize()?;
+        if let Some(archive) = &batch.move_to
+            && let Ok(path) = archive.canonicalize()
+            && ready.starts_with(path)
+        {
+            anyhow::bail!("--move-to must not equal or contain .ready");
+        }
+        Ok(ready)
+    }
 }
 
 impl Watcher {
-    fn register_backlog(&mut self, ctx: &ProcessCtx) -> anyhow::Result<()> {
-        for path in ctx.scan_inputs()? {
-            if let Ok(sig) = FileSignature::read(&path) {
-                self.known.insert(
-                    path,
-                    WatchEntry {
-                        sig,
-                        status: WatchStatus::Done,
-                    },
-                );
-            }
-        }
-        Ok(())
-    }
-
-    fn poll(&mut self, ctx: &Arc<ProcessCtx>, opts: &WatchOptions) -> anyhow::Result<()> {
+    fn poll(
+        &mut self,
+        ctx: &Arc<ProcessCtx>,
+        opts: &WatchOptions,
+        status: WatchStatus,
+    ) -> Result<()> {
+        ensure!(!ctx.dirs.input.is_symlink(), "watch root became a symlink");
         let files = ctx.scan_inputs()?;
         let present: HashSet<_> = files.iter().collect();
         self.known
@@ -85,26 +105,20 @@ impl Watcher {
             let Ok(sig) = FileSignature::read(&path) else {
                 continue;
             };
-            let entry = match self.known.entry(path.clone()) {
-                Entry::Vacant(slot) => {
-                    slot.insert(WatchEntry {
-                        sig,
-                        status: WatchStatus::Pending(0),
-                    });
-                    continue;
-                }
-                Entry::Occupied(slot) => slot.into_mut(),
+            if (ctx.delete_source || ctx.dirs.archive.is_some()) && path.is_symlink() {
+                continue;
+            }
+            let Some(entry) = self.known.get_mut(&path) else {
+                self.known.insert(path, WatchEntry { sig, status });
+                continue;
             };
             if entry.observe(sig, opts.settle_polls.max(1))
                 && self.tasks.len() < opts.batch.concurrency.max(1)
             {
                 entry.status = WatchStatus::InFlight;
-                self.tasks.spawn(process_with_retries(
-                    path,
-                    ctx.clone(),
-                    opts.batch.retries,
-                    Some(sig),
-                ));
+                let retries = opts.batch.retries;
+                self.tasks
+                    .spawn(process_with_retries(path, ctx.clone(), retries, Some(sig)));
             }
         }
         Ok(())
@@ -122,36 +136,25 @@ impl Watcher {
         if entry.status != WatchStatus::InFlight {
             return;
         }
-        match result {
-            Ok(()) => {
-                self.summary.processed += 1;
-                entry.status = WatchStatus::Done;
-                let processed = self.summary.processed;
-                tracing::info!(processed, "done {}", path.display());
-            }
-            Err(e) => {
-                self.summary.failed += 1;
-                entry.status = WatchStatus::Failed;
-                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
-            }
-        }
+        entry.status = WatchStatus::Done;
+        self.summary.record(&path, result);
     }
 }
 
-/// Watch the input directory for new or changed files. Skip the initial backlog
-/// and wait for all in-flight files to finish after a shutdown request.
+/// Skip the initial backlog and drain in-flight work at shutdown. Producers must
+/// atomically publish closed files into [`WatchOptions::validated_input_dir`].
 pub async fn run_watch(
     opts: &WatchOptions,
     transcribe: TranscribeFn,
     shutdown: CancellationToken,
-) -> anyhow::Result<WatchSummary> {
-    anyhow::ensure!(
-        !opts.poll_interval.is_zero(),
-        "poll_interval must be positive"
-    );
-    let ctx = Arc::new(ProcessCtx::prepare(&opts.batch, transcribe)?);
+) -> Result<WatchSummary> {
+    let input = opts.validated_input_dir()?;
+    let ctx = Arc::new(ProcessCtx::prepare(&opts.batch, &input, transcribe)?);
     let mut watcher = Watcher::default();
-    watcher.register_backlog(&ctx)?;
+    watcher.poll(&ctx, opts, WatchStatus::Done)?;
+    tracing::warn!(
+        "Atomically rename closed files into the watched directory. Polling cannot detect paused writes."
+    );
     let backlog = watcher.known.len();
     let poll_ms = opts.poll_interval.as_millis() as u64;
     tracing::info!(backlog, poll_ms, "watching {}", ctx.dirs.input.display());
@@ -160,7 +163,7 @@ pub async fn run_watch(
         tokio::select! {
             () = shutdown.cancelled() => break,
             _ = ticker.tick() => {
-                if let Err(e) = watcher.poll(&ctx, opts) {
+                if let Err(e) = watcher.poll(&ctx, opts, WatchStatus::Pending(0)) {
                     tracing::warn!(error = %format!("{e:#}"), "scan failed; retrying next poll");
                 }
             }
@@ -173,7 +176,10 @@ pub async fn run_watch(
     while let Some(joined) = watcher.tasks.join_next().await {
         watcher.complete(joined.context("watch task panicked")?);
     }
-    Ok(watcher.summary)
+    let BatchSummary {
+        processed, failed, ..
+    } = watcher.summary;
+    Ok(WatchSummary { processed, failed })
 }
 
 #[cfg(test)]

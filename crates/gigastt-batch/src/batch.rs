@@ -67,8 +67,7 @@ pub struct WatchOptions {
     pub batch: BatchOptions,
     /// Delay between directory scans.
     pub poll_interval: Duration,
-    /// Consecutive identical observations (size + mtime) required before a
-    /// file is considered fully written and scheduled.
+    /// Unchanged polls before scheduling. Only the producer knows when a file is complete.
     pub settle_polls: u32,
 }
 
@@ -82,10 +81,10 @@ struct ProcessCtx {
 }
 
 impl ProcessCtx {
-    fn prepare(opts: &BatchOptions, transcribe: TranscribeFn) -> anyhow::Result<Self> {
+    fn prepare(opts: &BatchOptions, root: &Path, transcribe: TranscribeFn) -> anyhow::Result<Self> {
         paths::validate_formats(&opts.formats).map_err(anyhow::Error::msg)?;
         Ok(Self {
-            dirs: Directories::prepare(opts)?,
+            dirs: Directories::prepare(opts, root)?,
             formats: opts.formats.clone(),
             render_opts: opts.render_opts,
             delete_source: opts.delete_source,
@@ -205,20 +204,13 @@ fn check_batch_destinations(files: &[PathBuf], ctx: &ProcessCtx) -> anyhow::Resu
 
 impl BatchSummary {
     fn record(&mut self, path: &Path, result: anyhow::Result<()>) {
-        match result {
-            Ok(()) => {
-                self.processed += 1;
-                tracing::info!(
-                    processed = self.processed,
-                    failed = self.failed,
-                    "done {}",
-                    path.display()
-                );
-            }
-            Err(e) => {
-                self.failed += 1;
-                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
-            }
+        if let Err(e) = result {
+            self.failed += 1;
+            tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
+        } else {
+            self.processed += 1;
+            let (processed, failed) = (self.processed, self.failed);
+            tracing::info!(processed, failed, "done {}", path.display());
         }
     }
 }
@@ -231,7 +223,7 @@ pub async fn run_batch(
     transcribe: TranscribeFn,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<BatchSummary> {
-    let ctx = Arc::new(ProcessCtx::prepare(opts, transcribe)?);
+    let ctx = Arc::new(ProcessCtx::prepare(opts, &opts.input_dir, transcribe)?);
     let files = ctx.scan_inputs()?;
     if files.is_empty() {
         tracing::info!("no audio files found in {}", ctx.dirs.input.display());
@@ -265,8 +257,7 @@ pub async fn run_batch(
     Ok(summary)
 }
 
-/// A file observation: size and modification time. Identical signatures across
-/// `settle_polls` consecutive scans mean the writer is done.
+/// Detect changes between observation, inference and publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileSignature {
     len: u64,

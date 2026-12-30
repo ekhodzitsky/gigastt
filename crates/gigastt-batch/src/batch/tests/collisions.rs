@@ -184,28 +184,25 @@ async fn test_batch_preserves_source_changed_by_producer_during_transcription() 
 #[tokio::test]
 async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
     let (tmp, input, output) = test_dirs();
+    let ready = input.join(".ready");
+    std::fs::create_dir(&ready).unwrap();
     let archive = tmp.path().join("archive");
     std::fs::create_dir(&output).unwrap();
     std::fs::create_dir(&archive).unwrap();
     std::fs::write(output.join("call.txt"), b"previous transcript").unwrap();
     std::fs::write(archive.join("call.wav"), b"previous archive").unwrap();
 
-    let opts = WatchOptions {
-        batch: BatchOptions {
-            move_to: Some(archive.clone()),
-            ..test_opts(&input, &output)
-        },
-        poll_interval: Duration::from_millis(5),
-        settle_polls: 1,
-    };
+    let mut opts = watch_options(&input, &output, Duration::from_millis(5));
+    opts.batch.concurrency = 2;
+    opts.batch.move_to = Some(archive.clone());
     let summary = watch_until(&opts, &archive.join("safe.wav"), 0, || {
-        std::fs::write(input.join("call.wav"), b"new audio").unwrap();
-        std::fs::write(input.join("safe.wav"), b"safe audio").unwrap();
+        std::fs::write(ready.join("call.wav"), b"new audio").unwrap();
+        std::fs::write(ready.join("safe.wav"), b"safe audio").unwrap();
     })
     .await;
     assert_eq!(summary.failed, 1);
     assert_eq!(summary.processed, 1);
-    assert_eq!(std::fs::read(input.join("call.wav")).unwrap(), b"new audio");
+    assert_eq!(std::fs::read(ready.join("call.wav")).unwrap(), b"new audio");
     assert_eq!(
         std::fs::read(archive.join("call.wav")).unwrap(),
         b"previous archive"
@@ -218,6 +215,32 @@ async fn test_watch_preserves_colliding_input_and_processes_unrelated_file() {
         std::fs::read(archive.join("safe.wav")).unwrap(),
         b"safe audio"
     );
+}
+
+#[tokio::test]
+async fn test_watch_delete_only_consumes_completed_handoffs() {
+    use std::fs;
+    let (_tmp, input, output) = test_dirs();
+    let ready = input.join(".ready");
+    let mut opts = watch_options(&input, &output, Duration::from_millis(5));
+    opts.batch.delete_source = true;
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    assert!(run_watch(&opts, ok_transcribe(), stopped).await.is_err());
+    assert!(!output.exists() && !ready.exists());
+    fs::create_dir(&ready).unwrap();
+    let paused = input.join("paused.wav");
+    let summary = watch_until(&opts, &output.join("done.txt"), 5, || {
+        fs::write(&paused, "first half").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&paused, ready.join("link.wav")).unwrap();
+        fs::write(input.join("part"), "complete").unwrap();
+        fs::rename(input.join("part"), ready.join("done.wav")).unwrap();
+    })
+    .await;
+    assert_eq!(summary.processed, 1);
+    assert!(!ready.join("done.wav").exists() && !output.join("paused.txt").exists());
+    assert_eq!(fs::read(paused).unwrap(), b"first half");
 }
 
 #[cfg(unix)]

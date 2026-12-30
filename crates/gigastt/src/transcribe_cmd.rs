@@ -299,6 +299,7 @@ pub(crate) async fn run_watch(
         poll_interval: std::time::Duration::from_millis(args.poll_interval_ms),
         settle_polls: args.settle_polls,
     };
+    opts.validated_input_dir()?;
     let transcribe = directory_transcribe_fn(args.engine, selection).await?;
     let summary = batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
     tracing::info!(

@@ -396,14 +396,13 @@ gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
     gigastt transcribe-batch inbox/ out/ --move-to inbox/done/
 
 gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
-  Poll INPUT_DIR and transcribe new/changed audio files as they appear. A file
-  is scheduled only after its size+mtime is unchanged for --settle-polls
-  consecutive polls, so partially-copied files are never picked up. Files
-  already present at startup are registered but NOT transcribed (use
-  transcribe-batch for the backlog). Ctrl-C stops polling and waits for
-  in-flight files before exiting. Watch reports destination conflicts, keeps
-  the affected source, and continues with unrelated files. To retry a retained
-  file, move the earlier reports or archive aside and run transcribe-batch.
+  With --delete-source or --move-to, only INPUT_DIR/.ready is watched. Create
+  it first (no symlink). The archive cannot equal or contain .ready. Otherwise
+  watch scans INPUT_DIR. Write outside the watched tree, close, then rename
+  atomically on the same filesystem using a unique name. Never copy directly
+  or append after handoff. Polling cannot detect paused writes. Wait for the
+  "watching" log before publishing. Earlier files are skipped. Ctrl-C drains
+  active work. Conflicts keep the source. Never batch-process staging files.
   Same options as transcribe-batch, plus:
   --poll-interval-ms <MS>     Poll interval [default: 1000].
                               Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
@@ -412,9 +411,10 @@ gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
   --retries <N>               Extra attempts per file after a failure [default: 2].
                               Env: GIGASTT_BATCH_RETRIES.
 
-  Examples:
+  Example (use --delete-source instead of --move-to inbox/done/ to delete):
+    mkdir -p inbox/.ready
     gigastt watch inbox/ out/ --move-to inbox/done/
-    gigastt watch inbox/ out/ --format txt --delete-source
+    # In another terminal after "watching": mv inbox/closed.wav inbox/.ready/
 
 gigastt quantize [OPTIONS]          # packaging only (local FP32 source; quantize feature)
   --model-dir <DIR>      Model directory holding the FP32 encoder

@@ -14,16 +14,15 @@ pub(super) struct Directories {
 }
 
 impl Directories {
-    pub(super) fn prepare(opts: &BatchOptions) -> anyhow::Result<Self> {
+    pub(super) fn prepare(opts: &BatchOptions, input: &Path) -> anyhow::Result<Self> {
         let prepare = |dir: &Path| {
             fs::create_dir_all(dir)
                 .and_then(|()| dir.canonicalize())
                 .with_context(|| format!("failed to prepare {}", dir.display()))
         };
-        let input = opts
-            .input_dir
+        let input = input
             .canonicalize()
-            .with_context(|| format!("input directory not found: {}", opts.input_dir.display()))?;
+            .with_context(|| format!("input directory not found: {}", input.display()))?;
         let archive = opts.move_to.as_deref().map(prepare).transpose()?;
         anyhow::ensure!(
             !archive.as_ref().is_some_and(|dir| input.starts_with(dir)),

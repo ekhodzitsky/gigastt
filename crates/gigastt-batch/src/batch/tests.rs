@@ -378,14 +378,15 @@ async fn test_watch_processes_new_file_and_shuts_down() {
 #[tokio::test]
 async fn test_watch_skips_move_to_directory() {
     let (_tmp, input, output) = test_dirs();
-    let done = input.join("done");
-    std::fs::create_dir(&done).unwrap();
-
+    let ready = input.join(".ready");
+    let done = ready.join("done");
+    std::fs::create_dir_all(&done).unwrap();
     let mut opts = watch_options(&input, &output, Duration::from_millis(10));
     opts.batch.move_to = Some(done.clone());
     // Keep polling after the move to catch accidental reprocessing.
     let summary = watch_until(&opts, &done.join("a.wav"), 10, || {
-        write_wav(&input.join("a.wav"));
+        write_wav(&input.join("paused.wav"));
+        std::fs::rename(input.join("paused.wav"), ready.join("a.wav")).unwrap();
     })
     .await;
     assert_eq!(summary.processed, 1);

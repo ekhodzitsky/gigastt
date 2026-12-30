@@ -326,8 +326,8 @@ struct TranscribeBatchArgs {
 
 #[derive(clap::Args)]
 struct WatchArgs {
-    /// Directory polled for audio files (WAV, MP3, M4A, OGG, FLAC, WebM). Files
-    /// already present at startup are registered but not transcribed.
+    /// Publish closed files by atomic rename. With --delete-source or --move-to,
+    /// create INPUT_DIR/.ready first and publish only there. Startup backlog is skipped.
     input_dir: String,
 
     /// Directory the `<stem>.<ext>` transcripts are written into
@@ -339,9 +339,8 @@ struct WatchArgs {
     #[command(flatten)]
     output: BatchOutputArgs,
 
-    /// Positive poll interval in milliseconds. The stability check waits
-    /// for files still being copied into the directory.
-    /// Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
+    /// Positive poll interval in milliseconds. Polling cannot detect paused
+    /// writes. Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
     #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000,
         value_parser = clap::value_parser!(u64).range(1..))]
     poll_interval_ms: u64,
