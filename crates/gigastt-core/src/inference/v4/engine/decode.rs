@@ -1,6 +1,6 @@
 //! Exact batch-one author windowed greedy schedule for verified v4 RNNT.
 
-use anyhow::{Context, Result as AnyResult, ensure};
+use anyhow::{Context, Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{V4FrameGrid, V4Token, inference_error};
@@ -90,7 +90,7 @@ impl Encoded {
     ) -> AnyResult<Self> {
         let [values, length]: [Tensor; 2] = outputs
             .try_into()
-            .map_err(|_| anyhow::anyhow!("expected two v4 encoder outputs"))?;
+            .map_err(|_| anyhow!("expected two v4 encoder outputs"))?;
         let physical = grid.encoder_frames();
         let data = f32_output(values, &[1, channels, physical], "v4 encoder")?;
         ensure!(
@@ -166,7 +166,7 @@ fn encode(
 ) -> Result<Encoded, GigasttError> {
     let mel = grid.mel_frames();
     if values.len() != 64 * mel || values.iter().any(|x| !x.is_finite()) {
-        return Err(inference_error(anyhow::anyhow!("invalid v4 mel tensor")));
+        return Err(inference_error(anyhow!("invalid v4 mel tensor")));
     }
     let length =
         i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
@@ -222,7 +222,7 @@ fn predictor(
     let outputs = run_session(session, &inputs, cancel)?;
     let [pred, h, c]: [Tensor; 3] = outputs
         .try_into()
-        .map_err(|_| inference_error(anyhow::anyhow!("expected three v4 predictor outputs")))?;
+        .map_err(|_| inference_error(anyhow!("expected three v4 predictor outputs")))?;
     Ok(Prediction {
         values: f32_output(pred, &[1, 1, HIDDEN], "v4 prediction").map_err(inference_error)?,
         h: f32_output(h, &[1, 1, HIDDEN], "v4 predictor hidden state").map_err(inference_error)?,
@@ -263,7 +263,7 @@ impl GreedyState {
         let prediction = self
             .prediction
             .take()
-            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 committed prediction")))?;
+            .ok_or_else(|| inference_error(anyhow!("missing v4 committed prediction")))?;
         self.h = prediction.h;
         self.c = prediction.c;
         Ok(())
@@ -324,6 +324,35 @@ pub(in crate::inference::v4) fn greedy_block(
     greedy_profile::<CLASSES, MAX_SYMBOLS>(predict, join, encoded, state, cancel)
 }
 
+fn join_scores<const CLASSES: usize>(
+    session: &dyn RuntimeSession,
+    window: Tensor,
+    prediction: &Prediction,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<f32>, GigasttError> {
+    let input = f32_tensor(&[1, HIDDEN, 1], prediction.values.clone())?;
+    let outputs = run_session(session, &[window, input], cancel)?;
+    let [joint]: [Tensor; 1] = outputs
+        .try_into()
+        .map_err(|_| inference_error(anyhow!("expected one v4 joiner output")))?;
+    f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax").map_err(inference_error)
+}
+
+fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize, usize, f64)>> {
+    for (delta, row) in rows.iter().enumerate() {
+        let token = argmax_first(row);
+        if token != N - 1 {
+            let confidence = f64::from(row[token]).exp();
+            ensure!(
+                (0.0..=1.0).contains(&confidence),
+                "invalid selected v4 log-softmax confidence"
+            );
+            return Ok(Some((delta, token, confidence)));
+        }
+    }
+    Ok(None)
+}
+
 fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     predict: &dyn RuntimeSession,
     join: &dyn RuntimeSession,
@@ -331,7 +360,6 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     state: &mut GreedyState,
     cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
-    let blank = CLASSES - 1;
     let cap = encoded.valid * (MAX_SYMBOLS + 1);
     let mut pos = 0;
     let mut repeat = 0;
@@ -343,11 +371,11 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
     let mut joint_calls = 0;
     while pos < encoded.valid {
         check_cancel(cancel)?;
-        if state.prediction.is_none() {
+        let prediction = if let Some(cached) = &state.prediction {
+            cached
+        } else {
             if predictor_calls >= cap {
-                return Err(inference_error(anyhow::anyhow!(
-                    "v4 predictor call cap exceeded"
-                )));
+                return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
             }
             let p = predictor(predict, state, cancel)?;
             predictor_calls += 1;
@@ -358,57 +386,28 @@ fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
                 trace.h.extend_from_slice(&p.h);
                 trace.c.extend_from_slice(&p.c);
             }
-            state.prediction = Some(p);
-        }
+            state.prediction.insert(p)
+        };
         if joint_calls >= cap {
-            return Err(inference_error(anyhow::anyhow!(
-                "v4 joiner call cap exceeded"
-            )));
+            return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
         }
-        let p = state
-            .prediction
-            .as_ref()
-            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 cached prediction")))?;
-        let inputs = [
-            encoded.window(pos)?,
-            f32_tensor(&[1, HIDDEN, 1], p.values.clone())?,
-        ];
-        let outputs = run_session(join, &inputs, cancel)?;
+        let logp = join_scores::<CLASSES>(join, encoded.window(pos)?, prediction, cancel)?;
         joint_calls += 1;
-        let [joint]: [Tensor; 1] = outputs
-            .try_into()
-            .map_err(|_| inference_error(anyhow::anyhow!("expected one v4 joiner output")))?;
-        let logp = f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax")
-            .map_err(inference_error)?;
         let count = WINDOW.min(encoded.valid - pos);
         #[cfg(test)]
         {
             trace.joint_inputs.push([pos, state.label, repeat, count]);
             trace.log_probs.extend_from_slice(&logp);
         }
-        let nonblank = logp
-            .as_chunks::<CLASSES>()
-            .0
-            .iter()
-            .take(count)
-            .enumerate()
-            .find_map(|(delta, row)| {
-                let token = argmax_first(row);
-                (token != blank).then_some((delta, token, row[token]))
-            });
-        let Some((delta, token, selected)) = nonblank else {
+        let rows = &logp.as_chunks::<CLASSES>().0[..count];
+        let Some((delta, token, confidence)) = first_nonblank(rows).map_err(inference_error)?
+        else {
             pos += count;
             repeat = 0;
             continue;
         };
         pos += delta;
         repeat = if delta == 0 { repeat + 1 } else { 1 };
-        let confidence = f64::from(selected).exp();
-        if !(0.0..=1.0).contains(&confidence) {
-            return Err(inference_error(anyhow::anyhow!(
-                "invalid selected v4 log-softmax confidence"
-            )));
-        }
         output.tokens.push(V4Token {
             id: token,
             frame: state.frame_offset + pos,
