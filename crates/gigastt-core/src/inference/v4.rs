@@ -6,9 +6,7 @@
 use anyhow::{Context, Result, ensure};
 use sentencepiece_rs::{ModelType, PieceType, SentencePieceProcessor};
 
-use super::{
-    ENCODER_SUBSAMPLING as SUBSAMPLING, HOP_LENGTH as HOP_SAMPLES, N_FFT as WINDOW_SAMPLES,
-};
+use super::{ENCODER_SUBSAMPLING as SUBSAMPLING, HOP_LENGTH, N_FFT};
 use crate::model::{
     QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, QualifiedV4Pack,
     TranscriptStyle, multilingual_v2_abi,
@@ -48,13 +46,17 @@ mod vad;
 pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
 const SAMPLE_RATE: usize = 16_000;
+#[cfg(v4_inference)]
+const FULL_CONTEXT_SECONDS: f64 = 30.0;
+#[cfg(v4_inference)]
+const FULL_CONTEXT_SAMPLES: usize = (FULL_CONTEXT_SECONDS * SAMPLE_RATE as f64) as usize;
 const PIECES: usize = 1024;
 
 fn complete_mel_frames(samples: usize) -> usize {
-    if samples < WINDOW_SAMPLES {
+    if samples < N_FFT {
         0
     } else {
-        (samples - WINDOW_SAMPLES) / HOP_SAMPLES + 1
+        (samples - N_FFT) / HOP_LENGTH + 1
     }
 }
 
@@ -74,7 +76,7 @@ impl V4FrameGrid {
     /// valid mel sequence is not an executable utterance in this profile.
     pub fn new(physical_samples: usize, valid_samples: usize) -> Result<Self> {
         ensure!(
-            valid_samples >= WINDOW_SAMPLES && valid_samples <= physical_samples,
+            valid_samples >= N_FFT && valid_samples <= physical_samples,
             "v4 requires at least one complete valid 320-sample window"
         );
         Ok(Self {
@@ -115,7 +117,7 @@ impl V4FrameGrid {
 
     /// Start sample of a physical center=false mel frame.
     pub fn mel_frame_start_sample(&self, frame: usize) -> Option<usize> {
-        (frame < self.mel_frames()).then(|| frame * HOP_SAMPLES)
+        (frame < self.mel_frames()).then(|| frame * HOP_LENGTH)
     }
 
     /// Author full-context timestamp step, using the valid utterance duration

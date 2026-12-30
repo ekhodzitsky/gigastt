@@ -16,8 +16,7 @@ use parking_lot::Mutex;
 
 mod segmentation;
 
-pub(super) use super::SAMPLE_RATE as RATE;
-pub(in crate::inference::v4) const MAX_SEGMENT_SAMPLES: usize = 30 * RATE;
+pub(super) use super::{FULL_CONTEXT_SAMPLES as MAX_SEGMENT_SAMPLES, SAMPLE_RATE as RATE};
 const WINDOW_MEL: usize = 1_000;
 /// The explicit VAD profile bounds decoded PCM and compute to two minutes.
 pub const GIGAAM_VAD_MAX_INPUT_SAMPLES: usize = GIGAAM_VAD_MAX_INPUT_SECONDS as usize * RATE;

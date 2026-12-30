@@ -4,15 +4,15 @@ use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
     decode,
 };
-use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
+use crate::inference::v4::{
+    FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, SAMPLE_RATE,
+};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-
-const FULL_CONTEXT_SECONDS: f64 = 30.0;
 
 fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f64, GigasttError> {
     match requested {
@@ -30,13 +30,13 @@ fn finish_decoded(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
-    if pcm.len() > audio::max_samples_for_secs(Some(limit), 16_000) {
+    if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
         return Err(GigasttError::AudioTooLong {
-            observed_secs: pcm.len() as f64 / 16_000.0,
+            observed_secs: pcm.len() as f64 / SAMPLE_RATE as f64,
             limit_secs: limit,
         });
     }
-    if pcm.len() < 320 {
+    if pcm.len() < crate::inference::N_FFT {
         return Err(GigasttError::InvalidAudio {
             reason: "v4 requires at least one complete 320-sample window".into(),
         });
