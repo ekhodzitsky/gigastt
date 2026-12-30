@@ -4,14 +4,7 @@ use crate::model::ModelVariant;
 use crate::runtime::mock::MockSession;
 use crate::runtime::tensor::{Shape, Tensor, TensorData};
 
-fn decode_raw_words(
-    committed: Vec<WordInfo>,
-    raw: &[(&str, usize)],
-    origin: usize,
-    context: usize,
-) -> Vec<WordInfo> {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    engine.variant = ModelVariant::MlCtcLarge;
+fn raw_words_input(raw: &[(&str, usize)]) -> (Tokenizer, Vec<Tensor>) {
     let mut vocabulary = vec!["▁".to_string()];
     for (text, _) in raw {
         if !vocabulary.iter().any(|token| token == text) {
@@ -33,15 +26,28 @@ fn decode_raw_words(
             logits[(frame - 1) * classes] = 10.0;
         }
     }
-    engine.tokenizer = Tokenizer::from_tokens(vocabulary);
-    let mut guard = engine.pool.checkout_blocking().unwrap();
-    guard.encoder = Box::new(MockSession::unconstrained(vec![
+    let outputs = vec![
         Tensor::new_checked(
             Shape::new(vec![1, frames, classes]),
             TensorData::F32(logits),
         ),
         Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![frames as i64])),
-    ]));
+    ];
+    (Tokenizer::from_tokens(vocabulary), outputs)
+}
+
+fn decode_raw_words(
+    committed: Vec<WordInfo>,
+    raw: &[(&str, usize)],
+    origin: usize,
+    context: usize,
+) -> Vec<WordInfo> {
+    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
+    engine.variant = ModelVariant::MlCtcLarge;
+    let (tokenizer, outputs) = raw_words_input(raw);
+    engine.tokenizer = tokenizer;
+    let mut guard = engine.pool.checkout_blocking().unwrap();
+    guard.encoder = Box::new(MockSession::unconstrained(outputs));
     let mut state = engine.create_state(false);
     state.commit_policy = crate::inference::CommitPolicy::StablePrefix;
     state.window_start_samples = origin;

@@ -1,44 +1,12 @@
 use super::*;
 use crate::runtime::mock::MockSession;
 use crate::runtime::tensor::{Shape, Tensor, TensorData};
-
-fn outputs(blank: bool) -> Vec<Tensor> {
-    let mut logits = vec![-10.0; 2 * 71];
-    logits[70] = 0.0;
-    logits[71 + if blank { 70 } else { 0 }] = 0.0;
-    vec![
-        Tensor::new_checked(Shape::new(vec![1, 2, 71]), TensorData::F32(logits)),
-        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![2])),
-    ]
-}
-fn attach(engine: &mut Engine, blank: bool) {
-    let (mut sidecar, _tmp) = crate::test_support::rnnt_engine();
-    sidecar.variant = ModelVariant::MlCtcLarge;
-    sidecar.tokenizer = Tokenizer::from_tokens(
-        (0..71)
-            .map(|i| {
-                if i == 70 {
-                    "<blk>".into()
-                } else {
-                    format!("t{i}")
-                }
-            })
-            .collect(),
-    );
-    sidecar.pool.checkout_blocking().unwrap().encoder =
-        Box::new(MockSession::unconstrained(outputs(blank)));
-    engine.attach_ctc_speech_admission(sidecar).unwrap();
-}
-
-fn set_sidecar_encoder(engine: &Engine, encoder: impl crate::runtime::session::RuntimeSession) {
-    let sidecar = engine.speech_admission.as_ref().unwrap();
-    sidecar.pool.checkout_blocking().unwrap().encoder = Box::new(encoder);
-}
+mod fixture;
+use fixture::*;
 
 #[test]
 fn test_speech_admission_veto_consumes_stride_without_recognition_or_coverage() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     triplet.encoder = Box::new(MockSession::new(vec![], vec![]));
     let mut state = engine.create_state(false);
@@ -56,8 +24,7 @@ fn test_speech_admission_veto_consumes_stride_without_recognition_or_coverage() 
 
 #[test]
 fn test_speech_admission_idle_cap_and_repeated_stop_do_not_commit_pcm() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     let mut state = engine.create_state(false);
     state.context_samples = 20000;
@@ -90,8 +57,7 @@ fn test_speech_admission_idle_cap_and_repeated_stop_do_not_commit_pcm() {
 
 #[test]
 fn test_speech_admission_nonempty_assembler_bypasses_sidecar() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     // A malformed sidecar must never run for either tentative or committed text.
     set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut triplet = engine.pool.checkout_blocking().unwrap();
@@ -107,24 +73,9 @@ fn test_speech_admission_nonempty_assembler_bypasses_sidecar() {
     }
 }
 
-struct CaptureAdmission {
-    seen: std::sync::Arc<std::sync::Mutex<Vec<Vec<Tensor>>>>,
-    abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-}
-impl crate::runtime::session::RuntimeSession for CaptureAdmission {
-    fn run(&self, inputs: &[Tensor]) -> Result<Vec<Tensor>, crate::runtime::RuntimeError> {
-        self.seen.lock().unwrap().push(inputs.to_vec());
-        if let Some(abort) = &self.abort {
-            abort.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        Ok(outputs(true))
-    }
-}
-
 #[test]
 fn test_speech_admission_uses_exact_mel_and_rechecks_pending_stop_only() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     set_sidecar_encoder(
         &engine,
@@ -158,8 +109,7 @@ fn test_speech_admission_uses_exact_mel_and_rechecks_pending_stop_only() {
 
 #[test]
 fn test_speech_admission_nonblank_space_allows_native_decode_and_errors_propagate() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, false); // Nonblank class 0: even a rendered space admits RNNT.
+    let (engine, _tmp) = with_admission(false); // Nonblank class 0: even a rendered space admits RNNT.
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     triplet.encoder = Box::new(MockSession::new(vec![], vec![]));
     let mut state = engine.create_state(false);
@@ -179,23 +129,10 @@ fn test_speech_admission_nonblank_space_allows_native_decode_and_errors_propagat
     assert_eq!(state.context_samples, 0);
 }
 
-fn cancel_on_admission(engine: &Engine) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
-    let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    set_sidecar_encoder(
-        engine,
-        CaptureAdmission {
-            seen: Default::default(),
-            abort: Some(flag.clone()),
-        },
-    );
-    flag
-}
-
 #[test]
 fn test_speech_admission_abort_during_sidecar_is_not_successful_silence() {
     for finish in [false, true] {
-        let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-        attach(&mut engine, true);
+        let (engine, _tmp) = with_admission(true);
         let flag = cancel_on_admission(&engine);
         let mut state = engine.create_state(false);
         state.abort = Some(flag);
@@ -219,8 +156,7 @@ fn test_speech_admission_abort_during_sidecar_is_not_successful_silence() {
 
 #[test]
 fn test_speech_admission_short_stop_preserves_pending_and_existing_coverage() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut state = engine.create_state(false);
     let mut triplet = engine.pool.checkout_blocking().unwrap();
@@ -239,46 +175,17 @@ fn test_speech_admission_short_stop_preserves_pending_and_existing_coverage() {
 
 #[test]
 fn test_speech_admission_later_word_after_idle_cap_is_not_marked_committed() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
-    let mut state = engine.create_state(false);
-    let mut triplet = engine.pool.checkout_blocking().unwrap();
-    engine
-        .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
-        .unwrap();
-    set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
-    endpoint_rnnt(&mut triplet, Some(1), 2);
-    engine
-        .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
-        .unwrap();
-    assert!(!state.assembler.is_empty());
-    assert_eq!(state.assembler.live_word_count(), 1);
-    assert_eq!(state.context_samples, 0);
+    check_word_after_idle_cap(1);
 }
 
 #[test]
 fn test_speech_admission_frame_zero_word_after_idle_cap_is_not_marked_committed() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
-    let mut state = engine.create_state(false);
-    let mut triplet = engine.pool.checkout_blocking().unwrap();
-    engine
-        .process_chunk(&vec![0.0; 51200], &mut state, &mut triplet)
-        .unwrap();
-    set_sidecar_encoder(&engine, MockSession::unconstrained(outputs(false)));
-    endpoint_rnnt(&mut triplet, Some(0), 2);
-    engine
-        .process_chunk(&vec![0.0; 12800], &mut state, &mut triplet)
-        .unwrap();
-    assert!(!state.assembler.is_empty());
-    assert_eq!(state.assembler.live_word_count(), 1);
-    assert_eq!(state.context_samples, 0);
+    check_word_after_idle_cap(0);
 }
 
 #[test]
 fn test_speech_admission_nonempty_frame_zero_preserves_native_filter() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut state = engine.create_state(false);
     state.window_start_samples = 27200;
@@ -291,65 +198,6 @@ fn test_speech_admission_nonempty_frame_zero_preserves_native_filter() {
         .unwrap();
     assert_eq!(state.assembler.live_word_count(), 0);
     assert_eq!(state.assembler.partial(0.0).text, "не");
-}
-
-struct TailAdmission {
-    trailing: usize,
-    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-}
-impl crate::runtime::session::RuntimeSession for TailAdmission {
-    fn run(&self, _: &[Tensor]) -> Result<Vec<Tensor>, crate::runtime::RuntimeError> {
-        self.calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let frames = 22;
-        let mut logits = vec![-10.0; frames * 71];
-        for row in logits.as_chunks_mut::<71>().0 {
-            row[70] = 0.0;
-        }
-        logits[(frames - self.trailing - 1) * 71] = 1.0;
-        Ok(vec![
-            Tensor::new_checked(Shape::new(vec![1, frames, 71]), TensorData::F32(logits)),
-            Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![frames as i64])),
-        ])
-    }
-}
-fn endpoint_rnnt(triplet: &mut SessionTriplet, token_frame: Option<usize>, frames: usize) {
-    triplet.encoder = Box::new(MockSession::unconstrained(vec![
-        Tensor::new_checked(
-            Shape::new(vec![1, 768, frames]),
-            TensorData::F32(vec![0.0; 768 * frames]),
-        ),
-        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![frames as i64])),
-    ]));
-    let joint = |v| {
-        vec![Tensor::new_checked(
-            Shape::new(vec![1, 1, 2]),
-            TensorData::F32(v),
-        )]
-    };
-    let mut script = vec![joint(vec![0.0, 10.0]); token_frame.unwrap_or(1)];
-    if token_frame.is_some() {
-        script.push(joint(vec![10.0, 0.0]));
-    }
-    script.push(joint(vec![0.0, 10.0]));
-    triplet.joiner = Some(Box::new(
-        MockSession::unconstrained(joint(vec![0.0, 10.0])).with_script(script),
-    ));
-}
-fn attach_tail(
-    engine: &mut Engine,
-    trailing: usize,
-) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
-    attach(engine, false);
-    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    set_sidecar_encoder(
-        engine,
-        TailAdmission {
-            trailing,
-            calls: calls.clone(),
-        },
-    );
-    calls
 }
 
 #[test]
@@ -431,8 +279,7 @@ fn test_speech_admission_nonendpoint_and_explicit_stop_do_not_query_confirmation
 
 #[test]
 fn test_speech_admission_confirmation_failure_preserves_prior_text_and_fails_state() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     set_sidecar_encoder(&engine, MockSession::unconstrained(vec![]));
     let mut triplet = engine.pool.checkout_blocking().unwrap();
     endpoint_rnnt(&mut triplet, Some(1), 22);
@@ -465,8 +312,7 @@ fn test_speech_admission_guard_off_keeps_native_endpoint() {
 
 #[test]
 fn test_speech_admission_endpoint_cancellation_keeps_prior_text() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (engine, _tmp) = with_admission(true);
     let flag = cancel_on_admission(&engine);
     let mut state = engine.create_state(false);
     state.abort = Some(flag);
@@ -485,8 +331,7 @@ fn test_speech_admission_endpoint_cancellation_keeps_prior_text() {
 
 #[test]
 fn test_speech_admission_rejects_duplicate_attachment_atomically() {
-    let (mut engine, _tmp) = crate::test_support::rnnt_engine();
-    attach(&mut engine, true);
+    let (mut engine, _tmp) = with_admission(true);
     let (mut other, _tmp2) = crate::test_support::rnnt_engine();
     attach(&mut other, false);
     let sidecar = *other.speech_admission.take().unwrap();
