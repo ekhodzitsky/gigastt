@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/gigastt-core", "crates/gigastt-ffi", "crates/gigastt-uniffi", "crates/gigastt-node", "crates/gigastt", "crates/gigastt-quantize"]
+members = ["crates/gigastt-core", "crates/gigastt-ffi", "crates/gigastt-uniffi", "crates/gigastt-node", "crates/gigastt", "crates/gigastt-batch", "crates/gigastt-quantize"]
 default-members = ["crates/gigastt"]
 resolver = "3"
 

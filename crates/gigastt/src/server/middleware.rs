@@ -24,11 +24,7 @@ fn metric_path_label(path: &str) -> &'static str {
     }
 }
 
-/// Instrumentation middleware: records HTTP request counters and a duration
-/// histogram under the `gigastt_http_*` namespace. Takes the whole
-/// `AppState` so we can reach `metrics_registry` — when the operator did
-/// not pass `--metrics` the registry is `None` and the middleware
-/// degrades to a single `Instant::now()` per request.
+/// Record HTTP request counts and durations when enabled.
 pub(crate) async fn http_metrics_middleware(
     State(state): State<Arc<http::AppState>>,
     req: axum::extract::Request,
@@ -37,47 +33,28 @@ pub(crate) async fn http_metrics_middleware(
     let Some(registry) = state.metrics_registry.clone() else {
         return next.run(req).await;
     };
-    let method = req.method().clone();
-    let start = std::time::Instant::now();
-    // Sample pool availability on every request against the currently-live
-    // engine (a hot-reload may have swapped it).
-    let engine = state.engine.load_full();
-    registry.gauge_set(
-        "gigastt_pool_available",
-        &[],
-        engine.pool.available() as i64,
-    );
-    // Plus the dedicated batch pool, when one was split off, so its saturation
-    // is visible separately from the interactive pool.
-    http::sample_batch_pool_gauges(&registry, &engine);
-    observe_http_request(&registry, req, next, method.as_str(), start).await
+    http_request_metrics(State(registry), req, next).await
 }
 
-/// Request accounting for versioned servers, whose method label is bounded
-/// even when callers send arbitrary HTTP extension methods.
-#[cfg(v4_inference)]
+/// Both listeners collapse arbitrary HTTP extension methods into one label.
 pub(crate) async fn http_request_metrics(
     State(registry): State<Arc<super::metrics::MetricsRegistry>>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let method = req.method().clone();
-    let label = match method.as_str() {
-        "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => {
-            method.as_str()
-        }
+    let method = match req.method().as_str() {
+        "GET" => "GET",
+        "HEAD" => "HEAD",
+        "POST" => "POST",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        "CONNECT" => "CONNECT",
+        "OPTIONS" => "OPTIONS",
+        "TRACE" => "TRACE",
+        "PATCH" => "PATCH",
         _ => "other",
     };
-    observe_http_request(&registry, req, next, label, std::time::Instant::now()).await
-}
-
-async fn observe_http_request(
-    registry: &super::metrics::MetricsRegistry,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-    method: &str,
-    start: std::time::Instant,
-) -> Response {
+    let start = std::time::Instant::now();
     let path = metric_path_label(req.uri().path());
     let response = next.run(req).await;
     let elapsed = start.elapsed().as_secs_f64();

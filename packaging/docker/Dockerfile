@@ -30,6 +30,7 @@ COPY crates/gigastt-quantize/build.rs crates/gigastt-quantize/
 COPY crates/gigastt-quantize/proto/ crates/gigastt-quantize/proto/
 COPY crates/gigastt-ffi/Cargo.toml crates/gigastt-ffi/
 COPY crates/gigastt/Cargo.toml crates/gigastt/
+COPY crates/gigastt-batch/Cargo.toml crates/gigastt-batch/
 COPY crates/gigastt-uniffi/Cargo.toml crates/gigastt-uniffi/
 COPY crates/gigastt-node/Cargo.toml crates/gigastt-node/
 # Every [[bench]]/[[test]]/[[bin]] target declared in the manifests must exist
@@ -44,6 +45,7 @@ RUN mkdir -p crates/gigastt-core/src crates/gigastt-quantize/src crates/gigastt-
     touch crates/gigastt-core/src/error.rs && \
     touch crates/gigastt-core/src/inference/mod.rs crates/gigastt-core/src/model/mod.rs crates/gigastt-core/src/protocol/mod.rs && \
     echo 'pub mod onnx_proto {} pub fn quantize_model(_: &std::path::Path, _: &std::path::Path) -> anyhow::Result<()> { Ok(()) }' > crates/gigastt-quantize/src/lib.rs && \
+    mkdir -p crates/gigastt-batch/src && touch crates/gigastt-batch/src/lib.rs && \
     echo 'pub use gigastt_core::*; pub mod server;' > crates/gigastt/src/lib.rs && \
     echo 'fn main() {}' > crates/gigastt/src/main.rs && \
     touch crates/gigastt/src/server/mod.rs && \

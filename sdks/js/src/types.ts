@@ -97,7 +97,7 @@ export interface ReadyMessage {
   native_v4?: NativeV4Capability | MultilingualV2NativeCapability;
 }
 
-/** A partial (interim, may change) or final (utterance complete) segment. */
+/** An interim or final transcript segment. A final may be truncated. */
 export interface Transcript {
   /** Recognized text for this segment. */
   text: string;
@@ -105,6 +105,8 @@ export interface Transcript {
   words?: WordInfo[];
   /** Whether this segment is final. */
   is_final: boolean;
+  /** True when the server finalized early and trailing speech may be missing. */
+  truncated?: boolean;
   /** Finalization cause, e.g. "stop"; older server dialects may omit it. */
   endpoint_reason?: string;
   /** Unix time (seconds since epoch) when the segment was produced. */
@@ -120,6 +122,7 @@ export type ServerErrorCode =
   | "inference_timeout"
   | "configure_too_late"
   | "invalid_sample_rate"
+  | "invalid_endpoint_silence_ms"
   /** Pool saturation backpressure; the message carries `retry_after_ms`. */
   | "timeout"
   | "pool_closed"

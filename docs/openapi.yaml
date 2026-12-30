@@ -339,10 +339,11 @@ paths:
           required: false
           schema:
             type: string
-            enum: [split]
+            enum: [mono, split]
           description: >-
             Use `split` to transcribe the left and right channels as separate
-            speakers (`speaker_0` and `speaker_1`). Defaults to mono mix.
+            speakers (labels `0` and `1`). Omit or use `mono` to mix.
+            Unsupported values return 400 with code invalid_channels.
         - name: diarization
           in: query
           required: false
@@ -508,6 +509,12 @@ paths:
         without native streaming or tentative output.
       operationId: transcribeStream
       parameters:
+        - name: channels
+          in: query
+          schema:
+            type: string
+            enum: [mono]
+          description: Omit or use mono. Other values including split return 400 invalid_channels.
         - name: commit_policy
           in: query
           required: false
@@ -751,6 +758,9 @@ paths:
         accepts the same body and query parameters as `POST /v1/transcribe`.
         When the job API is disabled (`--enable-jobs` not set), this path returns
         `404`.
+        With `--jobs-file-zero-context`, split channels, diarization and nonempty
+        hotwords return `409 jobs_zero_context_conflict` before enqueueing.
+        Unavailable model options such as VAD retain their own conflict codes.
         The explicit v4 full-context file profile permits only supported file
         options and matching optional model selectors; incompatible requests
         are rejected. Maximum decoded duration is 30 seconds.
@@ -836,6 +846,8 @@ paths:
                 $ref: "#/components/schemas/JobSubmitResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/OverrideConflict"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "429":
@@ -1109,8 +1121,8 @@ components:
       in: query
       schema:
         type: string
-        enum: [split]
-      description: Transcribe left/right channels as separate speakers
+        enum: [mono, split]
+      description: Omit or use mono to mix. Use split for separate speakers. Other values return 400 invalid_channels.
     Diarization:
       name: diarization
       in: query

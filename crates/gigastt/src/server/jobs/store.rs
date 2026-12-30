@@ -1,47 +1,24 @@
-//! Job types and in-memory store for the async transcription queue.
+//! Job persistence contract, status views and in-memory FIFO storage.
 
-use axum::body::Bytes;
-use serde::{Deserialize, Serialize};
+mod job;
+#[cfg(test)]
+mod tests;
+
+use parking_lot::Mutex;
+use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
-use parking_lot::Mutex;
 
 use super::super::config::RuntimeLimits;
-use super::super::http::ExportParams;
-use super::events::{JobEvent, JobEventSender};
+use super::events::JobEventSender;
+#[cfg(test)]
+pub(crate) use job::MAX_JOB_EVENT_SUBSCRIBERS;
+pub use job::{Job, JobStatus, JobTransition, TransitionOutcome};
 
 /// Object-safe boxed future returned by [`JobStore`] methods.
 pub type JobStoreFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Lifecycle status of a transcription job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum JobStatus {
-    /// Waiting for a worker slot.
-    Queued,
-    /// Currently holding a triplet and transcribing.
-    Processing,
-    /// Finished successfully; result is available.
-    Done,
-    /// Failed after exhausting retries.
-    Failed,
-    /// Cancelled by the client or by shutdown.
-    Cancelled,
-}
-
-impl JobStatus {
-    /// Whether the job has reached a terminal state.
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            JobStatus::Done | JobStatus::Failed | JobStatus::Cancelled
-        )
-    }
-}
 
 /// Public status response for `GET /v1/jobs/{id}`.
 #[derive(Debug, Clone, Serialize)]
@@ -59,16 +36,13 @@ pub struct JobStatusResponse {
 
 /// Build a public status view from a stored job.
 pub(crate) fn job_status_response(job: &Job) -> JobStatusResponse {
-    let mut response = job_status_metadata(job);
-    response.partial = job.partial.as_ref().and_then(|partial| partial.get());
-    response
-}
-
-fn job_status_metadata(job: &Job) -> JobStatusResponse {
-    let percent = if job.total_seconds > 0.0 {
-        (((job.processed_seconds / job.total_seconds) * 100.0) as u32).min(100)
-    } else {
-        0
+    // Decoded duration can differ slightly from the estimate after resampling.
+    let percent = match job.status {
+        JobStatus::Done => 100,
+        _ if job.total_seconds > 0.0 => {
+            (((job.processed_seconds / job.total_seconds) * 100.0) as u32).min(100)
+        }
+        _ => 0,
     };
     JobStatusResponse {
         job_id: job.id.clone(),
@@ -76,194 +50,8 @@ fn job_status_metadata(job: &Job) -> JobStatusResponse {
         processed_seconds: job.processed_seconds,
         percent,
         error: job.error.clone(),
-        partial: None,
+        partial: job.partial.as_ref().and_then(|partial| partial.get()),
     }
-}
-
-/// A transcription job.
-#[derive(Debug, Clone)]
-pub struct Job {
-    pub id: String,
-    pub status: JobStatus,
-    /// Raw uploaded audio bytes.
-    pub body: Bytes,
-    /// Export / post-processing parameters captured at submission.
-    pub params: ExportParams,
-    pub created_at: f64,
-    pub updated_at: f64,
-    pub processed_seconds: f64,
-    /// Total audio duration in seconds, set once the body is decoded.
-    pub total_seconds: f64,
-    /// Number of execution attempts made so far.
-    pub attempts: u32,
-    /// Populated when status becomes `Done`.
-    pub result: Option<gigastt_core::inference::TranscribeResult>,
-    /// Why speakers were or were not labeled, recorded when the run finishes and
-    /// only when `?diarization=true` was submitted. `GET /v1/jobs/{id}/result`
-    /// turns it into the same capability notice the synchronous endpoint
-    /// attaches, so an async job cannot answer with silently empty speaker
-    /// fields either. `None` when diarization was not requested.
-    pub diarization: Option<gigastt_core::inference::DiarizationOutcome>,
-    /// Populated when status becomes `Failed`.
-    pub error: Option<String>,
-    /// Active SSE listeners.
-    pub event_channels: Vec<JobEventSender>,
-    /// Cooperative-cancellation flag for the in-flight run. The executor sets it
-    /// when it begins inference; `DELETE /v1/jobs/{id}` flips it so the engine
-    /// releases its pooled triplet after the current runtime call instead of transcribing the
-    /// whole file. `None` while queued and after a terminal state. Purely
-    /// in-memory (never serialized): it is a live handle, not job metadata.
-    pub abort: Option<Arc<AtomicBool>>,
-    /// Shared with a blocking run, so late cancellation can still publish its
-    /// final partial after the watchdog has already returned to the worker.
-    pub partial: Option<Arc<gigastt_core::inference::TranscriptSnapshot>>,
-}
-
-/// Upper bound on simultaneous SSE listeners per job. Dead channels are
-/// pruned on subscribe and on broadcast, but broadcasts can be ≥500 ms apart
-/// (and rarer for a queued job), so a connect/disconnect flood could otherwise
-/// accumulate listeners faster than they get cleaned up.
-pub(crate) const MAX_JOB_EVENT_SUBSCRIBERS: usize = 32;
-
-impl Job {
-    /// Create a new queued job.
-    pub fn queued(body: Bytes, params: ExportParams) -> Self {
-        let now = gigastt_core::inference::now_timestamp();
-        Self {
-            id: uuid::Uuid::now_v7().to_string(),
-            status: JobStatus::Queued,
-            body,
-            params,
-            created_at: now,
-            updated_at: now,
-            processed_seconds: 0.0,
-            total_seconds: 0.0,
-            attempts: 0,
-            result: None,
-            diarization: None,
-            error: None,
-            event_channels: Vec::new(),
-            abort: None,
-            partial: None,
-        }
-    }
-
-    /// Apply metadata and publish the corresponding event while the store
-    /// owns its mutation lock. Queue bookkeeping belongs to the store.
-    fn transition(&mut self, transition: JobTransition) -> TransitionOutcome {
-        let allowed = match &transition {
-            JobTransition::Start => self.status == JobStatus::Queued,
-            JobTransition::Cancel => !self.status.is_terminal(),
-            _ => self.status == JobStatus::Processing,
-        };
-        if !allowed {
-            return TransitionOutcome::Rejected(self.status);
-        }
-        match transition {
-            JobTransition::Start => {
-                self.status = JobStatus::Processing;
-                self.attempts += 1;
-            }
-            JobTransition::Complete(result) => {
-                self.status = JobStatus::Done;
-                self.processed_seconds = result.duration_s;
-                self.result = Some(result);
-                self.partial = None;
-            }
-            JobTransition::Fail(error) => {
-                self.status = JobStatus::Failed;
-                self.error = Some(error);
-            }
-            JobTransition::Retry => {
-                self.status = JobStatus::Queued;
-                self.abort = None;
-            }
-            JobTransition::Cancel => {
-                self.status = JobStatus::Cancelled;
-                if let Some(abort) = &self.abort {
-                    abort.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        }
-        self.updated_at = gigastt_core::inference::now_timestamp();
-        if self.status.is_terminal() {
-            self.body = Bytes::new();
-            self.abort = None;
-        }
-        let event = self.terminal_event().unwrap_or(JobEvent::Progress {
-            percent: 0,
-            processed_seconds: 0.0,
-        });
-        self.broadcast(event);
-        TransitionOutcome::Applied
-    }
-
-    fn terminal_event(&self) -> Option<JobEvent> {
-        match self.status {
-            JobStatus::Done => Some(JobEvent::Done),
-            JobStatus::Failed => Some(JobEvent::Failed {
-                error: self
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "Transcription failed.".into()),
-            }),
-            JobStatus::Cancelled => Some(JobEvent::Cancelled),
-            _ => None,
-        }
-    }
-
-    /// Publish while holding the store mutation lock; never restore a stale
-    /// subscriber list or send progress after a terminal transition.
-    pub(crate) fn broadcast(&mut self, event: JobEvent) {
-        let compatible = matches!(
-            (&event, self.status),
-            (JobEvent::Done, JobStatus::Done)
-                | (JobEvent::Failed { .. }, JobStatus::Failed)
-                | (JobEvent::Cancelled, JobStatus::Cancelled)
-        ) || (!event.is_terminal() && !self.status.is_terminal());
-        if !compatible {
-            return;
-        }
-        self.event_channels
-            .retain(|tx| tx.publish(event.clone()) && !event.is_terminal());
-    }
-
-    /// Register an SSE listener, pruning closed channels first. When the
-    /// subscriber cap is reached, the oldest listener is evicted (its stream
-    /// ends) so a connect/disconnect flood cannot grow the list without bound.
-    pub(crate) fn subscribe(&mut self, tx: JobEventSender) {
-        if let Some(event) = self.terminal_event() {
-            let _ = tx.publish(event);
-            return;
-        }
-        self.event_channels.retain(|tx| !tx.is_closed());
-        if self.event_channels.len() >= MAX_JOB_EVENT_SUBSCRIBERS {
-            self.event_channels.remove(0);
-        }
-        self.event_channels.push(tx);
-    }
-}
-
-/// Guarded metadata transitions. Runtime handles are registered separately.
-pub enum JobTransition {
-    /// Claim a queued job and count this attempt.
-    Start,
-    /// Finish a processing job successfully.
-    Complete(gigastt_core::inference::TranscribeResult),
-    /// Fail a processing job with a sanitized public error.
-    Fail(String),
-    /// Requeue a processing job without releasing its upload.
-    Retry,
-    /// Cancel a queued or processing job and signal its runtime handle.
-    Cancel,
-}
-
-/// Result observed under the same lock as the attempted transition.
-#[derive(Debug, PartialEq, Eq)]
-pub enum TransitionOutcome {
-    Applied,
-    Rejected(JobStatus),
-    Missing,
 }
 
 /// Atomic admission rejected the upload because the queue is full.
@@ -280,6 +68,10 @@ impl std::error::Error for JobStoreFull {}
 /// Persistence boundary for jobs. Handlers talk to this trait; the in-memory
 /// implementation is the default, but a SQLite-backed store can be dropped in.
 pub trait JobStore: Send + Sync + 'static {
+    /// Register immediately, before the first poll or queue check. Defaults to polling.
+    fn on_enqueue(&self) -> JobStoreFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
     /// Persist a new job and return its id.
     fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>>;
     /// Return a clone of the job, if it exists.
@@ -357,7 +149,7 @@ pub trait JobStore: Send + Sync + 'static {
 }
 
 struct JobEntry {
-    job: Job,
+    job: Arc<Job>,
     #[cfg(v4_inference)]
     language_hint: Option<gigastt_core::inference::v4::LanguageHint>,
 }
@@ -365,7 +157,7 @@ struct JobEntry {
 impl JobEntry {
     fn legacy(job: Job) -> Self {
         Self {
-            job,
+            job: Arc::new(job),
             #[cfg(v4_inference)]
             language_hint: None,
         }
@@ -374,6 +166,7 @@ impl JobEntry {
 
 /// In-memory FIFO job store with TTL eviction.
 pub struct InMemoryJobStore {
+    ready: tokio::sync::Notify,
     limits: RuntimeLimits,
     jobs: Mutex<HashMap<String, JobEntry>>,
     queue: Mutex<VecDeque<String>>,
@@ -384,6 +177,7 @@ impl InMemoryJobStore {
     pub fn new(limits: RuntimeLimits) -> Self {
         Self {
             limits,
+            ready: tokio::sync::Notify::new(),
             jobs: Mutex::new(HashMap::new()),
             queue: Mutex::new(VecDeque::new()),
         }
@@ -400,47 +194,30 @@ impl InMemoryJobStore {
             return;
         }
         let now = gigastt_core::inference::now_timestamp();
-        let expired: Vec<String> = jobs
-            .iter()
-            .filter(|(_, j)| j.job.status.is_terminal() && now - j.job.updated_at > ttl as f64)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            jobs.remove(&id);
-            queue.retain(|x| x != &id);
+        let previous = jobs.len();
+        jobs.retain(|_, j| !(j.job.status.is_terminal() && now - j.job.updated_at > ttl as f64));
+        if jobs.len() != previous {
+            queue.retain(|id| jobs.contains_key(id));
         }
     }
 
-    /// Total bytes of buffered uploads currently resident across all jobs.
-    /// Terminal jobs release their body (`Bytes::new()`), so this is the live
-    /// upload footprint — the quantity `jobs_max_bytes` bounds. O(jobs), and
-    /// `jobs_max` already caps the count, so this is a short walk.
-    fn resident_body_bytes(jobs: &HashMap<String, JobEntry>) -> usize {
-        jobs.values().map(|j| j.job.body.len()).sum()
-    }
-
-    /// Whether the store is at capacity by count OR by resident upload bytes.
-    /// Folding the byte budget in here means an over-budget queue produces the
-    /// exact same 429 + `Retry-After` backpressure as a count-full one, with no
-    /// new error type. Bounds live upload RAM to `jobs_max_bytes` plus at most
-    /// one `body_limit_bytes` (the job that crosses the line is admitted, the
-    /// next is refused), mirroring how the count cap admits exactly `jobs_max`.
+    /// Terminal jobs release their bytes. One upload can cross the byte cap before a 429.
     fn at_capacity(&self, jobs: &HashMap<String, JobEntry>) -> bool {
         jobs.len() >= self.limits.jobs_max
-            || Self::resident_body_bytes(jobs) >= self.limits.jobs_max_bytes
+            || jobs.values().map(|j| j.job.body.len()).sum::<usize>() >= self.limits.jobs_max_bytes
     }
 
     fn insert(&self, entry: JobEntry) -> anyhow::Result<String> {
         let mut jobs = self.jobs.lock();
         let mut queue = self.queue.lock();
         self.evict_expired_locked(&mut jobs, &mut queue);
-        // Admission and insertion share the lock, including optional options.
         if self.at_capacity(&jobs) {
             return Err(JobStoreFull.into());
         }
         let id = entry.job.id.clone();
         jobs.insert(id.clone(), entry);
         queue.push_back(id.clone());
+        self.ready.notify_one();
         Ok(id)
     }
 
@@ -451,7 +228,7 @@ impl InMemoryJobStore {
         hint: gigastt_core::inference::v4::LanguageHint,
     ) -> anyhow::Result<String> {
         self.insert(JobEntry {
-            job,
+            job: Arc::new(job),
             language_hint: Some(hint),
         })
     }
@@ -466,6 +243,12 @@ impl InMemoryJobStore {
 }
 
 impl JobStore for InMemoryJobStore {
+    fn on_enqueue(&self) -> JobStoreFuture<'_, ()> {
+        let mut ready = Box::pin(self.ready.notified());
+        ready.as_mut().enable(); // Register now so burst arrivals wake distinct waiters.
+        ready
+    }
+
     fn create<'a>(&'a self, job: Job) -> JobStoreFuture<'a, anyhow::Result<String>> {
         Box::pin(async move { self.insert(JobEntry::legacy(job)) })
     }
@@ -473,8 +256,9 @@ impl JobStore for InMemoryJobStore {
     fn get<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let jobs = self.jobs.lock();
-            Ok(jobs.get(&id).map(|entry| entry.job.clone()))
+            // Pin one version and copy the transcript after releasing the store lock.
+            let snapshot = self.jobs.lock().get(&id).map(|entry| entry.job.clone());
+            Ok(snapshot.map(Arc::unwrap_or_clone))
         })
     }
 
@@ -484,17 +268,8 @@ impl JobStore for InMemoryJobStore {
     ) -> JobStoreFuture<'a, anyhow::Result<Option<JobStatusResponse>>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let snapshot = {
-                let jobs = self.jobs.lock();
-                jobs.get(&id)
-                    .map(|entry| (job_status_metadata(&entry.job), entry.job.partial.clone()))
-            };
-            // A snapshot can be updated by a blocking inference worker. Resolve
-            // its text after releasing the store lock, including after eviction.
-            Ok(snapshot.map(|(mut response, partial)| {
-                response.partial = partial.and_then(|partial| partial.get());
-                response
-            }))
+            let snapshot = self.jobs.lock().get(&id).map(|entry| entry.job.clone());
+            Ok(snapshot.as_deref().map(job_status_response))
         })
     }
 
@@ -509,7 +284,11 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(false);
             };
-            job.subscribe(tx);
+            if let Some(event) = job.terminal_event() {
+                let _ = tx.publish(event);
+            } else {
+                Arc::make_mut(job).subscribe(tx);
+            }
             Ok(true)
         })
     }
@@ -525,10 +304,14 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Ok(TransitionOutcome::Missing);
             };
+            if job.status.is_terminal() {
+                return Ok(TransitionOutcome::Rejected(job.status));
+            }
             let retry = matches!(transition, JobTransition::Retry);
-            let outcome = job.transition(transition);
+            let outcome = Arc::make_mut(job).transition(transition);
             if retry && outcome == TransitionOutcome::Applied {
                 self.queue.lock().push_back(id);
+                self.ready.notify_one();
             }
             Ok(outcome)
         })
@@ -545,6 +328,7 @@ impl JobStore for InMemoryJobStore {
             let Some(job) = jobs.get_mut(&id).map(|entry| &mut entry.job) else {
                 return Err(anyhow::anyhow!("job not found"));
             };
+            let job = Arc::make_mut(job);
             f(job);
             job.updated_at = gigastt_core::inference::now_timestamp();
             Ok(())
@@ -570,8 +354,8 @@ impl JobStore for InMemoryJobStore {
     fn requeue<'a>(&'a self, id: &str) -> JobStoreFuture<'a, anyhow::Result<()>> {
         let id = id.to_owned();
         Box::pin(async move {
-            let mut queue = self.queue.lock();
-            queue.push_back(id);
+            self.queue.lock().push_back(id);
+            self.ready.notify_one();
             Ok(())
         })
     }
@@ -592,52 +376,7 @@ impl InMemoryJobStore {
     pub async fn backdate(&self, id: &str, seconds: f64) {
         let mut jobs = self.jobs.lock();
         if let Some(job) = jobs.get_mut(id) {
-            job.job.updated_at -= seconds;
-        }
-    }
-}
-
-#[cfg(test)]
-mod polling_benchmark {
-    use super::*;
-
-    #[test]
-    #[ignore = "synthetic lock-hold benchmark; run explicitly with --nocapture"]
-    fn benchmark_completed_status_lock_hold() {
-        let store = InMemoryJobStore::new(RuntimeLimits::default());
-        let mut job = Job::queued(Bytes::new(), ExportParams::default());
-        job.status = JobStatus::Done;
-        job.result = Some(gigastt_core::inference::TranscribeResult {
-            text: "x".repeat(8 * 1024 * 1024),
-            words: vec![],
-            duration_s: 1.0,
-            confidence: None,
-        });
-        let id = job.id.clone();
-        store.jobs.lock().insert(id.clone(), JobEntry::legacy(job));
-        for legacy in [true, false] {
-            let mut elapsed = std::time::Duration::ZERO;
-            for _ in 0..200 {
-                let jobs = store.jobs.lock();
-                let started = std::time::Instant::now();
-                let job = &jobs.get(&id).unwrap().job;
-                if legacy {
-                    let snapshot = std::hint::black_box(job.clone());
-                    elapsed += started.elapsed();
-                    drop(jobs);
-                    drop(snapshot);
-                } else {
-                    let snapshot =
-                        std::hint::black_box((job_status_metadata(job), job.partial.clone()));
-                    elapsed += started.elapsed();
-                    drop(jobs);
-                    drop(snapshot);
-                }
-            }
-            eprintln!(
-                "legacy={legacy} mean_lock_hold_ns={}",
-                elapsed.as_nanos() / 200
-            );
+            Arc::make_mut(&mut job.job).updated_at -= seconds;
         }
     }
 }

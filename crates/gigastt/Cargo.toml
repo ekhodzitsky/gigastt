@@ -10,6 +10,14 @@ description = "Local STT server powered by GigaAM v3 (rnnt head by default, e2e_
 keywords = ["stt", "speech-recognition", "gigaam", "onnx", "russian"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
+[lints.rust]
+unused_must_use = "deny"
+
+[lints.clippy]
+allow_attributes_without_reason = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [[bin]]
 name = "gigastt"
 
@@ -70,12 +78,14 @@ v4-portable = ["v4-mkl", "gigastt-core/v4-portable"]
 quantize = ["gigastt-core/quantize"]
 
 [dependencies]
+gigastt-batch = { version = "2.24.0", path = "../gigastt-batch" }
 gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features = false, features = ["net", "async-pool", "file-decode"] }
 
 axum = { version = "0.8", features = ["ws", "multipart"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros", "fs"] }
+bytes = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "signal", "macros", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }
-futures-util = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -87,6 +97,7 @@ arc-swap = "1"
 parking_lot = "0.12"
 uuid = { version = "1", features = ["v7"] }
 tempfile = "3.27"
+same-file = "1"
 
 # Explicit signed pack installation is supported on GNU Linux x86-64 only.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))'.dependencies]
@@ -110,5 +121,4 @@ gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features 
 # dependency's features only when building tests, keeping it out of the binary.
 tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30"
-proptest = "1"
 reqwest = { version = "0.13", features = ["stream", "json", "multipart"] }

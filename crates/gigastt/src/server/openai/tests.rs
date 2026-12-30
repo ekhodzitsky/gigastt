@@ -1,5 +1,6 @@
 use super::*;
-use gigastt_core::inference::WordInfo;
+use axum::http::header;
+use gigastt_core::inference::{TranscribeResult, WordInfo};
 
 fn sample_result() -> TranscribeResult {
     TranscribeResult {
@@ -102,14 +103,23 @@ fn test_stream_assembler_grows_and_finalizes() {
 
 #[test]
 fn test_sse_payloads() {
-    let d = sse_delta_payload(" hi");
-    let v: serde_json::Value = serde_json::from_str(&d).unwrap();
-    assert_eq!(v["type"], "transcript.text.delta");
-    assert_eq!(v["delta"], " hi");
-    let done = sse_done_payload("hello");
-    let v: serde_json::Value = serde_json::from_str(&done).unwrap();
-    assert_eq!(v["type"], "transcript.text.done");
-    assert_eq!(v["text"], "hello");
+    let long = "привет 🌍".repeat(4096);
+    for (input, escaped) in [
+        ("", ""),
+        (" hi", " hi"),
+        ("hello", "hello"),
+        ("猫 \"a\"\\b\n\t", r#"猫 \"a\"\\b\n\t"#),
+        (long.as_str(), long.as_str()),
+    ] {
+        assert_eq!(
+            sse_delta_payload(input),
+            format!(r#"{{"type":"transcript.text.delta","delta":"{escaped}"}}"#)
+        );
+        assert_eq!(
+            sse_done_payload(input),
+            format!(r#"{{"type":"transcript.text.done","text":"{escaped}"}}"#)
+        );
+    }
 }
 
 #[test]
@@ -231,19 +241,13 @@ fn test_render_srt_and_vtt() {
 fn multipart_body(boundary: &str, fields: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
     for (name, filename, value) in fields {
-        body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-        match filename {
-            Some(fname) => body.extend_from_slice(
-                format!(
-                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\n\
-                     Content-Type: application/octet-stream\r\n\r\n"
-                )
-                .as_bytes(),
-            ),
-            None => body.extend_from_slice(
-                format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
-            ),
-        }
+        let file = filename.map_or_else(String::new, |fname| {
+            format!("; filename=\"{fname}\"\r\nContent-Type: application/octet-stream")
+        });
+        let head = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"{file}\r\n\r\n"
+        );
+        body.extend_from_slice(head.as_bytes());
         body.extend_from_slice(value);
         body.extend_from_slice(b"\r\n");
     }
@@ -253,65 +257,17 @@ fn multipart_body(boundary: &str, fields: &[(&str, Option<&str>, &[u8])]) -> Vec
 
 #[tokio::test]
 async fn test_parse_multipart_full_form() {
-    use axum::Router;
-    use axum::routing::post;
-
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(req) => {
-                    let v = serde_json::json!({
-                        "file_len": req.file.len(),
-                        "model": req.options.model,
-                        "language": req.options.language,
-                        "format": match req.options.response_format {
-                            OpenAIResponseFormat::VerboseJson => "verbose_json",
-                            OpenAIResponseFormat::Json => "json",
-                            OpenAIResponseFormat::Text => "text",
-                            OpenAIResponseFormat::Srt => "srt",
-                            OpenAIResponseFormat::Vtt => "vtt",
-                        },
-                        "words": req.options.include_words,
-                        "segments": req.options.include_segments,
-                    });
-                    (StatusCode::OK, Json(v)).into_response()
-                }
-                Err(resp) => *resp,
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
     let file_bytes = b"RIFF....fake-wav-payload";
-    let body = multipart_body(
-        boundary,
-        &[
-            ("model", None, b"whisper-1"),
-            ("language", None, b"ru"),
-            ("response_format", None, b"verbose_json"),
-            ("timestamp_granularities[]", None, b"word"),
-            ("timestamp_granularities[]", None, b"segment"),
-            ("file", Some("clip.wav"), file_bytes),
-        ],
-    );
-
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
+    let resp = post_form(&[
+        ("model", None, b"whisper-1"),
+        ("language", None, b"ru"),
+        ("response_format", None, b"verbose_json"),
+        ("timestamp_granularities[]", None, b"word"),
+        ("timestamp_granularities[]", None, b"segment"),
+        ("unknown", None, b"response_format"),
+        ("file", Some("clip.wav"), file_bytes),
+    ])
+    .await;
     assert_eq!(resp.status(), 200);
     let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
     assert_eq!(v["file_len"], file_bytes.len());
@@ -324,19 +280,34 @@ async fn test_parse_multipart_full_form() {
 
 #[tokio::test]
 async fn test_parse_multipart_missing_file() {
-    use axum::Router;
-    use axum::routing::post;
+    assert_form_error(&[("model", None, b"whisper-1")], "missing_file").await;
+}
 
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(_) => StatusCode::OK.into_response(),
-                Err(resp) => *resp,
-            }
-        }),
-    );
+async fn assert_form_error(fields: &[(&str, Option<&str>, &[u8])], code: &str) {
+    let resp = post_form(fields).await;
+    assert_eq!(resp.status(), 400);
+    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(v["code"], code);
+}
 
+async fn parse_form(multipart: Multipart) -> Response {
+    let req = match parse_openai_multipart(multipart, None).await {
+        Ok(req) => req,
+        Err(resp) => return *resp,
+    };
+    Json(serde_json::json!({
+        "file_len": req.file.len(),
+        "model": req.options.model,
+        "language": req.options.language,
+        "format": req.options.response_format.as_str(),
+        "words": req.options.include_words,
+        "segments": req.options.include_segments,
+    }))
+    .into_response()
+}
+
+async fn post_form(fields: &[(&str, Option<&str>, &[u8])]) -> reqwest::Response {
+    let app = axum::Router::new().route("/t", axum::routing::post(parse_form));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -344,8 +315,8 @@ async fn test_parse_multipart_missing_file() {
     });
 
     let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(boundary, &[("model", None, b"whisper-1")]);
-    let resp = reqwest::Client::new()
+    let body = multipart_body(boundary, fields);
+    reqwest::Client::new()
         .post(format!("http://127.0.0.1:{port}/t"))
         .header(
             "content-type",
@@ -354,90 +325,74 @@ async fn test_parse_multipart_missing_file() {
         .body(body)
         .send()
         .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "missing_file");
+        .unwrap()
 }
 
 #[tokio::test]
 async fn test_parse_multipart_invalid_format() {
-    use axum::Router;
-    use axum::routing::post;
-
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(_) => StatusCode::OK.into_response(),
-                Err(resp) => *resp,
-            }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(
-        boundary,
+    assert_form_error(
         &[
             ("response_format", None, b"pdf"),
             ("file", Some("a.wav"), b"x"),
         ],
-    );
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "invalid_response_format");
+        "invalid_response_format",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_multipart_error_code_depends_on_field_not_value() {
+    let bad = b"response_format";
+    assert_form_error(&[("stream", None, bad)], "invalid_stream").await;
+    for field in ["timestamp_granularities", "timestamp_granularities[]"] {
+        assert_form_error(&[(field, None, bad)], "invalid_timestamp_granularity").await;
+    }
+    assert_form_error(
+        &[("stream", None, b"true"), ("response_format", None, b"srt")],
+        "invalid_stream_options",
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn test_parse_multipart_empty_file() {
-    use axum::Router;
-    use axum::routing::post;
+    assert_form_error(&[("file", Some("empty.wav"), b"")], "empty_body").await;
+}
 
-    let app = Router::new().route(
-        "/t",
-        post(|multipart: Multipart| async move {
-            match parse_openai_multipart(multipart).await {
-                Ok(_) => StatusCode::OK.into_response(),
-                Err(resp) => *resp,
+#[tokio::test]
+async fn test_only_bounded_uploads_wait_for_tail_after_invalid_option() {
+    use axum::{RequestExt, body::Body, extract::Request};
+    use futures_util::{FutureExt, StreamExt, stream};
+    let limit = 4 * 1024 * 1024;
+    for (upper, wait) in [(Some(limit), true), (Some(limit + 1), false), (None, false)] {
+        let (send, tail) = tokio::sync::oneshot::channel::<Bytes>();
+        let first = Bytes::from_static(
+            b"--b\r\nContent-Disposition: form-data; name=\"stream\"\r\n\r\nbad\r\n--b\r\n",
+        );
+        let body = stream::iter([Ok(first)]).chain(stream::once(tail));
+        let multipart = Request::post("/")
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+            .body(Body::from_stream(body))
+            .unwrap()
+            .extract::<Multipart, _>()
+            .await
+            .unwrap();
+        let mut parsed = std::pin::pin!(parse_openai_multipart(multipart, upper));
+        let initial = parsed.as_mut().now_or_never();
+        assert_eq!(initial.is_none(), wait);
+        let response = match initial {
+            Some(result) => result,
+            None => {
+                send.send(Bytes::from_static(b"malformed")).unwrap();
+                parsed.await
             }
-        }),
-    );
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    let boundary = "----gigasttTestBoundary";
-    let body = multipart_body(boundary, &[("file", Some("empty.wav"), b"")]);
-    let resp = reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/t"))
-        .header(
-            "content-type",
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 400);
-    let v: serde_json::Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
-    assert_eq!(v["code"], "empty_body");
+        };
+        let response = response.unwrap_err();
+        assert_eq!(response.status(), 400);
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["code"], "invalid_stream");
+    }
 }

@@ -14,24 +14,24 @@ pub(super) struct Directories {
 }
 
 impl Directories {
-    pub(super) fn prepare(opts: &BatchOptions) -> anyhow::Result<Self> {
-        let prepare_destination = |dir: &Path| -> anyhow::Result<PathBuf> {
-            let prepare = || {
-                fs::create_dir_all(dir)?;
-                dir.canonicalize()
-            };
-            prepare().with_context(|| format!("failed to prepare {}", dir.display()))
+    pub(super) fn prepare(opts: &BatchOptions, input: &Path) -> anyhow::Result<Self> {
+        let prepare = |dir: &Path| {
+            fs::create_dir_all(dir)
+                .and_then(|()| dir.canonicalize())
+                .with_context(|| format!("failed to prepare {}", dir.display()))
         };
+        let input = input
+            .canonicalize()
+            .with_context(|| format!("input directory not found: {}", input.display()))?;
+        let archive = opts.move_to.as_deref().map(prepare).transpose()?;
+        anyhow::ensure!(
+            !archive.as_ref().is_some_and(|dir| input.starts_with(dir)),
+            "--move-to must not equal or contain the input directory"
+        );
         Ok(Self {
-            input: opts.input_dir.canonicalize().with_context(|| {
-                format!("input directory not found: {}", opts.input_dir.display())
-            })?,
-            output: prepare_destination(&opts.output_dir)?,
-            archive: opts
-                .move_to
-                .as_deref()
-                .map(prepare_destination)
-                .transpose()?,
+            input,
+            output: prepare(&opts.output_dir)?,
+            archive,
         })
     }
 }

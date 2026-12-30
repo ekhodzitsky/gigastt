@@ -1,17 +1,15 @@
-//! `gigastt serve` flag bag, bind gates, and boot path.
+//! Command-line options for `gigastt serve`.
 
+mod bind;
 pub(crate) mod help;
+mod startup;
 
-use anyhow::Context;
-use clap::parser::ValueSource;
+use crate::{HotwordArgs, SileroArgs};
+pub(crate) use bind::{ensure_bind_allowed, ensure_metrics_bind_allowed};
 use clap::{Args, ValueEnum};
-use gigastt::boot::{
-    EngineRecipe, ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode,
-};
-use gigastt::server;
-use gigastt::server::{OriginPolicy, RuntimeLimits, ServerConfig};
-use gigastt_core::model;
-use gigastt_core::model::ModelVariant;
+use gigastt::boot::{ItnMode, PunctuationMode, parse_itn_mode, parse_punctuation_mode};
+use gigastt_core::model::{self, ModelVariant};
+pub(crate) use startup::run_serve;
 
 /// Explicit options take precedence over profile defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -132,23 +130,8 @@ pub(crate) struct ServeArgs {
         )]
     pub(crate) itn: ItnMode,
 
-    /// Contextual hotword biasing: path to a file of phrases to boost during
-    /// recognition (one phrase per line, optional `\t<weight>` suffix; blank
-    /// lines and `#` comments ignored). Off when unset. Env:
-    /// GIGASTT_HOTWORDS_FILE.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    pub(crate) hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
-    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    pub(crate) hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens during
-    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
-    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    pub(crate) hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    pub(crate) hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence in file transcription and
     /// finalize streaming segments on detected trailing silence. Off by
@@ -157,22 +140,8 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
     pub(crate) vad: bool,
 
-    /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
-    /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
-    pub(crate) vad_threshold: Option<f32>,
-
-    /// Minimum trailing silence (ms) to close a speech region / finalize a
-    /// streaming segment [default: 500]. No effect unless `--vad`. Env:
-    /// GIGASTT_VAD_MIN_SILENCE_MS.
-    #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
-    pub(crate) vad_min_silence_ms: Option<u32>,
-
-    /// Directory holding the Silero VAD model (`silero_vad.onnx`). Defaults
-    /// to `~/.gigastt/models/vad/`. Auto-downloaded when `--vad` is set and
-    /// the model is absent. Env: GIGASTT_VAD_MODEL_DIR.
-    #[arg(long, env = "GIGASTT_VAD_MODEL_DIR", default_value_t = model::default_vad_model_dir())]
-    pub(crate) vad_model_dir: String,
+    #[command(flatten)]
+    pub(crate) silero: SileroArgs,
 
     /// Directory for the CPU encoder's ORT optimized-graph cache
     /// (`*_optimized.ort`). Defaults to `<model-dir>/optimized_cache`; set this
@@ -210,7 +179,7 @@ pub(crate) struct ServeArgs {
     /// longer than the window: raising this (e.g. 7.5) improves long-phrase
     /// streaming WER at a linear per-stride encoder-cost increase. Clamped to
     /// 2.4–30. Env: GIGASTT_STREAM_MAX_WINDOW_SECS.
-    #[arg(long, env = "GIGASTT_STREAM_MAX_WINDOW_SECS", default_value_t = 2.5)]
+    #[arg(long, env = "GIGASTT_STREAM_MAX_WINDOW_SECS", default_value_t = 2.5, value_parser = crate::finite::<f64>)]
     pub(crate) stream_max_window_secs: f64,
 
     /// At the window cap, commit only the prefix two consecutive decodes agree on.
@@ -268,10 +237,9 @@ pub(crate) struct ServeArgs {
     #[arg(long, env = "GIGASTT_JOBS_MAX")]
     pub(crate) jobs_max: Option<usize>,
 
-    /// Maximum total bytes of buffered job uploads kept in memory across the
-    /// queue (queued + processing). Bounds RAM independently of --jobs-max,
-    /// which counts jobs but not their size; a submission over budget gets
-    /// 429 + Retry-After [default: 536870912 = 512 MiB].
+    /// Soft byte budget for queued and processing uploads. One upload can
+    /// exceed it. While buffered bytes meet or exceed the budget, new jobs
+    /// get 429 + Retry-After [default: 536870912 = 512 MiB].
     /// Env: GIGASTT_JOBS_MAX_BYTES.
     #[arg(long, env = "GIGASTT_JOBS_MAX_BYTES")]
     pub(crate) jobs_max_bytes: Option<usize>,
@@ -384,260 +352,6 @@ pub(crate) struct ServeArgs {
     /// Path to TOML config file for runtime limits (reloaded on SIGHUP)
     #[arg(long)]
     pub(crate) config: Option<String>,
-}
-
-mod bind;
-pub(crate) use bind::{ensure_bind_allowed, ensure_metrics_bind_allowed};
-
-fn jobs_override(serve: &clap::ArgMatches, enabled: bool) -> Option<bool> {
-    (serve.value_source("enable_jobs")? != ValueSource::DefaultValue).then_some(enabled)
-}
-
-/// Apply edge-profile defaults and boot the STT server.
-pub(crate) async fn run_serve(
-    matches: &clap::ArgMatches,
-    mut args: ServeArgs,
-    v4_selection: Option<crate::v4_cli::V4Selection>,
-) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        v4_selection.is_some() || args.v4_streaming_model_dir.is_none(),
-        "--v4-streaming-model-dir requires --model-family gigaam_v4"
-    );
-    let serve_m = matches.subcommand_matches("serve").context("serve args")?;
-    if args.profile == ServeProfile::Edge {
-        if serve_m.value_source("pool_size") == Some(ValueSource::DefaultValue) {
-            args.pool_size = 1;
-        }
-        if serve_m.value_source("vad") == Some(ValueSource::DefaultValue) {
-            args.vad = true;
-        }
-        tracing::info!(
-            pool_size = args.pool_size,
-            vad = args.vad,
-            "serve profile=edge (pool/vad defaults applied when unset)"
-        );
-    }
-    ensure_bind_allowed(&args.host, args.bind_all)?;
-    let limits = build_limits(&args, jobs_override(serve_m, args.enable_jobs))?;
-    anyhow::ensure!(
-        !args.jobs_file_zero_context || limits.jobs_enabled,
-        "--jobs-file-zero-context requires --enable-jobs"
-    );
-    anyhow::ensure!(
-        !args.jobs_file_zero_context
-            || (!args.vad
-                && args.file_window_concurrency <= 1
-                && args.hotwords_file.is_none()
-                && !args.hotwords_default),
-        "--jobs-file-zero-context requires VAD off, serial file windows and no configured hotwords"
-    );
-    let metrics_listen = args
-        .metrics_listen
-        .unwrap_or_else(server::config::default_metrics_listen);
-    ensure_metrics_bind_allowed(args.metrics, &metrics_listen, args.bind_all)?;
-    let server_config = build_server_config(
-        args.port,
-        args.host,
-        args.allow_origin,
-        args.cors_allow_any,
-        limits,
-        args.metrics,
-        metrics_listen,
-        args.trust_proxy,
-        args.config,
-        args.batch_pool_size,
-    );
-
-    if let Some(selection) = v4_selection {
-        let models = crate::v4_cli::ServerModels {
-            model_dir: args.model_dir,
-            file_vad_model: args.v4_file_vad_model,
-            streaming_dir: args.v4_streaming_model_dir,
-            future_context_ms: args.v4_streaming_future_context_ms.unwrap_or(320),
-        };
-        return crate::v4_cli::serve(selection, models, server_config).await;
-    }
-
-    // Shared recipe: first-run boot and `POST /v1/admin/reload` both
-    // build through `EngineRecipe::build_engine` so post-processors
-    // (punct / ITN / VAD / hotwords / endpoint mode) stay identical.
-    // Synchronous (ONNX session load, quantization) so it can run on a
-    // blocking thread; it re-detects the on-disk variant so a reload
-    // picks up a model swapped between boot and reload.
-    let recipe = EngineRecipe {
-        model_dir: args.model_dir,
-        model_variant: args.model_variant,
-        punctuation: args.punctuation,
-        punct_model_dir: args.punct_model_dir,
-        itn: args.itn,
-        hotwords_file: args.hotwords_file,
-        hotwords_default: args.hotwords_default,
-        hotwords_boost: args.hotwords_boost,
-        vad: args.vad,
-        vad_threshold: args.vad_threshold,
-        vad_min_silence_ms: args.vad_min_silence_ms,
-        vad_model_dir: args.vad_model_dir,
-        encoder_intra_threads: args.encoder_intra_threads,
-        pool_size: args.pool_size,
-        pool_min_size: args.pool_min_size,
-        batch_pool_size: args.batch_pool_size,
-        // INT8-only: never on-device-quantize from FP32 at serve time.
-        quantize: false,
-        skip_quantize: true,
-        endpoint_mode: Some(args.endpoint_mode),
-        endpoint_silence_ms: Some(args.endpoint_silence_ms),
-        stream_max_window_secs: Some(args.stream_max_window_secs),
-        stream_stable_prefix: args.stream_stable_prefix,
-        file_window_concurrency: args.file_window_concurrency.max(1),
-        optimized_cache_dir: args.optimized_cache_dir,
-        execution_provider: args.execution_provider,
-    };
-    validate_stream_ctc_recipe(&recipe, args.stream_ctc_model_dir.as_deref())?;
-    let build_engine = make_engine_builder(recipe.clone(), args.stream_ctc_model_dir);
-
-    // Build the engine in the background while a minimal bootstrap
-    // responder serves /health (200) and /ready (503 initializing) on the
-    // port, so probes / Docker HEALTHCHECK don't see connection-refused
-    // during the first-run lean INT8 download. The heavy synchronous
-    // work (ONNX session load, post-processor loads) runs on a blocking
-    // thread so the bootstrap responder stays snappy.
-    let boot_builder = build_engine.clone();
-    let load = async move {
-        let resolved = model::ensure_model_variant(recipe.model_variant, &recipe.model_dir).await?;
-        recipe.ensure_side_assets(resolved).await;
-        tokio::task::spawn_blocking(move || boot_builder())
-            .await
-            .context("engine load task panicked")?
-    };
-    server::run_with_config_loading_reloadable_and_job_context(
-        server_config,
-        None,
-        load,
-        Some(build_engine),
-        args.jobs_file_zero_context,
-    )
-    .await
-}
-
-/// Shared by initial boot and administrative reload; never provisions sidecar assets.
-fn make_engine_builder(recipe: EngineRecipe, sidecar_dir: Option<String>) -> server::EngineBuilder {
-    std::sync::Arc::new(move || {
-        validate_stream_ctc_recipe(&recipe, sidecar_dir.as_deref())?;
-        let sidecar = sidecar_dir
-            .as_deref()
-            .map(load_stream_ctc_sidecar)
-            .transpose()?;
-        let mut engine = recipe.build_engine()?;
-        if let Some(sidecar) = sidecar {
-            engine.attach_ctc_speech_admission(sidecar)?;
-            tracing::info!(
-                "CPU RNNT streaming CTC confirmation enabled (ml_ctc_large, single-slot)"
-            );
-        }
-        Ok(engine)
-    })
-}
-
-fn load_stream_ctc_sidecar(
-    path: &str,
-) -> Result<gigastt_core::inference::Engine, gigastt_core::error::GigasttError> {
-    // Explicit load only: unlike ensure_model_variant, this never downloads files.
-    gigastt_core::inference::Engine::load_with_execution_provider(
-        path,
-        Some(ModelVariant::MlCtcLarge),
-        1,
-        1,
-        0,
-        1,
-        None,
-        gigastt_core::ExecutionProviderChoice::Cpu,
-    )
-}
-
-fn validate_stream_ctc_recipe(
-    recipe: &EngineRecipe,
-    sidecar_dir: Option<&str>,
-) -> anyhow::Result<()> {
-    let Some(path) = sidecar_dir else {
-        return Ok(());
-    };
-    anyhow::ensure!(!path.is_empty(), "--stream-ctc-model-dir must not be empty");
-    anyhow::ensure!(
-        recipe.model_variant == Some(ModelVariant::Rnnt)
-            && recipe.execution_provider == gigastt_core::ExecutionProviderChoice::Cpu
-            && recipe.pool_size == 1
-            && recipe.pool_min_size == 1
-            && recipe.batch_pool_size == 0
-            && recipe.encoder_intra_threads == Some(1)
-            && recipe.file_window_concurrency == 1
-            && !recipe.vad
-            && recipe.stream_stable_prefix
-            && recipe.endpoint_mode.as_deref() == Some("auto"),
-        "--stream-ctc-model-dir requires --model-variant rnnt --execution-provider cpu --pool-size 1 --pool-min-size 1 --batch-pool-size 0 --encoder-intra-threads 1, file-window-concurrency 1, stable-prefix on, endpoint-mode auto and VAD off"
-    );
-    Ok(())
-}
-
-fn build_limits(args: &ServeArgs, jobs_enabled: Option<bool>) -> anyhow::Result<RuntimeLimits> {
-    let mut limits = if let Some(path) = &args.config {
-        server::config::load_config_file(std::path::Path::new(path))?
-    } else {
-        RuntimeLimits::default()
-    };
-    limits.idle_timeout_secs = args.idle_timeout_secs.unwrap_or(limits.idle_timeout_secs);
-    limits.ws_frame_max_bytes = args.ws_frame_max_bytes.unwrap_or(limits.ws_frame_max_bytes);
-    limits.body_limit_bytes = args.body_limit_bytes.unwrap_or(limits.body_limit_bytes);
-    limits.rate_limit_per_minute = args
-        .rate_limit_per_minute
-        .unwrap_or(limits.rate_limit_per_minute);
-    limits.rate_limit_burst = args.rate_limit_burst.unwrap_or(limits.rate_limit_burst);
-    limits.validate_rate_limit()?;
-    limits.max_session_secs = args.max_session_secs.unwrap_or(limits.max_session_secs);
-    limits.shutdown_drain_secs = args
-        .shutdown_drain_secs
-        .unwrap_or(limits.shutdown_drain_secs);
-    limits.pool_checkout_timeout_secs = args
-        .pool_checkout_timeout_secs
-        .unwrap_or(limits.pool_checkout_timeout_secs);
-    limits.inference_timeout_secs = args
-        .inference_timeout_secs
-        .unwrap_or(limits.inference_timeout_secs);
-    limits.max_audio_secs = args.max_audio_secs.unwrap_or(limits.max_audio_secs);
-    limits.jobs_enabled = jobs_enabled.unwrap_or(limits.jobs_enabled);
-    limits.jobs_ttl_secs = args.jobs_ttl_secs.unwrap_or(limits.jobs_ttl_secs);
-    limits.jobs_max = args.jobs_max.unwrap_or(limits.jobs_max);
-    limits.jobs_max_bytes = args.jobs_max_bytes.unwrap_or(limits.jobs_max_bytes);
-    limits.jobs_retry = args.jobs_retry.unwrap_or(limits.jobs_retry);
-    Ok(limits)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_server_config(
-    port: u16,
-    host: String,
-    allow_origin: Vec<String>,
-    cors_allow_any: bool,
-    limits: RuntimeLimits,
-    metrics: bool,
-    metrics_listen: std::net::SocketAddr,
-    trust_proxy: bool,
-    config: Option<String>,
-    batch_pool_size: usize,
-) -> ServerConfig {
-    ServerConfig {
-        port,
-        host,
-        origin_policy: OriginPolicy {
-            allow_any: cors_allow_any,
-            allowed_origins: allow_origin,
-        },
-        limits,
-        metrics_enabled: metrics,
-        metrics_listen,
-        trust_proxy,
-        config_path: config.map(std::path::PathBuf::from),
-        batch_pool_size,
-    }
 }
 
 #[cfg(test)]

@@ -263,6 +263,7 @@ async fn test_max_session_duration_cap() {
     // Slack covers test boot (~500 ms model checkout) + up to 1 s tail for the
     // in-flight spawn_blocking inference that was running when the cap expired.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut saw_final = false;
     let mut saw_error_code = false;
     let mut saw_close_1008 = false;
 
@@ -271,23 +272,22 @@ async fn test_max_session_duration_cap() {
         let next = tokio::time::timeout(remaining, stream.next()).await;
         match next {
             Ok(Some(Ok(Message::Text(text)))) => {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
-                    && v["type"] == "error"
-                    && v["code"] == "max_session_duration_exceeded"
-                {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if v["type"] == "final" {
+                    assert!(!saw_final, "duplicate final");
+                    saw_final = true;
+                } else if v["type"] == "error" {
+                    assert!(saw_final, "missing final before session cap error");
+                    assert_eq!(v["code"], "max_session_duration_exceeded");
                     saw_error_code = true;
                 }
             }
             Ok(Some(Ok(Message::Close(Some(CloseFrame { code, .. }))))) => {
-                if u16::from(code) == 1008 {
-                    saw_close_1008 = true;
-                }
+                saw_close_1008 = u16::from(code) == 1008;
                 break;
             }
             Ok(Some(Ok(Message::Close(None)))) => break,
-            Ok(None) => break,
-            Ok(Some(Err(_))) => break,
-            Err(_) => break,
+            Ok(None | Some(Err(_))) | Err(_) => break,
             _ => continue,
         }
     }

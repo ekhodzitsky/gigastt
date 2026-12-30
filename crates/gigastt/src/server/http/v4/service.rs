@@ -31,14 +31,12 @@ impl MetricsListener {
         if !config.metrics_enabled {
             return Ok(None);
         }
-        let socket = TcpListener::bind(config.metrics_listen)
+        let target = config.metrics_listen;
+        let socket = TcpListener::bind(target)
             .await
-            .with_context(|| {
-                format!(
-                    "Failed to bind metrics listener on {}",
-                    config.metrics_listen
-                )
-            })?;
+            .with_context(|| format!("Failed to bind metrics listener on {target}"))?;
+        let bound = socket.local_addr()?;
+        tracing::info!("Prometheus metrics: http://{bound}/metrics");
         let registry = metrics::register_http_metrics();
         if streaming {
             metrics::register_ws_metrics(&registry);
@@ -95,20 +93,16 @@ impl FileProfile {
     ) -> Result<()> {
         self.validate(&config, streaming.as_ref())?;
         config.limits.normalize_pool_checkout_timeout();
-        let addr: SocketAddr = format!("{}:{}", config.host, config.port).parse()?;
         // Do not start a queue or accept traffic until both binds have succeeded.
-        let listener = TcpListener::bind(addr).await?;
+        let listener = TcpListener::bind(crate::server::listen::bind_address(&config)?).await?;
+        let addr = listener.local_addr()?;
         let metrics = MetricsListener::bind(&config, streaming.is_some()).await?;
         let registry = metrics.as_ref().map(|m| m.registry.clone());
         let runner = FileRunner::new(self, config.limits.clone());
         let _shutdown_guard = runner.shutdown.clone().drop_guard();
         let state = Arc::new(FileState::new(runner, streaming, registry.clone()));
-        let metrics_addr = config.metrics_listen;
         let app = router::app(state.clone(), config, registry);
-        let metrics_server = metrics.map(|m| {
-            tracing::info!("Prometheus metrics: http://{metrics_addr}");
-            m.start(state.runner.shutdown.clone())
-        });
+        let metrics_server = metrics.map(|m| m.start(state.runner.shutdown.clone()));
         tracing::info!(
             "gigastt v4 server listening on http://{addr}, file style {}, native WebSocket {}",
             style_name(state.runner.style),

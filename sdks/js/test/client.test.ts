@@ -1,4 +1,5 @@
 import type { AddressInfo } from "node:net";
+import { getEventListeners } from "node:events";
 import { describe, expect, it } from "vitest";
 import { WebSocketServer, WebSocket as WsSocket } from "ws";
 import {
@@ -128,6 +129,91 @@ function withTimeout<T>(promise: Promise<T>, ms = 5000): Promise<T> {
 // ---------------------------------------------------------------------------
 
 describe("GigasttClient", () => {
+  it("rejects an unadvertised sample rate before Ready and without retry", async () => {
+    const disconnected = deferred<void>();
+    let ready = 0;
+    const options = {
+      sampleRate: 12000, reconnect: { minDelayMs: 1, maxAttempts: 1 },
+      handlers: { onReady: () => ready++ },
+    };
+    const server = await MockServer.create((ws) => {
+      ws.once("close", () => disconnected.resolve());
+      void expectConfigure(ws).then(() => {
+        options.sampleRate = 16000;
+        sendJson(ws, READY_PAYLOAD);
+      });
+    });
+    try {
+      await expect(GigasttClient.connect(server.url, options)).rejects.toMatchObject({
+        name: "ServerError", code: "invalid_sample_rate",
+      });
+      await withTimeout(disconnected.promise);
+      expect([ready, server.connections]).toEqual([0, 1]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each([0, -1, 1.5, NaN, Infinity, 2 ** 32])("rejects invalid rate %s before dialing", async (sampleRate) => {
+    let opened = false;
+    await expect(GigasttClient.connect("ws://test.invalid", {
+      sampleRate, webSocketFactory: () => { opened = true; throw new Error("unexpected dial"); },
+    })).rejects.toMatchObject({ code: "invalid_sample_rate" });
+    expect(opened).toBe(false);
+  });
+
+  it.each([-1, 0, 39, 40.5, 2001, NaN, Infinity])(
+    "rejects invalid endpoint silence %s before opening any socket", async (endpointSilenceMs) => {
+      let opened = 0, ready = 0;
+      await expect(GigasttClient.connect("ws://test.invalid", {
+        sampleRate: 16000, endpointSilenceMs,
+        reconnect: { minDelayMs: 1, maxAttempts: 2 },
+        handlers: { onReady: () => ready++ },
+        webSocketFactory: () => { opened++; throw new Error("unexpected dial"); },
+      })).rejects.toMatchObject({ name: "ServerError", code: "invalid_endpoint_silence_ms" });
+      expect([opened, ready]).toEqual([0, 0]);
+    },
+  );
+
+  it.each([undefined, 40, 41, 2000])(
+    "preserves endpoint silence %s and protocol selection", async (endpointSilenceMs) => {
+      const seen = deferred<Record<string, unknown>>();
+      const server = await MockServer.create((ws) => {
+        void expectConfigure(ws).then((msg) => {
+          seen.resolve(msg);
+          sendJson(ws, READY_PAYLOAD);
+        });
+      });
+      try {
+        const client = await GigasttClient.connect(server.url, { sampleRate: 16000, endpointSilenceMs });
+        client.close();
+        const msg = await withTimeout(seen.promise);
+        expect(msg.protocol_version).toBe(endpointSilenceMs === undefined ? PROTOCOL_VERSION : "1.3");
+        expect(msg.endpoint_silence_ms).toBe(endpointSilenceMs);
+        expect(msg.sample_rate).toBe(16000);
+      } finally {
+        await server.close();
+      }
+    },
+  );
+
+  it("accepts legacy rate omissions and server-specific rates", async () => {
+    const lists = [undefined, [], [12000]];
+    const server = await MockServer.create((ws, n) => {
+      void expectConfigure(ws).then(() => {
+        sendJson(ws, { ...READY_PAYLOAD, supported_rates: lists[n - 1] });
+      });
+    });
+    try {
+      for (const _ of lists) {
+        const client = await GigasttClient.connect(server.url, { sampleRate: 12000 });
+        client.close();
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("sends configure with protocol pinning and receives ready", async () => {
     const configureSeen = deferred<Record<string, unknown>>();
     const server = await MockServer.create((ws) => {
@@ -290,6 +376,29 @@ describe("GigasttClient", () => {
     }
   });
 
+  it("ends reconnect when the new server no longer supports the rate", async () => {
+    const closed = deferred<unknown>();
+    const server = await MockServer.create((ws, n) => {
+      void expectConfigure(ws).then(() => {
+        sendJson(ws, n === 1 ? READY_PAYLOAD : { ...READY_PAYLOAD, supported_rates: [8000] });
+        if (n === 1) void nextBinary(ws).then(() => ws.terminate());
+      });
+    });
+    try {
+      let ready = 0;
+      const client = await GigasttClient.connect(server.url, {
+        sampleRate: 16000,
+        reconnect: { minDelayMs: 1, maxAttempts: 2 },
+        handlers: { onReady: () => ready++, onClose: info => closed.resolve(info.error) },
+      });
+      client.sendPCM(new Int16Array(1));
+      await expect(withTimeout(closed.promise)).resolves.toMatchObject({ code: "invalid_sample_rate" });
+      expect([server.connections, ready, client.connected]).toEqual([2, 1, false]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("reconnects after an abnormal drop and re-fires onReady", async () => {
     const server = await MockServer.create((ws, n) => {
       void expectConfigure(ws).then(() => {
@@ -417,6 +526,65 @@ describe("GigasttClient", () => {
       expect(partial.text).toBe("ok");
 
       client.close();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(["immediate", "factory", "waiting", "ready"])(
+    "aborts the handshake without a late Ready or retry (%s)", async (when) => {
+      const controller = new AbortController();
+      const { signal } = controller;
+      let opened = 0, closed = 0, ready = 0;
+      const pending = GigasttClient.connect("ws://test.invalid", {
+        signal,
+        reconnect: { minDelayMs: 1, maxAttempts: 1 },
+        handlers: { onReady: () => ready++ },
+        webSocketFactory: () => {
+          const ws: WebSocketLike = {
+            binaryType: "arraybuffer", readyState: 1,
+            onopen: null, onmessage: null, onclose: null, onerror: null,
+            close() { closed++; },
+            send() {
+              if (when === "factory" || when === "immediate") return;
+              const late = ws.onmessage!;
+              const event = { data: JSON.stringify(READY_PAYLOAD) };
+              if (when === "ready") late(event);
+              controller.abort();
+              queueMicrotask(() => late(event));
+            },
+          };
+          opened++;
+          if (when === "factory") controller.abort();
+          queueMicrotask(() => ws.onopen?.({}));
+          return ws;
+        },
+      });
+      if (when === "immediate") controller.abort();
+      await expect(withTimeout(pending, 500)).rejects.toMatchObject({ name: "AbortError" });
+      expect(ready).toBe(0);
+      expect(opened).toBe(when === "immediate" ? 0 : 1);
+      expect(closed).toBe(opened);
+      expect(getEventListeners(signal, "abort")).toHaveLength(0);
+    },
+  );
+
+  it("aborts a ws upgrade without emitting an unhandled error", async () => {
+    const controller = new AbortController();
+    const closed = deferred<void>();
+    const server = await MockServer.create(() => {});
+    try {
+      const pending = GigasttClient.connect(server.url, {
+        signal: controller.signal,
+        webSocketFactory: url => {
+          const ws = new WsSocket(url);
+          ws.once("close", () => closed.resolve());
+          queueMicrotask(() => controller.abort());
+          return ws as unknown as WebSocketLike;
+        },
+      });
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await withTimeout(closed.promise);
     } finally {
       await server.close();
     }

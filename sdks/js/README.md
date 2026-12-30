@@ -85,10 +85,10 @@ client.stop(); // ask the server to flush and emit the final transcript
 
 ## Behavior notes
 
-- **Configure first.** `connect` always sends a `configure` frame pinning
-  `protocol_version` (plus `sample_rate` / `diarization` when set) and resolves
-  only after the server's `ready`. A version mismatch rejects with a
-  `ServerError` whose `code` is `unsupported_protocol_version`.
+- **Configure first.** `connect` sends `configure` with `protocol_version` and any
+  requested rate and diarization, then waits for `ready`. An explicit rate outside
+  a nonempty `supported_rates` list rejects with `ServerError` code `invalid_sample_rate`
+  before `onReady`. A version mismatch rejects with `unsupported_protocol_version`.
 - **Stop requests completion.** `stop()` sends one terminal request; repeating
   it while that request is outstanding does not send another. Sending Stop
   successfully is not proof of finalization. The SDK never reconnects after
@@ -114,17 +114,17 @@ client.stop(); // ask the server to flush and emit the final transcript
 
 ## Stop completion by wire dialect
 
-The actual `ready.version` determines this policy, not the version sent in
-Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement requires
-a valid Final received on the current connection after Stop with
-`is_final: true` and `endpoint_reason: "stop"` (the optional
-`Transcript.endpoint_reason` is absent on older servers). Automatic finals,
-malformed finals, and earlier finals do not acknowledge Stop. Close code 1000
-completes a confirmed Stop; for older legacy servers advertising 1.0–1.3,
-code 1006 after the qualifying Final is also accepted for compatibility.
-Native protocol 1.4/1.5 does not accept abnormal closure as success. This
-wire lifecycle policy does not expand the SDK's supported model-selection
-profiles.
+`onFinal` delivers interrupted text with `truncated: true`. Trailing words
+may be missing. Such a Final never acknowledges Stop, even with
+`endpoint_reason: "stop"`. To recover, reconnect, replay the buffered
+utterance, call `stop()` and replace the incomplete text with the new result.
+For `ready.version` 1.3, 1.4 or 1.5, acknowledgement requires a valid Final
+on the current connection after Stop with `is_final: true` and
+`endpoint_reason: "stop"`. Automatic, malformed and earlier finals do not
+acknowledge Stop. Close code 1000 completes a confirmed Stop. Only protocols
+1.0–1.3 also accept code 1006 after a qualifying Final. Native 1.4 and 1.5
+reject abnormal closure. These rules do not expand the SDK's supported
+model-selection profiles.
 
 For advertised versions 1.0–1.2 only, an otherwise valid Final without an
 endpoint reason received after Stop followed by 1000 or 1006 is accepted as
@@ -183,11 +183,11 @@ is done by a human during the release, **not** from CI.
 
 MIT — see [LICENSE](../../LICENSE).
 
-The optional `endpointSilenceMs: 1000` setting requires server protocol 1.3. It controls
-decoder blank-run endpoint duration (40–2000 ms, default 600), only in auto mode
-without VAD. It is not acoustic silence detection. When set, the SDK requests
-protocol 1.3 so older servers reject the handshake instead of ignoring the
-setting. When omitted, the SDK retains its protocol 1.0 compatibility.
+`endpointSilenceMs` controls the decoder blank-run duration in auto mode without
+VAD (default 600 ms). Use an integer from 40 through 2000. Invalid values raise
+`invalid_endpoint_silence_ms` before a socket opens. The SDK sends the value
+unchanged and requests protocol 1.3. The server rounds up to 40 ms frames.
+Omit this option to retain compatibility with protocol 1.0.
 
 ## Native GigaAM v4 opt-in
 

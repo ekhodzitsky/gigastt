@@ -29,12 +29,7 @@ pub(crate) async fn transcribe(selection: V4Selection, args: crate::TranscribeAr
         run(args.file.into())
     })
     .await??;
-    let options = crate::transcribe_cmd::render_opts(
-        args.max_chars_per_line,
-        args.max_words_per_line,
-        args.word_timestamps,
-    );
-    let rendered = format.render(&result, &options);
+    let rendered = format.render(&result, &args.render.options());
     if let Some(path) = args.output {
         std::fs::write(path, rendered)?;
     } else {

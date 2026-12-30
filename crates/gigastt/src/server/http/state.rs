@@ -57,3 +57,24 @@ pub struct JobServerState {
 /// fresh engine that re-applies the punctuation / ITN / VAD / hotword chain —
 /// a bare `Engine::load_*` starts with all of those set to `None`.
 pub type EngineBuilder = Arc<dyn Fn() -> anyhow::Result<Engine> + Send + Sync>;
+
+// Order swaps against shutdown snapshots only. Never wait for a builder or
+// release an engine under this lock, even when serving multiple listeners.
+static PUBLICATION: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+impl AppState {
+    pub(super) fn publish(&self, engine: &Arc<Engine>) -> Option<Arc<Engine>> {
+        let _publication = PUBLICATION.lock();
+        (!self.shutdown.is_cancelled()).then(|| self.engine.swap(engine.clone()))
+    }
+
+    /// Called after cancellation, so a racing swap either precedes this
+    /// snapshot or sees the cancelled token and cannot publish.
+    pub(in crate::server) fn close_pools(&self) {
+        let live = {
+            let _publication = PUBLICATION.lock();
+            self.engine.load_full()
+        };
+        live.close_pools();
+    }
+}

@@ -1,25 +1,25 @@
-use super::ServeArgs;
 use super::bind::is_loopback_host;
-use super::{build_limits, build_server_config, ensure_bind_allowed, ensure_metrics_bind_allowed};
+use super::startup::{
+    jobs_override, make_engine_builder, take_server_config, validate_stream_ctc_recipe,
+};
+use super::{ServeArgs, ensure_bind_allowed, ensure_metrics_bind_allowed};
 use crate::test_env::isolated_env_test;
 use gigastt::server::RuntimeLimits;
 
-#[test]
-fn test_is_loopback_host_recognises_common_forms() {
-    assert!(is_loopback_host("127.0.0.1"));
-    assert!(is_loopback_host("localhost"));
-    assert!(is_loopback_host("::1"));
-    assert!(is_loopback_host("[::1]"));
-    assert!(is_loopback_host("127.0.0.2")); // loopback /8
-    assert!(!is_loopback_host("0.0.0.0"));
-    assert!(!is_loopback_host("192.168.1.10"));
-    assert!(!is_loopback_host("example.com"));
+fn build_limits(args: &ServeArgs, jobs: Option<bool>) -> anyhow::Result<RuntimeLimits> {
+    super::startup::build_limits(args, super::startup::limit_overrides(args, jobs))
 }
 
 #[test]
-fn test_ensure_bind_allowed_loopback_ok() {
-    ensure_bind_allowed("127.0.0.1", false).expect("loopback must be allowed");
-    ensure_bind_allowed("localhost", false).expect("localhost must be allowed");
+fn test_is_loopback_host_recognises_common_forms() {
+    for host in ["127.0.0.1", "127.0.0.2", "localhost", "::1", "[::1]"] {
+        assert!(is_loopback_host(host), "{host}");
+        ensure_bind_allowed(host, false).unwrap();
+    }
+    let invalid = ["0.0.0.0", "192.168.1.10", "example.com", "[2001:db8::1]"];
+    for host in invalid {
+        assert!(!is_loopback_host(host), "{host}");
+    }
 }
 
 #[test]
@@ -34,12 +34,6 @@ fn test_ensure_metrics_bind_allowed_disabled_skips_gate() {
     let addr = "0.0.0.0:9090".parse().unwrap();
     ensure_metrics_bind_allowed(false, &addr, false)
         .expect("disabled metrics listener must skip the gate");
-}
-
-#[test]
-fn test_is_loopback_host_ipv6_bracketed() {
-    assert!(is_loopback_host("[::1]"));
-    assert!(!is_loopback_host("[2001:db8::1]"));
 }
 
 // Isolate CLI limits from the environment of the parent test runner.
@@ -112,7 +106,7 @@ fn jobs_enabled(toml: &str, flag: Option<&str>) -> bool {
     let argv = ["gigastt", "serve"].into_iter().chain(flag);
     let matches = crate::Cli::command().try_get_matches_from(argv).unwrap();
     let serve = matches.subcommand_matches("serve").unwrap();
-    let jobs = super::jobs_override(serve, serve.get_flag("enable_jobs"));
+    let jobs = jobs_override(serve, serve.get_flag("enable_jobs"));
     limits_from_file(toml, jobs).unwrap().jobs_enabled
 }
 
@@ -174,25 +168,32 @@ fn test_build_limits_allows_zero_rpm() {
 }
 
 #[test]
-fn test_build_server_config() {
-    let limits = RuntimeLimits::default();
-    let cfg = build_server_config(
-        1234,
-        "127.0.0.1".into(),
-        vec!["https://app.example.com".into()],
-        false,
-        limits.clone(),
-        true,
-        "127.0.0.1:9099".parse().unwrap(),
-        true,
-        Some("/tmp/config.toml".into()),
-        2,
-    );
+fn test_take_server_config_preserves_engine_options() {
+    let mut args = limit_args(&[
+        "--port=1234",
+        "--host=127.0.0.2",
+        "--allow-origin=https://app.example.com",
+        "--metrics",
+        "--metrics-listen=127.0.0.1:9099",
+        "--trust-proxy",
+        "--config=/tmp/config.toml",
+        "--batch-pool-size=2",
+    ]);
+    let limits = RuntimeLimits {
+        idle_timeout_secs: 456,
+        ..Default::default()
+    };
+    let listen = args.metrics_listen.unwrap();
+    let cfg = take_server_config(&mut args, limits, listen);
     assert_eq!(cfg.port, 1234);
     assert_eq!(cfg.metrics_listen.port(), 9099);
-    assert_eq!(cfg.host, "127.0.0.1");
+    assert_eq!(cfg.host, "127.0.0.2");
     assert_eq!(cfg.batch_pool_size, 2);
-    assert_eq!(cfg.origin_policy.allowed_origins.len(), 1);
+    assert_eq!(args.batch_pool_size, cfg.batch_pool_size);
+    assert_eq!(
+        cfg.origin_policy.allowed_origins,
+        ["https://app.example.com"]
+    );
     assert!(!cfg.origin_policy.allow_any);
     assert!(cfg.metrics_enabled);
     assert!(cfg.trust_proxy);
@@ -200,7 +201,7 @@ fn test_build_server_config() {
         cfg.config_path,
         Some(std::path::PathBuf::from("/tmp/config.toml"))
     );
-    assert_eq!(cfg.limits.idle_timeout_secs, limits.idle_timeout_secs);
+    assert_eq!(cfg.limits.idle_timeout_secs, 456);
 }
 
 isolated_env_test!(test_ensure_bind_allowed_non_loopback_requires_flag,
@@ -271,7 +272,7 @@ fn ctc_recipe() -> gigastt::boot::EngineRecipe {
 #[test]
 fn test_stream_ctc_envelope_and_default_off() {
     let r = ctc_recipe();
-    assert!(super::validate_stream_ctc_recipe(&r, Some("/ctc")).is_ok());
+    assert!(validate_stream_ctc_recipe(&r, Some("/ctc")).is_ok());
     let mut invalid = Vec::new();
     let mut v = r.clone();
     v.pool_size = 2;
@@ -310,10 +311,10 @@ fn test_stream_ctc_envelope_and_default_off() {
     v.file_window_concurrency = 2;
     invalid.push(v);
     for r in invalid {
-        assert!(super::validate_stream_ctc_recipe(&r, Some("/ctc")).is_err());
-        assert!(super::validate_stream_ctc_recipe(&r, None).is_ok());
+        assert!(validate_stream_ctc_recipe(&r, Some("/ctc")).is_err());
+        assert!(validate_stream_ctc_recipe(&r, None).is_ok());
     }
-    assert!(super::validate_stream_ctc_recipe(&r, Some("")).is_err());
+    assert!(validate_stream_ctc_recipe(&r, Some("")).is_err());
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn test_stream_ctc_boot_and_reload_fail_closed_on_missing_sidecar() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("not-downloaded");
     let path = path.to_str().unwrap();
-    let builder = super::make_engine_builder(ctc_recipe(), Some(path.into()));
+    let builder = make_engine_builder(ctc_recipe(), Some(path.into()));
     let reload = builder.clone();
     for build in [builder, reload] {
         let error = match build() {

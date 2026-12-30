@@ -1,16 +1,22 @@
 //! OpenAI-compatible audio transcriptions surface.
 
-use axum::body::Bytes;
-use axum::extract::{Multipart, State};
-use axum::response::sse::{KeepAlive, Sse};
+use axum::RequestExt;
+use axum::body::{Bytes, HttpBody};
+use axum::extract::{Multipart, Request, State};
+use axum::response::sse::Sse;
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use std::sync::Arc;
 
+use super::super::openai::{OpenAITranscriptionRequest, parse_openai_multipart};
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
-use super::transcribe::{reserve_batch_slot, run_file_transcription};
+use super::stream::{
+    StreamError, decode_next, open_stream_chunks, reserve_stream, sse_data_payload,
+};
+use super::stream_watchdog::spawn_stream;
+use super::transcribe::run_file_transcription;
 
 /// POST /v1/audio/transcriptions — OpenAI-compatible file transcription.
 ///
@@ -38,26 +44,28 @@ pub async fn openai_transcriptions(
     State(state): State<Arc<AppState>>,
     multipart: Multipart,
 ) -> Result<Response, ApiError> {
-    transcribe_multipart(state, multipart, None).await
+    transcribe_multipart(state, parse_openai_multipart(multipart, None).await?).await
 }
 
 pub(crate) async fn openai_transcriptions_admitted(
     State(state): State<Arc<AppState>>,
     axum::Extension(permit): axum::Extension<super::super::upload::UploadPermit>,
-    multipart: Multipart,
+    request: Request,
 ) -> Result<Response, ApiError> {
-    transcribe_multipart(state, multipart, Some(permit)).await
+    let upper = request.body().size_hint().upper();
+    let multipart = request
+        .extract::<Multipart, _>()
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let mut req = parse_openai_multipart(multipart, upper).await?;
+    req.file = permit.retain(req.file);
+    transcribe_multipart(state, req).await
 }
 
 async fn transcribe_multipart(
     state: Arc<AppState>,
-    multipart: Multipart,
-    permit: Option<super::super::upload::UploadPermit>,
+    req: OpenAITranscriptionRequest,
 ) -> Result<Response, ApiError> {
-    let mut req = super::super::openai::parse_openai_multipart(multipart).await?;
-    if let Some(permit) = permit {
-        req.file = permit.retain(req.file);
-    }
     if req.options.stream {
         return openai_transcriptions_stream(state, req.file).await;
     }
@@ -79,45 +87,22 @@ async fn openai_transcriptions_stream(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let limits = state.limits.load();
-    super::transcribe::validate_audio_body(&body, &limits)?;
-
-    let engine = state.engine.load_full();
-    let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
-    let (chunks, upload_lifetime, mut reservation) = super::stream::open_stream_chunks(
-        &state,
-        body,
-        reservation,
-        limits.max_audio_secs_opt(),
-        limits.inference_timeout_secs,
-    )
-    .await?;
+    let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
+    let (chunks, upload_lifetime, mut reservation) =
+        open_stream_chunks(&state, body, reservation, &limits).await?;
 
     // Channel of pre-rendered SSE `data:` payloads (JSON events or `[DONE]`).
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
 
-    let cancel = state.shutdown.child_token();
-    let tracker = state.tracker.clone();
-    let (abort, finished) =
-        super::super::transcription_control::stream_abort(&tx, cancel.clone(), &tracker);
-    let watchdog = super::stream_watchdog::StreamWatchdog::start(
-        &state,
-        limits.inference_timeout_secs,
-        abort.clone(),
-        cancel.clone(),
-    );
-    let response_watchdog = watchdog.clone();
+    let seconds = limits.inference_timeout_secs;
     let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
     let response_partial = partial.clone();
-    let span = tracing::Span::current();
-    tracker.spawn_blocking(move || {
-        let _completion = watchdog.completion();
+    let response_watchdog = spawn_stream(&state, seconds, tx, move |watchdog, tx| {
         let _upload_lifetime = upload_lifetime;
-        let _finished = finished;
-        let _enter = span.enter();
         use super::super::openai::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload};
 
         let runtime = tokio::runtime::Handle::current();
-        let send = |payload: String| runtime.block_on(watchdog.send(&tx, payload, &cancel, &abort));
+        let send = |payload: String| runtime.block_on(watchdog.send(tx, payload));
 
         let mut asm = OpenAIStreamAssembler::new();
         let report_error = |asm: &mut OpenAIStreamAssembler, code, message: &str| {
@@ -130,37 +115,33 @@ async fn openai_transcriptions_stream(
             {
                 return;
             }
-            let _ = send(super::stream::sse_data_payload(&Err(
-                super::stream::StreamError {
-                    code,
-                    message: message.into(),
-                },
-            )));
+            let error = StreamError {
+                code,
+                message: message.into(),
+            };
+            let _ = send(sse_data_payload(&Err(error)));
         };
 
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut stream_state = engine.create_state(false);
-            stream_state.abort = Some(abort.clone());
+            stream_state.abort = Some(watchdog.abort_flag());
             stream_state.partial = Some(partial.clone());
             let mut chunks = chunks;
 
             loop {
-                if cancel.is_cancelled() {
+                if watchdog.is_cancelled() {
                     tracing::info!("OpenAI SSE transcription cancelled by shutdown");
                     return;
                 }
-                let chunk = match chunks.next_chunk() {
-                    Ok(Some(c)) => c,
+                match decode_next(&mut chunks, watchdog, "Transcription failed.", |chunk| {
+                    engine.process_chunk(chunk, &mut stream_state, &mut reservation)
+                }) {
                     Ok(None) => break,
-                    Err(e) => {
-                        tracing::error!("OpenAI SSE audio decode error: {e:#}");
-                        report_error(&mut asm, "invalid_audio", "Failed to decode audio file.");
+                    Err((code, message)) => {
+                        report_error(&mut asm, code, message);
                         return;
                     }
-                };
-                match engine.process_chunk(chunk, &mut stream_state, &mut reservation) {
-                    Ok(segs) => {
-                        watchdog.progress();
+                    Ok(Some(segs)) => {
                         for seg in segs {
                             if let Some(delta) = asm.push_segment(&seg.text, seg.is_final)
                                 && !send(sse_delta_payload(&delta))
@@ -168,11 +149,6 @@ async fn openai_transcriptions_stream(
                                 return; // client gone
                             }
                         }
-                    }
-                    Err(e) => {
-                        tracing::error!("OpenAI SSE transcription error: {e}");
-                        report_error(&mut asm, e.code(), "Transcription failed.");
-                        return;
                     }
                 }
             }
@@ -230,10 +206,6 @@ async fn openai_transcriptions_stream(
         .map(|data| Ok::<_, std::convert::Infallible>(super::super::openai::sse_event_data(data)));
 
     Ok(Sse::new(stream)
-        .keep_alive(
-            KeepAlive::new()
-                .interval(std::time::Duration::from_secs(15))
-                .text(""),
-        )
+        .keep_alive(super::stream::keep_alive())
         .into_response())
 }

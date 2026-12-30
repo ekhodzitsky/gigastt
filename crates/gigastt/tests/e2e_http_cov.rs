@@ -74,97 +74,49 @@ async fn test_transcribe_inference_timeout_disabled() {
     let _ = shutdown.send(());
 }
 
-/// Saturating the pool while metrics are enabled forces the REST transcribe
-/// checkout to time out and record the pool-timeout counter/histogram. Takes
-/// ~30 s (the default pool-checkout timeout).
-#[ignore = "requires the GigaAM model (~225 MB INT8); ~30s"]
-#[tokio::test]
-async fn test_transcribe_pool_timeout_records_metrics() {
-    let md = common::model_dir();
-    let (port, metrics_port, shutdown) = common::start_server_with_metrics(&md).await;
-
-    // Saturate the default-size pool (2) with held WebSocket sessions.
+// Hold both sessions until checkout expires. Verify the HTTP response and
+// dedicated metrics endpoint for both regular and streaming transcription.
+async fn check_pool_timeout(path: &str) {
+    let (port, metrics, shutdown) = common::start_server_with_metrics(&common::model_dir()).await;
     let mut held = Vec::new();
     for _ in 0..2 {
-        let (sink, stream, _ready) = common::ws_connect(port).await;
-        held.push((sink, stream));
+        held.push(common::ws_connect(port).await);
     }
-
-    let wav = common::generate_wav(1, 16000);
     let client = reqwest::Client::new();
-    let resp = tokio::time::timeout(
-        Duration::from_secs(40),
-        client
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
-            .body(wav)
-            .send(),
-    )
-    .await
-    .expect("request returned before the test timeout")
-    .expect("http request");
-    assert_eq!(resp.status().as_u16(), 503, "expected pool-timeout 503");
-
-    // The pool-timeout counter should now be exposed on the metrics port.
-    let metrics = reqwest::get(format!("http://127.0.0.1:{metrics_port}/metrics"))
+    let url = format!("http://127.0.0.1:{port}/v1/{path}");
+    let request = client.post(url).body(common::generate_wav(1, 16000));
+    let response = tokio::time::timeout(Duration::from_secs(40), request.send())
         .await
-        .expect("metrics request")
+        .expect("checkout timeout response")
+        .expect("http request");
+    assert_eq!(response.status(), 503, "{path}");
+    let text = reqwest::get(format!("http://127.0.0.1:{metrics}/metrics"))
+        .await
+        .unwrap()
         .text()
         .await
-        .expect("metrics body");
+        .unwrap();
     assert!(
-        metrics.contains("gigastt_pool_timeouts_total"),
-        "metrics should expose the pool-timeout counter"
+        text.lines()
+            .any(|line| line == "gigastt_pool_timeouts_total 1"),
+        "{text}"
     );
-
-    // Release the held sessions.
-    let stop = serde_json::to_string(&serde_json::json!({"type": "stop"})).unwrap();
-    for (mut sink, mut stream) in held {
-        let _ = sink.send(Message::Text(stop.clone().into())).await;
-        let _ = tokio::time::timeout(Duration::from_secs(5), {
-            use futures_util::StreamExt;
-            stream.next()
-        })
-        .await;
+    for (mut sink, mut stream, _) in held {
+        use futures_util::StreamExt;
+        let _ = sink.send(Message::text(r#"{"type":"stop"}"#)).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
     }
     let _ = shutdown.send(());
 }
 
-/// Same pool-timeout path for the SSE handler: a saturated pool makes
-/// `transcribe_stream` time out at checkout and record the metric. ~30 s.
+#[ignore = "requires the GigaAM model (~225 MB INT8); ~30s"]
+#[tokio::test]
+async fn test_transcribe_pool_timeout_records_metrics() {
+    check_pool_timeout("transcribe").await;
+}
+
 #[ignore = "requires the GigaAM model (~225 MB INT8); ~30s"]
 #[tokio::test]
 async fn test_sse_pool_timeout_records_metrics() {
-    let md = common::model_dir();
-    let (port, _metrics_port, shutdown) = common::start_server_with_metrics(&md).await;
-
-    let mut held = Vec::new();
-    for _ in 0..2 {
-        let (sink, stream, _ready) = common::ws_connect(port).await;
-        held.push((sink, stream));
-    }
-
-    let wav = common::generate_wav(1, 16000);
-    let client = reqwest::Client::new();
-    let resp = tokio::time::timeout(
-        Duration::from_secs(40),
-        client
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe/stream"))
-            .body(wav)
-            .send(),
-    )
-    .await
-    .expect("request returned before the test timeout")
-    .expect("http request");
-    assert_eq!(resp.status().as_u16(), 503, "expected SSE pool-timeout 503");
-
-    let stop = serde_json::to_string(&serde_json::json!({"type": "stop"})).unwrap();
-    for (mut sink, mut stream) in held {
-        let _ = sink.send(Message::Text(stop.clone().into())).await;
-        let _ = tokio::time::timeout(Duration::from_secs(5), {
-            use futures_util::StreamExt;
-            stream.next()
-        })
-        .await;
-    }
-    let _ = shutdown.send(());
+    check_pool_timeout("transcribe/stream").await;
 }

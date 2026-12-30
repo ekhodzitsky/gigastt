@@ -1,8 +1,4 @@
-//! Batch and watch-folder transcription helpers for the offline CLI.
-//!
-//! Model-free by design: the engine is injected as a [`TranscribeFn`] closure,
-//! so the traversal / rendering / retry / watch state machine is unit-tested
-//! without loading ONNX models.
+//! Offline batch and watch-folder transcription. Inject [`TranscribeFn`] for model-free tests.
 
 use anyhow::Context;
 use gigastt_core::export::{ExportFormat, RenderOpts};
@@ -20,9 +16,7 @@ pub use paths::{
 use storage::{Destinations, Directories};
 pub use watch::run_watch;
 
-/// Injectable transcription step: maps an audio file path to its result. The
-/// production closure checks out a pool triplet and calls
-/// `Engine::transcribe_file`; tests stub it out.
+/// Map an audio path to a transcript using the caller's engine or a test stub.
 pub type TranscribeFn = Arc<dyn Fn(PathBuf) -> anyhow::Result<TranscribeResult> + Send + Sync>;
 
 /// Shared knobs for one batch run.
@@ -31,11 +25,11 @@ pub struct BatchOptions {
     pub input_dir: PathBuf,
     /// Directory the rendered outputs are written into (created if absent).
     pub output_dir: PathBuf,
-    /// Formats rendered per input file (`{stem}.{ext}` per format).
+    /// At least one output format is required (`{stem}.{ext}` per format).
     pub formats: Vec<ExportFormat>,
     /// Subtitle / Markdown rendering options.
     pub render_opts: RenderOpts,
-    /// Optional directory successfully processed sources are moved into.
+    /// Archive for successful inputs. Must not equal or contain the input directory.
     pub move_to: Option<PathBuf>,
     /// Delete the source file after successful processing.
     pub delete_source: bool,
@@ -73,8 +67,7 @@ pub struct WatchOptions {
     pub batch: BatchOptions,
     /// Delay between directory scans.
     pub poll_interval: Duration,
-    /// Consecutive identical observations (size + mtime) required before a
-    /// file is considered fully written and scheduled.
+    /// Unchanged polls before scheduling. Only the producer knows when a file is complete.
     pub settle_polls: u32,
 }
 
@@ -88,9 +81,10 @@ struct ProcessCtx {
 }
 
 impl ProcessCtx {
-    fn prepare(opts: &BatchOptions, transcribe: TranscribeFn) -> anyhow::Result<Self> {
+    fn prepare(opts: &BatchOptions, root: &Path, transcribe: TranscribeFn) -> anyhow::Result<Self> {
+        paths::validate_formats(&opts.formats).map_err(anyhow::Error::msg)?;
         Ok(Self {
-            dirs: Directories::prepare(opts)?,
+            dirs: Directories::prepare(opts, root)?,
             formats: opts.formats.clone(),
             render_opts: opts.render_opts,
             delete_source: opts.delete_source,
@@ -108,12 +102,7 @@ impl ProcessCtx {
     }
 
     fn scan_inputs(&self) -> anyhow::Result<Vec<PathBuf>> {
-        let mut files = collect_audio_files(&self.dirs.input)?;
-        // Sources moved by earlier runs must not be picked up again.
-        if let Some(excluded) = &self.dirs.archive {
-            files.retain(|p| !p.starts_with(excluded));
-        }
-        Ok(files)
+        paths::collect_except(&self.dirs.input, self.dirs.archive.as_deref())
     }
 }
 
@@ -215,20 +204,13 @@ fn check_batch_destinations(files: &[PathBuf], ctx: &ProcessCtx) -> anyhow::Resu
 
 impl BatchSummary {
     fn record(&mut self, path: &Path, result: anyhow::Result<()>) {
-        match result {
-            Ok(()) => {
-                self.processed += 1;
-                tracing::info!(
-                    processed = self.processed,
-                    failed = self.failed,
-                    "done {}",
-                    path.display()
-                );
-            }
-            Err(e) => {
-                self.failed += 1;
-                tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
-            }
+        if let Err(e) = result {
+            self.failed += 1;
+            tracing::warn!(error = %format!("{e:#}"), "failed {}", path.display());
+        } else {
+            self.processed += 1;
+            let (processed, failed) = (self.processed, self.failed);
+            tracing::info!(processed, failed, "done {}", path.display());
         }
     }
 }
@@ -241,7 +223,7 @@ pub async fn run_batch(
     transcribe: TranscribeFn,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<BatchSummary> {
-    let ctx = Arc::new(ProcessCtx::prepare(opts, transcribe)?);
+    let ctx = Arc::new(ProcessCtx::prepare(opts, &opts.input_dir, transcribe)?);
     let files = ctx.scan_inputs()?;
     if files.is_empty() {
         tracing::info!("no audio files found in {}", ctx.dirs.input.display());
@@ -275,8 +257,7 @@ pub async fn run_batch(
     Ok(summary)
 }
 
-/// A file observation: size and modification time. Identical signatures across
-/// `settle_polls` consecutive scans mean the writer is done.
+/// Detect changes between observation, inference and publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FileSignature {
     len: u64,

@@ -77,23 +77,18 @@ pub(super) async fn run() -> anyhow::Result<()> {
 }
 
 fn init_logging(cli: &Cli) -> anyhow::Result<()> {
-    // NDJSON download progress owns stdout: in `--progress=json` mode the
-    // tracing writer moves to stderr so stdout carries nothing but event
-    // lines (the default writer is stdout).
-    let json_progress = matches!(
-        &cli.command,
-        Commands::Download(args) if args.progress == ProgressMode::Json
-    );
-
+    let stdout_reserved = match &cli.command {
+        Commands::Download(args) => args.progress == ProgressMode::Json,
+        Commands::Transcribe(args) => args.output.is_none(),
+        _ => false,
+    };
     let directive = format!("gigastt={}", cli.log_level);
     let filter = EnvFilter::from_default_env().add_directive(directive.parse()?);
-    if json_progress {
-        tracing_subscriber::fmt()
-            .with_env_filter(filter)
-            .with_writer(std::io::stderr)
-            .init();
+    let logger = tracing_subscriber::fmt().with_env_filter(filter);
+    if stdout_reserved {
+        logger.with_writer(std::io::stderr).init();
     } else {
-        tracing_subscriber::fmt().with_env_filter(filter).init();
+        logger.init();
     }
     Ok(())
 }

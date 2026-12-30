@@ -6,16 +6,12 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
+use super::error::{api_error, api_pool_closed_error};
 use super::state::AppState;
 
-/// Whether the reload endpoint should accept a request from `peer`.
-///
-/// Model reload is an administrative, machine-local action: it must stay
-/// reachable only from the loopback interface even under `--bind-all` /
-/// `--cors-allow-any`, which would otherwise widen `origin_middleware` (the only
-/// other gate). Pure so the loopback decision can be unit-tested without a model
-/// or a live socket.
+/// Keep model reload local even with `--bind-all` or `--cors-allow-any`.
 pub(super) fn peer_is_loopback(peer: &std::net::SocketAddr) -> bool {
     peer.ip().is_loopback()
 }
@@ -32,18 +28,20 @@ pub struct ReloadQuery {
     pub soft: bool,
 }
 
-/// Wait until `arc` is the only strong reference left (or `timeout` elapses).
-/// Used by soft reload so warmup runs after the previous engine has been freed
-/// when no in-flight sessions hold it.
-fn wait_for_unique_arc<T>(arc: &Arc<T>, timeout: Duration) -> bool {
-    let start = Instant::now();
-    while Arc::strong_count(arc) > 1 {
-        if start.elapsed() >= timeout {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    true
+type ReloadGuard = Arc<tokio::sync::OwnedMutexGuard<()>>;
+
+// A dropped HTTP handler cannot cancel native work. Hold the lock in both
+// places so no second build can overlap a build, soft drain or warmup.
+async fn blocking<T: Send + 'static>(
+    guard: &ReloadGuard,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let guard = guard.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        work()
+    })
+    .await
 }
 
 /// POST /v1/admin/reload — rebuild the inference engine from the boot recipe and
@@ -65,93 +63,62 @@ pub async fn reload(
     Query(query): Query<ReloadQuery>,
     State(state): State<Arc<AppState>>,
 ) -> Response {
-    // Gotcha #2: enforce loopback here so reload stays local even when
-    // `origin_middleware` has been widened by `--bind-all` / `--cors-allow-any`
-    // or a caller omits the Origin header.
     if !peer_is_loopback(&peer) {
         tracing::warn!(peer = %peer, "Rejecting non-loopback model reload request");
-        return (
+        return api_error(
             StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "Model reload is only available from loopback",
-                "code": "loopback_only",
-            })),
+            "Model reload is only available from loopback",
+            "loopback_only",
         )
-            .into_response();
+        .into_response();
     }
 
     let Some(builder) = state.engine_builder.clone() else {
-        return (
+        return api_error(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "error": "Model reload is not available on this server",
-                "code": "reload_unsupported",
-            })),
+            "Model reload is not available on this server",
+            "reload_unsupported",
         )
-            .into_response();
+        .into_response();
     };
 
-    // Serialize reloads: the loser of the race gets 409 rather than queueing, so
-    // an operator hammering the endpoint can't stack up concurrent rebuilds.
-    let _reload_guard = match state.reload_lock.try_lock() {
-        Ok(guard) => guard,
-        Err(_) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({
-                    "error": "A model reload is already in progress",
-                    "code": "reload_in_progress",
-                })),
-            )
-                .into_response();
-        }
+    if state.shutdown.is_cancelled() {
+        return api_pool_closed_error().into_response();
+    }
+    let Ok(guard) = state.reload_lock.clone().try_lock_owned() else {
+        return api_error(
+            StatusCode::CONFLICT,
+            "A model reload is already in progress",
+            "reload_in_progress",
+        )
+        .into_response();
     };
 
-    tracing::info!(
-        peer = %peer,
-        soft = query.soft,
-        "Model reload requested — rebuilding engine"
-    );
+    let guard = Arc::new(guard);
+    tracing::info!(%peer, soft = query.soft, "Rebuilding engine");
 
-    // Build the new engine off the request path (ONNX session load is blocking).
-    let build = tokio::task::spawn_blocking(move || builder()).await;
-
-    let new_engine = match build {
-        Ok(Ok(engine)) => engine,
-        Ok(Err(e)) => {
-            // Keep the old engine untouched. Log the detail, return a sanitized
-            // message (no path / model leakage) matching the internal-error policy.
+    let built = blocking(&guard, move || builder()).await;
+    let new_engine = match built.unwrap_or_else(|e| Err(e.into())) {
+        Ok(engine) => engine,
+        Err(e) => {
+            // Log details locally without exposing model paths in the response.
             tracing::error!("Model reload build failed: {e:#}");
-            return (
+            return api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "Model reload failed; the previous model is still serving",
-                    "code": "reload_failed",
-                })),
+                "Model reload failed; the previous model is still serving",
+                "reload_failed",
             )
-                .into_response();
-        }
-        Err(join_err) => {
-            tracing::error!("Model reload build task panicked: {join_err}");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({
-                    "error": "Model reload failed; the previous model is still serving",
-                    "code": "reload_failed",
-                })),
-            )
-                .into_response();
+            .into_response();
         }
     };
 
     let variant = new_engine.variant();
     let encoder = if new_engine.is_int8() { "int8" } else { "fp32" };
 
-    // Pin the previous engine so soft mode can wait for in-flight holders to
-    // release it after ArcSwap no longer references it.
-    let previous = state.engine.load_full();
-    let new_arc = Arc::new(new_engine);
-    state.engine.store(new_arc.clone());
+    let live = Arc::new(new_engine);
+    let Some(previous) = state.publish(&live) else {
+        return api_pool_closed_error().into_response();
+    };
     tracing::info!(
         variant = variant.as_str(),
         encoder,
@@ -159,31 +126,13 @@ pub async fn reload(
         "Model reloaded and swapped (warmup next)"
     );
 
-    let soft = query.soft;
-    let soft_drained = tokio::task::spawn_blocking(move || {
-        if soft {
-            let ok = wait_for_unique_arc(&previous, Duration::from_secs(5));
-            if !ok {
-                tracing::warn!(
-                    holders = Arc::strong_count(&previous),
-                    "soft reload: previous engine still held after 5s; warming anyway"
-                );
-            }
-            ok
-        } else {
-            drop(previous);
-            true
-        }
-    })
-    .await
-    .unwrap_or(true);
-
-    // Warm the live engine after swap (and after soft drain when requested).
-    // A warmup failure is non-fatal (mirrors boot): the engine already fell
-    // back to CPU internally when needed.
-    let warm_arc = new_arc.clone();
-    if let Err(join_err) = tokio::task::spawn_blocking(move || {
-        if let Err(e) = warm_arc.warmup() {
+    let timeout = query.soft.then_some(Duration::from_secs(5));
+    let shutdown = state.shutdown.clone();
+    let soft_drained = drain_previous(previous, timeout, &guard, shutdown.clone()).await;
+    if let Err(join_err) = blocking(&guard, move || {
+        if !shutdown.is_cancelled()
+            && let Err(e) = live.warmup()
+        {
             tracing::warn!("Reloaded engine warmup failed (already serving): {e:#}");
         }
     })
@@ -206,20 +155,38 @@ pub async fn reload(
         .into_response()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_wait_for_unique_arc_already_unique() {
-        let a = Arc::new(7u32);
-        assert!(wait_for_unique_arc(&a, Duration::from_millis(50)));
-    }
-
-    #[test]
-    fn test_wait_for_unique_arc_timeout_when_shared() {
-        let a = Arc::new(7u32);
-        let _b = Arc::clone(&a);
-        assert!(!wait_for_unique_arc(&a, Duration::from_millis(30)));
-    }
+async fn drain_previous<T: Send + Sync + 'static>(
+    previous: Arc<T>,
+    timeout: Option<Duration>,
+    guard: &ReloadGuard,
+    shutdown: CancellationToken,
+) -> bool {
+    blocking(guard, move || {
+        let Some(timeout) = timeout else { return true };
+        let start = Instant::now();
+        while Arc::strong_count(&previous) > 1 {
+            if shutdown.is_cancelled() {
+                return false;
+            }
+            if start.elapsed() >= timeout {
+                let holders = Arc::strong_count(&previous);
+                tracing::warn!(
+                    holders,
+                    ?timeout,
+                    "Previous engine still held; warming anyway"
+                );
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    })
+    .await
+    .unwrap_or_else(|err| {
+        tracing::error!(%err, ?timeout, "Previous engine release task failed; warming anyway");
+        timeout.is_none()
+    })
 }
+
+#[cfg(test)]
+mod tests;

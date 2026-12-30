@@ -8,18 +8,11 @@ use tokio_tungstenite::tungstenite::Message;
 
 async fn spawn_mock_server() -> (u16, tokio::sync::oneshot::Sender<()>, tempfile::TempDir) {
     let (engine, tmp) = mock_engine();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let config = ServerConfig::local(port);
-    tokio::spawn(async move {
-        run_with_config_listener(engine, config, Some(shutdown_rx), listener)
-            .await
-            .expect("server");
-    });
+    let (port, shutdown_tx, server) = start_ws_server(engine).await;
     for _ in 0..100 {
+        if server.is_finished() {
+            panic!("mock server exited before readiness: {:?}", server.await);
+        }
         if reqwest::get(format!("http://127.0.0.1:{port}/health"))
             .await
             .map(|r| r.status().is_success())
@@ -40,22 +33,20 @@ async fn test_live_ws_invalid_commit_policy_keeps_session_usable() {
         .unwrap();
     let (mut sink, mut stream) = ws.split();
     assert_eq!(next_json(&mut stream).await["type"], "ready");
-    sink.send(Message::Text(
-        serde_json::json!({"type":"configure","commit_policy":"unknown"})
-            .to_string()
-            .into(),
-    ))
-    .await
-    .unwrap();
-    assert_eq!(
-        next_json(&mut stream).await["code"],
-        "invalid_commit_policy"
-    );
-    sink.send(Message::Text(
-        serde_json::json!({"type":"stop"}).to_string().into(),
-    ))
-    .await
-    .unwrap();
+    let both_invalid = r#"{"type":"configure","endpoint_silence_ms":0,"commit_policy":"unknown"}"#;
+    let bad_policy = r#"{"type":"configure","commit_policy":"unknown"}"#;
+    for (request, expected) in [
+        (both_invalid, "invalid_endpoint_silence_ms"),
+        (bad_policy, "invalid_commit_policy"),
+    ] {
+        sink.send(Message::Text(request.into())).await.unwrap();
+        let error = next_json(&mut stream).await;
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], expected);
+    }
+    sink.send(Message::Text(r#"{"type":"stop"}"#.into()))
+        .await
+        .unwrap();
     let final_ = next_json(&mut stream).await;
     assert_eq!(final_["type"], "final");
     assert_eq!(final_["committed"], "");
@@ -178,8 +169,50 @@ where
         .expect("timeout")
         .expect("eof")
         .expect("ws err");
+    assert!(msg.is_text(), "expected a JSON text frame");
     let text = msg.into_text().expect("text");
     serde_json::from_str(&text).unwrap_or_else(|_| panic!("json: {text}"))
+}
+
+async fn start_ws_server(
+    engine: gigastt_core::inference::Engine,
+) -> (
+    u16,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let serve = run_with_config_listener(engine, ServerConfig::local(port), Some(rx), listener);
+    (port, tx, tokio::spawn(serve))
+}
+
+#[tokio::test]
+async fn test_mixed_configure_errors_keep_wire_order_and_allow_replacement() {
+    let (engine, _dir) = mock_engine();
+    let (port, tx, server) = start_ws_server(engine).await;
+    let url = format!("ws://127.0.0.1:{port}/v1/ws");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let bad = r#"{"type":"configure","sample_rate":7000,"endpoint_mode":"bad","min_silence_ms":800}"#;
+        let good = r#"{"type":"configure","sample_rate":16000,"endpoint_mode":"manual","commit_policy":"auto"}"#;
+        ws.send(Message::text(bad)).await.unwrap();
+        ws.send(Message::text(good)).await.unwrap();
+        ws.send(Message::Binary(vec![0].into())).await.unwrap();
+        ws.send(Message::text(bad)).await.unwrap();
+        ws.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
+        for expected in ["ready", "invalid_sample_rate", "invalid_endpoint_mode", "configure_too_late", "final"] {
+            let value = next_json(&mut ws).await;
+            assert_eq!(value.get("code").unwrap_or(&value["type"]), expected);
+        }
+        let Message::Close(Some(frame)) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected a single Final followed by Close");
+        };
+        assert_eq!(u16::from(frame.code), 1000);
+        tx.send(()).unwrap();
+        server.await.unwrap().unwrap();
+    }).await.unwrap();
 }
 
 #[tokio::test]
@@ -196,31 +229,16 @@ async fn test_live_ws_tail_error_preserves_partial_without_final() {
                     Box::new(factory.clone()),
                 )
                 .unwrap();
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let port = listener.local_addr().unwrap().port();
-                let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-                let server = tokio::spawn(run_with_config_listener(
-                    engine,
-                    ServerConfig::local(port),
-                    Some(shutdown_rx),
-                    listener,
-                ));
+                let (port, shutdown_tx, server) = start_ws_server(engine).await;
                 let (mut ws, _) =
                     tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
                         .await
                         .unwrap();
-                assert!(matches!(
-                    ws.next().await.unwrap().unwrap(),
-                    Message::Text(_)
-                ));
+                assert_eq!(next_json(&mut ws).await["type"], "ready");
                 factory.arm(if prior { 2 } else { 1 });
-                ws.send(Message::Text(
-                    serde_json::json!({"type":"configure","sample_rate":16000})
-                        .to_string()
-                        .into(),
-                ))
-                .await
-                .unwrap();
+                ws.send(Message::text(r#"{"type":"configure","sample_rate":16000}"#))
+                    .await
+                    .unwrap();
                 if prior {
                     ws.send(Message::Binary(vec![0; 32_000].into()))
                         .await
@@ -229,11 +247,7 @@ async fn test_live_ws_tail_error_preserves_partial_without_final() {
                 ws.send(Message::Binary(vec![0; 3_200].into()))
                     .await
                     .unwrap();
-                ws.send(Message::Text(
-                    serde_json::json!({"type":"stop"}).to_string().into(),
-                ))
-                .await
-                .unwrap();
+                ws.send(Message::text(r#"{"type":"stop"}"#)).await.unwrap();
                 let mut saw_error = false;
                 let mut saw_partial = false;
                 loop {
@@ -315,16 +329,7 @@ async fn assert_successful_stop_closes_normally(with_audio: bool) {
     let engine =
         gigastt_core::test_support::load_rnnt_engine_with_factory(tmp.path(), 1, Box::new(factory))
             .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(run_with_config_listener(
-        engine,
-        ServerConfig::local(port),
-        Some(shutdown_rx),
-        listener,
-    ));
-
+    let (port, shutdown, server) = start_ws_server(engine).await;
     tokio::time::timeout(Duration::from_secs(10), async {
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/v1/ws"))
             .await

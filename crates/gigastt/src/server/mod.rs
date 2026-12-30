@@ -3,7 +3,9 @@
 //! Single port serves both REST API (health, transcribe, SSE) and WebSocket.
 
 mod bootstrap;
+mod checkout;
 pub mod config;
+mod file_input;
 mod file_transcribe;
 pub mod http;
 pub mod jobs;
@@ -61,23 +63,13 @@ pub async fn run_with_shutdown(
     host: &str,
     shutdown: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> Result<()> {
-    let config = ServerConfig {
-        port,
-        host: host.to_string(),
-        origin_policy: OriginPolicy::loopback_only(),
-        limits: RuntimeLimits::default(),
-        metrics_enabled: false,
-        metrics_listen: config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        batch_pool_size: 0,
-    };
+    let config = ServerConfig::for_bind(host, port);
     run_with_config(engine, config, shutdown).await
 }
 
 mod listen;
 pub use listen::{
-    run_with_config, run_with_config_listener, run_with_config_listener_reloadable,
+    ServerStartup, run_with_config, run_with_config_listener, run_with_config_listener_reloadable,
     run_with_config_loading, run_with_config_loading_reloadable,
     run_with_config_loading_reloadable_and_job_context,
 };

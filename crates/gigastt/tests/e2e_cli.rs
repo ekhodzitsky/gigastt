@@ -1,10 +1,6 @@
 //! End-to-end CLI tests: drive the actual `gigastt` binary as a subprocess.
 //!
-//! The e2e_rest / e2e_ws suites exercise the server through the *library*
-//! (`run_with_config_listener`), which bypasses `main()` and the CLI command
-//! dispatch entirely. These tests close that gap by spawning the built binary
-//! via `CARGO_BIN_EXE_gigastt` and asserting on exit status / output, so the
-//! command handlers run through their real entry points.
+//! Exercise `main` and CLI dispatch via `CARGO_BIN_EXE_gigastt`.
 //!
 //! Help / version / arg-validation / quantize overwrite tests need no model.
 //! Transcribe / serve tests are `#[ignore]` (require the GigaAM INT8 model
@@ -14,6 +10,8 @@
 mod common;
 #[path = "e2e_cli/download_manifest.rs"]
 mod download_manifest;
+#[path = "e2e_cli/output.rs"]
+mod output;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,9 +25,8 @@ fn bin() -> &'static str {
 /// Real speech fixture shipped with the gigastt crate.
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/golos_00.wav");
 
-/// Grab a free TCP port by binding to :0 and immediately releasing it.
-/// A small TOCTOU window, acceptable for a test that hands the port to a
-/// freshly-spawned child.
+/// Bind to port zero, then release it just before starting the child.
+/// Another process can still claim it in between.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -138,163 +135,135 @@ fn cli_serve_non_loopback_without_bind_all_fails() {
     );
 }
 
-// ─── model-gated: transcribe ────────────────────────────────────────────────
+fn transcribe_command(file: &str) -> Command {
+    let mut cmd = Command::new(bin());
+    cmd.env_remove("GIGASTT_OUTPUT")
+        .env_remove("GIGASTT_STEREO_SPEAKERS")
+        .env_remove("GIGASTT_FORMAT")
+        .args(["transcribe", file, "--model-dir", &common::model_dir()])
+        .args(["--punctuation", "off", "--itn", "off"]);
+    cmd
+}
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_to_stdout_txt() {
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        !out.stdout.is_empty(),
-        "transcribe should print text to stdout"
-    );
+    let out = transcribe_command(FIXTURE).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(!text.trim().is_empty());
+}
+
+#[ignore = "requires the GigaAM model (~225 MB INT8)"]
+#[test]
+fn test_transcribe_closed_stdout_reports_write_error() {
+    output::expect_closed_stdout_error(transcribe_command(FIXTURE));
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_json_stdout() {
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--log-level",
-            "error",
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "json",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe json failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    // `--log-level error` keeps stdout clean; slice from the first `{` so any
-    // stray line can't break the parse.
-    let body = String::from_utf8_lossy(&out.stdout);
-    let json = &body[body.find('{').expect("json object on stdout")..];
-    let parsed: serde_json::Value =
-        serde_json::from_str(json.trim()).expect("json output should be valid JSON");
-    assert!(
-        parsed.get("text").is_some(),
-        "json should carry a text field"
-    );
+    for stereo in [false, true] {
+        let mut cmd = transcribe_command(FIXTURE);
+        if stereo {
+            cmd.arg("--stereo-speakers");
+        }
+        let out = cmd.args(["--format", "json"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(!parsed["text"].as_str().unwrap().is_empty());
+        if stereo {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("falling back to mono"));
+        }
+    }
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_to_file_srt_with_hotwords() {
-    let md = common::model_dir();
     let tmp = tempfile::tempdir().unwrap();
-    // Exercise parse_hotwords_file: a plain phrase, a weighted phrase, a comment
-    // and a blank line (the latter two must be ignored).
+    // Plain and weighted phrases, plus an ignored comment and blank line.
     let hw = tmp.path().join("hotwords.txt");
     std::fs::write(&hw, "гигачат\nсбербанк\t8.0\n# comment\n\n").unwrap();
     let outp = tmp.path().join("out.srt");
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "srt",
-            "-o",
-            outp.to_str().unwrap(),
-            "--hotwords-file",
-            hw.to_str().unwrap(),
-            "--hotwords-default",
-            "--hotwords-boost",
-            "6.0",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "transcribe srt failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let mut cmd = transcribe_command(FIXTURE);
+    cmd.args(["--format", "srt", "--hotwords-file"])
+        .arg(&hw)
+        .args(["--hotwords-default", "--hotwords-boost", "6.0"]);
+    let stdout = cmd.output().unwrap();
+    assert!(stdout.status.success(), "{stdout:?}");
+    let out = cmd.arg("-o").arg(&outp).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
     let body = std::fs::read_to_string(&outp).expect("srt output file");
     assert!(!body.trim().is_empty(), "srt file should not be empty");
+    let expected = String::from_utf8(stdout.stdout).unwrap();
+    assert_eq!(expected.trim_end(), body.trim_end());
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
-#[test]
-fn cli_transcribe_missing_file_fails() {
-    let md = common::model_dir();
+fn assert_preflight_error(args: &[&str], exit: i32, expected: &[&str]) {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("output.txt");
+    std::fs::write(&output, "keep").unwrap();
+    std::fs::write(tmp.path().join("empty.wav"), []).unwrap();
+    std::fs::create_dir_all(tmp.path().join("audio/.ready")).unwrap();
     let out = Command::new(bin())
-        .args([
-            "transcribe",
-            "/no/such/file.wav",
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
+        .current_dir(tmp.path())
+        .env_remove("GIGASTT_SAMPLE_RATE")
+        .env_remove("GIGASTT_CODEC")
+        .arg("--offline")
+        .args(args)
+        .args(["--model-dir=models", "--punctuation=off", "--itn=off"])
         .output()
-        .expect("run");
-    assert!(
-        !out.status.success(),
-        "transcribing a missing file must fail"
-    );
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(exit), "{stderr}");
+    assert!(expected.iter().all(|s| stderr.contains(s)), "{stderr}");
+    assert!(!tmp.path().join("models").exists());
+    assert!(!tmp.path().join("out").exists());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "keep");
 }
 
-#[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
-fn cli_transcribe_bad_format_fails() {
-    // The format string is validated after a successful decode, so the model
-    // must load first — hence model-gated.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            FIXTURE,
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-            "--format",
-            "bogus",
-        ])
-        .output()
-        .expect("run");
-    assert!(!out.status.success(), "an unknown export format must fail");
+fn test_transcribe_invalid_paths_fail_before_model_setup() {
+    assert_preflight_error(&["transcribe", "no.wav"], 1, &["Cannot access", "no.wav"]);
+    assert_preflight_error(&["transcribe", "audio"], 1, &["is a directory", "audio"]);
+    let mut args = vec!["transcribe", "empty.wav", "-o", "output.txt"];
+    assert_preflight_error(&args, 1, &["empty.wav is empty"]);
+    args.extend(["--codec=pcmu", "--sample-rate=8000"]);
+    assert_preflight_error(&args, 1, &["empty.wav is empty"]);
+    args.push("--format=bogus");
+    assert_preflight_error(&args, 1, &["unsupported export format"]);
+    for path in ["audio", "out/", "out/t.txt", "output.txt/t.txt"] {
+        let args = ["transcribe", FIXTURE, "--output", path];
+        assert_preflight_error(&args, 1, &["--output", path]);
+    }
+    for archive in ["audio", ".", "audio/.."] {
+        let args = ["transcribe-batch", "audio", "out", "--move-to", archive];
+        assert_preflight_error(&args, 1, &["--move-to must not equal or contain"]);
+    }
+    for cmd in ["transcribe-batch", "watch"] {
+        for input in ["missing", "output.txt"] {
+            let reason = ["failed to read directory", input];
+            assert_preflight_error(&[cmd, input, "out"], 1, &reason);
+        }
+        for dest in ["output.txt", "output.txt/sub"] {
+            let reason = ["expected a directory", dest];
+            assert_preflight_error(&[cmd, "audio", dest], 1, &reason);
+            assert_preflight_error(&[cmd, "audio", "out", "--move-to", dest], 1, &reason);
+        }
+    }
 }
 
-// ─── no-model: quantize overwrite protection ────────────────────────────────
+#[test]
+fn test_transcribe_rejects_bad_format_before_model_setup() {
+    let reason = "unsupported export format: bogus";
+    let args = ["transcribe", FIXTURE, "--format=bogus", "-o", "output.txt"];
+    assert_preflight_error(&args, 1, &[reason]);
+    for cmd in ["transcribe-batch", "watch"] {
+        assert_preflight_error(&[cmd, "audio", "out", "-f", "txt,bogus"], 1, &[reason]);
+    }
+}
 
 #[cfg(feature = "quantize")]
 #[test]
@@ -603,168 +572,95 @@ fn cli_download_json_error_event_and_exit_code_are_consistent() {
 
 // ─── no-model: air-gapped mode (GIGASTT_OFFLINE / --offline) ────────────────
 
-/// With the env var set and an empty model dir, download must fail fast with
-/// an instruction naming the missing file — not a network timeout. Hermetic:
-/// no model, no network (the guard fires before any connection attempt).
+fn assert_offline_download_error(command: &mut Command) {
+    #[cfg(feature = "diarization")]
+    command.arg("--skip-diarization");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let out = command
+        .arg("--model-dir")
+        .arg(tmp.path())
+        .args(["--model-variant", "rnnt"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let missing = tmp.path().join("v3_rnnt_encoder_int8.onnx");
+    assert!(stderr.contains("offline mode"), "{stderr}");
+    assert!(stderr.contains(missing.to_str().unwrap()), "{stderr}");
+}
+
 #[test]
 fn cli_download_offline_env_fails_fast_with_instruction() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let out = Command::new(bin())
-        .env("GIGASTT_OFFLINE", "1")
-        .args([
-            "download",
-            "--model-dir",
-            tmp.path().to_str().unwrap(),
-            "--model-variant",
-            "rnnt",
-            #[cfg(feature = "diarization")]
-            "--skip-diarization",
-        ])
-        .output()
-        .expect("run");
-    assert!(!out.status.success(), "offline download must fail");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("offline mode"),
-        "error must explain offline mode, got: {stderr}"
-    );
-    assert!(
-        stderr.contains(tmp.path().to_str().unwrap()),
-        "error must name where to place the file, got: {stderr}"
+    assert_offline_download_error(
+        Command::new(bin())
+            .env("GIGASTT_OFFLINE", "1")
+            .arg("download"),
     );
 }
 
-/// The --offline flag is equivalent to GIGASTT_OFFLINE=1.
 #[test]
 fn cli_download_offline_flag_fails_fast() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let out = Command::new(bin())
-        .env("GIGASTT_OFFLINE", "0")
-        .args([
-            "download",
-            "--offline",
-            "--model-dir",
-            tmp.path().to_str().unwrap(),
-            "--model-variant",
-            "rnnt",
-            #[cfg(feature = "diarization")]
-            "--skip-diarization",
-        ])
-        .output()
-        .expect("run");
-    assert!(!out.status.success(), "--offline download must fail");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("offline mode"),
-        "error must explain offline mode"
+    assert_offline_download_error(
+        Command::new(bin())
+            .env("GIGASTT_OFFLINE", "0")
+            .args(["download", "--offline"]),
     );
 }
 
-// ─── telephony codecs: G.722 WAV + raw streams via --codec ──────────────────
-
-/// Telephony transcodes of the golos_00 speech fixture ("шестьдесят тысяч
-/// тенге сколько будет стоить"), generated by
-/// scripts/fixtures/generate_telephony_fixtures.sh.
+/// golos_00 transcodes from scripts/fixtures/generate_telephony_fixtures.sh.
 const TELEPHONY_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/telephony");
 
-/// `transcribe --codec` without `--sample-rate` fails at argument parsing,
-/// before any model load — so this test needs no model.
 #[test]
-fn cli_transcribe_codec_without_sample_rate_fails() {
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            "call.ulaw",
-            "--codec",
-            "pcmu",
-            "--model-dir",
-            "/nonexistent",
-        ])
-        .output()
-        .expect("run");
+fn test_transcribe_codec_errors_precede_model_setup() {
+    for (codec, rate, exit, reason) in [
+        ("pcmu", None, 2, "sample-rate"),
+        ("other", Some("8000"), 1, "unsupported codec"),
+        ("g722", Some("44100"), 1, "g722 decodes to 16 kHz"),
+    ] {
+        let mut args = vec!["transcribe", FIXTURE, "--codec", codec];
+        if let Some(rate) = rate {
+            args.extend(["--sample-rate", rate]);
+        }
+        assert_preflight_error(&args, exit, &[reason]);
+    }
+}
+
+fn assert_fixture_transcript(file: &str, args: &[&str]) -> std::process::Output {
+    let out = transcribe_command(file).args(args).output().unwrap();
+    assert!(out.status.success(), "{file}: {out:?}");
+    let stdout = std::str::from_utf8(&out.stdout).unwrap().to_lowercase();
+    assert_eq!(stdout.lines().count(), 1, "{file}: {stdout}");
     assert!(
-        !out.status.success(),
-        "--codec without --sample-rate must fail at parse time"
+        ["шестьдесят", "тенге", "стоить"]
+            .iter()
+            .any(|kw| stdout.contains(kw)),
+        "{file} transcript must contain a reference keyword, got: {stdout}"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("sample-rate") || stderr.contains("sample_rate"),
-        "error must name the missing flag, got: {stderr}"
-    );
+    out
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_g722_wav() {
-    // G.722-in-WAV (format tag 0x0064/0x028F) is decoded by ryf
-    // through the ordinary file path — no flags needed.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech_g722.wav"),
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "G.722 WAV transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    assert!(
-        ["шестьдесят", "тенге", "стоить"]
-            .iter()
-            .any(|kw| stdout.contains(kw)),
-        "G.722 WAV transcript must contain a reference keyword, got: {stdout}"
-    );
+    assert_fixture_transcript(&format!("{TELEPHONY_DIR}/speech_g722.wav"), &[]);
 }
 
 #[ignore = "requires the GigaAM model (~225 MB INT8)"]
 #[test]
 fn cli_transcribe_raw_ulaw_with_codec_flags() {
-    // Headerless μ-law stream decoded via --codec/--sample-rate.
-    let md = common::model_dir();
-    let out = Command::new(bin())
-        .args([
-            "transcribe",
-            &format!("{TELEPHONY_DIR}/speech.ulaw"),
-            "--codec",
-            "pcmu",
-            "--sample-rate",
-            "8000",
-            "--model-dir",
-            &md,
-            "--punctuation",
-            "off",
-            "--itn",
-            "off",
-        ])
-        .output()
-        .expect("run");
-    assert!(
-        out.status.success(),
-        "raw μ-law transcribe failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-    assert!(
-        ["шестьдесят", "тенге", "стоить"]
-            .iter()
-            .any(|kw| stdout.contains(kw)),
-        "raw μ-law transcript must contain a reference keyword, got: {stdout}"
-    );
+    let file = format!("{TELEPHONY_DIR}/speech.ulaw");
+    let mut args = vec!["--codec", "pcmu", "--sample-rate", "8000"];
+    let plain = assert_fixture_transcript(&file, &args);
+    args.push("--stereo-speakers");
+    let stereo = assert_fixture_transcript(&file, &args);
+    assert_eq!(plain.stdout, stereo.stdout);
+    for (output, expected) in [(plain, 0), (stereo, 1)] {
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(log.matches("falling back to mono").count(), expected);
+    }
 }
 
-// ─── Opus: OGG/Opus and .opus files via the Opura fallback decoder ───────
-
-/// Opus transcodes of the golos_00 speech fixture ("шестьдесят тысяч
-/// тенге сколько будет стоить"), generated by
+/// Opus transcodes of the golos_00 speech fixture generated by
 /// scripts/fixtures/generate_opus_fixtures.sh.
 const OPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/opus");
 
@@ -773,32 +669,7 @@ const OPUS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/opus
 fn cli_transcribe_opus_files() {
     // OGG/Opus and .opus are decoded by the Opura fallback through the
     // ordinary file path — no flags needed.
-    let md = common::model_dir();
     for fixture in ["speech_16k.ogg", "speech_telegram.ogg", "speech.opus"] {
-        let out = Command::new(bin())
-            .args([
-                "transcribe",
-                &format!("{OPUS_DIR}/{fixture}"),
-                "--model-dir",
-                &md,
-                "--punctuation",
-                "off",
-                "--itn",
-                "off",
-            ])
-            .output()
-            .expect("run");
-        assert!(
-            out.status.success(),
-            "{fixture} transcribe failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        assert!(
-            ["шестьдесят", "тенге", "стоить"]
-                .iter()
-                .any(|kw| stdout.contains(kw)),
-            "{fixture} transcript must contain a reference keyword, got: {stdout}"
-        );
+        assert_fixture_transcript(&format!("{OPUS_DIR}/{fixture}"), &[]);
     }
 }

@@ -4,6 +4,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -20,10 +21,43 @@ pub(super) struct StreamWatchdog {
     phase: Mutex<(Phase, Instant)>,
     timed_out: CancellationToken,
     finished: CancellationToken,
+    abort: Arc<AtomicBool>,
+    cancel: CancellationToken,
+}
+
+/// Track the blocking producer after the HTTP handler returns. Keep the sender
+/// alive until completion so the response cannot observe EOF before a timeout.
+pub(super) fn spawn_stream<T: Send + 'static>(
+    state: &super::state::AppState,
+    seconds: u64,
+    tx: Sender<T>,
+    produce: impl FnOnce(&StreamWatchdog, &Sender<T>) + Send + 'static,
+) -> Arc<StreamWatchdog> {
+    let cancel = state.shutdown.child_token();
+    let (abort, finished) =
+        super::super::transcription_control::stream_abort(&tx, cancel.clone(), &state.tracker);
+    let watchdog = StreamWatchdog::start(state, seconds, abort, cancel);
+    let worker = watchdog.clone();
+    let span = tracing::Span::current();
+    state.tracker.spawn_blocking(move || {
+        let _completion = worker.completion();
+        let _finished = finished;
+        let _enter = span.enter();
+        produce(&worker, &tx);
+    });
+    watchdog
 }
 
 impl StreamWatchdog {
-    pub(super) fn start(
+    pub(super) fn abort_flag(&self) -> Arc<AtomicBool> {
+        self.abort.clone()
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    fn start(
         state: &super::state::AppState,
         seconds: u64,
         abort: Arc<AtomicBool>,
@@ -33,6 +67,8 @@ impl StreamWatchdog {
             phase: Mutex::new((Phase::Processing, Instant::now())),
             timed_out: CancellationToken::new(),
             finished: CancellationToken::new(),
+            abort,
+            cancel,
         });
         if seconds != 0 {
             let worker = watchdog.clone();
@@ -43,21 +79,10 @@ impl StreamWatchdog {
                     tokio::select! {
                         biased;
                         _ = worker.finished.cancelled() => return,
-                        _ = cancel.cancelled() => return,
+                        _ = worker.cancel.cancelled() => return,
                         _ = interval.tick() => {
-                            let expired = {
-                                let mut phase = worker.phase.lock();
-                                if phase.0 == Phase::Processing && phase.1.elapsed().as_secs() >= seconds {
-                                    phase.0 = Phase::TimedOut;
-                                    abort.store(true, Ordering::Relaxed);
-                                    // Publish under the arbitration lock so producer completion
-                                    // cannot close the queue before the timeout is observable.
-                                    worker.timed_out.cancel();
-                                    true
-                                } else { false }
-                            };
-                            if expired {
-                                cancel.cancel();
+                            if worker.expire(seconds) {
+                                worker.cancel.cancel();
                                 if let Some(metrics) = &metrics {
                                     metrics.counter_inc("gigastt_inference_timeouts_total", &[], 1);
                                 }
@@ -69,6 +94,18 @@ impl StreamWatchdog {
             });
         }
         watchdog
+    }
+
+    fn expire(&self, seconds: u64) -> bool {
+        let mut phase = self.phase.lock();
+        if phase.0 != Phase::Processing || phase.1.elapsed().as_secs() < seconds {
+            return false;
+        }
+        phase.0 = Phase::TimedOut;
+        self.abort.store(true, Ordering::Relaxed);
+        // Publish under the lock before the producer can close the queue.
+        self.timed_out.cancel();
+        true
     }
 
     pub(super) fn progress(&self) {
@@ -90,17 +127,11 @@ impl StreamWatchdog {
         }
     }
 
-    pub(super) fn completion(self: &Arc<Self>) -> Completion {
+    fn completion(self: &Arc<Self>) -> Completion {
         Completion(self.clone())
     }
 
-    pub(super) async fn send<T>(
-        &self,
-        tx: &tokio::sync::mpsc::Sender<T>,
-        item: T,
-        cancel: &CancellationToken,
-        abort: &AtomicBool,
-    ) -> bool {
+    pub(super) async fn send<T>(&self, tx: &Sender<T>, item: T) -> bool {
         let previous = {
             let mut phase = self.phase.lock();
             match phase.0 {
@@ -116,7 +147,7 @@ impl StreamWatchdog {
             watchdog: self,
             previous,
         };
-        super::stream::send_stream_item(tx, item, cancel, abort).await
+        super::stream::send_stream_item(tx, item, &self.cancel, &self.abort).await
     }
 
     /// No forwarding queue: preserve the endpoint's existing backpressure bound.
@@ -126,9 +157,8 @@ impl StreamWatchdog {
         rx: tokio::sync::mpsc::Receiver<T>,
         timeout_items: impl FnOnce() -> Vec<T> + Send + 'static,
     ) -> impl futures_util::Stream<Item = T> + Send {
-        let watchdog = self.clone();
         futures_util::stream::unfold(
-            (rx, watchdog, Some(timeout_items), Vec::new().into_iter()),
+            (rx, self, Some(timeout_items), Vec::new().into_iter()),
             |(mut rx, watchdog, mut timeout_items, mut pending)| async move {
                 if timeout_items.is_none() {
                     return pending
@@ -159,7 +189,7 @@ impl Drop for Sending<'_> {
         *self.watchdog.phase.lock() = (self.previous, Instant::now());
     }
 }
-pub(super) struct Completion(Arc<StreamWatchdog>);
+struct Completion(Arc<StreamWatchdog>);
 impl Drop for Completion {
     fn drop(&mut self) {
         let mut phase = self.0.phase.lock();
@@ -172,24 +202,10 @@ impl Drop for Completion {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{test_engine, test_state};
     use super::*;
     use futures_util::StreamExt;
     use std::time::Duration;
-
-    fn state() -> super::super::state::AppState {
-        super::super::state::AppState {
-            engine: super::super::tests::engine_swap(super::super::tests::test_engine()),
-            limits: Arc::new(arc_swap::ArcSwap::from_pointee(
-                crate::server::config::RuntimeLimits::default(),
-            )),
-            metrics_registry: None,
-            engine_builder: None,
-            reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-            shutdown: CancellationToken::new(),
-            tracker: tokio_util::task::TaskTracker::new(),
-            jobs: None,
-        }
-    }
 
     async fn advance(milliseconds: u64) {
         tokio::time::advance(Duration::from_millis(milliseconds)).await;
@@ -198,7 +214,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_terminal_success_prevents_timeout_after_final_is_queued() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -206,7 +222,7 @@ mod tests {
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         tokio::task::yield_now().await;
         assert!(watchdog.claim_finish());
-        assert!(watchdog.send(&tx, "final", &cancel, &abort).await);
+        assert!(watchdog.send(&tx, "final").await);
         advance(2000).await;
         assert!(!watchdog.timed_out.is_cancelled());
         assert!(!abort.load(Ordering::Relaxed));
@@ -220,7 +236,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_completed_progress_resets_deadline_and_timeout_rejects_late_success() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -237,7 +253,7 @@ mod tests {
         assert!(abort.load(Ordering::Relaxed));
         watchdog.progress();
         assert!(!watchdog.claim_finish());
-        assert!(!watchdog.send(&tx, "late final", &cancel, &abort).await);
+        assert!(!watchdog.send(&tx, "late final").await);
         let response = watchdog.response(rx, || vec!["timeout"]);
         futures_util::pin_mut!(response);
         assert_eq!(response.next().await, Some("timeout"));
@@ -248,7 +264,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_output_backpressure_suspends_inference_deadline_then_resumes() {
-        let state = state();
+        let state = test_state(test_engine());
         let abort = Arc::new(AtomicBool::new(false));
         let cancel = CancellationToken::new();
         let watchdog = StreamWatchdog::start(&state, 1, abort.clone(), cancel.clone());
@@ -257,9 +273,7 @@ mod tests {
         tx.try_send("first").unwrap();
         let sender = {
             let watchdog = watchdog.clone();
-            let abort = abort.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move { watchdog.send(&tx, "second", &cancel, &abort).await })
+            tokio::spawn(async move { watchdog.send(&tx, "second").await })
         };
         tokio::task::yield_now().await;
         assert!(watchdog.phase.lock().0 == Phase::Sending);
@@ -278,11 +292,25 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn test_disabled_watchdog_does_not_expire_processing() {
-        let state = state();
+        let engine = test_engine();
+        let state = test_state(engine.clone());
+        let peer = test_state(engine.clone());
+        assert!(Arc::ptr_eq(&state.engine.load_full(), &engine));
+        assert!(Arc::ptr_eq(&peer.engine.load_full(), &engine));
+        assert!(!Arc::ptr_eq(&state.engine, &peer.engine));
+        assert!(!Arc::ptr_eq(&state.limits, &peer.limits));
+        assert!(!Arc::ptr_eq(&state.reload_lock, &peer.reload_lock));
+
         let abort = Arc::new(AtomicBool::new(false));
-        let cancel = CancellationToken::new();
+        let cancel = state.shutdown.child_token();
         let watchdog = StreamWatchdog::start(&state, 0, abort.clone(), cancel.clone());
         let _complete = watchdog.completion();
+
+        // Stopping a server using the same engine must not cancel this stream.
+        peer.shutdown.cancel();
+        assert!(peer.tracker.close());
+        assert!(!state.tracker.is_closed());
+        assert!(!state.shutdown.is_cancelled());
         advance(3_600_000).await;
         assert!(!watchdog.timed_out.is_cancelled());
         assert!(!abort.load(Ordering::Relaxed));

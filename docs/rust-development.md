@@ -13,21 +13,45 @@ Compare the same workload and verify output equivalence before retaining a hint.
 
 - Prefer KISS, SOLID, DRY and YAGNI: small responsibilities, one owner for
   each rule, and no speculative extension points.
+- Review the whole call path. Remove helpers that only forward arguments
+  unless they preserve a contract or isolate a boundary. Keep new items private
+  until a caller needs wider visibility.
+- Justify new dependencies against the build and maintenance cost of the
+  alternatives. Use runtime settings for behavior within one build. Reserve
+  Cargo features for changes to compiled code or dependencies.
 - Prefer ordinary structs, enums, owned values, references at inputs, and
   straightforward loops, conditionals and match expressions. Use iterator
   chains only when clearer. Use generics, explicit lifetimes, trait objects,
   async and macros when they solve a concrete problem.
 - Validate external data at the boundary. Keep domain rules, orchestration,
   I/O and backend adapters separate. Preserve existing API and wire contracts.
-- Return Result or Option for expected failures; add context at operation
-  boundaries. Never unwrap or expect fallible production inputs. Tests may
+- Return `Result` or `Option` for expected failures. Add context at operation
+  boundaries. Keep `unwrap()` and `expect()` out of production paths. Tests may
   use assertions, unwrap and expect.
+- Handle failures where they affect the outcome. If an operation is best
+  effort, explain locally why ignoring its failure is safe. Scope lint
+  exceptions to the smallest affected item and supply `reason = "..."`.
+  In `gigastt`, Rust rejects unused must-use results and Clippy rejects
+  unexplained `#[allow]`, `todo!()` and `unimplemented!()`. Review explicit
+  discards such as `let _ = ...` separately.
 - Never add `unsafe`, including in FFI, macros, tests, benchmarks and tools.
   Keep legacy native operations isolated behind documented safe interfaces.
   Prefer a safe API or redesign the boundary when adding functionality.
 
 - Use Rust for independent project tooling. Python is restricted to concrete
   ML, data, and binding interoperability needs; see [Python scope](python-maintenance.md).
+
+## Session state and streaming costs
+
+Give each session or job one owner for state transitions and resource release.
+Keep the data needed to enforce a transition with the code that performs it.
+Define which errors permit further input and when cancellation releases a slot.
+
+Keep per-packet work and scratch space independent of previously published
+audio and text. Account separately for any history a response contract requires.
+Check input sizes before allocating, reuse buffers and review hot paths for
+repeated parsing or copying. Compare early and late packets in the same long
+stream when a change could make latency or memory grow with duration.
 
 ## 4-40-400 and crate size
 
@@ -71,6 +95,15 @@ production modules only declare test modules. Test behavior, invariants,
 failure paths and regressions. Do not weaken checks or acceptance baselines.
 Follow the existing [performance policy](performance-regressions.md) for
 inference changes.
+
+For recovery regressions, assert the specific failure and the resulting state.
+Check the next request can acquire released resources. When sessions share a
+pool, verify that a failing session leaves concurrent work intact. Derive
+expected results independently of the implementation under test.
+
+For explicitly requested model or benchmark runs, verify the expected case IDs
+and report expected, executed, skipped and failed counts. Treat an empty
+selection, missing inputs or skipped required cases as incomplete verification.
 
 Run from the repository root:
 

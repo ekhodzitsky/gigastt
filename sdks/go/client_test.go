@@ -169,6 +169,146 @@ func TestDialSendsConfigureAndReceivesReady(t *testing.T) {
 	<-c.Done()
 }
 
+func TestEndpointSilenceRejectsBeforeDial(t *testing.T) {
+	m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+		expectConfigure(t, conn)
+		writeJSON(t, conn, readyPayload())
+	})
+	var ready atomic.Int32
+	for _, ms := range []uint32{0, 39, 2001, ^uint32(0)} {
+		c, err := Dial(context.Background(), m.url, WithEndpointSilenceMS(ms),
+			WithReconnect(time.Millisecond, time.Millisecond, 2),
+			WithHandlers(Handlers{OnReady: func(Ready) { ready.Add(1) }}))
+		if c != nil {
+			c.Close()
+		}
+		var se *ServerError
+		if c != nil || !errors.As(err, &se) || se.Code != "invalid_endpoint_silence_ms" || se.RetryAfterMs != nil {
+			t.Errorf("silence %d: expected permanent configuration error, got %v", ms, err)
+		}
+	}
+	_, err := Dial(context.Background(), m.url, WithNativeV4("raw", 320), WithEndpointSilenceMS(0))
+	if err == nil || !strings.Contains(err.Error(), "incompatible native v4 configuration") {
+		t.Errorf("expected native configuration rejection, got %v", err)
+	}
+	if m.conns.Load() != 0 || ready.Load() != 0 {
+		t.Fatalf("connections=%d ready=%d", m.conns.Load(), ready.Load())
+	}
+}
+
+func TestEndpointSilenceWireValues(t *testing.T) {
+	configure := make(chan map[string]any, 1)
+	m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+		configure <- expectConfigure(t, conn)
+		writeJSON(t, conn, readyPayload())
+		_, _, _ = conn.ReadMessage()
+	})
+	for _, ms := range []uint32{0, 40, 41, 2000} {
+		opts := []Option{WithSampleRate(16000)}
+		version := ProtocolVersion
+		if ms != 0 {
+			opts = append(opts, WithEndpointSilenceMS(ms))
+			version = "1.3"
+		}
+		client, err := Dial(context.Background(), m.url, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		msg := waitFor(t, configure, "configure")
+		got, present := msg["endpoint_silence_ms"]
+		if present != (ms != 0) || present && got != float64(ms) ||
+			msg["sample_rate"] != float64(16000) || msg["protocol_version"] != version {
+			t.Errorf("silence %d: unexpected configure %v", ms, msg)
+		}
+	}
+}
+
+func TestUnsupportedRateRejectsHandshake(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		attempt int
+	}{{"initial", 1}, {"reconnect", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			disconnected := make(chan error, 1)
+			m := newMockServer(t, func(conn *websocket.Conn, n int) {
+				expectConfigure(t, conn)
+				r := readyPayload()
+				if n < tc.attempt {
+					writeJSON(t, conn, r)
+					return // Drop the connection and change rates on reconnect.
+				}
+				r["supported_rates"] = []int{48000}
+				writeJSON(t, conn, r)
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, err := conn.ReadMessage()
+				disconnected <- err
+			})
+			var ready atomic.Int32
+			closed := make(chan error, 1)
+			client, err := Dial(context.Background(), m.url, WithSampleRate(16000),
+				WithReconnect(time.Millisecond, time.Millisecond, 2),
+				WithHandlers(Handlers{
+					OnReady: func(Ready) { ready.Add(1) },
+					OnClose: func(err error) { closed <- err },
+				}))
+			if client != nil {
+				defer client.Close()
+			}
+			if tc.attempt == 2 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = waitFor(t, closed, "incompatible reconnect")
+			}
+			var se *ServerError
+			if !errors.As(err, &se) || se.Code != ErrCodeInvalidSampleRate || se.RetryAfterMs != nil {
+				t.Fatalf("expected permanent invalid_sample_rate, got %v", err)
+			}
+			if int(ready.Load()) != tc.attempt-1 || int(m.conns.Load()) != tc.attempt {
+				t.Fatalf("ready=%d connections=%d", ready.Load(), m.conns.Load())
+			}
+			err = waitFor(t, disconnected, "client disconnect")
+			var timeout interface{ Timeout() bool }
+			if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+				t.Fatalf("expected prompt client disconnect, got %v", err)
+			}
+		})
+	}
+}
+
+func TestLegacySampleRateCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		rate  uint32
+		rates []int
+	}{
+		{"default", 0, []int{48000}},
+		{"omitted", 22050, nil},
+		{"empty", 22050, []int{}},
+		{"custom", 22050, []int{48000, 22050}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newMockServer(t, func(conn *websocket.Conn, _ int) {
+				expectConfigure(t, conn)
+				r := readyPayload()
+				if tc.rates == nil {
+					delete(r, "supported_rates")
+				} else {
+					r["supported_rates"] = tc.rates
+				}
+				writeJSON(t, conn, r)
+				_, _, _ = conn.ReadMessage()
+			})
+			client, err := Dial(context.Background(), m.url, WithSampleRate(tc.rate))
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Close()
+		})
+	}
+}
+
 func TestPartialAndFinalDispatch(t *testing.T) {
 	m := newMockServer(t, func(conn *websocket.Conn, n int) {
 		expectConfigure(t, conn)
@@ -473,6 +613,60 @@ func TestUnknownFieldsIgnored(t *testing.T) {
 	}
 	_ = c.Close()
 	<-c.Done()
+}
+
+func TestCancelWhileWaitingForReady(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		attempt   int
+		lateReady bool
+	}{
+		{"initial", 1, false},
+		{"late_ready", 1, true},
+		{"reconnect", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var ready atomic.Int32
+			disconnected := make(chan error, 1)
+			m := newMockServer(t, func(conn *websocket.Conn, n int) {
+				expectConfigure(t, conn)
+				if n < tc.attempt {
+					writeJSON(t, conn, readyPayload())
+					return // Drop the first session to trigger reconnect.
+				}
+				cancel()
+				if tc.lateReady {
+					_ = conn.WriteJSON(readyPayload())
+				}
+				_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+				_, _, err := conn.ReadMessage()
+				disconnected <- err
+			})
+			client, err := Dial(ctx, m.url, WithDialTimeout(30*time.Second),
+				WithReconnect(time.Millisecond, time.Millisecond, 2),
+				WithHandlers(Handlers{OnReady: func(Ready) { ready.Add(1) }}))
+			if tc.attempt == 1 {
+				if !errors.Is(err, context.Canceled) || client != nil {
+					t.Fatalf("Dial returned client=%t, err=%v", client != nil, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitFor(t, client.Done(), "cancelled reconnect")
+			}
+			err = waitFor(t, disconnected, "socket close")
+			var timeout interface{ Timeout() bool }
+			if err == nil || (errors.As(err, &timeout) && timeout.Timeout()) {
+				t.Fatalf("expected prompt client disconnect, got %v", err)
+			}
+			if int(ready.Load()) != tc.attempt-1 || int(m.conns.Load()) != tc.attempt {
+				t.Fatalf("ready=%d connections=%d", ready.Load(), m.conns.Load())
+			}
+		})
+	}
 }
 
 func TestContextCancelDuringRetryBackoff(t *testing.T) {

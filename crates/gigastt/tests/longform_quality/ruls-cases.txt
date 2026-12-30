@@ -1,0 +1,14 @@
+poemi_02_pushkin 0075..0089
+poemi_02_pushkin 0104..0126
+poemi_02_pushkin 0130..0139
+poemi_03_pushkin 0006..0015
+poemi_03_pushkin 0020..0032
+poemi_04_pushkin 0000..0014
+poemi_04_pushkin 0053..0062
+poemi_05_pushkin 0116..0124
+poemi_08_pushkin 0068..0075
+poemi_09_pushkin 0017..0027
+poemi_15_pushkin 0013..0022
+poemi_15_pushkin 0035..0049
+poemi_15_pushkin 0162..0171
+poemi_27_pushkin 0045..0056

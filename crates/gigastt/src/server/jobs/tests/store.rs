@@ -1,15 +1,13 @@
 use super::*;
 
+fn upload(bytes: &'static [u8]) -> Job {
+    Job::queued(Bytes::from_static(bytes), ExportParams::default())
+}
+
 #[tokio::test]
 async fn test_in_memory_store_crud() {
     let store = InMemoryJobStore::new(test_limits());
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let id = store.create(upload(b"a")).await.unwrap();
     let job = store.get(&id).await.unwrap().unwrap();
     assert!(matches!(job.status, JobStatus::Queued));
     store
@@ -23,30 +21,22 @@ async fn test_in_memory_store_crud() {
 #[tokio::test]
 async fn test_store_fifo_order() {
     let store = InMemoryJobStore::new(test_limits());
-    let id1 = store
-        .create(Job::queued(
-            Bytes::from_static(b"1"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    let id2 = store
-        .create(Job::queued(
-            Bytes::from_static(b"2"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let mut first = store.on_enqueue();
+    let mut second = store.on_enqueue();
+    let mut third = store.on_enqueue();
+    assert_eq!(store.next_queued().await.unwrap(), None);
+    let job = || Job::queued(Bytes::new(), ExportParams::default());
+    let id1 = store.create(job()).await.unwrap();
+    let id2 = store.create(job()).await.unwrap();
+    assert!(futures_util::poll!(&mut first).is_ready());
+    assert!(futures_util::poll!(&mut third).is_pending());
+    assert!(futures_util::poll!(&mut second).is_ready());
     assert_eq!(store.next_queued().await.unwrap(), Some(id1.clone()));
-    // id1 is still queued in the store; next_queued returned it but did not
-    // change its status. Simulate another worker trying to pop while id1
-    // is still queued: it should see id1 again because status is still Queued.
-    // Mark id1 processing and then next should be id2.
-    store
-        .update(&id1, Box::new(|j| j.status = JobStatus::Processing))
-        .await
-        .unwrap();
+    store.transition(&id1, JobTransition::Start).await.unwrap();
+    store.transition(&id1, JobTransition::Retry).await.unwrap();
+    assert!(futures_util::poll!(&mut third).is_ready());
     assert_eq!(store.next_queued().await.unwrap(), Some(id2));
+    assert_eq!(store.next_queued().await.unwrap(), Some(id1));
 }
 
 #[tokio::test]
@@ -56,140 +46,71 @@ async fn test_store_capacity_limit() {
         ..test_limits()
     };
     let store = InMemoryJobStore::new(limits);
-    store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    store.create(upload(b"a")).await.unwrap();
     assert!(store.is_full().await);
-    let result = store
-        .create(Job::queued(
-            Bytes::from_static(b"b"),
-            ExportParams::default(),
-        ))
-        .await;
+    let result = store.create(upload(b"b")).await;
     assert!(result.is_err());
 }
 
-#[tokio::test]
-async fn test_store_byte_budget_backpressures_under_count_limit() {
-    // Count limit is generous (10) but the byte budget is tiny: a store
-    // holding one upload already at/over the byte budget must report full
-    // and reject the next submission, even though it holds 1 << 10 jobs.
-    let limits = RuntimeLimits {
-        jobs_max: 10,
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_store_byte_budget_allows_one_concurrent_overshoot() {
+    let store = Arc::new(InMemoryJobStore::new(RuntimeLimits {
         jobs_max_bytes: 8,
         ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    // First upload (11 bytes) is admitted: like the count cap admitting the
-    // Nth job, the budget is checked against the bytes already resident (0).
-    store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    // 11 resident bytes now exceed the 8-byte budget, so the store is full
-    // by bytes despite being far below jobs_max, and the next create fails.
-    assert!(store.is_full().await);
-    let result = store
-        .create(Job::queued(
-            Bytes::from_static(b"more"),
-            ExportParams::default(),
-        ))
-        .await;
-    assert!(result.is_err());
-}
-
-#[tokio::test]
-async fn test_store_byte_budget_released_when_job_terminal() {
-    // A terminal job releases its body, so those bytes stop counting against
-    // the budget and the queue accepts new work again.
-    let limits = RuntimeLimits {
-        jobs_max: 10,
-        jobs_max_bytes: 8,
-        ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio-bytes"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    assert!(store.is_full().await);
-    // Release the body the way the worker does at a terminal state.
-    store
-        .update(
-            &id,
-            Box::new(|j| {
-                j.status = JobStatus::Done;
-                j.body = Bytes::new();
-            }),
-        )
-        .await
-        .unwrap();
+    }));
+    let sized_upload = |size| Job::queued(Bytes::from(vec![0; size]), ExportParams::default());
+    let id = store.create(sized_upload(7)).await.unwrap();
+    store.transition(&id, JobTransition::Start).await.unwrap();
     assert!(!store.is_full().await);
+
+    // Two 2-byte uploads race with 7 of 8 bytes in use.
+    let gate = Arc::new(tokio::sync::Barrier::new(2));
+    let create = || {
+        let (store, gate) = (store.clone(), gate.clone());
+        tokio::spawn(async move {
+            gate.wait().await;
+            store.create(sized_upload(2)).await
+        })
+    };
+    let (a, b) = tokio::join!(create(), create());
+    match (a.unwrap(), b.unwrap()) {
+        (Ok(_), Err(e)) | (Err(e), Ok(_)) => assert!(e.is::<JobStoreFull>()),
+        _ => panic!("exactly one upload should cross the byte budget"),
+    }
+    assert!(store.is_full().await);
+
+    let done = JobTransition::Complete(ok_result().unwrap());
+    store.transition(&id, done).await.unwrap();
+    assert!(!store.is_full().await);
+    store.create(sized_upload(6)).await.unwrap();
+    assert!(store.is_full().await);
+}
+
+async fn expired_job(max: usize) -> (InMemoryJobStore, String) {
+    let store = InMemoryJobStore::new(RuntimeLimits {
+        jobs_ttl_secs: 1,
+        jobs_max: max,
+        ..test_limits()
+    });
+    let id = store.create(upload(b"a")).await.unwrap();
+    store.transition(&id, JobTransition::Start).await.unwrap();
+    let done = JobTransition::Complete(ok_result().unwrap());
+    store.transition(&id, done).await.unwrap();
+    store.backdate(&id, 2.0).await;
+    (store, id)
 }
 
 #[tokio::test]
 async fn test_store_is_full_evicts_expired() {
-    let limits = RuntimeLimits {
-        jobs_ttl_secs: 1,
-        jobs_max: 1,
-        ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    store
-        .update(&id, Box::new(|j| j.status = JobStatus::Done))
-        .await
-        .unwrap();
-    store.backdate(&id, 2.0).await;
-    // is_full should evict the expired terminal job and report capacity.
+    let (store, id) = expired_job(1).await;
     assert!(!store.is_full().await);
+    assert!(store.get(&id).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn test_store_ttl_eviction() {
-    let limits = RuntimeLimits {
-        jobs_ttl_secs: 1,
-        jobs_max: 10,
-        ..test_limits()
-    };
-    let store = InMemoryJobStore::new(limits);
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"a"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
-    store
-        .update(&id, Box::new(|j| j.status = JobStatus::Done))
-        .await
-        .unwrap();
-    // Backdate the job by more than the 1-second TTL.
-    store.backdate(&id, 2.0).await;
-    // Creating a new job should evict the expired one.
-    store
-        .create(Job::queued(
-            Bytes::from_static(b"b"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let (store, id) = expired_job(10).await;
+    store.create(upload(b"b")).await.unwrap();
     assert!(store.get(&id).await.unwrap().is_none());
 }
 
@@ -251,13 +172,7 @@ async fn test_legacy_store_defaults_preserve_lifecycle_and_retry() {
     );
     let (tx, _rx) = job_event_channel();
     assert!(!store.subscribe("missing", tx).await.unwrap());
-    let id = store
-        .create(Job::queued(
-            Bytes::from_static(b"audio"),
-            ExportParams::default(),
-        ))
-        .await
-        .unwrap();
+    let id = store.create(upload(b"audio")).await.unwrap();
     assert_eq!(store.next_queued().await.unwrap(), Some(id.clone()));
     assert_eq!(
         store.transition(&id, JobTransition::Start).await.unwrap(),

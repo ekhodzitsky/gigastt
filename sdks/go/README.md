@@ -130,23 +130,23 @@ func avgConfidence(t gigastt.Transcript) float64 {
 
 ## Stop completion by wire dialect
 
-The server's actual `Ready.Version` determines this policy, not the version
-sent in Configure. With protocol 1.3, 1.4 or 1.5, a terminal acknowledgement
-requires a valid Final received on the current connection after Stop with
-`IsFinal == true` and a non-nil `EndpointReason` pointing to `"stop"`
-(the optional field is nil when omitted). Automatic finals, malformed finals,
-and earlier finals do not acknowledge Stop. Close code 1000 completes a
-confirmed Stop; for older legacy servers advertising 1.0–1.3, code 1006
-after the qualifying Final is also accepted for compatibility. Native
-protocol 1.4/1.5 does not accept abnormal closure as success.
+Check `Transcript.Truncated` in `OnFinal`. A truncated final may omit trailing
+speech and never acknowledges Stop, even when its endpoint reason is `"stop"`.
+To recover, reconnect, replay the buffered utterance and call `Stop()`.
+Replace the incomplete text with the new result.
 
-For advertised versions 1.0–1.2 only, an otherwise valid Final without an
-endpoint reason received after Stop followed by 1000 or 1006 is accepted as
-legacy-compatible completion. These older messages cannot distinguish an
-in-flight automatic Final from a Stop acknowledgement; this fallback is not
-proof of an explicit server acknowledgement. A known automatic endpoint reason
-is never accepted, and absent-reason fallback is not applied to unknown or
-newer dialects.
+The server's `Ready.Version` determines the policy. Protocols 1.3–1.5 require
+a valid Final on the current connection after Stop with `IsFinal == true`
+and a non-nil `EndpointReason` pointing to `"stop"`. Explicit automatic
+endpoints, malformed finals and earlier finals never acknowledge Stop.
+Close code 1000 completes a confirmed Stop. Protocols 1.0–1.3 also accept
+1006 after a qualifying Final. Native protocols 1.4 and 1.5 reject abnormal
+closure even after a qualifying Final.
+
+Only versions 1.0–1.2 accept an omitted endpoint reason (nil in Go) on
+an otherwise valid Final received after Stop. These older messages cannot
+distinguish an in-flight automatic Final from a Stop acknowledgement, so
+this fallback cannot prove the server explicitly acknowledged Stop.
 
 ## Compatibility policy
 
@@ -196,9 +196,9 @@ MIT — see [LICENSE](../../LICENSE).
 
 The optional `WithEndpointSilenceMS(1000)` setting requires server protocol 1.3. It controls
 decoder blank-run endpoint duration (40–2000 ms, default 600), only in auto mode
-without VAD. It is not acoustic silence detection. When set, the SDK requests
-protocol 1.3 so older servers reject the handshake instead of ignoring the
-setting. When omitted, the SDK retains its protocol 1.0 compatibility.
+without VAD. This measures decoder blanks, not acoustic silence. Dial rejects
+out-of-range values with `invalid_endpoint_silence_ms` before opening a socket.
+Valid values request protocol 1.3. Omitting the option retains 1.0 compatibility.
 
 ## Native GigaAM v4 opt-in
 

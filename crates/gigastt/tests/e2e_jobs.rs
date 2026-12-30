@@ -5,17 +5,63 @@
 
 mod common;
 
-use futures_util::StreamExt;
+use reqwest::Client;
+use serde_json::Value;
 use std::time::Duration;
+use tokio::time::{sleep, timeout};
+
+fn client(seconds: u64) -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(seconds))
+        .build()
+        .unwrap()
+}
+
+fn endpoint(port: u16, route: &str) -> String {
+    format!("http://127.0.0.1:{port}/v1/{route}")
+}
+
+async fn get_json(client: &Client, url: &str) -> Value {
+    let r = client.get(url).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    r.json().await.unwrap()
+}
+
+async fn check_slot(client: &Client, port: u16) {
+    let wav = common::generate_wav(1, 16000);
+    let request = client.post(endpoint(port, "transcribe")).body(wav);
+    assert_eq!(request.send().await.unwrap().status(), 200);
+}
+
+async fn submit_job(client: &Client, url: &str, body: Vec<u8>) -> String {
+    let response = client.post(url).body(body).send().await.expect("POST job");
+    assert_eq!(response.status(), 202);
+    let submission: Value = response.json().await.unwrap();
+    assert_eq!(submission["status"], "queued");
+    submission["job_id"].as_str().unwrap().to_owned()
+}
+
+async fn first_partial(client: &Client, url: &str) -> String {
+    loop {
+        let status = get_json(client, url).await;
+        assert!(
+            matches!(status["status"].as_str(), Some("queued" | "processing")),
+            "{status}"
+        );
+        if let Some(text) = status["partial"]["text"].as_str()
+            && let Some(word) = text.split_whitespace().next()
+        {
+            return word.to_owned();
+        }
+        sleep(Duration::from_millis(20)).await;
+    }
+}
 
 #[ignore = "requires model"]
 #[tokio::test]
 async fn test_job_cancel_processing_keeps_readable_partial() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .unwrap();
+    let client = client(30);
     let clip = gigastt::inference::audio::decode_audio_file(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/golos_00.wav"
@@ -23,45 +69,17 @@ async fn test_job_cancel_processing_keeps_readable_partial() {
     .unwrap();
     let audio = clip.repeat(50);
     let body = gigastt::inference::audio::encode_wav_pcm16(&audio, 16000);
-    let response = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(body)
-        .send()
+    let jobs = endpoint(port, "jobs");
+    let id = submit_job(&client, &jobs, body).await;
+    let url = format!("{jobs}/{id}");
+    let first_word = timeout(Duration::from_secs(60), first_partial(&client, &url))
         .await
         .unwrap();
-    assert_eq!(response.status(), 202);
-    let submitted: serde_json::Value = response.json().await.unwrap();
-    let id = submitted["job_id"].as_str().unwrap();
-    let url = format!("http://127.0.0.1:{port}/v1/jobs/{id}");
-    let first_word = tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            let status: serde_json::Value =
-                client.get(&url).send().await.unwrap().json().await.unwrap();
-            assert!(
-                !matches!(status["status"].as_str(), Some("done" | "failed")),
-                "job ended before cancellation: {status}"
-            );
-            if let Some(text) = status["partial"]["text"].as_str()
-                && let Some(word) = text.split_whitespace().next()
-            {
-                break word.to_owned();
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("processing job must publish a nonempty partial");
     assert_eq!(client.delete(&url).send().await.unwrap().status(), 204);
     // A subsequent transcription shares the only triplet: success verifies
     // that the cancelled decode relinquished it without finishing the file.
-    let response = client
-        .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
-        .body(common::generate_wav(1, 16000))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let status: serde_json::Value = client.get(&url).send().await.unwrap().json().await.unwrap();
+    check_slot(&client, port).await;
+    let status = get_json(&client, &url).await;
     assert_eq!(status["status"], "cancelled");
     assert!(
         status["partial"]["text"]
@@ -70,15 +88,8 @@ async fn test_job_cancel_processing_keeps_readable_partial() {
             .starts_with(&first_word)
     );
     assert_eq!(status["partial"]["is_final"], false);
-    assert_eq!(
-        client
-            .get(format!("{url}/result"))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        409
-    );
+    let result = client.get(format!("{url}/result")).send().await.unwrap();
+    assert_eq!(result.status(), 409);
     let _ = shutdown.send(());
 }
 
@@ -88,19 +99,25 @@ async fn test_job_cancel_processing_keeps_readable_partial() {
 async fn test_jobs_disabled_returns_404() {
     let (port, shutdown) = common::start_server(&common::model_dir()).await;
 
-    let resp = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-            .body(common::generate_wav(1, 16000))
-            .send()
-            .await
-            .expect("POST /v1/jobs failed")
-    })
-    .await
-    .expect("POST /v1/jobs timed out");
-
-    assert_eq!(resp.status(), 404);
+    let post = client(10)
+        .post(endpoint(port, "jobs"))
+        .body(common::generate_wav(1, 16000));
+    assert_eq!(post.send().await.unwrap().status(), 404);
     let _ = shutdown.send(());
+}
+
+async fn wait_for_job(client: &Client, url: &str, polls: usize) -> Value {
+    for _ in 0..polls {
+        let status = get_json(client, url).await;
+        if matches!(
+            status["status"].as_str(),
+            Some("done" | "failed" | "cancelled")
+        ) {
+            return status;
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    panic!("job did not finish after {polls} polls")
 }
 
 /// Full happy path: submit a short WAV, poll until done, then fetch the result.
@@ -108,74 +125,8 @@ async fn test_jobs_disabled_returns_404() {
 #[tokio::test]
 async fn test_job_submit_poll_done_result() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let wav = common::generate_wav(2, 16000);
-
-    let submit = tokio::time::timeout(Duration::from_secs(10), async {
-        reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-            .body(wav)
-            .send()
-            .await
-            .expect("POST /v1/jobs failed")
-    })
-    .await
-    .expect("POST /v1/jobs timed out");
-
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
-    assert_eq!(body["status"], "queued");
-
-    // Poll until the job finishes.
-    let client = reqwest::Client::new();
-    let mut final_status = serde_json::Value::Null;
-    for _ in 0..120 {
-        let resp = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id} failed");
-        assert_eq!(resp.status(), 200);
-        let text = resp.text().await.expect("status response should have text");
-        let status: serde_json::Value = serde_json::from_str(&text).expect("status should be JSON");
-        if status["status"] == "done" || status["status"] == "failed" {
-            final_status = status;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-
-    assert_eq!(
-        final_status["status"], "done",
-        "job should finish successfully: {final_status:?}"
-    );
-
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/result"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id}/result failed")
-    })
-    .await
-    .expect("GET /v1/jobs/{id}/result timed out");
-
-    assert_eq!(result.status(), 200);
-    let text = result
-        .text()
-        .await
-        .expect("result response should have text");
-    let result_body: serde_json::Value =
-        serde_json::from_str(&text).expect("result should be JSON");
-    assert!(
-        result_body["text"].is_string(),
-        "result should contain text, got: {result_body:?}"
-    );
+    let result = run_job_to_result(port, "", common::generate_wav(2, 16000), 120).await;
+    assert!(result["text"].is_string(), "missing text: {result}");
 
     let _ = shutdown.send(());
 }
@@ -185,47 +136,61 @@ async fn test_job_submit_poll_done_result() {
 #[tokio::test]
 async fn test_job_cancel_queued_frees_pool() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let client = reqwest::Client::new();
+    let client = Client::new();
 
     // Submit a long WAV so the job stays queued for a moment.
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(common::generate_wav(30, 16000))
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let jobs = endpoint(port, "jobs");
+    let job_id = submit_job(&client, &jobs, common::generate_wav(30, 16000)).await;
 
     // Cancel immediately while still queued.
-    let cancel = client
-        .delete(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-        .send()
-        .await
-        .expect("DELETE /v1/jobs/{id} failed");
-    assert_eq!(cancel.status(), 204);
+    let cancel = client.delete(format!("{jobs}/{job_id}"));
+    assert_eq!(cancel.send().await.unwrap().status(), 204);
 
     // Synchronous transcription should succeed without waiting for the cancelled job.
-    let sync = tokio::time::timeout(Duration::from_secs(30), async {
-        client
-            .post(format!("http://127.0.0.1:{port}/v1/transcribe"))
-            .body(common::generate_wav(1, 16000))
-            .send()
-            .await
-            .expect("POST /v1/transcribe failed")
-    })
-    .await
-    .expect("POST /v1/transcribe timed out");
-
-    assert_eq!(sync.status(), 200);
+    timeout(Duration::from_secs(30), check_slot(&client, port))
+        .await
+        .unwrap();
 
     let _ = shutdown.send(());
+}
+
+#[ignore = "requires model"]
+#[tokio::test]
+async fn test_cancel_waiting_job_frees_worker_while_pool_stays_busy() {
+    let limits = gigastt::server::RuntimeLimits {
+        jobs_enabled: true,
+        pool_checkout_timeout_secs: 30,
+        ..Default::default()
+    };
+    let (port, stop) =
+        common::start_server_with_pool_and_limits(&common::model_dir(), 1, limits).await;
+    let held = common::ws_connect(port).await;
+    let client = Client::new();
+    let jobs = endpoint(port, "jobs");
+    let wait_for_worker = || async {
+        let audio = common::generate_wav(1, 16000);
+        let id = submit_job(&client, &jobs, audio).await;
+        let url = format!("{jobs}/{id}");
+        loop {
+            let status = get_json(&client, &url).await;
+            if status["status"] == "processing" {
+                return url;
+            }
+            assert_eq!(status["status"], "queued", "{status}");
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let limit = Duration::from_secs(5);
+    let first = timeout(limit, wait_for_worker()).await.unwrap();
+    assert_eq!(client.delete(&first).send().await.unwrap().status(), 204);
+    let next = timeout(limit, wait_for_worker()).await.unwrap();
+    drop(held);
+    assert_eq!(wait_for_job(&client, &next, 40).await["status"], "done");
+    assert_eq!(
+        wait_for_job(&client, &first, 1).await["status"],
+        "cancelled"
+    );
+    let _ = stop.send(());
 }
 
 /// SSE event stream emits progress and a terminal done event.
@@ -233,68 +198,30 @@ async fn test_job_cancel_queued_frees_pool() {
 #[tokio::test]
 async fn test_job_sse_events() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let client = reqwest::Client::new();
+    let client = Client::new();
 
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(common::generate_wav(10, 16000))
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let jobs = endpoint(port, "jobs");
+    let job_id = submit_job(&client, &jobs, common::generate_wav(10, 16000)).await;
 
     // Connect to the SSE stream before the job finishes.
-    let resp = client
-        .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/events"))
-        .send()
-        .await
-        .expect("GET /v1/jobs/{id}/events failed");
+    let events = client.get(format!("{jobs}/{job_id}/events"));
+    let resp = events.send().await.unwrap();
     assert_eq!(resp.status(), 200);
 
-    let mut stream = resp.bytes_stream();
-    let mut saw_progress = false;
-    let mut saw_done = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-
-    while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(Duration::from_secs(1), stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                let text = String::from_utf8_lossy(&chunk);
-                for line in text.lines() {
-                    let line = line.trim();
-                    if let Some(data) = line.strip_prefix("data:") {
-                        let data = data.trim();
-                        if data.is_empty() {
-                            continue;
-                        }
-                        let event: serde_json::Value =
-                            serde_json::from_str(data).expect("SSE data should be JSON");
-                        if event["type"] == "progress" {
-                            saw_progress = true;
-                        } else if event["type"] == "done" {
-                            saw_done = true;
-                        }
-                    }
-                }
-            }
-            Ok(Some(Err(e))) => panic!("SSE stream error: {e}"),
-            Ok(None) => break,
-            Err(_) => {}
-        }
-        if saw_done {
-            break;
-        }
-    }
-
-    assert!(saw_progress, "should receive at least one progress event");
-    assert!(saw_done, "should receive a terminal done event");
+    // SSE lines may cross transport chunks. Require a single terminal event and EOF.
+    let body = timeout(Duration::from_secs(30), resp.text())
+        .await
+        .expect("job event stream did not close")
+        .unwrap();
+    let events: Vec<Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| serde_json::from_str(data).expect("SSE event JSON"))
+        .collect();
+    let (last, updates) = events.split_last().expect("no job events");
+    assert_eq!(last["type"], "done");
+    assert!(!updates.is_empty());
+    assert!(updates.iter().all(|event| event["type"] == "progress"));
 
     let _ = shutdown.send(());
 }
@@ -304,39 +231,13 @@ async fn test_job_sse_events() {
 #[tokio::test]
 async fn test_job_invalid_audio_fails_with_sanitized_error() {
     let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
-    let client = reqwest::Client::new();
+    let client = Client::new();
 
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs"))
-        .body(b"not-a-wav-file".to_vec())
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let text = submit
-        .text()
-        .await
-        .expect("submit response should have text");
-    let body: serde_json::Value =
-        serde_json::from_str(&text).expect("submit response should be JSON");
-    let job_id = body["job_id"].as_str().expect("job_id should be a string");
+    let jobs = endpoint(port, "jobs");
+    let job_id = submit_job(&client, &jobs, b"not-a-wav-file".to_vec()).await;
 
-    let mut final_status = serde_json::Value::Null;
-    for _ in 0..60 {
-        let resp = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
-            .send()
-            .await
-            .expect("GET /v1/jobs/{id} failed");
-        assert_eq!(resp.status(), 200);
-        let text = resp.text().await.expect("status response should have text");
-        let status: serde_json::Value = serde_json::from_str(&text).expect("status should be JSON");
-        if status["status"] == "failed" {
-            final_status = status;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    let url = format!("{jobs}/{job_id}");
+    let final_status = wait_for_job(&client, &url, 60).await;
 
     assert_eq!(final_status["status"], "failed");
     assert!(
@@ -348,43 +249,45 @@ async fn test_job_invalid_audio_fails_with_sanitized_error() {
 }
 
 /// Submit → poll → fetch the result, returning the parsed result body.
-async fn run_job_to_result(port: u16, query: &str, wav: Vec<u8>) -> serde_json::Value {
-    let client = reqwest::Client::new();
-    let submit = client
-        .post(format!("http://127.0.0.1:{port}/v1/jobs{query}"))
-        .body(wav)
-        .send()
-        .await
-        .expect("POST /v1/jobs failed");
-    assert_eq!(submit.status(), 202);
-    let body: serde_json::Value =
-        serde_json::from_str(&submit.text().await.expect("submit text")).expect("submit JSON");
-    let job_id = body["job_id"].as_str().expect("job_id").to_string();
+async fn run_job_to_result(port: u16, query: &str, audio: Vec<u8>, polls: usize) -> Value {
+    let client = client(10);
+    let jobs = format!("http://127.0.0.1:{port}/v1/jobs{query}");
+    let job_id = submit_job(&client, &jobs, audio).await;
 
-    for _ in 0..240 {
-        let status_text = client
-            .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}"))
+    let url = format!("{}/{job_id}", endpoint(port, "jobs"));
+    let status = wait_for_job(&client, &url, polls).await;
+    assert_eq!(status["status"], "done", "{status}");
+    assert_eq!(status["percent"], 100, "{status}");
+
+    get_json(&client, &format!("{url}/result")).await
+}
+
+#[ignore = "requires model"]
+#[tokio::test]
+async fn test_job_raw_telephony_matches_rest() {
+    let (port, shutdown) = common::start_server_with_jobs(&common::model_dir(), 1).await;
+    let client = client(30);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/telephony");
+    for (file, codec, rate) in [
+        ("speech.ulaw", "pcmu", 8000),
+        ("speech.alaw", "pcma", 8000),
+        ("speech.g722", "g722", 8000),
+        ("speech.g722", "g722", 16000),
+    ] {
+        let audio = std::fs::read(dir.join(file)).unwrap();
+        let query = format!("?codec={codec}&sample_rate={rate}");
+        let rest = client
+            .post(format!("http://127.0.0.1:{port}/v1/transcribe{query}"))
+            .body(audio.clone())
             .send()
             .await
-            .expect("GET status failed")
-            .text()
-            .await
-            .expect("status text");
-        let status: serde_json::Value = serde_json::from_str(&status_text).expect("status JSON");
-        if status["status"] == "done" {
-            break;
-        }
-        assert_ne!(status["status"], "failed", "job failed: {status:?}");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+            .unwrap();
+        assert_eq!(rest.status(), 200, "{query}");
+        let expected: Value = rest.json().await.unwrap();
+        let result = run_job_to_result(port, &query, audio, 120).await;
+        assert_eq!(result, expected, "{query}");
     }
-
-    let result = client
-        .get(format!("http://127.0.0.1:{port}/v1/jobs/{job_id}/result"))
-        .send()
-        .await
-        .expect("GET result failed");
-    assert_eq!(result.status(), 200);
-    serde_json::from_str(&result.text().await.expect("result text")).expect("result JSON")
+    let _ = shutdown.send(());
 }
 
 /// A job submitted with `?diarization=true` against a server that has no speaker
@@ -399,22 +302,13 @@ async fn test_job_diarization_unavailable_is_reported() {
     let (_model_guard, dir) = common::model_dir_without_speaker();
     let (port, shutdown) = common::start_server_with_jobs(&dir, 1).await;
 
-    let asked = run_job_to_result(port, "?diarization=true", common::generate_wav(2, 16000)).await;
-    assert!(
-        asked["text"].is_string(),
-        "the transcript is still complete: {asked:?}"
-    );
-    assert_eq!(
-        asked["diarization"]["status"], "unavailable",
-        "a job that asked for diarization and got none must say so: {asked:?}"
-    );
+    let transcribe = |query| run_job_to_result(port, query, common::generate_wav(2, 16000), 240);
+    let asked = transcribe("?diarization=true").await;
+    assert!(asked["text"].is_string(), "{asked:?}");
+    assert_eq!(asked["diarization"]["status"], "unavailable");
     assert_eq!(asked["diarization"]["reason"], "no_speaker_model");
-
-    let plain = run_job_to_result(port, "", common::generate_wav(2, 16000)).await;
-    assert!(
-        plain.get("diarization").is_none(),
-        "a job that never asked for diarization must keep the old response shape: {plain:?}"
-    );
+    let plain = transcribe("").await;
+    assert!(plain.get("diarization").is_none(), "{plain:?}");
 
     let _ = shutdown.send(());
 }

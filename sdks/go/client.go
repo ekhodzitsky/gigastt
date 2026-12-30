@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ type Handlers struct {
 	OnReady func(Ready)
 	// OnPartial is called for every partial (interim) transcript.
 	OnPartial func(Transcript)
-	// OnFinal is called for every final transcript (utterance complete).
+	// OnFinal receives every valid final, including interrupted ones.
 	OnFinal func(Transcript)
 	// OnError is called for every server error message.
 	OnError func(*ServerError)
@@ -75,9 +76,9 @@ func defaultConfig() config {
 // Option configures a Client.
 type Option func(*config)
 
-// WithSampleRate negotiates the input audio sample rate in Hz (one of the
-// server's supported_rates, e.g. 16000). When unset, the server default
-// (48000) applies.
+// WithSampleRate requests PCM input in Hz. Zero uses the server default.
+// If a nonempty supported_rates list excludes the requested rate, Dial or
+// reconnect fails with invalid_sample_rate before OnReady.
 func WithSampleRate(hz uint32) Option {
 	return func(c *config) { c.sampleRate = hz }
 }
@@ -121,7 +122,7 @@ func (n nativeV4Selection) version() string {
 }
 
 // WithEndpointSilenceMS sets the decoder blank-run duration (40–2000 ms).
-// Requires server protocol 1.3; the server validates the range.
+// Requires protocol 1.3. Dial rejects out-of-range values before connecting.
 func WithEndpointSilenceMS(ms uint32) Option {
 	return func(c *config) { c.endpointSilenceMS = &ms }
 }
@@ -203,6 +204,9 @@ func legacyStopDialect(version string) bool {
 }
 
 func stopFinalAcknowledges(version string, final Transcript) bool {
+	if final.Truncated {
+		return false
+	}
 	if final.EndpointReason != nil {
 		return *final.EndpointReason == "stop"
 	}
@@ -239,6 +243,12 @@ func Dial(ctx context.Context, endpoint string, opts ...Option) (*Client, error)
 	preparedURL, err := nativeV4URL(endpoint, cfg)
 	if err != nil {
 		return nil, err
+	}
+	if ms := cfg.endpointSilenceMS; ms != nil && (*ms < 40 || *ms > 2000) {
+		return nil, &ServerError{
+			Code:    ErrCodeInvalidEndpointSilenceMS,
+			Message: fmt.Sprintf("endpoint_silence_ms must be between 40 and 2000, got %d", *ms),
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	c := &Client{
@@ -374,6 +384,13 @@ func (c *Client) connectWithRetry(ctx context.Context) (*websocket.Conn, Ready, 
 	backoff := c.cfg.minBackoff
 	for attempt := 0; ; {
 		conn, ready, err := c.dialAndHandshake(ctx)
+		// Cancellation wins over a late Ready and any retryable socket error.
+		if cancelled := ctx.Err(); cancelled != nil {
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return nil, Ready{}, cancelled
+		}
 		if err == nil {
 			return conn, ready, nil
 		}
@@ -425,6 +442,10 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 	if err != nil {
 		return nil, Ready{}, fmt.Errorf("gigastt: dial %s: %w", c.url, err)
 	}
+	// After the upgrade DialContext no longer interrupts socket I/O. The
+	// session read loop takes ownership only after Ready.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	fail := func(err error) (*websocket.Conn, Ready, error) {
 		_ = conn.Close()
 		return nil, Ready{}, err
@@ -458,6 +479,13 @@ func (c *Client) dialAndHandshake(ctx context.Context) (*websocket.Conn, Ready, 
 			}
 			if native := c.cfg.nativeV4; native != nil && (!matchesNativeV4(r, *native) || (native.multilingual && !validMultilingualReadyWire(raw))) {
 				return fail(nativeV4Mismatch())
+			}
+			if hz := c.cfg.sampleRate; c.cfg.nativeV4 == nil && hz != 0 &&
+				len(r.SupportedRates) > 0 && !slices.Contains(r.SupportedRates, hz) {
+				return fail(&ServerError{
+					Code:    ErrCodeInvalidSampleRate,
+					Message: fmt.Sprintf("requested %d Hz, server supports %v Hz", hz, r.SupportedRates),
+				})
 			}
 			// Clear the handshake deadline; the session has no read deadline.
 			if err := conn.SetReadDeadline(time.Time{}); err != nil {
@@ -622,6 +650,10 @@ func validFinal(raw []byte) (Transcript, bool) {
 		return Transcript{}, false
 	}
 	if _, present := fields["endpoint_reason"]; present && t.EndpointReason == nil {
+		return Transcript{}, false
+	}
+	// encoding/json silently accepts null for a bool, leaving it false.
+	if string(fields["truncated"]) == "null" {
 		return Transcript{}, false
 	}
 	return t, true

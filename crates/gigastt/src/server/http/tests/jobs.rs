@@ -8,89 +8,95 @@ use crate::server::jobs::{InMemoryJobStore, Job, JobQueue, JobStatus, JobStore};
 use axum::extract::Path;
 use axum::response::IntoResponse;
 
-fn jobs_state(engine: Arc<Engine>, limits: RuntimeLimits) -> Arc<AppState> {
-    let store: Arc<dyn crate::server::jobs::JobStore> =
-        Arc::new(InMemoryJobStore::new(limits.clone()));
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let queue = JobQueue::new(store.clone(), 1, 0, shutdown.clone());
-    Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(limits)),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown,
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: Some(JobServerState { store, queue }),
-    })
+fn jobs_state(limits: RuntimeLimits) -> Arc<AppState> {
+    let mut state = super::handlers::bare_state(test_engine());
+    let store: Arc<dyn JobStore> = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let queue = JobQueue::new(store.clone(), 1, 0, state.shutdown.clone());
+    state.limits.store(Arc::new(limits));
+    Arc::get_mut(&mut state).unwrap().jobs = Some(JobServerState { store, queue });
+    state
 }
 
 #[tokio::test]
 async fn test_submit_job_disabled_is_404() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
-    let err = submit_job(State(state), Query(ExportParams::default()), short_wav())
+    let state = super::handlers::bare_state(test_engine());
+    let err = submit_job(State(state), job_query(""), short_wav())
         .await
         .expect_err("jobs disabled");
     assert_eq!(err.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn test_submit_job_empty_body_is_400() {
-    let state = jobs_state(test_engine(), RuntimeLimits::default());
-    let err = submit_job(State(state), Query(ExportParams::default()), Bytes::new())
-        .await
-        .expect_err("empty");
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+async fn test_invalid_job_options_never_enqueue_or_mask_earlier_errors() {
+    let state = jobs_state(Default::default());
+    let conflict = "channels=split&diarization=true";
+    let bad_format = format!("{conflict}&format=bogus");
+    let bad_codec = format!("{conflict}&codec=bogus");
+    for (query, body, code) in [
+        ("", Bytes::new(), "empty_body"),
+        ("format=bogus", Bytes::new(), "empty_body"),
+        ("codec=bogus", Bytes::new(), "empty_body"),
+        (conflict, short_wav(), "conflicting_modes"),
+        (&bad_format, short_wav(), "conflicting_modes"),
+        (&bad_codec, short_wav(), "conflicting_modes"),
+        ("channels=splti", short_wav(), "invalid_channels"),
+        ("codec=bad&format=bogus", short_wav(), "unsupported_codec"),
+        ("codec=pcmu", short_wav(), "invalid_sample_rate"),
+        (
+            "codec=g722&sample_rate=44100",
+            short_wav(),
+            "invalid_sample_rate",
+        ),
+        ("format=bogus", short_wav(), "invalid_format"),
+    ] {
+        let error = submit_job(State(state.clone()), job_query(query), body)
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["code"], code);
+    }
+    let store = &state.jobs.as_ref().unwrap().store;
+    assert_eq!(store.next_queued().await.unwrap(), None);
+}
+
+fn job_query(query: &str) -> Query<ExportParams> {
+    Query::try_from_uri(&format!("/v1/jobs?{query}").parse().unwrap()).unwrap()
 }
 
 #[tokio::test]
 async fn test_submit_job_payload_too_large() {
-    let state = jobs_state(
-        test_engine(),
-        RuntimeLimits {
-            body_limit_bytes: 4,
-            ..RuntimeLimits::default()
-        },
-    );
-    let err = submit_job(State(state), Query(ExportParams::default()), short_wav())
+    let state = jobs_state(RuntimeLimits {
+        body_limit_bytes: 4,
+        ..RuntimeLimits::default()
+    });
+    let err = submit_job(State(state), job_query(""), short_wav())
         .await
         .expect_err("too large");
     assert_eq!(err.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]
-async fn test_submit_job_conflict_split_and_diarization() {
-    let state = jobs_state(test_engine(), RuntimeLimits::default());
-    let params = ExportParams {
-        channels: Some("split".into()),
-        diarization: Some(true),
-        ..ExportParams::default()
-    };
-    let err = submit_job(State(state), Query(params), short_wav())
-        .await
-        .expect_err("conflict");
-    assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+async fn test_submit_job_accepts_export_formats_and_aliases() {
+    let state = jobs_state(Default::default());
+    for name in [
+        "json", "JSON", "txt", "text", "srt", "vtt", "md", "markdown",
+    ] {
+        let query = job_query(&format!("format={name}"));
+        let resp = submit_job(State(state.clone()), query, short_wav())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::ACCEPTED, "{name}");
+    }
 }
 
 #[tokio::test]
 async fn test_submit_get_cancel_job_round_trip() {
-    let state = jobs_state(test_engine(), RuntimeLimits::default());
-    let resp = submit_job(
-        State(state.clone()),
-        Query(ExportParams::default()),
-        short_wav(),
-    )
-    .await
-    .expect("submit");
+    let state = jobs_state(Default::default());
+    let resp = submit_job(State(state.clone()), job_query(""), short_wav())
+        .await
+        .expect("submit");
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
     let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -122,25 +128,13 @@ async fn test_submit_get_cancel_job_round_trip() {
 
 #[tokio::test]
 async fn test_get_job_result_returns_json_when_done() {
-    let limits = RuntimeLimits::default();
-    let store = Arc::new(InMemoryJobStore::new(limits.clone()));
+    let state = jobs_state(Default::default());
+    let store = &state.jobs.as_ref().unwrap().store;
     let mut job = Job::queued(short_wav(), ExportParams::default());
     job.status = JobStatus::Done;
     job.result = Some(sample_export_result());
     let id = store.create(job).await.expect("create");
 
-    let shutdown = tokio_util::sync::CancellationToken::new();
-    let queue = JobQueue::new(store.clone(), 1, 0, shutdown.clone());
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(limits)),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown,
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: Some(JobServerState { store, queue }),
-    });
     let resp = get_job_result(State(state), Path(id))
         .await
         .expect("result");
@@ -154,33 +148,41 @@ async fn test_get_job_result_returns_json_when_done() {
 
 #[tokio::test]
 async fn test_submit_job_capacity_returns_retryable_backpressure() {
-    let state = jobs_state(
-        test_engine(),
-        RuntimeLimits {
-            jobs_max: 1,
+    for (jobs_max, jobs_max_bytes, size) in [(1, 64, 8), (10, 8, 8), (10, 8, 11)] {
+        let mut state = jobs_state(RuntimeLimits {
+            jobs_max,
+            jobs_max_bytes,
             ..RuntimeLimits::default()
-        },
-    );
-    submit_job(
-        State(state.clone()),
-        Query(ExportParams::default()),
-        short_wav(),
-    )
-    .await
-    .unwrap();
-    let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
-        .await
-        .unwrap_err();
-    let response = error.into_response();
-    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(
-        response
-            .headers()
-            .contains_key(axum::http::header::RETRY_AFTER)
-    );
-    let bytes = axum::body::to_bytes(response.into_body(), 1024)
-        .await
-        .unwrap();
+        });
+        let jobs = Arc::get_mut(&mut state).unwrap().jobs.as_mut().unwrap();
+        Arc::get_mut(&mut jobs.queue).unwrap().file_zero_context = true;
+        let body = Bytes::from(vec![0; size]);
+        let submit = |query| submit_job(State(state.clone()), job_query(query), body.clone());
+        for (query, code) in [
+            ("vad=true", "vad_not_loaded"),
+            ("variant=e2e_rnnt", "variant_not_loaded"),
+            ("channels=split", "jobs_zero_context_conflict"),
+            ("diarization=true", "jobs_zero_context_conflict"),
+            ("hotwords=word", "jobs_zero_context_conflict"),
+        ] {
+            let error = submit(query).await.unwrap_err();
+            assert_eq!(error.status(), StatusCode::CONFLICT);
+            let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(json["code"], code);
+        }
+        assert_eq!(submit("").await.unwrap().status(), StatusCode::ACCEPTED);
+        for query in ["", "format=bogus", "codec=bogus", "vad=true", "hotwords=a"] {
+            assert_queue_full(submit(query).await.unwrap_err()).await;
+        }
+    }
+}
+
+async fn assert_queue_full(error: crate::server::http::error::ApiError) {
+    assert_eq!(error.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry = error.headers()[header::RETRY_AFTER].to_str().unwrap();
+    assert!(retry.parse::<u64>().unwrap() > 0);
+    let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["code"], "queue_full");
     assert!(json["retry_after_ms"].as_u64().unwrap() > 0);
@@ -189,7 +191,7 @@ async fn test_submit_job_capacity_returns_retryable_backpressure() {
 #[tokio::test]
 async fn test_cancel_completed_job_preserves_terminal_event() {
     use crate::server::jobs::{JobEvent, JobTransition};
-    let state = jobs_state(test_engine(), RuntimeLimits::default());
+    let state = jobs_state(Default::default());
     let store = &state.jobs.as_ref().unwrap().store;
     let id = store
         .create(Job::queued(short_wav(), ExportParams::default()))
@@ -217,87 +219,80 @@ async fn test_cancel_completed_job_preserves_terminal_event() {
     ));
 }
 
-struct AdmissionStore {
-    inner: InMemoryJobStore,
-    advisory_full: bool,
-}
-
-impl JobStore for AdmissionStore {
-    fn create<'a>(
-        &'a self,
-        _job: Job,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<String>> {
-        Box::pin(async move {
-            assert!(
-                !self.advisory_full,
-                "legacy full stores must be rejected before create"
-            );
-            Err(crate::server::jobs::JobStoreFull.into())
-        })
-    }
-    fn get<'a>(
-        &'a self,
-        id: &str,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<Option<Job>>> {
-        self.inner.get(id)
-    }
-    fn update<'a>(
-        &'a self,
-        id: &str,
-        f: Box<dyn FnOnce(&mut Job) + Send>,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<()>> {
-        self.inner.update(id, f)
-    }
-    fn next_queued<'a>(
-        &'a self,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<Option<String>>> {
-        self.inner.next_queued()
-    }
-    fn requeue<'a>(
-        &'a self,
-        id: &str,
-    ) -> crate::server::jobs::JobStoreFuture<'a, anyhow::Result<()>> {
-        self.inner.requeue(id)
-    }
-    fn is_full<'a>(&'a self) -> crate::server::jobs::JobStoreFuture<'a, bool> {
-        Box::pin(async move { self.advisory_full })
-    }
+#[tokio::test]
+async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
+    use super::super::jobs_api::submit_job_for_using as submit;
+    let limits = RuntimeLimits {
+        jobs_max: 1,
+        ..RuntimeLimits::default()
+    };
+    let state = jobs_state(limits.clone());
+    let jobs = state.jobs.as_ref().unwrap();
+    let params = ExportParams::default();
+    // Another submit takes the last slot after the advisory check.
+    let race = |job| async move {
+        jobs.store
+            .create(Job::queued(short_wav(), ExportParams::default()))
+            .await?;
+        jobs.store.create(job).await
+    };
+    let error = submit(jobs, &limits, (params.clone(), short_wav()), None, race)
+        .await
+        .unwrap_err();
+    assert_queue_full(error).await;
+    // A known-full store must reject before reaching create.
+    let unexpected = |_| async { panic!("create called on a full store") };
+    let error = submit(jobs, &limits, (params, short_wav()), None, unexpected)
+        .await
+        .unwrap_err();
+    assert_queue_full(error).await;
 }
 
 #[tokio::test]
-async fn test_submit_job_handles_advisory_and_atomic_capacity_rejections() {
-    for advisory_full in [false, true] {
-        let mut state = jobs_state(test_engine(), RuntimeLimits::default());
-        Arc::get_mut(&mut state)
-            .unwrap()
-            .jobs
-            .as_mut()
-            .unwrap()
-            .store = Arc::new(AdmissionStore {
-            inner: InMemoryJobStore::new(RuntimeLimits::default()),
-            advisory_full,
-        });
-        let error = submit_job(State(state), Query(ExportParams::default()), short_wav())
-            .await
-            .unwrap_err();
-        let response = error.into_response();
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert!(
-            response
-                .headers()
-                .contains_key(axum::http::header::RETRY_AFTER)
-        );
-        let bytes = axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(json["code"], "queue_full");
-    }
+async fn test_shutdown_drains_pending_creates_and_rejects_late_uploads() {
+    use super::super::jobs_api::submit_job_for_using as submit;
+    use crate::server::jobs::{JobEvent, job_event_channel};
+    use futures_util::{FutureExt, future::pending, poll};
+
+    let limits = RuntimeLimits::default();
+    let state = jobs_state(limits.clone());
+    let jobs = state.jobs.as_ref().unwrap();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = job_event_channel();
+    let create = |job| async move {
+        gate.await?;
+        let id = jobs.store.create(job).await?;
+        jobs.store.subscribe(&id, tx).await?;
+        Ok(id)
+    };
+    let params = ExportParams::default();
+    let first = submit(jobs, &limits, (params.clone(), short_wav()), None, create);
+    let blocked = submit(jobs, &limits, (params, short_wav()), None, |_| pending());
+    let mut second = Box::pin(blocked);
+    tokio::pin!(first);
+    assert!(poll!(&mut first).is_pending());
+    assert!(poll!(&mut second).is_pending());
+    state.shutdown.cancel();
+    let drain = jobs.queue.cancel_all_queued();
+    tokio::pin!(drain);
+    assert!(poll!(&mut drain).is_pending());
+    let late = submit_job(State(state.clone()), job_query(""), short_wav());
+    let response = late.now_or_never().unwrap().unwrap_err();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    release.send(()).unwrap();
+    let accepted = first.now_or_never().unwrap().unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert!(poll!(&mut drain).is_pending());
+    drop(second);
+    assert!(poll!(&mut drain).is_ready());
+    assert!(matches!(rx.try_recv(), Ok(JobEvent::Cancelled)));
+    assert!(rx.is_closed() && rx.is_empty());
+    assert!(jobs.store.next_queued().await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn test_job_sse_ends_after_terminal_even_with_job_snapshot() {
-    let state = jobs_state(test_engine(), RuntimeLimits::default());
+    let state = jobs_state(Default::default());
     let store = &state.jobs.as_ref().unwrap().store;
     let id = store
         .create(Job::queued(Bytes::new(), ExportParams::default()))
@@ -326,4 +321,12 @@ async fn test_job_sse_ends_after_terminal_even_with_job_snapshot() {
         "data: {\"type\":\"cancelled\"}\n\n"
     );
     drop(snapshot);
+}
+
+#[test]
+fn test_job_event_encoding_failure_produces_no_frame() {
+    use crate::server::http::jobs_api::job_event_frame;
+    let invalid = std::collections::BTreeMap::from([((1, 2), 3)]);
+    assert!(job_event_frame(&invalid).is_none());
+    assert!(job_event_frame(&crate::server::jobs::JobEvent::Done).is_some());
 }

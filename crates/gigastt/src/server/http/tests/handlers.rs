@@ -29,56 +29,51 @@ async fn test_readiness_when_pool_exhausted() {
 
 #[tokio::test]
 async fn test_transcribe_payload_too_large() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits {
-            body_limit_bytes: 10,
-            ..RuntimeLimits::default()
-        })),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
-    let body = Bytes::from(vec![0u8; 100]);
-    let result = transcribe(State(state), Query(ExportParams::default()), body).await;
-    match result {
-        Err(resp) => assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE),
-        Ok(_) => panic!("expected payload_too_large error"),
+    let state = bare_state(test_engine());
+    state.limits.store(Arc::new(RuntimeLimits {
+        body_limit_bytes: 10,
+        ..RuntimeLimits::default()
+    }));
+    let result = transcribe(State(state), Query(ExportParams::default()), minimal_wav()).await;
+    assert_eq!(result.unwrap_err().status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn test_transcribe_invalid_format_before_pool_checkout() {
+    let engine = fresh_engine();
+    let _slot = engine.pool_for_batch().checkout().await.unwrap();
+    assert_eq!(engine.pool_for_batch().available(), 0);
+    let uri = "/v1/transcribe?format=bogus".parse().unwrap();
+    let query = Query::try_from_uri(&uri).unwrap();
+    let request = transcribe(State(bare_state(engine.clone())), query, minimal_wav());
+    let error = tokio::time::timeout(std::time::Duration::from_secs(1), request)
+        .await
+        .expect("invalid format must not wait for a session")
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["code"], "invalid_format");
+}
+
+#[tokio::test]
+async fn test_transcribe_rejects_invalid_channel_options() {
+    let state = bare_state(test_engine());
+    for (options, code) in [
+        ("channels=split&diarization=true", "conflicting_modes"),
+        ("channels=splti", "invalid_channels"),
+        ("channels=", "invalid_channels"),
+    ] {
+        let uri = format!("/?{options}").parse().unwrap();
+        let query = Query::try_from_uri(&uri).unwrap();
+        let result = transcribe(State(state.clone()), query, minimal_wav()).await;
+        assert_bad_query(result.unwrap_err(), code).await;
     }
 }
 
 #[tokio::test]
-async fn test_transcribe_channels_split_diarization_conflict_returns_400() {
-    let state = bare_state(test_engine());
-    let params = ExportParams {
-        channels: Some("split".into()),
-        diarization: Some(true),
-        ..ExportParams::default()
-    };
-    let resp = transcribe(State(state), Query(params), minimal_wav())
-        .await
-        .unwrap_err();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
-    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(v["code"], "conflicting_modes");
-}
-
-#[tokio::test]
 async fn test_models_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let resp = models(State(state)).await;
     let json = serde_json::to_value(&*resp).unwrap();
     // The id reflects the head actually loaded on disk (rnnt or e2e_rnnt),
@@ -100,16 +95,7 @@ async fn test_models_with_metrics() {
 
 #[tokio::test]
 async fn test_readiness_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(fresh_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(fresh_engine(), Arc::new(MetricsRegistry::new()));
     let resp = readiness(State(state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
 }
@@ -140,40 +126,38 @@ async fn test_transcribe_stream_invalid_audio() {
 }
 
 #[tokio::test]
-async fn test_transcribe_stream_invalid_commit_policy_is_bad_request() {
-    let query = serde_json::from_value(serde_json::json!({"commit_policy":"unknown"})).unwrap();
-    let Err(error) = transcribe_stream(
-        State(bare_state(test_engine())),
-        axum::extract::Query(query),
-        Bytes::new(),
-    )
-    .await
-    else {
-        panic!("invalid policy must be rejected before audio decoding");
-    };
+async fn test_transcribe_stream_rejects_invalid_options_before_decoding() {
+    let state = bare_state(test_engine());
+    for (options, code) in [
+        ("commit_policy=unknown", "invalid_commit_policy"),
+        ("channels=split", "invalid_channels"),
+        ("channels=splti", "invalid_channels"),
+    ] {
+        let uri = format!("/?{options}").parse().unwrap();
+        let query = Query::try_from_uri(&uri).unwrap();
+        let request = transcribe_stream(State(state.clone()), query, Bytes::new());
+        let Err(error) = request.await else {
+            panic!("accepted {options}")
+        };
+        assert_bad_query(error, code).await;
+    }
+}
+
+async fn assert_bad_query(error: super::super::error::ApiError, code: &str) {
     assert_eq!(error.status(), StatusCode::BAD_REQUEST);
-    let body = axum::body::to_bytes(error.into_body(), usize::MAX)
-        .await
-        .unwrap();
+    let body = axum::body::to_bytes(error.into_body(), 1024).await.unwrap();
     let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(payload["code"], "invalid_commit_policy");
+    assert_eq!(payload["code"], code);
+    assert!(!payload["error"].as_str().unwrap().contains("splti"));
 }
 
 #[tokio::test]
 async fn test_transcribe_stream_payload_too_large() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits {
-            body_limit_bytes: 10,
-            ..RuntimeLimits::default()
-        })),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = bare_state(test_engine());
+    state.limits.store(Arc::new(RuntimeLimits {
+        body_limit_bytes: 10,
+        ..RuntimeLimits::default()
+    }));
     let body = Bytes::from(vec![0u8; 100]);
     let result =
         transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await;
@@ -199,16 +183,7 @@ async fn test_transcribe_stream_pool_closed() {
 
 #[tokio::test]
 async fn test_transcribe_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let body = short_wav();
     match transcribe(State(state), Query(ExportParams::default()), body).await {
         Ok(_) => {}
@@ -218,16 +193,7 @@ async fn test_transcribe_with_metrics() {
 
 #[tokio::test]
 async fn test_transcribe_stream_with_metrics() {
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(Arc::new(MetricsRegistry::new())),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(test_engine(), Arc::new(MetricsRegistry::new()));
     let body = short_wav();
     match transcribe_stream(State(state), axum::extract::Query(Default::default()), body).await {
         Ok(_) => {}
@@ -267,17 +233,15 @@ async fn test_transcribe_segments_json() {
     }
 }
 
-fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
+fn metrics_state(engine: Arc<Engine>, registry: Arc<MetricsRegistry>) -> Arc<AppState> {
     Arc::new(AppState {
-        engine: engine_swap(engine),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: None,
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
+        metrics_registry: Some(registry),
+        ..test_state(engine)
     })
+}
+
+pub(super) fn bare_state(engine: Arc<Engine>) -> Arc<AppState> {
+    Arc::new(test_state(engine))
 }
 
 #[tokio::test]
@@ -300,22 +264,14 @@ async fn test_metrics_disabled_returns_404() {
 async fn test_metrics_enabled_returns_prometheus_text() {
     let registry = Arc::new(MetricsRegistry::new());
     registry.counter_inc("gigastt_http_requests_total", &[], 1);
-    let state = Arc::new(AppState {
-        engine: engine_swap(test_engine()),
-        limits: Arc::new(ArcSwap::from_pointee(RuntimeLimits::default())),
-        metrics_registry: Some(registry),
-        engine_builder: None,
-        reload_lock: Arc::new(tokio::sync::Mutex::new(())),
-        shutdown: tokio_util::sync::CancellationToken::new(),
-        tracker: tokio_util::task::TaskTracker::new(),
-        jobs: None,
-    });
+    let state = metrics_state(fresh_engine(), registry);
     let resp = metrics(State(state)).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(resp.into_body(), 1 << 20)
         .await
         .unwrap();
     let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(text.lines().any(|line| line == "gigastt_pool_available 1"));
     assert!(
         text.contains("gigastt_http_requests_total"),
         "prometheus body should include the recorded counter, got {text:?}"
@@ -354,4 +310,41 @@ async fn test_transcribe_empty_body_is_bad_request() {
     .await;
     let resp = result.expect_err("empty body");
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(start_paused = true)]
+async fn test_rest_and_stream_recover_after_checkout_cancellation() {
+    use crate::server::checkout::waiters;
+    use tokio::time::{Duration, advance};
+    for stream in [false, true] {
+        let engine = fresh_engine();
+        let pool = engine.pool_for_batch();
+        let state = bare_state(engine.clone());
+        let deadline = state.limits.load().pool_checkout_timeout_secs * 1000;
+        for ms in [deadline - 1, deadline, deadline + 1] {
+            let held = pool.checkout().await.unwrap();
+            let args = State(state.clone());
+            let mut request = Box::pin(async move {
+                if stream {
+                    transcribe_stream(args, Query(Default::default()), short_wav())
+                        .await
+                        .map(drop)
+                } else {
+                    transcribe(args, Query(Default::default()), short_wav())
+                        .await
+                        .map(drop)
+                }
+            });
+            assert!(futures_util::poll!(&mut request).is_pending());
+            assert_eq!(waiters(pool), 1);
+            advance(Duration::from_millis(ms)).await;
+            drop(held);
+            drop(request);
+            assert_eq!(waiters(pool), 0);
+            assert_eq!(pool.available(), 1);
+            transcribe(State(state.clone()), Query(Default::default()), short_wav())
+                .await
+                .unwrap();
+        }
+    }
 }

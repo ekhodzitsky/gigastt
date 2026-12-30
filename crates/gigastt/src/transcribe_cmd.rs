@@ -1,7 +1,8 @@
 //! Offline `transcribe` / `transcribe-batch` / `watch` command bodies.
 
 use crate::v4_cli::{V4Selection, batch_transcribe_fn};
-use crate::{SileroArgs, TranscribeBatchArgs, WatchArgs};
+use crate::{HotwordArgs, SileroArgs, TranscribeBatchArgs, WatchArgs};
+use anyhow::Context;
 use clap::Args;
 use gigastt::batch;
 use gigastt::boot::{
@@ -62,20 +63,8 @@ pub(crate) struct OfflineEngineArgs {
     )]
     pub(crate) itn: ItnMode,
 
-    /// Contextual hotword biasing: path to a file of phrases to boost (one
-    /// phrase per line, optional `\t<weight>` suffix). Env: GIGASTT_HOTWORDS_FILE.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    pub(crate) hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon.
-    /// Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    pub(crate) hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens [default: 5.0].
-    /// Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    pub(crate) hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    pub(crate) hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence before decoding. Env: GIGASTT_VAD.
     #[arg(long, env = "GIGASTT_VAD", default_value_t = false)]
@@ -130,6 +119,12 @@ pub(crate) struct BatchOutputArgs {
     #[arg(long, env = "GIGASTT_BATCH_RETRIES")]
     pub(crate) retries: Option<u32>,
 
+    #[command(flatten)]
+    render: RenderArgs,
+}
+
+#[derive(Args, Default)]
+pub(crate) struct RenderArgs {
     /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
     #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
     pub(crate) max_chars_per_line: Option<usize>,
@@ -151,9 +146,9 @@ impl OfflineEngineArgs {
             self.punctuation,
             self.punct_model_dir,
             self.itn,
-            self.hotwords_file,
-            self.hotwords_default,
-            self.hotwords_boost,
+            self.hotwords.hotwords_file,
+            self.hotwords.hotwords_default,
+            self.hotwords.hotwords_boost,
             self.vad,
             self.silero.vad_threshold,
             self.silero.vad_min_silence_ms,
@@ -164,23 +159,18 @@ impl OfflineEngineArgs {
     }
 }
 
-/// Apply the same subtitle and Markdown defaults across offline commands.
-pub(crate) fn render_opts(
-    max_chars: Option<usize>,
-    max_words: Option<usize>,
-    word_timestamps: bool,
-) -> RenderOpts {
-    let defaults = RenderOpts::default();
-    RenderOpts {
-        max_chars_per_line: max_chars.unwrap_or(defaults.max_chars_per_line),
-        max_words_per_line: max_words.unwrap_or(defaults.max_words_per_line),
-        include_word_timestamps: word_timestamps,
+impl RenderArgs {
+    pub(crate) fn options(&self) -> RenderOpts {
+        let base = RenderOpts::default();
+        RenderOpts {
+            max_chars_per_line: self.max_chars_per_line.unwrap_or(base.max_chars_per_line),
+            max_words_per_line: self.max_words_per_line.unwrap_or(base.max_words_per_line),
+            include_word_timestamps: self.word_timestamps,
+        }
     }
 }
 
-/// Build the synchronous transcribe closure injected into the batch / watch
-/// runners: check out a pool triplet (blocking — the runner calls it from a
-/// blocking thread) and transcribe one file.
+/// Batch and watch run this synchronous checkout on a blocking thread.
 fn make_transcribe_fn(engine: inference::Engine) -> batch::TranscribeFn {
     std::sync::Arc::new(move |path: std::path::PathBuf| {
         let path_str = path
@@ -208,23 +198,27 @@ fn ctrl_c_token() -> tokio_util::sync::CancellationToken {
     token
 }
 
-/// Build the [`batch::BatchOptions`] shared by `transcribe-batch` and `watch`
-/// from the parsed CLI flags.
+/// Check destinations without creating directories before the model is ready.
 fn build_batch_options(
     input_dir: String,
     output_dir: String,
     concurrency: usize,
     out: BatchOutputArgs,
 ) -> anyhow::Result<batch::BatchOptions> {
+    std::fs::read_dir(&input_dir)
+        .with_context(|| format!("failed to read directory {input_dir}"))?;
+    let formats = batch::parse_formats(&out.format).map_err(anyhow::Error::msg)?;
+    for dir in std::iter::once(&output_dir).chain(&out.move_to) {
+        let path = std::path::Path::new(dir).components().as_path();
+        let existing = path.ancestors().find(|p| p.symlink_metadata().is_ok());
+        let blocked = dir.is_empty() || existing.is_some_and(|p| !p.is_dir());
+        anyhow::ensure!(!blocked, "expected a directory for {dir}");
+    }
     Ok(batch::BatchOptions {
         input_dir: input_dir.into(),
         output_dir: output_dir.into(),
-        formats: batch::parse_formats(&out.format).map_err(|e| anyhow::anyhow!("{e}"))?,
-        render_opts: render_opts(
-            out.max_chars_per_line,
-            out.max_words_per_line,
-            out.word_timestamps,
-        ),
+        formats,
+        render_opts: out.render.options(),
         move_to: out.move_to.map(Into::into),
         delete_source: out.delete_source,
         concurrency,
@@ -259,63 +253,61 @@ pub(crate) fn validate_diarization_options(
     })
 }
 
-/// Load the selected directory engine once and return its request-slot count.
 async fn directory_transcribe_fn(
     eng: OfflineEngineArgs,
     selection: Option<V4Selection>,
-) -> anyhow::Result<(batch::TranscribeFn, usize)> {
+) -> anyhow::Result<batch::TranscribeFn> {
     if let Some(selection) = selection {
-        let transcribe =
-            batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await?;
-        return Ok((transcribe, 1));
+        return batch_transcribe_fn(selection, eng.model.model_dir, eng.v4_gigaam_vad_model).await;
     }
-    let pool_size = eng.pool_size;
     let engine = eng.into_recipe().load_offline_engine().await?;
-    Ok((make_transcribe_fn(engine), pool_size))
+    Ok(make_transcribe_fn(engine))
 }
 
 pub(crate) async fn run_transcribe_batch(
     args: TranscribeBatchArgs,
     selection: Option<V4Selection>,
 ) -> anyhow::Result<()> {
-    let (transcribe, pool_size) = directory_transcribe_fn(args.engine, selection).await?;
+    let pool_size = selection.as_ref().map_or(args.engine.pool_size, |_| 1);
     let opts = build_batch_options(args.input_dir, args.output_dir, pool_size, args.output)?;
+    // The runner rechecks after creating any missing archive directories.
+    if let Some(archive) = &opts.move_to
+        && let Ok(dir) = archive.canonicalize()
+        && opts.input_dir.canonicalize()?.starts_with(dir)
+    {
+        anyhow::bail!("--move-to must not equal or contain the input directory");
+    }
+    let transcribe = directory_transcribe_fn(args.engine, selection).await?;
     let summary = batch::run_batch(&opts, transcribe, ctrl_c_token()).await?;
-    tracing::info!(
-        processed = summary.processed,
-        failed = summary.failed,
-        skipped = summary.skipped,
-        "batch finished"
-    );
+    let (processed, failed, skipped) = (summary.processed, summary.failed, summary.skipped);
+    tracing::info!(processed, failed, skipped, "batch finished");
     if summary.interrupted {
         // Same contract as `download`: SIGINT exits 130.
         std::process::exit(130);
     }
-    if summary.failed > 0 {
+    if failed > 0 {
         std::process::exit(1);
     }
     Ok(())
 }
 
 pub(crate) async fn run_watch(
-    args: WatchArgs,
+    mut args: WatchArgs,
     selection: Option<V4Selection>,
 ) -> anyhow::Result<()> {
-    let (transcribe, pool_size) = directory_transcribe_fn(args.engine, selection).await?;
-    let mut output = args.output;
-    output.retries.get_or_insert(2);
+    let pool_size = selection.as_ref().map_or(args.engine.pool_size, |_| 1);
+    args.output.retries.get_or_insert(2);
     let opts = batch::WatchOptions {
-        batch: build_batch_options(args.input_dir, args.output_dir, pool_size, output)?,
+        batch: build_batch_options(args.input_dir, args.output_dir, pool_size, args.output)?,
         poll_interval: std::time::Duration::from_millis(args.poll_interval_ms),
         settle_polls: args.settle_polls,
     };
-    let summary = batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
-    tracing::info!(
-        processed = summary.processed,
-        failed = summary.failed,
-        "watch stopped"
-    );
-    if summary.failed > 0 {
+    opts.validated_input_dir()?;
+    let transcribe = directory_transcribe_fn(args.engine, selection).await?;
+    let batch::WatchSummary { processed, failed } =
+        batch::run_watch(&opts, transcribe, ctrl_c_token()).await?;
+    tracing::info!(processed, failed, "watch stopped");
+    if failed > 0 {
         std::process::exit(1);
     }
     Ok(())

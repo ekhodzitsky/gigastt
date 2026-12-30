@@ -5,8 +5,7 @@
 //! Set `GIGASTT_TEST_MODEL_DIR` to check a candidate bundle in isolation from
 //! the installed models; the default remains `~/.gigastt/models`.
 
-// Each test binary only uses a subset of these helpers.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "Each test binary uses a subset of these helpers")]
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -178,20 +177,7 @@ pub async fn start_server_with_pool(
     model_dir: &str,
     pool_size: usize,
 ) -> (u16, oneshot::Sender<()>) {
-    let (port, listener) = free_port().await;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
-    let engine = gigastt::inference::Engine::load_with_pool_size(model_dir, pool_size).unwrap();
-    let config = gigastt::server::ServerConfig::local(port);
-    tokio::spawn(gigastt::server::run_with_config_listener(
-        engine,
-        config,
-        Some(shutdown_rx),
-        listener,
-    ));
-
-    wait_for_ready(port, Duration::from_secs(30)).await;
-    (port, shutdown_tx)
+    start_server_with_pool_and_limits(model_dir, pool_size, Default::default()).await
 }
 
 /// Start the server with the Prometheus metrics listener enabled on its own
@@ -226,27 +212,18 @@ pub async fn start_server_with_metrics(model_dir: &str) -> (u16, u16, oneshot::S
     (port, metrics_port, shutdown_tx)
 }
 
-/// Start the server with a custom `RuntimeLimits`. Used by the
-/// graceful-shutdown / session-cap e2e tests that need a short drain window or
-/// session cap.
-pub async fn start_server_with_limits(
-    model_dir: &str,
+/// Start a loopback listener with the chosen pool and job concurrency.
+async fn start_configured(
+    engine: gigastt::inference::Engine,
     limits: gigastt::server::RuntimeLimits,
+    batch_pool_size: usize,
 ) -> (u16, oneshot::Sender<()>) {
     let (port, listener) = free_port().await;
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
-    let engine = gigastt::inference::Engine::load(model_dir).unwrap();
     let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
         limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        batch_pool_size: 0,
+        batch_pool_size,
+        ..gigastt::server::ServerConfig::local(port)
     };
     tokio::spawn(gigastt::server::run_with_config_listener(
         engine,
@@ -254,83 +231,40 @@ pub async fn start_server_with_limits(
         Some(shutdown_rx),
         listener,
     ));
-
     wait_for_ready(port, Duration::from_secs(30)).await;
     (port, shutdown_tx)
 }
 
-/// Start the server with both an explicit session-pool size and custom
-/// `RuntimeLimits`. Used by the cancellation / watchdog e2e tests that need a
-/// single deterministic pool slot *and* a short `inference_timeout_secs`.
+pub async fn start_server_with_limits(
+    model_dir: &str,
+    limits: gigastt::server::RuntimeLimits,
+) -> (u16, oneshot::Sender<()>) {
+    let engine = gigastt::inference::Engine::load(model_dir).unwrap();
+    start_configured(engine, limits, 0).await
+}
+
+/// Use one shared pool so interactive sessions can block file and job requests.
 pub async fn start_server_with_pool_and_limits(
     model_dir: &str,
     pool_size: usize,
     limits: gigastt::server::RuntimeLimits,
 ) -> (u16, oneshot::Sender<()>) {
-    let (port, listener) = free_port().await;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
     let engine = gigastt::inference::Engine::load_with_pool_size(model_dir, pool_size).unwrap();
-    let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
-        limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        // Batch pool falls back to the interactive pool, so `pool_size` is the
-        // single effective slot the `/v1/transcribe` batch path draws from.
-        batch_pool_size: 0,
-    };
-    tokio::spawn(gigastt::server::run_with_config_listener(
-        engine,
-        config,
-        Some(shutdown_rx),
-        listener,
-    ));
-
-    wait_for_ready(port, Duration::from_secs(30)).await;
-    (port, shutdown_tx)
+    start_configured(engine, limits, 0).await
 }
 
-/// Start the server with the asynchronous `/v1/jobs` API enabled. Uses a
-/// dedicated batch pool of size `batch_pool_size` (minimum 1) so job workers do
-/// not contend with the interactive pool used by WebSocket / synchronous REST.
+/// Enable asynchronous jobs with at least one worker.
 pub async fn start_server_with_jobs(
     model_dir: &str,
     batch_pool_size: usize,
 ) -> (u16, oneshot::Sender<()>) {
-    let (port, listener) = free_port().await;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
     let engine = gigastt::inference::Engine::load(model_dir).unwrap();
     let limits = gigastt::server::RuntimeLimits {
         jobs_enabled: true,
         jobs_max: 10,
         ..Default::default()
     };
-    let config = gigastt::server::ServerConfig {
-        port,
-        host: "127.0.0.1".into(),
-        origin_policy: gigastt::server::OriginPolicy::loopback_only(),
-        limits,
-        metrics_enabled: false,
-        metrics_listen: gigastt::server::config::default_metrics_listen(),
-        trust_proxy: false,
-        config_path: None,
-        batch_pool_size: batch_pool_size.max(1),
-    };
-    tokio::spawn(gigastt::server::run_with_config_listener(
-        engine,
-        config,
-        Some(shutdown_rx),
-        listener,
-    ));
-
-    wait_for_ready(port, Duration::from_secs(30)).await;
-    (port, shutdown_tx)
+    start_configured(engine, limits, batch_pool_size.max(1)).await
 }
 
 /// Poll GET /health with exponential backoff until 200 OK or timeout.
@@ -552,7 +486,6 @@ pub fn assert_msg_type(
 /// be installed on the machine. The returned `TempDir` must outlive the server.
 /// Unix only: it relies on symlinks to avoid copying ~225 MB INT8.
 #[cfg(unix)]
-#[allow(dead_code)]
 pub fn model_dir_without_speaker() -> (tempfile::TempDir, String) {
     let src = model_dir();
     let dir = tempfile::tempdir().expect("tempdir");

@@ -2,17 +2,18 @@
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::http::header;
+use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json, Response};
 use futures_util::stream::{Stream, unfold};
 use serde::Serialize;
 use std::sync::Arc;
 
-use super::super::config::{pool_retry_after_ms, pool_retry_after_secs};
+use super::super::config::{RuntimeLimits, pool_retry_after_ms, pool_retry_after_secs};
+use super::super::file_transcribe::FileTranscribeOpts;
 use super::super::jobs::{
-    JobStatus, JobStore, JobStoreFull, JobTransition, TransitionOutcome, job_event_channel,
+    FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT, Job, JobStatus, JobStoreFull, JobTransition,
+    TransitionOutcome, job_event_channel, validate_file_zero_context_params as check_context,
 };
 
 use super::error::{ApiError, api_error};
@@ -29,7 +30,6 @@ pub struct JobSubmitResponse {
 }
 
 /// Return the job server state or a 404 if the async job API is disabled.
-#[allow(clippy::result_large_err)]
 fn require_jobs(state: &AppState) -> Result<&JobServerState, ApiError> {
     state.jobs.as_ref().ok_or_else(|| {
         api_error(
@@ -40,39 +40,31 @@ fn require_jobs(state: &AppState) -> Result<&JobServerState, ApiError> {
     })
 }
 
-/// Fetch a job by id, mapping store errors to the standard HTTP responses.
-async fn load_job(store: &dyn JobStore, id: &str) -> Result<super::super::jobs::Job, ApiError> {
-    map_job_read(store.get(id).await, id)
-}
-
-#[allow(clippy::result_large_err)]
+/// Map job status and result lookups to the same HTTP errors.
 fn map_job_read<T>(result: anyhow::Result<Option<T>>, id: &str) -> Result<T, ApiError> {
     match result {
         Ok(Some(job)) => Ok(job),
-        Ok(None) => Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Job not found",
-            "job_not_found",
-        )),
+        Ok(None) => Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to get job {id}: {e:#}");
-            Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to read job status",
-                "internal",
-            ))
+            Err(internal("Failed to read job status"))
         }
     }
 }
 
-#[allow(clippy::result_large_err)]
-fn queue_full(limits: &super::super::config::RuntimeLimits) -> ApiError {
+fn not_found() -> ApiError {
+    api_error(StatusCode::NOT_FOUND, "Job not found", "job_not_found")
+}
+
+fn internal(message: &str) -> ApiError {
+    api_error(StatusCode::INTERNAL_SERVER_ERROR, message, "internal")
+}
+
+fn queue_full(limits: &RuntimeLimits) -> ApiError {
+    let retry_after = pool_retry_after_secs(limits).to_string();
     (
         StatusCode::TOO_MANY_REQUESTS,
-        [(
-            header::RETRY_AFTER,
-            pool_retry_after_secs(limits).to_string(),
-        )],
+        [(header::RETRY_AFTER, retry_after)],
         Json(serde_json::json!({
             "error": "Job queue is full", "code": "queue_full",
             "retry_after_ms": pool_retry_after_ms(limits),
@@ -94,67 +86,55 @@ pub async fn submit_job(
 ) -> Result<Response, ApiError> {
     let jobs = require_jobs(&state)?;
     let limits = state.limits.load();
-    submit_job_for(jobs, &limits, params, body).await
-}
-pub(super) async fn submit_job_for(
-    jobs: &JobServerState,
-    limits: &super::super::config::RuntimeLimits,
-    params: ExportParams,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    submit_job_for_using(jobs, limits, params, body, |job| jobs.store.create(job)).await
+    let create = |job| jobs.store.create(job);
+    submit_job_for_using(jobs, &limits, (params, body), Some(&state.engine), create).await
 }
 
-pub(super) async fn submit_job_for_using<F, Fut>(
+pub(super) async fn submit_job_for_using<Fut: Future<Output = anyhow::Result<String>>>(
     jobs: &JobServerState,
-    limits: &super::super::config::RuntimeLimits,
-    params: ExportParams,
-    body: Bytes,
-    create: F,
-) -> Result<Response, ApiError>
-where
-    F: FnOnce(super::super::jobs::Job) -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<String>>,
-{
+    limits: &RuntimeLimits,
+    (params, body): (ExportParams, Bytes),
+    engine: Option<&arc_swap::ArcSwap<gigastt_core::inference::Engine>>,
+    create: impl FnOnce(Job) -> Fut,
+) -> Result<Response, ApiError> {
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let stopping = || api_error(unavailable, "Server is shutting down", "shutting_down");
+    if jobs.queue.is_stopping() {
+        return Err(stopping());
+    }
     super::transcribe::validate_audio_body(&body, limits)?;
-    // Preserve advisory backpressure for stores using the original error
-    // contract; typed create errors below cover concurrent admission races.
     if jobs.store.is_full().await {
         return Err(queue_full(limits));
     }
-    let split_channels = params.channels.as_deref() == Some("split");
-    let request_diarization = params.diarization == Some(true);
-    if split_channels && request_diarization {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "channels=split and diarization=true are mutually exclusive",
-            "conflicting_modes",
-        ));
+    let raw = super::resolve_file_input(&params)?;
+    super::export::export_format(&params)?;
+    if let Some(engine) = engine {
+        let max_secs = limits.max_audio_secs_opt();
+        FileTranscribeOpts::validated(&params, &engine.load(), raw, max_secs)
+            .map_err(super::transcribe::file_option_error)?;
     }
-
-    let job = super::super::jobs::Job::queued(body, params);
+    if jobs.queue.file_zero_context && check_context(&params).is_err() {
+        let code = "jobs_zero_context_conflict";
+        return Err(api_error(StatusCode::CONFLICT, ZERO_CONTEXT, code));
+    }
+    let _write = jobs.queue.begin_create().ok_or_else(stopping)?;
+    let job = Job::queued(body, params);
     let created_at = job.created_at;
-    let id = match create(job).await {
-        Ok(id) => id,
-        Err(e) if e.is::<JobStoreFull>() => return Err(queue_full(limits)),
-        Err(e) => {
-            tracing::error!("Failed to create job: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to enqueue job",
-                "internal",
-            ));
-        }
+    let job_id = create(job).await.map_err(|e| enqueue_error(e, limits))?;
+    let response = JobSubmitResponse {
+        job_id,
+        status: "queued",
+        created_at,
     };
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(JobSubmitResponse {
-            job_id: id,
-            status: "queued",
-            created_at,
-        }),
-    )
-        .into_response())
+    Ok((StatusCode::ACCEPTED, Json(response)).into_response())
+}
+
+fn enqueue_error(error: anyhow::Error, limits: &RuntimeLimits) -> ApiError {
+    if error.is::<JobStoreFull>() {
+        return queue_full(limits);
+    }
+    tracing::error!("Failed to create job: {error:#}");
+    internal("Failed to enqueue job")
 }
 
 /// GET /v1/jobs/{id} — poll job status and progress.
@@ -182,7 +162,7 @@ pub(super) async fn get_job_result_for(
     jobs: &JobServerState,
     id: String,
 ) -> Result<Response, ApiError> {
-    let job = load_job(&*jobs.store, &id).await?;
+    let job = map_job_read(jobs.store.get(&id).await, &id)?;
     if !matches!(job.status, JobStatus::Done) {
         return Err(api_error(
             StatusCode::CONFLICT,
@@ -192,11 +172,7 @@ pub(super) async fn get_job_result_for(
     }
     let Some(result) = job.result else {
         tracing::error!(job_id = %id, "Done job is missing result");
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Job result is missing",
-            "internal",
-        ));
+        return Err(internal("Job result is missing"));
     };
     render_transcript(result, &job.params, job.diarization)
 }
@@ -222,20 +198,10 @@ pub(super) async fn cancel_job_for(
                 "job_not_cancellable",
             ));
         }
-        Ok(TransitionOutcome::Missing) => {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "Job not found",
-                "job_not_found",
-            ));
-        }
+        Ok(TransitionOutcome::Missing) => return Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to cancel job {id}: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to cancel job",
-                "internal",
-            ));
+            return Err(internal("Failed to cancel job"));
         }
     }
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -256,20 +222,10 @@ pub(super) async fn job_events_for(
     let (tx, rx) = job_event_channel();
     match jobs.store.subscribe(&id, tx).await {
         Ok(true) => {}
-        Ok(false) => {
-            return Err(api_error(
-                StatusCode::NOT_FOUND,
-                "Job not found",
-                "job_not_found",
-            ));
-        }
+        Ok(false) => return Err(not_found()),
         Err(e) => {
             tracing::error!("Failed to subscribe to job {id}: {e:#}");
-            return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to subscribe to job",
-                "internal",
-            ));
+            return Err(internal("Failed to subscribe to job"));
         }
     }
 
@@ -278,18 +234,17 @@ pub(super) async fn job_events_for(
     let stream = unfold(Some(rx), |receiver| async move {
         let mut receiver = receiver?;
         let event = receiver.recv().await?;
-        let next = if event.is_terminal() {
-            None
-        } else {
-            Some(receiver)
-        };
-        let event = Event::default().data(serde_json::to_string(&event).unwrap_or_default());
-        Some((Ok(event), next))
+        let next = (!event.is_terminal()).then_some(receiver);
+        Some((Ok(job_event_frame(&event)?), next))
     });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::new().text("")))
+}
 
-    Ok(Sse::new(stream).keep_alive(
-        KeepAlive::new()
-            .interval(std::time::Duration::from_secs(15))
-            .text(""),
-    ))
+pub(super) fn job_event_frame(event: &impl Serialize) -> Option<Event> {
+    Event::default()
+        .json_data(event)
+        .inspect_err(|_| {
+            tracing::error!("Job event serialization failed, closing SSE stream");
+        })
+        .ok()
 }

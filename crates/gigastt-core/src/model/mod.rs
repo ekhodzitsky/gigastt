@@ -75,7 +75,7 @@ pub use download::{
 };
 
 #[cfg(feature = "net")]
-pub use download::fetch::enable_offline_mode;
+pub use download::fetch::{enable_offline_mode, offline_mode};
 
 #[cfg(feature = "net")]
 pub use progress::classify_download_error;

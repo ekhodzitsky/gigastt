@@ -5,10 +5,9 @@ use gigastt_core::export::ExportFormat;
 use std::path::{Path, PathBuf};
 
 /// Audio extensions accepted by the batch / watch walkers (case-insensitive).
-/// Container extensions `Engine::transcribe_file` accepts (WAVE via ryf,
-/// others via symphonia). Headerless raw telephony and `.opus` are not
-/// in this list — they need `--codec` / an explicit path.
-pub const SUPPORTED_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "ogg", "flac", "webm"];
+/// Ogg Opus voice notes can use either `.ogg` or `.opus`.
+/// Headerless telephony still requires an explicit `--codec`.
+pub const SUPPORTED_EXTENSIONS: &[&str] = &["wav", "mp3", "m4a", "ogg", "opus", "flac", "webm"];
 
 /// Whether `path` carries a supported audio extension (case-insensitive).
 pub fn is_audio_file(path: &Path) -> bool {
@@ -21,23 +20,26 @@ pub fn is_audio_file(path: &Path) -> bool {
 /// Recursively collect supported audio files under `root`, sorted for a
 /// deterministic processing order. Symlinked directories are not followed.
 pub fn collect_audio_files(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    collect_except(root, None)
+}
+
+pub(super) fn collect_except(root: &Path, archive: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
-    collect_into(root, &mut out)?;
+    collect_into(root, archive, &mut out)?;
     out.sort();
     Ok(out)
 }
 
-fn collect_into(dir: &Path, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
+fn collect_into(dir: &Path, archive: Option<&Path>, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     let entries = std::fs::read_dir(dir)
         .with_context(|| format!("failed to read directory {}", dir.display()))?;
     for entry in entries {
         let entry = entry.with_context(|| format!("failed to read entry in {}", dir.display()))?;
         let path = entry.path();
-        // DirEntry::file_type does not follow symlinks, so a symlinked
-        // directory can never send the walker into a loop.
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            collect_into(&path, out)?;
+        if entry.file_type()?.is_dir() {
+            if Some(path.as_path()) != archive {
+                collect_into(&path, archive, out)?;
+            }
         } else if path.is_file() && is_audio_file(&path) {
             out.push(path);
         }
@@ -66,8 +68,13 @@ pub fn parse_formats(s: &str) -> Result<Vec<ExportFormat>, String> {
             out.push(fmt);
         }
     }
-    if out.is_empty() {
-        return Err("at least one export format is required".to_string());
-    }
+    validate_formats(&out)?;
     Ok(out)
+}
+
+pub(super) fn validate_formats(formats: &[ExportFormat]) -> Result<(), &'static str> {
+    if formats.is_empty() {
+        return Err("at least one export format is required");
+    }
+    Ok(())
 }

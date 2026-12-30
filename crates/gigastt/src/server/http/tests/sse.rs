@@ -1,5 +1,29 @@
 use super::*;
 
+#[tokio::test]
+async fn test_completed_producer_retires_watchers_before_response_is_read() {
+    use futures_util::StreamExt;
+    use tokio::time::{Duration, timeout};
+
+    for seconds in [0, 60] {
+        let state = super::handlers::bare_state(test_engine());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        let watchdog =
+            super::super::stream_watchdog::spawn_stream(&state, seconds, tx, |watchdog, tx| {
+                assert!(watchdog.claim_finish());
+                tx.try_send("final").unwrap();
+            });
+        let response = watchdog.response(rx, || vec!["timeout"]);
+        tokio::pin!(response);
+        state.tracker.close();
+        timeout(Duration::from_secs(5), state.tracker.wait())
+            .await
+            .expect("completed producer left a background watcher running");
+        assert_eq!(response.next().await, Some("final"));
+        assert_eq!(response.next().await, None);
+    }
+}
+
 #[test]
 fn test_sse_text_parts_match_websocket_and_legacy_text() {
     use gigastt_core::inference::{TranscriptAssembler, WordInfo};

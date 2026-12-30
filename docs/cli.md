@@ -209,13 +209,11 @@ gigastt serve [OPTIONS]
                                 413 audio_too_long. Env: GIGASTT_MAX_AUDIO_SECS.
   --jobs-max <N>                Max jobs kept in memory; POST /v1/jobs returns 429 when
                                 full [default: 100]. Env: GIGASTT_JOBS_MAX.
-  --jobs-max-bytes <N>          Max total bytes of buffered job uploads kept in memory;
-                                bounds RAM independently of --jobs-max, a submission over
-                                budget returns 429 [default: 536870912 = 512 MiB].
+  --jobs-max-bytes <N>          Soft upload threshold. At or above it, new jobs get 429.
+                                One upload may cross it [default: 536870912 = 512 MiB].
                                 Env: GIGASTT_JOBS_MAX_BYTES.
-  --jobs-retry <N>              Max retries for a job that panics (a deterministic
-                                inference_timeout is not retried) [default: 3].
-                                Env: GIGASTT_JOBS_RETRY.
+  --jobs-retry <N>              Retries after a panic, none for inference_timeout
+                                [default: 3]. Env: GIGASTT_JOBS_RETRY.
   --inference-timeout-secs <N>  Per-request inference timeout; a run exceeding it returns
                                 inference_timeout (REST 504 / WS close). 0 disables
                                 [default: 600]. Env: GIGASTT_INFERENCE_TIMEOUT_SECS.
@@ -223,8 +221,10 @@ gigastt serve [OPTIONS]
                                 Env: GIGASTT_MAX_SESSION_SECS.
   --shutdown-drain-secs <S>     Max wait for in-flight sessions on SIGTERM [default: 10].
                                 Env: GIGASTT_SHUTDOWN_DRAIN_SECS.
-  --config <FILE>               Reload TOML limits with SIGHUP. Omit jobs_enabled to keep its
-                                active value. Changing it requires a restart. Invalid limits reject the reload.
+  --config <FILE>               Legacy SIGHUP reload uses startup flags > startup env > TOML.
+                                Omitted jobs_enabled keeps its active value. Invalid limits
+                                reject the reload, as do effective changes to jobs_*,
+                                body_limit_bytes or shutdown_drain_secs. These require a restart.
 
 gigastt download [OPTIONS]
   --pack <PACK>            Explicit signed GigaAM FP32 release pack ID.
@@ -352,7 +352,7 @@ gigastt transcribe [OPTIONS] <FILE>
     gigastt transcribe call.ulaw --codec pcmu --sample-rate 8000
 
 gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
-  Recursively transcribe every audio file (WAV, MP3, M4A, OGG, FLAC, WebM) under
+  Recursively transcribe audio files (WAV, MP3, M4A, OGG, .opus, FLAC, WebM) under
   INPUT_DIR, writing one `<stem>.<ext>` file per format into OUTPUT_DIR.
   Files are processed in parallel (--pool-size workers). Files already inside
   a --move-to directory are excluded from the scan. Batch rejects duplicate
@@ -396,15 +396,14 @@ gigastt transcribe-batch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
     gigastt transcribe-batch inbox/ out/ --move-to inbox/done/
 
 gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
-  Poll INPUT_DIR and transcribe new/changed audio files as they appear. A file
-  is scheduled only after its size+mtime is unchanged for --settle-polls
-  consecutive polls, so partially-copied files are never picked up. Files
-  already present at startup are registered but NOT transcribed (use
-  transcribe-batch for the backlog). Ctrl-C stops polling and waits for
-  in-flight files before exiting. Watch reports destination conflicts, keeps
-  the affected source, and continues with unrelated files. To retry a retained
-  file, move the earlier reports or archive aside and run transcribe-batch.
-  Same options as transcribe-batch, plus:
+  With --delete-source or --move-to, create INPUT_DIR/.ready (no symlink). Only this
+  directory is watched. The archive cannot equal or contain it. Otherwise watch scans INPUT_DIR.
+  Write outside the tree, close, wait for "watching", then rename atomically on the same
+  filesystem with a unique name. Never copy directly or append. Polling misses paused writes.
+  A warning counts audio skipped at startup, including files published during model loading.
+  Once closed, recover each with gigastt transcribe <FILE>. Never batch-process staging files.
+  Ctrl-C drains active work. Conflicts keep the source.
+  Same file extensions (including .opus) and options as transcribe-batch, plus:
   --poll-interval-ms <MS>     Poll interval [default: 1000].
                               Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
   --settle-polls <N>          Identical polls required before scheduling a file
@@ -412,9 +411,10 @@ gigastt watch [OPTIONS] <INPUT_DIR> <OUTPUT_DIR>
   --retries <N>               Extra attempts per file after a failure [default: 2].
                               Env: GIGASTT_BATCH_RETRIES.
 
-  Examples:
+  Example (use --delete-source instead of --move-to inbox/done/ to delete):
+    mkdir -p inbox/.ready
     gigastt watch inbox/ out/ --move-to inbox/done/
-    gigastt watch inbox/ out/ --format txt --delete-source
+    # In another terminal after "watching": mv inbox/closed.wav inbox/.ready/
 
 gigastt quantize [OPTIONS]          # packaging only (local FP32 source; quantize feature)
   --model-dir <DIR>      Model directory holding the FP32 encoder

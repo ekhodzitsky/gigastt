@@ -113,6 +113,7 @@ pub(super) async fn submit_job(
     let hint = validate_params(&params, state.runner.style, state.runner.family)?;
     let jobs = require_jobs(&state)?;
     let limits = &state.runner.limits;
+    let input = (params.export, body);
     if matches!(state.runner.family, FileFamily::MultilingualV2(_)) {
         let store = state.runner.job_store.as_ref().ok_or_else(|| {
             api_error(
@@ -121,12 +122,13 @@ pub(super) async fn submit_job(
                 "internal",
             )
         })?;
-        jobs_api::submit_job_for_using(jobs, limits, params.export, body, |job| async move {
+        jobs_api::submit_job_for_using(jobs, limits, input, None, |job| async move {
             store.create_with_language_hint(job, hint)
         })
         .await
     } else {
-        jobs_api::submit_job_for(jobs, limits, params.export, body).await
+        let create = |job| jobs.store.create(job);
+        jobs_api::submit_job_for_using(jobs, limits, input, None, create).await
     }
 }
 

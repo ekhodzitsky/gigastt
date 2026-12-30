@@ -21,11 +21,11 @@
 
 use axum::body::Bytes;
 use axum::extract::Multipart;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Json, Response};
-use gigastt_core::export::{RenderOpts, to_srt, to_transcript_segments, to_vtt};
-use gigastt_core::inference::{TranscribeResult, WordInfo};
-use serde::Serialize;
+
+mod render;
+pub use render::*;
 
 /// Wire value of OpenAI `response_format`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -104,57 +104,14 @@ pub struct OpenAITranscriptionRequest {
     pub options: OpenAITranscriptionOptions,
 }
 
-/// Default JSON body: `{"text":"..."}`.
-#[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct OpenAIJsonResponse {
-    pub text: String,
+fn bad_request(msg: &str, code: &str) -> Box<Response> {
+    let body = Json(serde_json::json!({"error": msg, "code": code}));
+    Box::new((StatusCode::BAD_REQUEST, body).into_response())
 }
 
-/// One word in OpenAI `verbose_json.words[]`.
-#[derive(Debug, Serialize)]
-pub struct OpenAIWord {
-    pub word: String,
-    pub start: f64,
-    pub end: f64,
-}
-
-/// One segment in OpenAI `verbose_json.segments[]` (Whisper-compatible fields
-/// clients commonly read: `id`, `start`, `end`, `text`. Extra Whisper-only
-/// fields are filled with stable zeros so typed clients do not break).
-#[derive(Debug, Serialize)]
-pub struct OpenAISegment {
-    pub id: u32,
-    pub seek: u32,
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
-    pub tokens: Vec<u32>,
-    pub temperature: f64,
-    pub avg_logprob: f64,
-    pub compression_ratio: f64,
-    pub no_speech_prob: f64,
-}
-
-/// OpenAI `verbose_json` envelope.
-#[derive(Debug, Serialize)]
-pub struct OpenAIVerboseResponse {
-    pub task: &'static str,
-    pub language: String,
-    pub duration: f64,
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub segments: Option<Vec<OpenAISegment>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub words: Option<Vec<OpenAIWord>>,
-}
-
-/// Map an internal error into the gigastt REST error envelope.
-fn openai_error(status: StatusCode, msg: &str, code: &str) -> Response {
-    (
-        status,
-        Json(serde_json::json!({"error": msg, "code": code})),
-    )
-        .into_response()
+fn malformed(error: axum::extract::multipart::MultipartError) -> Box<Response> {
+    tracing::error!("OpenAI multipart parse failed: {error:#}");
+    bad_request("Invalid multipart body", "invalid_multipart")
 }
 
 /// Normalize a client-supplied language tag for echo in `verbose_json`.
@@ -184,20 +141,10 @@ pub fn apply_openai_form_field(
     name: &str,
     value: &[u8],
 ) -> Result<(), String> {
-    let text = || String::from_utf8_lossy(value).into_owned();
+    let text = || String::from_utf8_lossy(value);
     match name {
-        "model" => {
-            let s = text();
-            if !s.is_empty() {
-                options.model = Some(s);
-            }
-        }
-        "language" => {
-            let s = text();
-            if !s.is_empty() {
-                options.language = Some(s);
-            }
-        }
+        "model" if !value.is_empty() => options.model = Some(text().into_owned()),
+        "language" if !value.is_empty() => options.language = Some(text().into_owned()),
         "response_format" => {
             options.response_format = OpenAIResponseFormat::parse(&text())?;
         }
@@ -216,15 +163,12 @@ pub fn apply_openai_form_field(
             }
         }
         "stream" => {
-            options.stream = parse_bool_form(&text()).ok_or_else(|| {
-                format!(
-                    "Invalid stream value '{}'. Use true or false",
-                    text().trim()
-                )
+            let raw = text();
+            options.stream = parse_bool_form(&raw).ok_or_else(|| {
+                format!("Invalid stream value '{}'. Use true or false", raw.trim())
             })?;
         }
-        // Accepted for SDK compatibility; no server-side effect.
-        "prompt" | "temperature" => {}
+        // Ignore prompt, temperature and other SDK fields.
         _ => {}
     }
     Ok(())
@@ -234,8 +178,7 @@ pub fn apply_openai_form_field(
 fn parse_bool_form(raw: &str) -> Option<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        "" => Some(false),
+        "false" | "0" | "no" | "off" | "" => Some(false),
         _ => None,
     }
 }
@@ -266,229 +209,113 @@ pub fn finalize_openai_options(options: &mut OpenAITranscriptionOptions) -> Resu
 
 mod sse;
 pub use sse::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload, sse_event_data};
-// Event payload types stay on the public openai path for existing callers.
-#[allow(unused_imports)]
-pub use sse::{OpenAITranscriptDelta, OpenAITranscriptDone};
 
-/// Parse an OpenAI-style multipart body into a typed request.
+/// Only admitted callers supply the transport's upper bound, including headers.
 pub async fn parse_openai_multipart(
     multipart: Multipart,
+    upper: Option<u64>,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    parse_openai_multipart_mode(multipart, false).await
+    parse_openai_multipart_mode(multipart, false, upper).await
 }
+
 #[cfg(v4_inference)]
 pub(crate) async fn parse_v4_openai_multipart(
     multipart: Multipart,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    parse_openai_multipart_mode(multipart, true).await
+    parse_openai_multipart_mode(multipart, true, None).await
 }
+
 async fn parse_openai_multipart_mode(
     mut multipart: Multipart,
     strict_v4: bool,
+    upper: Option<u64>,
 ) -> Result<OpenAITranscriptionRequest, Box<Response>> {
-    let mut file: Option<Bytes> = None;
+    let mut file = None;
     let mut options = OpenAITranscriptionOptions::default();
     let mut seen = std::collections::BTreeSet::new();
-
-    while let Some(field) = multipart.next_field().await.map_err(|e| {
-        tracing::error!("OpenAI multipart parse failed: {e:#}");
-        Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Invalid multipart body",
-            "invalid_multipart",
-        ))
-    })? {
-        let name = field.name().unwrap_or("").to_string();
+    while let Some(field) = multipart.next_field().await.map_err(malformed)? {
+        let name = field.name().unwrap_or_default().to_owned();
         if strict_v4 && !seen.insert(name.clone()) {
-            return Err(Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
+            return Err(bad_request(
                 "Duplicate v4 multipart field",
                 "invalid_multipart",
-            )));
+            ));
         }
-        let data = field.bytes().await.map_err(|e| {
-            tracing::error!("OpenAI multipart field read failed: {e:#}");
-            Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
-                "Invalid multipart body",
-                "invalid_multipart",
-            ))
-        })?;
+        let data = field.bytes().await.map_err(malformed)?;
         if name == "file" {
             file = Some(data);
-            continue;
-        }
-        if !strict_v4
-            && (super::router::is_v4_selector(&name)
-                || (name == "model"
-                    && std::str::from_utf8(&data).is_ok_and(super::router::is_v4_model_id)))
-        {
-            return Err(Box::new(openai_error(
-                StatusCode::CONFLICT,
-                "Explicit v4 model selection requires a v4 file server",
-                "variant_not_loaded",
-            )));
-        }
-        if strict_v4
-            && !matches!(
-                name.as_str(),
-                "model"
-                    | "response_format"
-                    | "stream"
-                    | "timestamp_granularities"
-                    | "timestamp_granularities[]"
-            )
-        {
-            return Err(Box::new(openai_error(
-                StatusCode::BAD_REQUEST,
-                "Unsupported v4 OpenAI option; language hints, prompts and sampling options are unavailable",
-                "unsupported_v4_option",
-            )));
-        }
-        if let Err(msg) = apply_openai_form_field(&mut options, &name, &data) {
-            let code = if msg.contains("response_format") {
-                "invalid_response_format"
-            } else if msg.contains("timestamp_granularity") {
-                "invalid_timestamp_granularity"
-            } else if msg.contains("stream") {
-                "invalid_stream"
-            } else {
-                "invalid_multipart"
-            };
-            return Err(Box::new(openai_error(StatusCode::BAD_REQUEST, &msg, code)));
+        } else if let Err(error) = apply_option(&mut options, &name, &data, strict_v4) {
+            // Count the whole body: next_field can read ahead past headers.
+            if upper.is_some_and(|bytes| bytes <= 4 * 1024 * 1024) {
+                discard_tail(&mut multipart).await;
+            }
+            return Err(error);
         }
     }
-
-    if let Err(msg) = finalize_openai_options(&mut options) {
-        return Err(Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            &msg,
-            "invalid_stream_options",
-        )));
-    }
-
-    let file = file.ok_or_else(|| {
-        Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Missing required form field: file",
-            "missing_file",
-        ))
-    })?;
+    finalize_openai_options(&mut options)
+        .map_err(|msg| bad_request(&msg, "invalid_stream_options"))?;
+    let file =
+        file.ok_or_else(|| bad_request("Missing required form field: file", "missing_file"))?;
     if file.is_empty() {
-        return Err(Box::new(openai_error(
-            StatusCode::BAD_REQUEST,
-            "Empty request body",
-            "empty_body",
-        )));
+        return Err(bad_request("Empty request body", "empty_body"));
     }
-
     Ok(OpenAITranscriptionRequest { file, options })
 }
 
-fn openai_words(words: &[WordInfo]) -> Vec<OpenAIWord> {
-    words
-        .iter()
-        .map(|w| OpenAIWord {
-            word: w.word.clone(),
-            start: w.start,
-            end: w.end,
-        })
-        .collect()
-}
-
-fn openai_segments(words: &[WordInfo]) -> Vec<OpenAISegment> {
-    to_transcript_segments(words)
-        .into_iter()
-        .enumerate()
-        .map(|(i, seg)| {
-            // Mean per-word confidence → fake avg_logprob in [-1, 0] so
-            // clients that read the field get a plausible number. Purely
-            // cosmetic; not a real log-probability.
-            let avg_conf = if seg.words.is_empty() {
-                0.0
-            } else {
-                seg.words.iter().map(|w| w.confidence as f64).sum::<f64>() / seg.words.len() as f64
-            };
-            OpenAISegment {
-                id: i as u32,
-                seek: (seg.start * 100.0).round() as u32,
-                start: seg.start,
-                end: seg.end,
-                // OpenAI/Whisper often prefixes segment text with a space.
-                text: format!(" {}", seg.text.trim()),
-                tokens: Vec::new(),
-                temperature: 0.0,
-                avg_logprob: (avg_conf - 1.0).clamp(-1.0, 0.0),
-                compression_ratio: 1.0,
-                no_speech_prob: 0.0,
-            }
-        })
-        .collect()
-}
-
-/// Build the OpenAI `verbose_json` value (pure, unit-testable).
-pub fn build_verbose_response(
-    result: &TranscribeResult,
-    options: &OpenAITranscriptionOptions,
-) -> OpenAIVerboseResponse {
-    let language = options
-        .language
-        .as_deref()
-        .map(normalize_language)
-        .unwrap_or_else(|| "ru".into());
-    OpenAIVerboseResponse {
-        task: "transcribe",
-        language,
-        duration: result.duration_s,
-        text: result.text.clone(),
-        segments: options
-            .include_segments
-            .then(|| openai_segments(&result.words)),
-        words: options.include_words.then(|| openai_words(&result.words)),
+fn apply_option(
+    options: &mut OpenAITranscriptionOptions,
+    name: &str,
+    data: &[u8],
+    strict_v4: bool,
+) -> Result<(), Box<Response>> {
+    use super::router::{is_v4_model_id, is_v4_selector};
+    if !strict_v4
+        && (is_v4_selector(name)
+            || (name == "model" && std::str::from_utf8(data).is_ok_and(is_v4_model_id)))
+    {
+        let body = Json(serde_json::json!({
+            "error": "Explicit v4 model selection requires a v4 file server",
+            "code": "variant_not_loaded",
+        }));
+        return Err(Box::new((StatusCode::CONFLICT, body).into_response()));
     }
-}
-
-/// Render a transcription result into an OpenAI-shaped HTTP response.
-pub fn render_openai_response(
-    result: &TranscribeResult,
-    options: &OpenAITranscriptionOptions,
-) -> Response {
-    let opts = RenderOpts::default();
-    match options.response_format {
-        OpenAIResponseFormat::Json => Json(OpenAIJsonResponse {
-            text: result.text.clone(),
-        })
-        .into_response(),
-        OpenAIResponseFormat::Text => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            result.text.clone(),
-        )
-            .into_response(),
-        OpenAIResponseFormat::Srt => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "application/x-subrip; charset=utf-8")],
-            to_srt(
-                &result.words,
-                opts.max_chars_per_line,
-                opts.max_words_per_line,
-            ),
-        )
-            .into_response(),
-        OpenAIResponseFormat::Vtt => (
-            StatusCode::OK,
-            [(header::CONTENT_TYPE, "text/vtt; charset=utf-8")],
-            to_vtt(
-                &result.words,
-                opts.max_chars_per_line,
-                opts.max_words_per_line,
-            ),
-        )
-            .into_response(),
-        OpenAIResponseFormat::VerboseJson => {
-            Json(build_verbose_response(result, options)).into_response()
+    let code = match name {
+        "response_format" => "invalid_response_format",
+        "timestamp_granularities[]" | "timestamp_granularities" => "invalid_timestamp_granularity",
+        "stream" => "invalid_stream",
+        _ if strict_v4 && name != "model" => {
+            return Err(bad_request(
+                "Unsupported v4 OpenAI option; language hints, prompts and sampling options are unavailable",
+                "unsupported_v4_option",
+            ));
         }
-    }
+        _ => "invalid_multipart",
+    };
+    apply_openai_form_field(options, name, data).map_err(|msg| bad_request(&msg, code))
+}
+
+// An unread upload can reset the connection before the client sees the rejection.
+async fn discard_tail(multipart: &mut Multipart) {
+    use tokio::time::{Duration, Instant, timeout_at};
+    let deadline = Instant::now() + Duration::from_millis(200);
+    let drain = async {
+        for _ in 0..8 {
+            if Instant::now() >= deadline {
+                return;
+            }
+            let Ok(Some(mut field)) = multipart.next_field().await else {
+                return;
+            };
+            while Instant::now() < deadline {
+                match field.chunk().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => return,
+                }
+            }
+        }
+    };
+    let _ = timeout_at(deadline, drain).await;
 }
 
 #[cfg(test)]

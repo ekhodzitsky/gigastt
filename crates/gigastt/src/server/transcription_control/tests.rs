@@ -79,10 +79,7 @@ async fn test_watchdog_resets_on_progress_and_joins() {
         }
     });
     let outcome = await_transcription_watchdog(handle, &progress, &abort, 1, &shutdown).await;
-    match outcome {
-        WatchdogOutcome::Joined(Ok(v)) => assert_eq!(v, 42),
-        other => panic!("expected Joined(Ok(42)), got {}", label(&other)),
-    }
+    assert!(matches!(outcome, WatchdogOutcome::Joined(Ok(42))));
     assert!(
         !abort.load(Ordering::Relaxed),
         "a steadily-progressing run must not be aborted"
@@ -204,11 +201,25 @@ async fn test_watchdog_disabled_still_cancels_on_shutdown() {
     assert!(abort.load(Ordering::Relaxed));
 }
 
-/// Human-readable tag for a `WatchdogOutcome` in test panics.
-fn label<T>(outcome: &WatchdogOutcome<T>) -> &'static str {
-    match outcome {
-        WatchdogOutcome::Joined(Ok(_)) => "Joined(Ok)",
-        WatchdogOutcome::Joined(Err(_)) => "Joined(Err)",
-        WatchdogOutcome::TimedOut => "TimedOut",
+#[tokio::test(start_paused = true)]
+async fn test_extreme_watchdog_resets_on_progress_and_joins_after_shutdown() {
+    for seconds in [i64::MAX as u64, u64::MAX] {
+        let progress = Arc::new(AtomicU64::new(0));
+        let abort = AtomicBool::new(false);
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let handle = tokio::spawn({
+            let progress = progress.clone();
+            let shutdown = shutdown.clone();
+            async move {
+                progress.store(1, Ordering::Relaxed);
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                shutdown.cancel();
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+        let outcome =
+            await_transcription_watchdog(handle, &progress, &abort, seconds, &shutdown).await;
+        assert!(matches!(outcome, WatchdogOutcome::Joined(Ok(()))));
+        assert!(abort.load(Ordering::Relaxed));
     }
 }

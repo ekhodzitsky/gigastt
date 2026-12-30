@@ -2,7 +2,6 @@
 
 use super::config::{DEFAULT_SAMPLE_RATE, RuntimeLimits, SUPPORTED_RATES, pool_retry_after_ms};
 use super::http;
-use super::json_text;
 use anyhow::Result;
 use axum::extract::State;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
@@ -22,38 +21,21 @@ use frames::{
     handle_stop_message, send_server_message,
 };
 
-/// Interval between server-initiated WebSocket pings. Keeps connections alive
-/// through idle-dropping proxies and detects half-open TCP sessions faster than
-/// the (much larger) idle timeout.
+/// Ping during silence so proxies keep the connection alive.
 const WS_PING_INTERVAL_SECS: u64 = 30;
 
-/// Close the socket after this many consecutive unanswered pings (no Pong and
-/// no other frame in between). Because the first ping is sent one interval
-/// after connect and the close fires on the tick *after* the counter reaches
-/// this value, detection takes roughly `WS_PING_INTERVAL_SECS × (this + 1)`
-/// seconds (≈ 90 s at the defaults).
+/// Close on the tick after this many unanswered pings (about 90 seconds).
+/// Any inbound frame resets the count.
 const WS_MAX_MISSED_PONGS: u32 = 2;
 
-/// Fallback deadline when the session cap is disabled or the requested
-/// duration overflows `Instant`. ≈30 years, same horizon tokio uses for
-/// `Instant::far_future()` (tokio-rs/tokio#3551) — large enough to never
-/// fire, small enough to fit in `Instant`'s representation.
+/// Same 30-year horizon as Tokio uses for unrepresentable deadlines.
 const FAR_FUTURE: std::time::Duration = std::time::Duration::from_secs(86_400 * 365 * 30);
 
-/// Whether a ping tick should close the socket: `true` once `unanswered_pings`
-/// has reached [`WS_MAX_MISSED_PONGS`]. Factored out of the session loop so the
-/// close-threshold and counter-reset edges can be unit-tested without driving a
-/// real socket and timers.
 fn keepalive_should_close(unanswered_pings: u32) -> bool {
     unanswered_pings >= WS_MAX_MISSED_PONGS
 }
 
-/// Wall-clock deadline for one session.
-///
-/// `0` parks the deadline [`FAR_FUTURE`] ahead (~30 years) so the cap never
-/// fires. `Duration::from_secs(u64::MAX / 2)` does not fit in `Instant` and
-/// panics on connect. A non-zero cap that itself does not fit is parked the
-/// same way instead of panicking.
+/// A disabled or unrepresentable session cap uses the same distant deadline.
 fn session_deadline(max_session_secs: u64) -> tokio::time::Instant {
     let now = tokio::time::Instant::now();
     if max_session_secs == 0 {
@@ -84,40 +66,26 @@ pub(crate) async fn ws_handler(
     State(state): State<Arc<http::AppState>>,
     headers: axum::http::HeaderMap,
 ) -> Response {
-    // Only the new reserved v4 subprotocol changes behavior here. An
-    // ordinary legacy request still negotiates and runs the same v3 path.
+    use axum::{http::StatusCode, response::IntoResponse};
+    let reject = |status: StatusCode, code: &str, error: &str| {
+        let body = serde_json::json!({ "code": code, "error": error });
+        (status, axum::Json(body)).into_response()
+    };
     if native_protocol_requested(&headers) {
-        use axum::response::IntoResponse;
-        return (
-            axum::http::StatusCode::CONFLICT,
-            axum::Json(serde_json::json!({
-                "error":"Native v4 streaming is not provisioned on this listener",
-                "code":"native_v4_unsupported",
-            })),
-        )
-            .into_response();
+        return reject(
+            StatusCode::CONFLICT,
+            "native_v4_unsupported",
+            "Native v4 streaming is not provisioned on this listener",
+        );
     }
-    // Origin allowlist is enforced by `origin_middleware` before the request
-    // reaches this handler; anything that arrives here has already been cleared.
-    //
-    // If shutdown has already been requested, refuse the upgrade
-    // instead of handing the client a socket we're about to drain. Returning
-    // a plain 503 with the `shutting_down` error code keeps the surface
-    // consistent with the pool-saturation 503.
     if state.shutdown.is_cancelled() {
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
         tracing::warn!(peer = %peer, "Rejecting WS upgrade after shutdown");
-        return (
+        return reject(
             StatusCode::SERVICE_UNAVAILABLE,
-            axum::response::Json(serde_json::json!({
-                "error": "Server shutting down",
-                "code": "shutting_down",
-            })),
-        )
-            .into_response();
+            "shutting_down",
+            "Server shutting down",
+        );
     }
-
     let request_id = headers
         .get("x-request-id")
         .and_then(|v| v.to_str().ok())
@@ -125,142 +93,206 @@ pub(crate) async fn ws_handler(
         .to_string();
 
     let max_bytes = state.limits.load().ws_frame_max_bytes;
-    let state_cloned = state.clone();
     ws.max_message_size(max_bytes)
         .max_frame_size(max_bytes)
         .on_upgrade(move |socket| {
             use tracing::Instrument;
             let span = tracing::info_span!("ws_session", request_id = %request_id, peer = %peer);
-            async move {
-                state_cloned
-                    .tracker
-                    .clone()
-                    .track_future(handle_ws(socket, peer, state_cloned.clone()))
-                    .await
-            }
-            .instrument(span)
+            let tracker = state.tracker.clone();
+            let session = handle_ws(socket, peer, state, max_bytes);
+            tracker.track_future(session).instrument(span)
         })
 }
 
-async fn handle_ws(socket: WebSocket, peer: SocketAddr, state: Arc<http::AppState>) {
+/// A session keeps the engine whose pool provided its slot, even across reloads.
+struct AdmittedSession {
+    engine: Arc<Engine>,
+    reservation: gigastt_core::inference::OwnedReservation<SessionTriplet>,
+}
+
+impl AdmittedSession {
+    async fn reserve(engine: Arc<Engine>) -> Result<Self> {
+        let reservation = super::checkout::reserve(&engine.pool).await?;
+        Ok(Self {
+            engine,
+            reservation,
+        })
+    }
+}
+
+async fn handle_ws(
+    mut socket: WebSocket,
+    peer: SocketAddr,
+    state: Arc<http::AppState>,
+    max_bytes: usize,
+) {
     let _ws_guard = super::metrics::WsMetricsGuard::new(state.metrics_registry.clone());
-    // Snapshot the live engine once for the whole session; a concurrent
-    // hot-reload swaps the `ArcSwap`, but this session keeps the engine (and
-    // pool) it checked out from until it ends.
-    let engine = state.engine.load_full();
     let checkout_start = std::time::Instant::now();
-    // `select!` the pool checkout against the shutdown token so SIGTERM
-    // during pool saturation returns immediately instead of waiting the full
-    // checkout window. `biased;` keeps cancel priority over progress.
-    let guard = tokio::select! {
+    let mut early = Vec::new();
+    let timeout = std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs);
+    let reserve = AdmittedSession::reserve(state.engine.load_full());
+    let checkout = tokio::select! {
         biased;
         _ = state.shutdown.cancelled() => {
-            tracing::info!(peer = %peer, "Shutdown requested before pool checkout");
-            let (mut sink, _) = socket.split();
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1001,
-                    reason: "server shutdown".into(),
-                })))
-                .await;
+            close_socket(&mut socket.split().0, 1001, "server shutdown").await;
             return;
         }
-        res = tokio::time::timeout(
-            std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs),
-            engine.pool.checkout(),
-        ) => match res {
-            Ok(Ok(guard)) => guard,
-            Ok(Err(_pool_closed)) => {
-                tracing::info!("WebSocket pool closed for {peer} — server is shutting down");
-                let (mut sink, _) = socket.split();
-                let err = ServerMessage::Error {
+        result = tokio::time::timeout(timeout, reserve) => result,
+        _ = incoming::before_ready(&mut socket, &mut early, max_bytes) => {
+            // Best-effort flush of the automatic Close reply after dropping checkout.
+            let _ = futures_util::FutureExt::now_or_never(socket.flush());
+            return;
+        }
+    };
+    if let (Some(reg), Ok(Ok(_)) | Err(_)) = (&state.metrics_registry, &checkout) {
+        let elapsed = checkout_start.elapsed().as_secs_f64();
+        reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], elapsed);
+    }
+    let admitted = match checkout {
+        Ok(Ok(guard)) => guard,
+        failure => {
+            let error = if failure.is_err() {
+                tracing::warn!("WebSocket pool checkout timeout for {peer}");
+                if let Some(reg) = &state.metrics_registry {
+                    reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
+                }
+                ServerMessage::Error {
+                    message: "Server busy, try again later".into(),
+                    code: "timeout".into(),
+                    retry_after_ms: Some(pool_retry_after_ms(&state.limits.load())),
+                }
+            } else {
+                ServerMessage::Error {
                     message: "Server is shutting down".into(),
                     code: "pool_closed".into(),
                     retry_after_ms: None,
-                };
-                let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                return;
-            }
-            Err(_) => {
-                tracing::warn!("WebSocket pool checkout timeout for {peer}");
-                if let Some(ref reg) = state.metrics_registry {
-                    reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
-                    reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], checkout_start.elapsed().as_secs_f64());
                 }
-                let (mut sink, _) = socket.split();
-                let limits = state.limits.load();
-                let err = ServerMessage::Error {
-                    message: "Server busy, try again later".into(),
-                    code: "timeout".into(),
-                    retry_after_ms: Some(pool_retry_after_ms(&limits)),
-                };
-                let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                return;
-            }
+            };
+            let _ = send_server_message(&mut socket.split().0, &error).await;
+            return;
         }
     };
-
-    if let Some(ref reg) = state.metrics_registry {
-        reg.histogram_record(
-            "gigastt_pool_checkout_duration_seconds",
-            &[],
-            checkout_start.elapsed().as_secs_f64(),
-        );
-    }
-    let reservation = guard.into_owned();
-
     let limits = state.limits.load();
-    let result = handle_ws_inner(
-        socket,
+    let deadline = session_deadline(limits.max_session_secs);
+    let session = handle_ws_inner(
+        (socket, early),
         peer,
-        &engine,
+        admitted,
         &limits,
-        reservation,
-        state.shutdown.clone(),
-        state.metrics_registry.clone(),
-    )
-    .await;
-    if let Err(e) = result {
+        &state.shutdown,
+        state.metrics_registry.as_ref(),
+        deadline,
+    );
+    if let Err(e) = drain_session(session, &state.shutdown, deadline).await {
         tracing::error!("WebSocket error from {peer}: {e}");
     }
 }
 
-async fn close_expired(
+// A blocked write cannot poll the session loop. Give Final and Close one shared
+// grace period below the minimum 1 s server drain, then drop the entire socket.
+async fn drain_session(
+    session: impl Future<Output = Result<()>>,
+    cancel: &tokio_util::sync::CancellationToken,
+    deadline: tokio::time::Instant,
+) -> Result<()> {
+    tokio::pin!(session);
+    tokio::select! {
+        result = &mut session => return result,
+        _ = cancel.cancelled() => {}
+        _ = tokio::time::sleep_until(deadline) => {}
+    }
+    tokio::time::timeout(std::time::Duration::from_millis(500), session)
+        .await
+        .map_err(|_| anyhow::anyhow!("WebSocket session did not finish within 500 ms"))?
+}
+
+fn close_frame(code: u16, reason: &'static str) -> WsMessage {
+    WsMessage::Close(Some(axum::extract::ws::CloseFrame {
+        code,
+        reason: reason.into(),
+    }))
+}
+
+// The peer may already be gone. Close must not mask a failed final write.
+async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str) {
+    let _ = sink.send(close_frame(code, reason)).await;
+}
+
+// A ping cancels this wait. Only an inbound frame starts a fresh idle period.
+async fn receive_frame<T>(
+    rx: &mut tokio::sync::mpsc::Receiver<T>,
+    last_frame: &mut tokio::time::Instant,
+    idle: std::time::Duration,
+) -> Result<Option<T>, tokio::time::error::Elapsed> {
+    let remaining = idle.saturating_sub(last_frame.elapsed());
+    let frame = tokio::time::timeout(remaining, rx.recv()).await?;
+    *last_frame = tokio::time::Instant::now();
+    Ok(frame)
+}
+
+async fn close_idle(sink: &mut frames::WsSink) {
+    let error = ServerMessage::Error {
+        message: "Idle timeout".into(),
+        code: "idle_timeout".into(),
+        retry_after_ms: None,
+    };
+    let _ = send_server_message(sink, &error).await;
+    close_socket(sink, 1001, "idle timeout").await;
+}
+
+async fn keepalive_tick(
     sink: &mut frames::WsSink,
-    engine: &Arc<Engine>,
-    state_opt: &mut Option<gigastt_core::inference::StreamingState>,
-) {
-    // Final first: the cap is a truncation, not a failed empty session.
-    let _ = flush_and_final(sink, engine, state_opt).await;
-    let _ = send_server_message(
-        sink,
-        &ServerMessage::Error {
-            message: "Maximum session duration exceeded".into(),
-            code: "max_session_duration_exceeded".into(),
-            retry_after_ms: None,
-        },
-    )
-    .await;
-    let _ = sink
-        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-            code: 1008,
-            reason: "max session duration".into(),
-        })))
-        .await;
+    peer: SocketAddr,
+    missed: &mut u32,
+) -> FrameOutcome {
+    if keepalive_should_close(*missed) {
+        tracing::info!(%peer, missed = *missed, "WS peer unresponsive to pings — closing");
+        close_socket(sink, 1001, "ping timeout").await;
+        return FrameOutcome::Break;
+    }
+    if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
+        return FrameOutcome::Break;
+    }
+    *missed += 1;
+    FrameOutcome::Continue
+}
+
+enum SessionEnd {
+    Shutdown,
+    Expired,
+}
+
+fn session_end(shutdown: bool, deadline: tokio::time::Instant) -> Option<SessionEnd> {
+    if shutdown {
+        return Some(SessionEnd::Shutdown);
+    }
+    (tokio::time::Instant::now() >= deadline).then_some(SessionEnd::Expired)
+}
+
+async fn close_expired(sink: &mut frames::WsSink) {
+    let error = ServerMessage::Error {
+        message: "Maximum session duration exceeded".into(),
+        code: "max_session_duration_exceeded".into(),
+        retry_after_ms: None,
+    };
+    let _ = send_server_message(sink, &error).await;
+    close_socket(sink, 1008, "max session duration").await;
 }
 
 /// Runs the WebSocket session loop. The reservation is consumed and returned
 /// to the pool automatically when the function returns (or on panic unwind).
 async fn handle_ws_inner(
-    socket: WebSocket,
+    (socket, early): (WebSocket, Vec<WsMessage>),
     peer: SocketAddr,
-    engine: &Arc<Engine>,
+    admitted: AdmittedSession,
     limits: &RuntimeLimits,
-    reservation: gigastt_core::inference::OwnedReservation<SessionTriplet>,
-    cancel: tokio_util::sync::CancellationToken,
-    metrics: Option<Arc<super::metrics::MetricsRegistry>>,
+    shutdown: &tokio_util::sync::CancellationToken,
+    metrics: Option<&Arc<super::metrics::MetricsRegistry>>,
+    session_deadline: tokio::time::Instant,
 ) -> Result<()> {
+    let engine = &admitted.engine;
     let (mut sink, source) = socket.split();
+    let source = futures_util::stream::iter(early.into_iter().map(Ok)).chain(source);
     let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let _abort_guard = super::transcription_control::AbortOnDrop(abort.clone());
     let mut incoming = incoming::Incoming::new(source, abort.clone());
@@ -284,216 +316,79 @@ async fn handle_ws_inner(
     };
     send_server_message(&mut sink, &ready).await?;
 
-    let mut stream_state = engine.create_state(false);
-    stream_state.abort = Some(abort.clone());
-    stream_state.partial = Some(partial.clone());
-    let mut state_opt = Some(stream_state);
-    let mut reservation = Some(reservation);
-    let mut client_sample_rate: u32 = DEFAULT_SAMPLE_RATE;
-    let mut audio_received = false;
-    let mut empty_frame_count: usize = 0;
-    // Carries the trailing odd byte across PCM16 frames so clients
-    // that split their streams on odd boundaries don't accumulate a
-    // 1-sample phase shift in the decoded audio.
-    let mut pending_byte: Option<u8> = None;
-    let mut pcm_decode_buf: Vec<f32> = Vec::new();
-
-    let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
-
-    // Independent of `idle_timeout`. A disabled cap stays in this `select`
-    // (parked far ahead) instead of adding another branch.
-    let session_deadline = session_deadline(limits.max_session_secs);
-
-    // Server-initiated keepalive: ping every `WS_PING_INTERVAL_SECS`, close once
-    // `WS_MAX_MISSED_PONGS` consecutive pings go unanswered. Any inbound frame
-    // (Pong, Binary, Text) counts as liveness and resets the counter. The first
-    // tick is one interval out so we don't ping at connect time.
-    let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
-    let mut ping_interval =
-        tokio::time::interval_at(tokio::time::Instant::now() + ping_period, ping_period);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut unanswered_pings: u32 = 0;
-
     let control = frames::StreamControl {
         abort: &abort,
         partial: &partial,
-        shutdown: &cancel,
+        shutdown,
         disconnected: &incoming.closed,
         timeout_secs: limits.inference_timeout_secs,
         deadline: session_deadline,
     };
+    let mut session = frames::Session::new(admitted, control, peer);
+    let mut last_frame = tokio::time::Instant::now();
+    let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
+    let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
+    let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
+    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut unanswered_pings: u32 = 0;
+
     let result: Result<()> = loop {
-        // Fast-path deadline / cancel check: if a client streams frames
-        // continuously (e.g. 20 ms silence every 100 ms) the `source.next()`
-        // arm is always ready when we re-enter `select!`, and with `biased;`
-        // the runtime still polls cancel / sleep_until first — but only if
-        // they have a registered waker. `sleep_until` registers its waker
-        // correctly, yet a subtle race on fast CI runners can let the frame
-        // arm fire before the timer's waker is installed. A cheap
-        // pre-check here guarantees the deadline / cancel wins.
-        if cancel.is_cancelled() {
-            tracing::info!(peer = %peer, "Shutdown signalled — flushing WS session");
-            let _ = flush_and_final(&mut sink, engine, &mut state_opt).await;
-            let _ = sink
-                .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                    code: 1001,
-                    reason: "server shutdown".into(),
-                })))
-                .await;
-            break Ok(());
-        }
-        if tokio::time::Instant::now() >= session_deadline {
-            tracing::warn!(
-                peer = %peer,
-                max_session_secs = limits.max_session_secs,
-                "Session cap reached — closing WS"
-            );
-            close_expired(&mut sink, engine, &mut state_opt).await;
-            break Ok(());
+        // Check shutdown and the cap even when frames are continuously ready.
+        if let Some(end) = session_end(shutdown.is_cancelled(), session_deadline) {
+            if let SessionEnd::Expired = end {
+                tracing::warn!(%peer, max_session_secs = limits.max_session_secs, "Session cap reached — closing WS");
+            } else {
+                tracing::info!(%peer, "Shutdown signalled — flushing WS session");
+            }
+            // Both endings attempt Close even if Final failed.
+            let final_result = flush_and_final(&mut sink, &mut session).await;
+            match end {
+                SessionEnd::Shutdown => close_socket(&mut sink, 1001, "server shutdown").await,
+                SessionEnd::Expired => close_expired(&mut sink).await,
+            }
+            break final_result;
         }
 
         tokio::select! {
-            // `biased;` — cancel > deadline > frame. Guarantees that a
-            // SIGTERM always wins a race against a pending frame, so the
-            // drain path is deterministic.
             biased;
 
-            // Cancellation is sticky. The pre-check above owns shutdown and runs first.
-            _ = cancel.cancelled() => continue,
-
-            _ = tokio::time::sleep_until(session_deadline) => {
-                tracing::warn!(
-                    peer = %peer,
-                    max_session_secs = limits.max_session_secs,
-                    "Session cap reached — closing WS"
-                );
-                close_expired(&mut sink, engine, &mut state_opt).await;
-                break Ok(());
-            }
+            // Re-enter the checks above so shutdown always has priority.
+            _ = shutdown.cancelled() => continue,
+            _ = tokio::time::sleep_until(session_deadline) => continue,
 
             _ = ping_interval.tick() => {
-                if keepalive_should_close(unanswered_pings) {
-                    tracing::info!(
-                        peer = %peer,
-                        missed = unanswered_pings,
-                        "WS peer unresponsive to pings — closing"
-                    );
-                    let _ = sink
-                        .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                            code: 1001,
-                            reason: "ping timeout".into(),
-                        })))
-                        .await;
+                if let FrameOutcome::Break = keepalive_tick(&mut sink, peer, &mut unanswered_pings).await {
                     break Ok(());
                 }
-                if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() {
-                    break Ok(());
-                }
-                unanswered_pings += 1;
                 continue;
             }
 
-            maybe_msg = tokio::time::timeout(idle_timeout, incoming.rx.recv()) => {
+            maybe_msg = receive_frame(&mut incoming.rx, &mut last_frame, idle_timeout) => {
                 let msg = match maybe_msg {
                     Ok(Some(Ok(msg))) => msg,
                     Ok(Some(Err(e))) => break Err(e.into()),
                     Ok(None) => break Ok(()),
                     Err(_) => {
-                        tracing::info!(
-                            "Client {peer} idle timeout ({}s)",
-                            limits.idle_timeout_secs
-                        );
-                        let err = ServerMessage::Error {
-                            message: "Idle timeout".into(),
-                            code: "idle_timeout".into(),
-                            retry_after_ms: None,
-                        };
-                        let _ = sink.send(WsMessage::Text(json_text(&err).into())).await;
-                        let _ = sink
-                            .send(WsMessage::Close(Some(axum::extract::ws::CloseFrame {
-                                code: 1001,
-                                reason: "idle timeout".into(),
-                            })))
-                            .await;
+                        tracing::info!(%peer, ?idle_timeout, "Client idle timeout");
+                        close_idle(&mut sink).await;
                         break Ok(());
                     }
                 };
 
-                // Any inbound frame (Pong / Binary / Text) proves the peer is
-                // alive and resets the keepalive counter.
+                // Any inbound frame proves the peer is alive.
                 unanswered_pings = 0;
 
                 let outcome = match msg {
-                    WsMessage::Binary(data) => {
-                        handle_binary_frame(
-                            &mut sink,
-                            engine,
-                            &mut state_opt,
-                            &mut reservation,
-                            &mut audio_received,
-                            &mut empty_frame_count,
-                            client_sample_rate,
-                            &mut pending_byte,
-                            peer,
-                            data,
-                            &mut pcm_decode_buf,
-                            metrics.as_ref(),
-                            &control,
-                        )
-                        .await
-                    }
+                    WsMessage::Binary(data) => handle_binary_frame(&mut sink, &mut session, data, metrics).await,
                     WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(ClientMessage::Configure {
-                            sample_rate,
-                            diarization,
-                            protocol_version,
-                            punctuation,
-                            itn,
-                            endpoint_mode,
-                            endpoint_silence_ms,
-                            min_silence_ms,
-                            commit_policy,
-                            ..
-                        }) => {
-                            handle_configure_message(
-                                &mut sink,
-                                engine,
-                                &mut state_opt,
-                                &mut client_sample_rate,
-                                audio_received,
-                                sample_rate,
-                                diarization,
-                                protocol_version,
-                                punctuation,
-                                itn,
-                                endpoint_mode,
-                            endpoint_silence_ms,
-                                min_silence_ms,
-                                commit_policy,
-                                peer,
-                                &control,
-                            )
-                            .await
-                        }
-                        Ok(ClientMessage::Stop) => {
-                            handle_stop_message(
-                                &mut sink,
-                                engine,
-                                &mut state_opt,
-                                &mut reservation,
-                                peer,
-                                &control,
-                            )
-                            .await
-                        }
-                        Ok(_) => Ok(FrameOutcome::Continue),
-                        Err(_) => {
-                            tracing::debug!(
-                                "Unrecognized text message from {peer}: {}",
-                                diagnostic_prefix(&text, 100)
-                            );
+                        Ok(ClientMessage::Stop) => handle_stop_message(&mut sink, &mut session).await,
+                        Ok(message) => handle_configure_message(&mut sink, &mut session, message).await,
+                        Err(_) => if let Some(error) = frames::malformed_configure(&text) {
+                            send_server_message(&mut sink, &error).await.map(|_| FrameOutcome::Continue)
+                        } else {
+                            tracing::debug!(%peer, preview = diagnostic_prefix(&text, 100), "Unrecognized text message");
                             Ok(FrameOutcome::Continue)
-                        }
+                        },
                     },
                     WsMessage::Close(_) => Ok(FrameOutcome::Break),
                     _ => Ok(FrameOutcome::Continue), // ignore ping/pong
@@ -513,115 +408,4 @@ async fn handle_ws_inner(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::FAR_FUTURE;
-
-    #[test]
-    fn test_diagnostic_prefix_respects_byte_limit() {
-        use super::diagnostic_prefix;
-
-        assert_eq!(diagnostic_prefix("", 100), "");
-        assert_eq!(diagnostic_prefix("short text", 100), "short text");
-        let text = "a".repeat(101);
-        assert_eq!(diagnostic_prefix(&text, 100), "a".repeat(100));
-        assert_eq!(diagnostic_prefix(&text[..100], 100), &text[..100]);
-    }
-
-    #[test]
-    fn test_diagnostic_prefix_preserves_utf8_boundaries() {
-        use super::diagnostic_prefix;
-
-        // Pure string rendering only: include characters of varying byte widths.
-        let text = "café 猫 🌍";
-        for limit in 0..=text.len() + 1 {
-            let prefix = diagnostic_prefix(text, limit);
-            assert!(prefix.len() <= limit);
-            assert!(text.starts_with(prefix));
-            if let Some(next) = text[prefix.len()..].chars().next() {
-                assert!(prefix.len() + next.len_utf8() > limit);
-            }
-        }
-    }
-
-    #[test]
-    fn test_keepalive_close_threshold_and_reset() {
-        use super::{WS_MAX_MISSED_PONGS, keepalive_should_close};
-
-        // Walk the tick sequence for a peer that never answers: each tick that
-        // doesn't close sends a ping and bumps the counter. It must close after
-        // exactly WS_MAX_MISSED_PONGS pings have gone unanswered, within a
-        // bounded number of ticks.
-        let mut unanswered = 0u32;
-        let mut ticks = 0u32;
-        while !keepalive_should_close(unanswered) {
-            unanswered += 1; // ping sent this tick
-            ticks += 1;
-            assert!(
-                ticks <= 16,
-                "keepalive must close within a bounded tick count"
-            );
-        }
-        assert_eq!(
-            unanswered, WS_MAX_MISSED_PONGS,
-            "socket closes exactly once the cap of unanswered pings is reached"
-        );
-
-        // Any inbound frame resets the counter to 0; the next tick must NOT close.
-        assert!(
-            !keepalive_should_close(0),
-            "a reset (inbound frame) keeps the socket open"
-        );
-        assert!(
-            !keepalive_should_close(WS_MAX_MISSED_PONGS - 1),
-            "one below the cap must stay open"
-        );
-    }
-
-    #[test]
-    fn test_catch_unwind_preserves_ownership_across_panic() {
-        // Locks in the ownership contract used by `handle_ws_inner`'s spawn_blocking
-        // block: moving captured values into the closure and wrapping the inner
-        // computation in `catch_unwind(AssertUnwindSafe(_))` guarantees that the
-        // values are observable after a panic, so the triplet can be returned to the
-        // pool and the streaming state can be reset.
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        let mut state = 42u32;
-        let mut triplet_marker = String::from("pool_slot");
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            state = 99;
-            triplet_marker.push_str("/taken");
-            panic!("simulated inference panic");
-        }));
-
-        assert!(result.is_err(), "catch_unwind must report the panic");
-        assert_eq!(state, 99, "state must remain accessible after panic");
-        assert_eq!(
-            triplet_marker, "pool_slot/taken",
-            "triplet marker must survive panic"
-        );
-    }
-
-    #[test]
-    fn test_session_deadline_does_not_overflow_instant() {
-        // `0` and a duration that cannot fit in `Instant` used to panic at
-        // connect (`u64::MAX / 2` seconds). Both must park ~30 years out.
-        let disabled = horizon(0);
-        assert!(disabled > std::time::Duration::from_secs(86_400 * 365));
-        assert!(disabled <= FAR_FUTURE + std::time::Duration::from_secs(2));
-
-        let overflow = horizon(u64::MAX);
-        assert!(overflow > std::time::Duration::from_secs(86_400 * 365));
-        assert!(overflow <= FAR_FUTURE + std::time::Duration::from_secs(2));
-
-        let capped = horizon(3600);
-        assert!(capped >= std::time::Duration::from_secs(3600));
-        assert!(capped < std::time::Duration::from_secs(3602));
-    }
-
-    fn horizon(max_session_secs: u64) -> std::time::Duration {
-        let before = tokio::time::Instant::now();
-        super::session_deadline(max_session_secs).saturating_duration_since(before)
-    }
-}
+mod tests;

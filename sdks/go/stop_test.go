@@ -19,6 +19,12 @@ func stopFinal(reason string) map[string]any {
 }
 
 func TestStopCompletion(t *testing.T) {
+	withTruncated := func(reason string, value any) map[string]any {
+		final := stopFinal(reason)
+		final["truncated"] = value
+		return final
+	}
+	capError := map[string]any{"type": "error", "code": ErrCodeMaxSessionDurationExceeded, "message": "session limit"}
 	for _, tc := range []struct {
 		name, version string
 		before        bool
@@ -27,6 +33,13 @@ func TestStopCompletion(t *testing.T) {
 		success       bool
 	}{
 		{"missing_final", "1.3", false, nil, 1000, false},
+		{"truncated", "1.3", false, []map[string]any{withTruncated("stop", true)}, 1000, false},
+		{"truncated_lost_error", "1.3", false, []map[string]any{withTruncated("stop", true)}, 1006, false},
+		{"truncated_legacy", "1.0", false, []map[string]any{withTruncated("", true)}, 1006, false},
+		{"truncated_cap", "1.3", false, []map[string]any{withTruncated("stop", true), capError}, 1008, false},
+		{"truncated_false", "1.3", false, []map[string]any{withTruncated("stop", false)}, 1000, true},
+		{"truncated_null", "1.3", false, []map[string]any{withTruncated("stop", nil)}, 1000, false},
+		{"truncated_string", "1.3", false, []map[string]any{withTruncated("stop", "false")}, 1000, false},
 		{"server_error", "1.3", false, []map[string]any{stopFinal("stop"), {"type": "error", "code": "inference_error", "message": "failed"}}, 1000, false},
 		{"prior_auto_final", "1.3", true, nil, 1000, false},
 		{"late_auto_final", "1.3", false, []map[string]any{stopFinal("blank")}, 1000, false},
@@ -84,6 +97,23 @@ func TestStopCompletion(t *testing.T) {
 				t.Errorf("OnClose = %v; success want %v", e, tc.success)
 			}
 			waitFor(t, c.Done(), "done")
+			switch tc.name {
+			case "truncated_cap":
+				var serverErr *ServerError
+				if !errors.As(e, &serverErr) || serverErr.Code != ErrCodeMaxSessionDurationExceeded {
+					t.Errorf("expected session limit error, got %v", e)
+				}
+				fallthrough
+			case "truncated", "truncated_lost_error", "truncated_legacy", "truncated_false":
+				final := waitFor(t, finals, "final")
+				if final.Text != "done" || final.Truncated != (tc.name != "truncated_false") {
+					t.Errorf("unexpected final: %+v", final)
+				}
+			case "truncated_null", "truncated_string":
+				if len(finals) != 0 {
+					t.Error("malformed final reached OnFinal")
+				}
+			}
 			if tc.name == "duplicate_final" && len(finals) != 2 {
 				t.Error("valid Final callbacks must remain per wire message")
 			}

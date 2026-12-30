@@ -65,54 +65,43 @@ fn test_cli_transcribe_batch_move_to_conflicts_with_delete_source() {
     assert!(res.is_err(), "--move-to and --delete-source must conflict");
 }
 
+fn watch_args(flags: &[&str]) -> Result<WatchArgs, clap::Error> {
+    let args = ["gigastt", "watch", "in/", "out/"];
+    let cli = Cli::try_parse_from(args.into_iter().chain(flags.iter().copied()))?;
+    let Commands::Watch(watch) = cli.command else {
+        panic!("expected Watch")
+    };
+    Ok(watch)
+}
+
 isolated_env_test!(test_cli_watch_defaults,
     [("GIGASTT_WATCH_POLL_INTERVAL_MS", None), ("GIGASTT_WATCH_SETTLE_POLLS", None), ("GIGASTT_FORMAT", None)] => {
-        let cli = Cli::parse_from(["gigastt", "watch", "in/", "out/"]);
-        match cli.command {
-            Commands::Watch(WatchArgs {
-                input_dir,
-                output_dir,
-                poll_interval_ms,
-                settle_polls,
-                engine,
-                output,
-            }) => {
-                assert_eq!(input_dir, "in/");
-                assert_eq!(output_dir, "out/");
-                assert_eq!(poll_interval_ms, 1000);
-                assert_eq!(settle_polls, 2);
-                assert_eq!(engine.pool_size, 2);
-                assert_eq!(output.format, "txt,json");
-            }
-            _ => panic!("expected Watch"),
-        }
+        let watch = watch_args(&[]).unwrap();
+        assert_eq!(watch.input_dir, "in/");
+        assert_eq!(watch.output_dir, "out/");
+        assert_eq!(watch.poll_interval_ms, 1000);
+        assert_eq!(watch.settle_polls, 2);
+        assert_eq!(watch.engine.pool_size, 2);
+        assert_eq!(watch.output.format, "txt,json");
+        assert!(watch_args(&["--poll-interval-ms", "0"]).is_err());
+    },
+    [("GIGASTT_WATCH_POLL_INTERVAL_MS", Some("0"))] => {
+        assert!(watch_args(&[]).is_err());
+        assert_eq!(watch_args(&["--poll-interval-ms", "1"]).unwrap().poll_interval_ms, 1);
     },
 );
 
 #[test]
 fn test_cli_watch_flags() {
-    let cli = Cli::parse_from([
-        "gigastt",
-        "watch",
-        "in/",
-        "out/",
+    let watch = watch_args(&[
         "--poll-interval-ms",
         "250",
         "--settle-polls",
         "4",
         "--delete-source",
-    ]);
-    match cli.command {
-        Commands::Watch(WatchArgs {
-            poll_interval_ms,
-            settle_polls,
-            output,
-            ..
-        }) => {
-            assert_eq!(poll_interval_ms, 250);
-            assert_eq!(settle_polls, 4);
-            assert!(output.delete_source);
-        }
-        _ => panic!("expected Watch"),
-    }
+    ])
+    .unwrap();
+    assert_eq!(watch.poll_interval_ms, 250);
+    assert_eq!(watch.settle_polls, 4);
+    assert!(watch.output.delete_source);
 }

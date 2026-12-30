@@ -7,12 +7,10 @@ fn test_build_batch_options_defaults() {
         move_to: None,
         delete_source: false,
         retries: Some(3),
-        max_chars_per_line: None,
-        max_words_per_line: None,
-        word_timestamps: false,
+        render: RenderArgs::default(),
     };
-    let opts = build_batch_options("/in".into(), "/out".into(), 2, out).expect("opts");
-    assert_eq!(opts.input_dir, std::path::PathBuf::from("/in"));
+    let opts = build_batch_options(".".into(), "/out".into(), 2, out).expect("opts");
+    assert_eq!(opts.input_dir, std::path::PathBuf::from("."));
     assert_eq!(opts.output_dir, std::path::PathBuf::from("/out"));
     assert_eq!(opts.concurrency, 2);
     assert_eq!(opts.retries, 3);
@@ -39,7 +37,12 @@ fn test_make_transcribe_fn_reads_wav() {
 
 #[test]
 fn test_render_options_preserve_explicit_unlimited_cues_and_timestamps() {
-    let opts = render_opts(Some(0), Some(0), true);
+    let opts = RenderArgs {
+        max_chars_per_line: Some(0),
+        max_words_per_line: Some(0),
+        word_timestamps: true,
+    }
+    .options();
     assert_eq!(opts.max_chars_per_line, 0);
     assert_eq!(opts.max_words_per_line, 0);
     assert!(opts.include_word_timestamps);

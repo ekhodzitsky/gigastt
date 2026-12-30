@@ -37,7 +37,7 @@ export interface ClientHandlers {
   onReady?: (msg: ReadyMessage) => void;
   /** Called for every partial (interim) transcript. */
   onPartial?: (t: Transcript) => void;
-  /** Called for every final transcript (utterance complete). */
+  /** Called for every final transcript, including interrupted utterances. */
   onFinal?: (t: Transcript) => void;
   /** Called for every server error message. */
   onError?: (err: ServerError) => void;
@@ -136,11 +136,13 @@ function legacyStopDialect(version: string): boolean {
 function validFinal(final: Transcript): boolean {
   return final.is_final === true && typeof final.text === "string" &&
     typeof final.timestamp === "number" && Number.isFinite(final.timestamp) &&
+    (!Object.hasOwn(final, "truncated") || typeof final.truncated === "boolean") &&
     (!Object.hasOwn(final, "endpoint_reason") || typeof final.endpoint_reason === "string") &&
     (final.words === undefined || final.words === null || Array.isArray(final.words));
 }
 
 function stopFinalAcknowledges(version: string, final: Transcript): boolean {
+  if (final.truncated) return false;
   if (final.endpoint_reason !== undefined) return final.endpoint_reason === "stop";
   // Older dialects cannot distinguish an in-flight automatic Final from a
   // Stop Final. This fallback is legacy compatibility, not a verified ack.
@@ -186,14 +188,27 @@ export class GigasttClient {
     options: ClientOptions = {},
   ): Promise<GigasttClient> {
     if (options.signal?.aborted === true) throw abortError();
-    // Keep native selection fixed through reconnects, regardless of later
-    // mutations to the caller's options object.
-    const selected = options.nativeV4 === undefined ? options
+    // Validate the same rate we send, even if the caller later edits options.
+    const selected = options.nativeV4 === undefined ? { ...options }
       : { ...options, nativeV4: { ...options.nativeV4 } };
+    const rate = selected.sampleRate;
+    if (selected.nativeV4 === undefined && rate !== undefined &&
+        (!Number.isInteger(rate) || rate <= 0 || rate > 0xffffffff)) {
+      throw new ServerError({ code: "invalid_sample_rate", message: "sampleRate must be a positive uint32" });
+    }
+    const silence = selected.endpointSilenceMs;
+    if (selected.nativeV4 === undefined && silence !== undefined &&
+        (!Number.isInteger(silence) || silence < 40 || silence > 2000)) {
+      throw new ServerError({
+        code: "invalid_endpoint_silence_ms",
+        message: "endpointSilenceMs must be an integer between 40 and 2000 ms",
+      });
+    }
     const client = new GigasttClient(nativeV4URL(url, selected), selected);
     client.registerAbortHandler();
     try {
       const ready = await client.dialWithRetry();
+      client.throwIfAborted();
       client.readyMessage = ready;
       options.handlers?.onReady?.(ready);
       return client;
@@ -375,7 +390,8 @@ export class GigasttClient {
    */
   private async dialOnce(): Promise<ReadyMessage> {
     this.throwIfAborted();
-    const factory = await this.resolveFactory();
+    const factory = await waitForFactory(this.resolveFactory(), this.opts.signal);
+    this.throwIfAborted();
     const native = this.opts.nativeV4;
     const ws = native === undefined ? factory(this.url) : factory(this.url, [NATIVE_V4_SUBPROTOCOL]);
     ws.binaryType = "arraybuffer";
@@ -402,6 +418,11 @@ export class GigasttClient {
         settled = true;
         cleanup();
         try {
+          // Node ws emits an error before close when cancelling a pending upgrade.
+          if (ws.readyState === 0) {
+            ws.onerror = () => {};
+            ws.onclose = () => { ws.onerror = ws.onclose = null; };
+          }
           ws.close();
         } catch {
           // Ignore.
@@ -410,8 +431,11 @@ export class GigasttClient {
       };
 
       this.opts.signal?.addEventListener("abort", onAbort, { once: true });
+      // A custom factory may have aborted synchronously before we subscribed.
+      if (this.closed || this.opts.signal?.aborted) return onAbort();
 
       ws.onopen = () => {
+        if (settled) return;
         if (native !== undefined && ws.protocol !== NATIVE_V4_SUBPROTOCOL) {
           fail(nativeV4Mismatch());
           return;
@@ -444,6 +468,13 @@ export class GigasttClient {
         if (msg.type === "ready") {
           if (native !== undefined && !matchesNativeV4(msg, native)) {
             fail(nativeV4Mismatch());
+            return;
+          }
+          const rate = this.opts.sampleRate;
+          const rates = msg.supported_rates;
+          if (native === undefined && rate !== undefined && Array.isArray(rates) &&
+              rates.length > 0 && !rates.includes(rate)) {
+            fail(new ServerError({ code: "invalid_sample_rate", message: `Server does not support ${rate} Hz` }));
             return;
           }
           settled = true;
@@ -707,6 +738,16 @@ function abortError(): Error {
 
 function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
+}
+
+/** The Node transport may still be importing when the caller cancels. */
+function waitForFactory(factory: Promise<WebSocketFactory>, signal?: AbortSignal) {
+  if (!signal) return factory;
+  return new Promise<WebSocketFactory>((resolve, reject) => {
+    const cancel = () => reject(abortError());
+    signal.addEventListener("abort", cancel, { once: true });
+    void factory.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
 }
 
 /** Sleeps for `ms`, rejecting early if the signal aborts. */

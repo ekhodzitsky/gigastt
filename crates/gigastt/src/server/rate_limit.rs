@@ -1,7 +1,6 @@
 //! Per-IP token-bucket rate limiter.
 //!
-//! At 30 requests per minute each bucket gains one token every two seconds.
-//! Empty buckets return HTTP 429 with `Retry-After: 60`.
+//! Empty buckets return HTTP 429 with the refill interval in `Retry-After`.
 //!
 //! Trusted proxies must overwrite forwarded client addresses as described in
 //! `docs/deployment.md`. Otherwise use the peer address.
@@ -15,17 +14,6 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-impl super::RuntimeLimits {
-    /// Reject an empty burst only when per-IP rate limiting is enabled.
-    pub fn validate_rate_limit(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.rate_limit_per_minute == 0 || self.rate_limit_burst > 0,
-            "--rate-limit-burst must be > 0 when --rate-limit-per-minute is enabled"
-        );
-        Ok(())
-    }
-}
 
 /// Requests per minute. Invariant: `0 < rpm <= MAX_RPM`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -265,7 +253,7 @@ impl RateLimiter {
     }
 
     #[cfg(test)]
-    #[allow(clippy::len_without_is_empty)]
+    #[allow(clippy::len_without_is_empty, reason = "Count buckets in tests")]
     /// ```text
     /// { true }
     /// fn len(&self) -> usize
@@ -353,9 +341,9 @@ fn is_trusted_proxy_hop(ip: IpAddr) -> bool {
     }
 }
 
-/// Build a per-request middleware that consults `limiter` before forwarding
-/// to the next layer. Emits the same `429 Too Many Requests` +
-/// `Retry-After: 60` contract the previous `tower_governor` layer produced.
+/// Check the per-IP quota before forwarding the request. On HTTP 429,
+/// `retry_after_ms` reports the refill interval and `Retry-After` rounds
+/// it up to whole seconds, with a minimum of one.
 ///
 /// ```text
 /// { true }

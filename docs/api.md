@@ -119,7 +119,7 @@ so long monologues stay one utterance for voice assistants.
 | `timestamp` | number | Unix time (seconds) when the segment was produced |
 | `is_final` | boolean | Mirrors the `type` discriminator (`true` in `final`) |
 | `speech_final` | boolean | Present and `true` only on true utterance ends; omitted on partials |
-| `truncated` | boolean | Present and `true` only when a session cap or shutdown cut the utterance. The `final` still carries the recognized text (`committed == text`). Omitted when false. This is not a failed empty session |
+| `truncated` | boolean | Present and `true` only when a session cap or shutdown cut the utterance. The `final` keeps decoded text (`committed == text`) but may omit trailing speech even with `endpoint_reason: "stop"`. Omitted when false. See [recovery](#session-and-frame-limits). |
 | `endpoint_reason` | string | Optional on finals: `vad` \| `blank` \| `stop` |
 | `confidence` | number | Segment-level confidence: the duration-weighted mean of `words[].confidence` (plain mean when all word durations are zero). Omitted when the segment has no words. It is an average of per-word softmax scores — not a calibrated probability |
 | `words[]` | object[] | Per-word detail; may be empty on flushed/empty finals |
@@ -189,8 +189,8 @@ including when empty.
 
 #### `configure`
 
-Optional; must be sent **before the first audio frame** (otherwise the server
-replies with `configure_too_late` and keeps the previous settings).
+Send optional settings **before the first audio frame**. Late changes get
+`configure_too_late` and leave settings unchanged.
 
 ```json
 {"type": "configure", "sample_rate": 16000, "punctuation": false, "itn": false}
@@ -208,8 +208,10 @@ replies with `configure_too_late` and keeps the previous settings).
 | `min_silence_ms` | integer | Per-session VAD trailing silence (ms); ignored if server has no VAD |
 | `commit_policy` | string | `auto` \| `on_finalize` \| `stable_prefix`; omitted = keep the current policy (initially `auto`). Invalid values yield `invalid_commit_policy` without changing the configuration |
 
-All fields are optional. Omitting a field keeps the server default; repeated
-`configure` messages compose (an absent field leaves the previous value).
+Omitted fields keep their previous values, initially the server defaults.
+Unknown fields are ignored.
+Wrong field types and integers outside the unsigned 32-bit range reject the whole message.
+Correct the field and resend `configure` before sending audio.
 
 #### `stop`
 
@@ -217,14 +219,11 @@ All fields are optional. Omitting a field keeps the server default; repeated
 {"type": "stop"}
 ```
 
-Asks the server to **finalize the session**: it decodes any audio still buffered
-since the last partial (trailing words are not lost), emits one last `final`
-message — possibly with empty `text` if nothing was pending — then attempts a
-normal WebSocket close (1000) with a bounded write. The correct end-of-stream
-pattern is: send `stop`, wait for the terminal `final`, then complete the
-server's close handshake or close the socket yourself. Do **not** close
-immediately after the last audio frame or insert a fixed drain delay — the
-`final` after `stop` is the explicit, lossless end marker.
+Send `stop` to **finalize the session**. The server decodes the buffered tail,
+emits a terminal `final` (possibly with empty `text`), then attempts a normal
+WebSocket close (1000) with a bounded write. Wait for that `final` before
+completing the close handshake or closing the socket yourself. Closing after
+the last audio frame or using a fixed delay can lose trailing words.
 
 #### Binary audio frames
 
@@ -260,6 +259,7 @@ frame). The same enum is declared in [`docs/asyncapi.yaml`](asyncapi.yaml).
 | `inference_error` | continues for chunk errors; closes on failed stop | A failed stop preserves readable partial text, emits this error, and closes with code 1011 without a successful `final` |
 | `inference_panic` | continues for chunk panics, state reset; closes on failed stop | A chunk panic resets decoder context; already-received `final`s remain valid. A stop panic preserves readable partial text and closes with code 1011 without a successful `final` |
 | `configure_too_late` | continues | `configure` arrived after the first audio frame; previous settings kept |
+| `invalid_configure` | continues | Invalid field type or duplicate field in `configure`. No changes applied. Malformed `sample_rate` and `endpoint_silence_ms` use their specific codes below. |
 | `invalid_commit_policy` | continues | Unknown text commitment policy; previous settings kept. Native SSE returns HTTP 400 before decoding |
 | `invalid_sample_rate` | continues | Rate not in `supported_rates`; previous rate kept |
 | `invalid_endpoint_silence_ms` | continues | `endpoint_silence_ms` outside 40–2000; configure message not applied |
@@ -304,17 +304,17 @@ Defaults; every limit is a CLI flag with a matching `GIGASTT_*` env var
 |---|---|---|
 | `--pool-size` | 2 | Concurrent inference sessions (edge / low-RAM: use `1`); the next connect waits up to 30 s, then `timeout` + `retry_after_ms` (WS) or 503 + `Retry-After` (REST). Pool > 1 costs RAM and can cost ~10–20% single-job RTF |
 | `--idle-timeout-secs` | 300 | No frames for 5 min → `idle_timeout` + close 1001. Streaming silence (quiet PCM) keeps the session alive — silence is still audio |
-| `--max-session-secs` | 3600 | Wall-clock cap → `max_session_duration_exceeded` + flushed `final` + close 1008. `0` disables |
+| `--max-session-secs` | 3600 | Wall-clock cap → truncated `final` → `max_session_duration_exceeded` → close 1008. `0` disables |
 | `--ws-frame-max-bytes` | 512 KiB | Larger frame → close 1009 |
 | `--inference-timeout-secs` | 600 | One hung inference run → `inference_timeout`, session ends |
 
-**Long sessions (interviews over an hour):** the 1-hour cap is the default, not
-a hard limit — raise `--max-session-secs` (or set `0`) and keep frames flowing
-so the idle timeout never trips. Reconnecting on the cap is also safe: the
-server flushes a `final` before closing, so nothing recognized is lost. See
-[troubleshooting](troubleshooting.md) for the failure scenarios these limits
-produce. In-process embedding is covered in [quickstarts](quickstarts.md);
-ONNX Runtime linking trade-offs are in [embedding-packaging](embedding-packaging.md).
+**Long sessions.** Keep audio for the current utterance. Send `stop` at a pause
+well before the cap and wait for the terminal `final`. If `truncated: true`,
+trailing words may be missing. Reconnect, wait for `ready`, repeat your
+`configure`, replay the interrupted utterance and send `stop`. Replace the
+incomplete text with the completed result to avoid duplicating words.
+See [troubleshooting](troubleshooting.md), [in-process quickstarts](quickstarts.md)
+and [ONNX Runtime linking](embedding-packaging.md).
 
 ## REST
 
@@ -636,14 +636,14 @@ curl -X POST http://127.0.0.1:9876/v1/jobs \
 # {"job_id":"...","status":"queued","created_at":1712700000.5}
 ```
 
-The endpoint is disabled by default. Enable it with `--enable-jobs` or
-`GIGASTT_ENABLE_JOBS=1`. When disabled, all `/v1/jobs` paths return `404`.
-Jobs are in-memory: a cancel or a restart does not resume the upload.
-Measured limits and the client recipe are in
-[long recordings](long-recordings.md).
-The default-off server option `--jobs-file-zero-context` is limited to ordinary
-mono-routing jobs; its restrictions, fallback and cancellation behavior are
-described in [experimental jobs zero context](long-recordings.md#experimental-jobs-zero-context).
+All `/v1/jobs` paths return `404` by default. Enable jobs with `--enable-jobs` or `GIGASTT_ENABLE_JOBS=1`.
+Jobs reside in memory. Cancelled uploads and jobs interrupted by restart cannot resume.
+An unavailable model or VAD returns `409 variant_not_loaded` or `409 vad_not_loaded` without taking a slot.
+Workers recheck options at execution in case the model changed while queued.
+See [long recordings](long-recordings.md) for measured limits and client examples.
+With `--jobs-file-zero-context`, incompatible routing returns `409 jobs_zero_context_conflict`
+before enqueueing. See [experimental jobs zero context](long-recordings.md#experimental-jobs-zero-context)
+for supported options, fallback and cancellation behavior.
 
 Poll for status:
 
@@ -727,8 +727,8 @@ them in.
 
 `/v1/transcribe` accepts the following query parameters:
 
-- `channels` (optional, string) — use `split` to transcribe the left and right channels
-  as separate speakers (integer labels `0` and `1`). Defaults to mono mix.
+- `channels` — omit or use `mono` to mix channels. Use `split` on REST or Jobs
+  to label left and right as speakers `0` and `1`. File SSE accepts only mono.
 - `diarization` (optional, boolean) — set to `true` to request polyvoice speaker
   diarization. The mutual-exclusion check with `channels=split` treats `diarization=true`
   as an explicit request; returns `400` with code `conflicting_modes` if both are set.
@@ -973,12 +973,11 @@ Operators who want an explicit duration limit can start the server with
 `--max-audio-secs <N>` (env `GIGASTT_MAX_AUDIO_SECS`, default `0` = unlimited);
 audio longer than `N` seconds is rejected with `413 Payload Too Large` and code
 `audio_too_long` before any inference runs. `?vad=true` streams too — the VAD
-runs causally inside the window loop — so it carries no ceiling of its own,
-OGG/Opus uploads stream packet-wise like every other container,
-`POST /v1/transcribe/stream` (SSE) decodes on demand as it emits, and
-`?channels=split` streams as well: the stereo-vs-dual-mono decision is made in
-one pass and each channel is then decoded in windows — except on a VAD-enabled
-server, where it keeps the whole-buffer path. Speaker diarization and the
+runs causally inside the window loop and has no duration ceiling of its own.
+OGG/Opus uploads stream packet-wise and file SSE decodes on demand.
+For REST and Jobs, `?channels=split` distinguishes stereo from dual mono in
+one pass and decodes each channel in windows, except on a VAD-enabled
+server where it keeps the whole-buffer path. Speaker diarization and the
 raw telephony codecs still hold the whole decoded buffer in memory, so
 those paths always enforce a fixed
 ~30-minute safety ceiling regardless of `--max-audio-secs`, returning the same
@@ -995,6 +994,7 @@ mid-job.
 | 400 | `unsupported_codec` | Unknown `codec` query value (supported: `pcmu`, `pcma`, `g722`) |
 | 400 | `invalid_sample_rate` | `sample_rate` missing with `codec`, or outside the accepted range |
 | 400 | `conflicting_modes` | Both `channels=split` and `diarization=true` were requested |
+| 400 | `invalid_channels` | Unknown or empty `channels` value, or `split` on file SSE |
 | 404 | — (no JSON body) | `/v1/jobs/*` routes are not registered when `--enable-jobs` is off |
 | 404 | `job_not_found` | Unknown or expired job id |
 | 409 | `job_not_finished` | `GET /v1/jobs/{id}/result` called before the job is done |

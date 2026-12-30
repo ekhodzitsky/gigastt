@@ -57,6 +57,9 @@ describe("Stop completion", () => {
     { name: "earlier automatic final", version: "1.3", before: true, messages: [], code: 1000, success: false },
     { name: "late automatic final", version: "1.3", messages: [final("blank")], code: 1000, success: false },
     { name: "malformed final", version: "1.3", messages: [{ type: "final", is_final: true, endpoint_reason: "stop" }], code: 1000, success: false },
+    { name: "legacy truncated without reason", version: "1.2", messages: [{ ...final(), truncated: true }], code: 1006, success: false },
+    { name: "native truncated", version: "1.4", messages: [{ ...final("stop"), truncated: true }], code: 1000, success: false },
+    { name: "explicitly complete", version: "1.3", messages: [{ ...final("stop"), truncated: false }], code: 1000, success: true },
     { name: "nonfinal", version: "1.3", messages: [{ ...final("stop"), is_final: false }], code: 1000, success: false },
     { name: "malformed error overrides", version: "1.3", messages: [{ type: "error", message: 123 }, final("stop")], code: 1000, success: false },
     { name: "null reason legacy", version: "1.0", messages: [{ ...final(), endpoint_reason: null }], code: 1000, success: false },
@@ -85,6 +88,30 @@ describe("Stop completion", () => {
     expect(closed[0]!.error === undefined).toBe(c.success);
     expect(sockets).toHaveLength(1);
     if (c.name === "duplicate final") expect(finals).toHaveLength(2);
+  });
+
+  for (const code of [1000, 1006, 1008]) it(`delivers interrupted text without confirming Stop on ${code}`, async () => {
+    const { client, sockets, closed, finals } = await setup("1.3");
+    const ws = sockets[0]!;
+    client.stop();
+    ws.message({ ...final("stop"), text: "сколько будет", truncated: true });
+    if (code === 1008) ws.message({ type: "error", code: "max_session_duration_exceeded", message: "cap" });
+    ws.close(code);
+    expect(finals).toHaveLength(1);
+    expect(finals[0]?.truncated).toBe(true);
+    expect(finals[0]?.text).toBe("сколько будет");
+    expect(closed).toEqual([{ intentional: false, error: expect.any(Error) }]);
+    if (code === 1008) expect(closed[0]?.error).toMatchObject({ code: "max_session_duration_exceeded" });
+    expect(sockets).toHaveLength(1);
+  });
+
+  it.each([null, 0, "false"])("ignores malformed truncated flag %j", async (truncated) => {
+    const { client, sockets, closed, finals } = await setup("1.3");
+    client.stop();
+    sockets[0]!.message({ ...final("stop"), truncated });
+    sockets[0]!.close();
+    expect(finals).toHaveLength(0);
+    expect(closed[0]?.intentional).toBe(false);
   });
 
   it("failed Stop write terminates without reconnect", async () => {
@@ -148,5 +175,16 @@ describe("Stop completion", () => {
     sockets[1]!.close();
     expect(closed).toEqual([{ intentional: true }]);
     expect(sockets).toHaveLength(2);
+  });
+
+  it("does not reopen a socket after abort during reconnect", async () => {
+    const controller = new AbortController();
+    const { sockets, closed, ready } = await setup("1.3", controller.signal);
+    sockets[0]!.close(1006);
+    controller.abort();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(sockets).toHaveLength(1);
+    expect(ready).toEqual(["1.3"]);
+    expect(closed).toEqual([{ intentional: true }]);
   });
 });

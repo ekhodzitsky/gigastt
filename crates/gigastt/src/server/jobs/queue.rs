@@ -1,11 +1,15 @@
 //! Job queue, workers, and shared helpers (broadcast / sanitize / retry).
+#![deny(clippy::let_underscore_must_use)]
 
-use axum::body::Bytes;
+use bytes::Bytes;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 
-use super::super::http::ExportParams;
+use super::super::file_input::ExportParams;
 use super::events::JobEvent;
-use super::store::{JobStatus, JobStore, JobTransition, TransitionOutcome};
+use super::store::{Job, JobStatus, JobStore, JobTransition, TransitionOutcome};
 
 pub trait JobExecution: Send + Sync {
     /// Run one transcription attempt. The executor may update progress via the
@@ -24,9 +28,11 @@ pub trait JobExecution: Send + Sync {
 /// store, run the executor, and retry up to `max_retries` on transient failures.
 pub struct JobQueue {
     store: Arc<dyn JobStore>,
-    semaphore: Arc<tokio::sync::Semaphore>,
+    creates: TaskTracker,
+    workers: AtomicUsize,
+    pub(in crate::server) file_zero_context: bool,
     max_retries: u32,
-    shutdown: tokio_util::sync::CancellationToken,
+    shutdown: CancellationToken,
 }
 
 impl JobQueue {
@@ -35,181 +41,193 @@ impl JobQueue {
         store: Arc<dyn JobStore>,
         concurrency: usize,
         max_retries: u32,
-        shutdown: tokio_util::sync::CancellationToken,
+        shutdown: CancellationToken,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new(Self::unshared(store, concurrency, max_retries, shutdown))
+    }
+
+    pub(crate) fn unshared(
+        store: Arc<dyn JobStore>,
+        concurrency: usize,
+        max_retries: u32,
+        shutdown: CancellationToken,
+    ) -> Self {
+        Self {
             store,
-            semaphore: Arc::new(tokio::sync::Semaphore::new(concurrency.max(1))),
+            creates: TaskTracker::new(),
+            workers: concurrency.max(1).into(),
+            file_zero_context: false,
             max_retries,
             shutdown,
-        })
+        }
     }
 
-    /// Spawn worker tasks onto the server drain [`tokio_util::task::TaskTracker`] so graceful
-    /// shutdown waits for in-flight jobs (same lane as WS / SSE / REST).
-    /// Each worker owns a clone of `executor`. Call once after constructing
-    /// the queue.
-    pub fn spawn<E>(&self, executor: E, tracker: &tokio_util::task::TaskTracker)
-    where
-        E: JobExecution + Clone + Send + Sync + 'static,
-    {
-        let permits = self.semaphore.available_permits();
-        for _ in 0..permits {
-            let worker = JobWorker {
+    /// Track in-flight jobs during shutdown. Call once per queue.
+    pub fn spawn<E: JobExecution + Clone + 'static>(&self, executor: E, tracker: &TaskTracker) {
+        // Reserve each worker once, even if callers race to spawn.
+        for _ in 0..self.workers.swap(0, Ordering::Relaxed) {
+            let worker = Self {
                 store: self.store.clone(),
-                semaphore: self.semaphore.clone(),
+                creates: self.creates.clone(),
+                workers: 0.into(),
+                file_zero_context: self.file_zero_context,
                 max_retries: self.max_retries,
                 shutdown: self.shutdown.clone(),
-                executor: executor.clone(),
             };
-            tracker.spawn(worker.run());
+            tracker.spawn(worker.run(executor.clone()));
         }
     }
 
-    /// Mark all queued jobs as cancelled. Called during graceful shutdown.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.shutdown.is_cancelled()
+    }
+
+    /// Register before checking shutdown so the drain cannot miss a store write.
+    pub(crate) fn begin_create(&self) -> Option<TaskTrackerToken> {
+        let guard = self.creates.token();
+        (!self.is_stopping()).then_some(guard)
+    }
+
+    /// During shutdown, finish admitted writes before draining queued work.
     pub async fn cancel_all_queued(&self) {
-        loop {
-            let Ok(Some(id)) = self.store.next_queued().await else {
-                break;
-            };
-            let _ = self.store.transition(&id, JobTransition::Cancel).await;
+        if self.is_stopping() {
+            self.creates.close();
+            self.creates.wait().await;
         }
-    }
-}
-
-struct JobWorker<E> {
-    store: Arc<dyn JobStore>,
-    semaphore: Arc<tokio::sync::Semaphore>,
-    max_retries: u32,
-    shutdown: tokio_util::sync::CancellationToken,
-    executor: E,
-}
-
-impl<E: JobExecution + 'static> JobWorker<E> {
-    async fn run(self) {
-        loop {
-            if self.shutdown.is_cancelled() {
-                break;
-            }
-            let permit = match tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                self.semaphore.clone().acquire_owned(),
-            )
-            .await
-            {
-                Ok(Ok(p)) => p,
-                _ => continue,
-            };
-            let Some(id) = self.store.next_queued().await.unwrap_or(None) else {
-                drop(permit);
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                continue;
-            };
-
-            if !matches!(
-                self.store.transition(&id, JobTransition::Start).await,
-                Ok(TransitionOutcome::Applied)
-            ) {
-                drop(permit);
-                continue;
-            }
-
-            let store = self.store.clone();
-            let (body, params) = match self.store.get(&id).await {
-                Ok(Some(job)) if job.status == JobStatus::Processing => (job.body, job.params),
-                _ => {
-                    drop(permit);
-                    continue;
-                }
-            };
-
-            let result = self
-                .executor
-                .execute(&id, store.clone(), body, params)
-                .await;
-            drop(permit);
-
-            match result {
-                Ok(res) => {
-                    let _ = self
-                        .store
-                        .transition(&id, JobTransition::Complete(res))
-                        .await;
-                }
-                Err(e) => {
-                    let attempts = self
-                        .store
-                        .get(&id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|j| j.attempts)
-                        .unwrap_or(0);
-                    let transition = if is_retryable_error(&e) && attempts <= self.max_retries {
-                        JobTransition::Retry
-                    } else {
-                        JobTransition::Fail(sanitize_job_error(&e))
-                    };
-                    let _ = self.store.transition(&id, transition).await;
-                }
+        let next = async || match self.store.next_queued().await {
+            Err(_) => self.store.next_queued().await.inspect_err(|_| {
+                tracing::error!("Failed to dequeue jobs during shutdown");
+            }),
+            item => item,
+        };
+        while let Ok(Some(id)) = next().await {
+            // The ID is already dequeued. A committed cancellation rejects a replay.
+            let cancel = || self.store.transition(&id, JobTransition::Cancel);
+            if cancel().await.is_err() && cancel().await.is_err() {
+                tracing::error!(job_id = %id, "Could not confirm queued job cancellation");
             }
         }
     }
+
+    async fn run(self, executor: impl JobExecution) {
+        while !self.shutdown.is_cancelled() {
+            let ready = self.store.on_enqueue();
+            let next = self.store.next_queued().await;
+            let Ok(Some(id)) = next else {
+                tokio::select! {
+                    _ = ready, if next.is_ok() => {},
+                    _ = self.shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
+                }
+                continue;
+            };
+            drop(ready);
+            let Some(transition) = self.attempt(&id, &executor).await else {
+                continue;
+            };
+
+            let retry = matches!(transition, JobTransition::Retry);
+            if self.store.transition(&id, transition).await.is_err() {
+                tracing::error!(job_id = %id, "Failed to persist job outcome");
+            }
+            // Shutdown may have drained the queue while the store published this retry.
+            // Only cancel queued work, never a new attempt already in flight.
+            if retry && self.shutdown.is_cancelled() {
+                self.cancel_all_queued().await;
+            }
+        }
+    }
+
+    async fn claim(&self, id: &str) -> Result<Option<Job>, JobTransition> {
+        use JobTransition::*;
+        for _ in 0..2 {
+            if self.is_stopping() {
+                return Err(Cancel);
+            }
+            let uncertain = match self.store.transition(id, Start).await {
+                Ok(TransitionOutcome::Applied) => false,
+                Ok(_) => return Ok(None),
+                Err(_) => true,
+            };
+            // A dequeue is exclusive. Retry Start only if the write did not commit.
+            let read = match self.store.get(id).await {
+                Err(_) => self.store.get(id).await,
+                job => job,
+            };
+            match read {
+                Ok(Some(job)) if job.status == JobStatus::Processing => return Ok(Some(job)),
+                Ok(Some(job)) if uncertain && job.status == JobStatus::Queued => continue,
+                Ok(_) => return Ok(None),
+                Err(_) if uncertain => {
+                    tracing::error!(job_id = id, "Could not confirm job claim, cancelling");
+                    return Err(Cancel);
+                }
+                Err(_) => return Err(Fail("Job lookup failed.".into())),
+            }
+        }
+        tracing::error!(job_id = id, "Failed to claim job twice");
+        Err(Cancel)
+    }
+
+    async fn attempt(&self, id: &str, executor: &impl JobExecution) -> Option<JobTransition> {
+        use JobTransition::*;
+        let (body, params, attempts) = match self.claim(id).await {
+            Ok(Some(job)) => (job.body, job.params, job.attempts),
+            Ok(None) => return None,
+            Err(outcome) => return Some(outcome),
+        };
+        if self.is_stopping() {
+            return Some(Cancel);
+        }
+        let result = executor.execute(id, self.store.clone(), body, params).await;
+        Some(match result {
+            Ok(result) => Complete(result),
+            Err(e) if attempts <= self.max_retries && is_retryable_error(&e) => {
+                if self.shutdown.is_cancelled() {
+                    Cancel
+                } else {
+                    Retry
+                }
+            }
+            Err(e) => Fail(sanitize_job_error(&e)),
+        })
+    }
 }
 
-/// Send an event to all active listeners, pruning dead channels. Terminal
-/// events are fire-and-forget: the channel is dropped afterwards so the SSE
-/// stream ends naturally.
-pub(crate) async fn broadcast_event(store: &dyn JobStore, id: &str, event: JobEvent) {
-    let _ = store
+/// Report whether the store applied the broadcast, not whether clients read it.
+/// Terminal events close the SSE channel after publication.
+pub(crate) async fn broadcast_event(store: &dyn JobStore, id: &str, event: JobEvent) -> bool {
+    store
         .update(id, Box::new(move |job| job.broadcast(event)))
-        .await;
+        .await
+        .is_ok()
 }
 
 pub(crate) fn is_retryable_error(e: &anyhow::Error) -> bool {
-    // Only a panic in the inference thread is transient: the triplet is
-    // recovered via catch_unwind and the same input may well succeed on a fresh
-    // worker, so it is worth another attempt.
-    //
-    // An `inference_timeout` is deliberately NOT retryable. A file that is too
-    // slow for the limit will be exactly as slow next time, so retrying it just
-    // burns (max_retries + 1) × the timeout on a job that can never pass while
-    // the rest of the queue waits behind it. Fail it once instead.
-    let s = format!("{e:#}");
-    s.contains("panicked")
+    // A recovered inference panic can succeed on retry. A deterministic timeout
+    // would just consume the same worker budget again.
+    format!("{e:#}").contains("panicked")
 }
 
 pub(crate) fn sanitize_job_error(e: &anyhow::Error) -> String {
-    // Preserve the typed length rejection so a client can tell "too long" (raise
-    // `--max-audio-secs` or split) from "corrupt" — the same distinction the REST
-    // path answers with 413. The blocking result reaches us via
-    // `anyhow::Error::from`, so the concrete variant survives the downcast.
-    if let Some(err) = e.downcast_ref::<gigastt_core::error::GigasttError>() {
-        match err {
-            gigastt_core::error::GigasttError::Cancelled => {
-                return "Transcription cancelled.".into();
-            }
-            gigastt_core::error::GigasttError::AudioTooLong {
-                observed_secs,
-                limit_secs,
-            } => {
-                return format!(
-                    "Audio too long: {observed_secs:.0}s exceeds the maximum of {limit_secs:.0}s."
-                );
-            }
-            gigastt_core::error::GigasttError::InvalidInput { message }
-                if message == super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR =>
-            {
-                return super::executor::FILE_ZERO_CONTEXT_PARAMS_ERROR.into();
-            }
-            gigastt_core::error::GigasttError::InvalidAudio { .. } => {
-                return "Failed to decode audio file. Check format.".into();
-            }
-            _ => {}
+    use super::FILE_ZERO_CONTEXT_PARAMS_ERROR as ZERO_CONTEXT;
+    use gigastt_core::error::GigasttError::{AudioTooLong, Cancelled, InvalidAudio, InvalidInput};
+    // Preserve the REST distinction between a duration limit and corrupt audio.
+    match e.downcast_ref() {
+        Some(Cancelled) => return "Transcription cancelled.".into(),
+        Some(AudioTooLong {
+            observed_secs,
+            limit_secs,
+        }) => {
+            return format!(
+                "Audio too long: {observed_secs:.0}s exceeds the maximum of {limit_secs:.0}s."
+            );
         }
+        Some(InvalidInput { message }) if message == ZERO_CONTEXT => return ZERO_CONTEXT.into(),
+        Some(InvalidAudio { .. }) => return "Failed to decode audio file. Check format.".into(),
+        _ => {}
     }
-    let msg = format!("{e:#}");
-    let lower = msg.to_ascii_lowercase();
+    let lower = format!("{e:#}").to_ascii_lowercase();
     if lower.contains("inference_timeout") {
         "Inference timed out.".into()
     } else if lower.contains("invalid audio") {

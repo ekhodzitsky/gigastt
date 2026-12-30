@@ -14,7 +14,7 @@ mod transcribe_cmd;
 mod v4_cli;
 mod v4_pack;
 use serve::ServeArgs;
-use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs};
+use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs, RenderArgs};
 use v4_cli::FamilyArgs;
 
 #[derive(Parser)]
@@ -40,7 +40,7 @@ struct Cli {
     command: Commands,
 }
 
-#[allow(clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant, reason = "One command per process")]
 #[derive(Subcommand)]
 enum Commands {
     /// Start a local HTTP and WebSocket server (downloads missing models)
@@ -159,15 +159,42 @@ struct DownloadArgs {
     ane: bool,
 }
 
+fn finite<T: std::str::FromStr + Into<f64> + Copy>(input: &str) -> Result<T, &'static str> {
+    input
+        .parse::<T>()
+        .ok()
+        .filter(|v| (*v).into().is_finite())
+        .ok_or("expected a finite number")
+}
+
+#[derive(clap::Args)]
+struct HotwordArgs {
+    /// Boost phrases from a file, one per line with an optional tab-separated weight.
+    /// Blank lines and lines beginning with `#` are ignored.
+    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
+    hotwords_file: Option<String>,
+
+    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
+    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
+    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
+    hotwords_default: bool,
+
+    /// Additive logit boost applied to hotword continuation tokens during
+    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
+    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
+    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST", value_parser = finite::<f32>)]
+    hotwords_boost: Option<f32>,
+}
+
 #[derive(clap::Args)]
 struct SileroArgs {
     /// VAD speech-probability threshold in [0,1] [default: 0.5]. Higher =
     /// stricter. No effect unless `--vad`. Env: GIGASTT_VAD_THRESHOLD.
-    #[arg(long, env = "GIGASTT_VAD_THRESHOLD")]
+    #[arg(long, env = "GIGASTT_VAD_THRESHOLD", value_parser = finite::<f32>)]
     vad_threshold: Option<f32>,
 
-    /// Minimum trailing silence (ms) to close a speech region [default: 500].
-    /// No effect unless `--vad`. Env: GIGASTT_VAD_MIN_SILENCE_MS.
+    /// Trailing silence (ms) to end a speech region or streaming segment
+    /// with `--vad` [default: 500]. Env: GIGASTT_VAD_MIN_SILENCE_MS.
     #[arg(long, env = "GIGASTT_VAD_MIN_SILENCE_MS")]
     vad_min_silence_ms: Option<u32>,
 
@@ -219,21 +246,8 @@ struct TranscribeArgs {
     )]
     itn: ItnMode,
 
-    /// Boost phrases from a file, one per line with an optional tab-separated weight.
-    /// Blank lines and lines beginning with `#` are ignored.
-    #[arg(long, env = "GIGASTT_HOTWORDS_FILE")]
-    hotwords_file: Option<String>,
-
-    /// Also bias the built-in Russian brand/acronym lexicon. Combined with
-    /// any `--hotwords-file` phrases. Env: GIGASTT_HOTWORDS_DEFAULT.
-    #[arg(long, env = "GIGASTT_HOTWORDS_DEFAULT", default_value_t = false)]
-    hotwords_default: bool,
-
-    /// Additive logit boost applied to hotword continuation tokens during
-    /// greedy decode [default: 5.0]. Higher = stronger bias. No effect
-    /// unless hotwords are configured. Env: GIGASTT_HOTWORDS_BOOST.
-    #[arg(long, env = "GIGASTT_HOTWORDS_BOOST")]
-    hotwords_boost: Option<f32>,
+    #[command(flatten)]
+    hotwords: HotwordArgs,
 
     /// Voice activity detection: skip silence before decoding. Off by
     /// default; downloads the Silero VAD model (MIT) on first use. Env:
@@ -269,17 +283,8 @@ struct TranscribeArgs {
     #[arg(short, long, env = "GIGASTT_OUTPUT")]
     output: Option<String>,
 
-    /// Maximum characters per subtitle/caption line (SRT/VTT) [default: 80]
-    #[arg(long, env = "GIGASTT_MAX_CHARS_PER_LINE")]
-    max_chars_per_line: Option<usize>,
-
-    /// Maximum words per subtitle/caption line (SRT/VTT) [default: 14]
-    #[arg(long, env = "GIGASTT_MAX_WORDS_PER_LINE")]
-    max_words_per_line: Option<usize>,
-
-    /// Include per-word timestamps in Markdown output
-    #[arg(long, env = "GIGASTT_WORD_TIMESTAMPS", default_value_t = false)]
-    word_timestamps: bool,
+    #[command(flatten)]
+    render: RenderArgs,
 
     /// Treat distinct left and right channels as separate speakers.
     #[arg(long, env = "GIGASTT_STEREO_SPEAKERS", default_value_t = false)]
@@ -306,7 +311,7 @@ struct TranscribeArgs {
 
 #[derive(clap::Args)]
 struct TranscribeBatchArgs {
-    /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, FLAC, WebM)
+    /// Directory scanned recursively for audio files (WAV, MP3, M4A, OGG, OPUS, FLAC, WebM)
     input_dir: String,
 
     /// Directory the `<stem>.<ext>` transcripts are written into
@@ -321,8 +326,8 @@ struct TranscribeBatchArgs {
 
 #[derive(clap::Args)]
 struct WatchArgs {
-    /// Directory polled for audio files (WAV, MP3, M4A, OGG, FLAC, WebM). Files
-    /// already present at startup are registered but not transcribed.
+    /// Atomically rename closed audio files (including .opus) into this directory.
+    /// For --delete-source or --move-to, create and use INPUT_DIR/.ready only. Startup backlog is skipped.
     input_dir: String,
 
     /// Directory the `<stem>.<ext>` transcripts are written into
@@ -334,11 +339,10 @@ struct WatchArgs {
     #[command(flatten)]
     output: BatchOutputArgs,
 
-    /// Poll interval in milliseconds [default: 1000]. Polling with a
-    /// stability check keeps the watcher dependency-free and handles
-    /// files still being copied into the directory.
-    /// Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
-    #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000)]
+    /// Positive poll interval in milliseconds. Polling cannot detect paused
+    /// writes. Env: GIGASTT_WATCH_POLL_INTERVAL_MS.
+    #[arg(long, env = "GIGASTT_WATCH_POLL_INTERVAL_MS", default_value_t = 1000,
+        value_parser = clap::value_parser!(u64).range(1..))]
     poll_interval_ms: u64,
 
     /// Consecutive polls with an identical size+mtime required before a

@@ -818,6 +818,19 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Select Semver exclusions for the comparison baseline
+        id: semver-scope
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The CLI has no stable library API. Compare batch as soon as it has a baseline.
+          exclude=gigastt
+          manifest=$(git ls-tree --name-only "$BASE_SHA" -- crates/gigastt-batch/Cargo.toml)
+          if [[ -z "$manifest" ]]; then
+            exclude+=,gigastt-batch
+          fi
+          printf 'exclude=%s\n' "$exclude" >> "$GITHUB_OUTPUT"
       - uses: obi1kenobi/cargo-semver-checks-action@v2
         env:
           # rustdoc-only API comparison does not execute native inference.
@@ -830,12 +843,7 @@ jobs:
           # already merged to `main` (e.g. the additive `Segment.speaker` field
           # in 2.9.0) is not re-flagged on every subsequent PR.
           baseline-rev: ${{ needs.comparison-base.outputs.sha }}
-          # Check only the published *library* crates' API stability. `gigastt`
-          # is a server binary / `cargo install` target whose Rust library
-          # surface (ServerConfig, RuntimeLimits, http handlers) is an internal
-          # implementation detail, not a semver contract — adding config fields
-          # to it must not force a workspace-wide major bump.
-          exclude: gigastt
+          exclude: ${{ steps.semver-scope.outputs.exclude }}
 
   coverage:
     needs: clippy
@@ -1111,20 +1119,19 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # Published crates, in dependency order: gigastt-quantize (INT8), then
-      # gigastt-core (library), then gigastt (binary). Packaging breakage in
-      # any of them fails CI.
+      # Check publication in dependency order, from quantize through core
+      # and batch to the gigastt binary.
       #
-      # The gigastt / gigastt-core legs that depend on a not-yet-published
+      # The packages that depend on a not-yet-published
       # workspace path crate use --no-verify: in the packaged crate the path
       # dependency resolves to crates.io, so a PR that changes the path crate
       # would fail to compile here even though the workspace is correct
-      # (at real release time quantize then core are published first).
+      # (publish quantize, core and batch before the binary).
       # --no-verify still exercises `cargo package` (manifest, metadata,
       # file inclusion); the compile itself is covered by the build/test jobs.
       #
       # After a workspace version bump, cargo also fails to *select* a version
-      # (quantize/core already exist on crates.io, just not at this version).
+      # when a workspace package or its new version is missing on crates.io.
       # Accept only that packaging-order miss.
       - run: |
           set -euo pipefail
@@ -1134,7 +1141,7 @@ jobs:
             # not a closing backtick right after the crate name — do not require
             # one. Strip ANSI so CARGO_TERM_COLOR=always cannot hide the match.
             sed $'s/\x1b\\[[0-9;]*[mK]//g' | grep -Eq \
-              'no matching package named `gigastt-(quantize|core)`|failed to select a version for the requirement `gigastt-(quantize|core)'
+              "no matching package named \`gigastt-(quantize|core|batch)\`|failed to select a version for the requirement \`gigastt-(quantize|core|batch) ="
           }
 
           dry_run() {
@@ -1158,6 +1165,7 @@ jobs:
 
           cargo publish --dry-run -p gigastt-quantize --locked
           dry_run gigastt-core --no-verify
+          dry_run gigastt-batch --no-verify
           dry_run gigastt --no-verify
 
   msrv:

@@ -137,15 +137,9 @@ async fn test_upload_admission_bounds_server_memory_at_pool_saturation() {
             .send()
             .await
     });
-    // Readiness samples the real pool gauge. One waiter proves the accepted
-    // body was collected and is retained while inference has no free slot.
+    // One waiter proves the upload was collected while inference has no free slot.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let _ = client
-                .get(format!("http://{address}/ready"))
-                .send()
-                .await
-                .unwrap();
             let text = client
                 .get(format!("http://{metrics}/metrics"))
                 .send()

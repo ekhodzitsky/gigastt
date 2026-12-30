@@ -35,6 +35,20 @@ latest package in every registry.
   branch; do not merge or publish before required checks pass.
 - Never bypass Git hooks or weaken required checks to publish a change.
 
+## Build artifacts
+
+- Check free space before large builds or benchmarks. Reuse the main
+  workspace's `target/` for routine builds and keep incremental builds enabled.
+- For disposable worktrees, probes and external consumers, use a dedicated
+  `CARGO_TARGET_DIR` per concurrent job and `CARGO_INCREMENTAL=0` for one-off
+  builds. Exclude build directories from backups.
+- After checks, preserve required binaries, lockfiles, flags, hashes and
+  results outside the disposable directory. Remove only build directories
+  you created for that task. Keep models, fixtures and research intact.
+- Never clean during builds, tests, profiling or benchmarks. When idle,
+  preview reusable cache cleanup with `cargo sweep --time 14 --dry-run .`
+  and follow the [local cache policy](docs/rust-development.md#fast-local-builds).
+
 ## Build and validation
 
 Rust 2024, Rust 1.101 or newer. Use the pinned [toolchain](rust-toolchain.toml).
