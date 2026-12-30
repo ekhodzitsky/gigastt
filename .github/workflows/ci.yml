@@ -818,6 +818,19 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Select Semver exclusions for the comparison baseline
+        id: semver-scope
+        env:
+          BASE_SHA: ${{ needs.comparison-base.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The CLI has no stable library API. Compare batch as soon as it has a baseline.
+          exclude=gigastt
+          manifest=$(git ls-tree --name-only "$BASE_SHA" -- crates/gigastt-batch/Cargo.toml)
+          if [[ -z "$manifest" ]]; then
+            exclude+=,gigastt-batch
+          fi
+          printf 'exclude=%s\n' "$exclude" >> "$GITHUB_OUTPUT"
       - uses: obi1kenobi/cargo-semver-checks-action@v2
         env:
           # rustdoc-only API comparison does not execute native inference.
@@ -830,12 +843,7 @@ jobs:
           # already merged to `main` (e.g. the additive `Segment.speaker` field
           # in 2.9.0) is not re-flagged on every subsequent PR.
           baseline-rev: ${{ needs.comparison-base.outputs.sha }}
-          # Check only the published *library* crates' API stability. `gigastt`
-          # is a server binary / `cargo install` target whose Rust library
-          # surface (ServerConfig, RuntimeLimits, http handlers) is an internal
-          # implementation detail, not a semver contract — adding config fields
-          # to it must not force a workspace-wide major bump.
-          exclude: gigastt
+          exclude: ${{ steps.semver-scope.outputs.exclude }}
 
   coverage:
     needs: clippy
