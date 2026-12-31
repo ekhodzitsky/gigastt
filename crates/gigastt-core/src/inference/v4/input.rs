@@ -24,11 +24,10 @@ pub(super) fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f6
 }
 
 #[cfg(feature = "file-decode")]
-pub(super) fn finish_decoded(
-    pcm: Vec<f32>,
-    limit: f64,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
+type PcmResult = Result<Vec<f32>, GigasttError>;
+
+#[cfg(feature = "file-decode")]
+pub(super) fn finish_decoded(pcm: Vec<f32>, limit: f64, cancel: Option<&AtomicBool>) -> PcmResult {
     check_cancel(cancel)?;
     if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
         return Err(GigasttError::AudioTooLong {
@@ -52,12 +51,16 @@ pub(super) enum Input<'a> {
 
 #[cfg(feature = "file-decode")]
 impl Input<'_> {
+    pub(super) fn full(self, limit: Option<f64>, cancel: Option<&AtomicBool>) -> PcmResult {
+        self.decode(limit, super::FULL_CONTEXT_SECONDS, cancel)
+    }
+
     pub(super) fn decode(
         self,
         max_audio_secs: Option<f64>,
         ceiling: f64,
         cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<f32>, GigasttError> {
+    ) -> PcmResult {
         check_cancel(cancel)?;
         let limit = effective_limit(max_audio_secs, ceiling)?;
         let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));

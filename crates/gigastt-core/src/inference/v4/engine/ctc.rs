@@ -315,6 +315,9 @@ impl V4CtcEngine {
 }
 
 #[cfg(feature = "file-decode")]
+use super::super::input::Input;
+
+#[cfg(feature = "file-decode")]
 impl V4CtcEngine {
     /// Decode a supported container to 16 kHz mono, then recognize one style.
     /// No implicit chunking, headerless codec, or channel separation.
@@ -324,7 +327,7 @@ impl V4CtcEngine {
         style: TranscriptStyle,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
-        let pcm = super::file::decode_file(path, None, cancel)?;
+        let pcm = Input::Path(path).full(None, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -337,7 +340,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4CtcTranscription, GigasttError> {
-        let pcm = super::file::decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 }
