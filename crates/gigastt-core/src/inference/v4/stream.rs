@@ -42,19 +42,11 @@ use crate::{
         HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS, SECONDS_PER_FRAME as FRAME_SECONDS,
     },
     model::{
-        CtcStreamingArtifactRole as CtcRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
-        MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, PackHead, QualifiedMultilingualStreamingPack,
-        QualifiedV4CtcStreamingPack, QualifiedV4StreamingPack, StreamingArtifactRole as Role,
-        TranscriptStyle, V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
-        V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
+        MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES, MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+        PackHead, TranscriptStyle, V4_STREAMING_FRONT_CACHE_SHAPES,
+        V4_STREAMING_LAYER_CACHE_SHAPES, V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
     },
-    runtime::{
-        RuntimeSession, Tensor, TensorData,
-        ort::v4::{
-            load_multilingual_streaming_cpu, load_verified_ctc_streaming_cpu,
-            load_verified_streaming_cpu,
-        },
-    },
+    runtime::{RuntimeSession, Tensor, TensorData},
     transcript::{ConfidenceAccumulator, WordInfo},
 };
 

@@ -1,6 +1,48 @@
 //! Model loading for verified streaming profiles.
 
 use super::*;
+use crate::model::{
+    CtcStreamingArtifactRole as CtcRole, QualifiedMultilingualStreamingPack,
+    QualifiedV4CtcStreamingPack, QualifiedV4StreamingPack, StreamingArtifactRole as Role,
+};
+use crate::runtime::ort::v4::{
+    load_multilingual_streaming_cpu, load_verified_ctc_streaming_cpu, load_verified_streaming_cpu,
+};
+
+impl Head {
+    fn load_multilingual(
+        pack: &QualifiedMultilingualStreamingPack,
+        style: TranscriptStyle,
+    ) -> AnyResult<Self> {
+        let (predictor, joiner, _) = Role::for_style(style);
+        Ok(Self {
+            tokenizer: V4Tokenizer::from_multilingual_streaming_pack(pack, style)?,
+            predictor: load_multilingual_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
+            joiner: load_multilingual_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
+        })
+    }
+    fn load(pack: &QualifiedV4StreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
+        let (predictor, joiner, _) = Role::for_style(style);
+        Ok(Self {
+            tokenizer: V4Tokenizer::from_bytes(style, &pack.read_tokenizer_bytes(style)?)?,
+            predictor: load_verified_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
+            joiner: load_verified_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
+        })
+    }
+}
+
+impl CtcHead {
+    fn load(pack: &QualifiedV4CtcStreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
+        Ok(Self {
+            vocabulary: pack
+                .vocabulary(style)?
+                .into_iter()
+                .map(|c| c.to_string())
+                .collect(),
+            scorer: load_verified_ctc_streaming_cpu(pack.read_head(style)?)?,
+        })
+    }
+}
 
 impl V4StreamingEngine {
     /// Load a side-loaded verified streaming pack and explicit local MKL runtime.

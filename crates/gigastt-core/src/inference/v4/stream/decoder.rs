@@ -2,46 +2,9 @@
 use super::super::{engine::ctc::collapse_frame, session::argmax_first};
 use super::*;
 
-impl Head {
-    pub(super) fn load_multilingual(
-        pack: &QualifiedMultilingualStreamingPack,
-        style: TranscriptStyle,
-    ) -> AnyResult<Self> {
-        let (predictor, joiner, _) = Role::for_style(style);
-        Ok(Self {
-            tokenizer: V4Tokenizer::from_multilingual_streaming_pack(pack, style)?,
-            predictor: load_multilingual_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
-            joiner: load_multilingual_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
-        })
-    }
-    pub(super) fn load(pack: &QualifiedV4StreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner, _) = Role::for_style(style);
-        Ok(Self {
-            tokenizer: V4Tokenizer::from_bytes(style, &pack.read_tokenizer_bytes(style)?)?,
-            predictor: load_verified_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
-            joiner: load_verified_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
-        })
-    }
-}
-
 pub(super) struct CtcHead {
     pub(super) vocabulary: Vec<String>,
     pub(super) scorer: Box<dyn RuntimeSession>,
-}
-impl CtcHead {
-    pub(super) fn load(
-        pack: &QualifiedV4CtcStreamingPack,
-        style: TranscriptStyle,
-    ) -> AnyResult<Self> {
-        Ok(Self {
-            vocabulary: pack
-                .vocabulary(style)?
-                .into_iter()
-                .map(|c| c.to_string())
-                .collect(),
-            scorer: load_verified_ctc_streaming_cpu(pack.read_head(style)?)?,
-        })
-    }
 }
 pub(super) enum StreamHead {
     Rnnt(Box<Head>),
