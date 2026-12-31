@@ -44,6 +44,44 @@ impl CtcHead {
     }
 }
 
+struct StreamSessions {
+    front: Box<dyn RuntimeSession>,
+    step: Box<dyn RuntimeSession>,
+    raw: StreamHead,
+    e2e: StreamHead,
+}
+
+impl StreamProfile {
+    fn load(
+        self,
+        identity: &str,
+        runtime: Option<&Path>,
+        sessions: impl FnOnce() -> AnyResult<StreamSessions>,
+    ) -> Result<V4StreamingEngine, GigasttError> {
+        let error = |e| {
+            let name = match self {
+                Self::V4 => "v4",
+                Self::Ctc => "v4 CTC",
+                Self::Multilingual => "Multilingual-v2",
+            };
+            model_error(format!("qualified {name} streaming pack {identity}"), e)
+        };
+        let frontend = V4Frontend::with_mkl_dir(runtime).map_err(error)?;
+        let graphs = sessions().map_err(error)?;
+        Ok(V4StreamingEngine {
+            mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+            front: graphs.front,
+            step: graphs.step,
+            raw: graphs.raw,
+            e2e: graphs.e2e,
+            request: Mutex::new(()),
+            active: AtomicUsize::new(0),
+            pack_identity: identity.to_owned(),
+            profile: self,
+        })
+    }
+}
+
 impl V4StreamingEngine {
     /// Load a side-loaded verified streaming pack and explicit local MKL runtime.
     pub fn load(pack_dir: &Path, mkl_runtime_dir: &Path) -> Result<Self, GigasttError> {
@@ -72,25 +110,13 @@ impl V4StreamingEngine {
         pack: &QualifiedV4StreamingPack,
         mkl_runtime_dir: Option<&Path>,
     ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            Ok(Self {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+        StreamProfile::V4.load(pack.identity(), mkl_runtime_dir, || {
+            Ok(StreamSessions {
                 front: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
                 step: load_verified_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
                 e2e: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::E2e)?)),
                 raw: StreamHead::Rnnt(Box::new(Head::load(pack, TranscriptStyle::Raw)?)),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::V4,
             })
-        };
-        load().map_err(|e| {
-            model_error(
-                format!("qualified v4 streaming pack {}", pack.identity()),
-                e,
-            )
         })
     }
     /// Explicitly load a distinct pinned CTC streaming profile. No RNNT fallback.
@@ -120,25 +146,13 @@ impl V4StreamingEngine {
         pack: &QualifiedV4CtcStreamingPack,
         mkl_runtime_dir: Option<&Path>,
     ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<Self> {
-            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            Ok(Self {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+        StreamProfile::Ctc.load(pack.identity(), mkl_runtime_dir, || {
+            Ok(StreamSessions {
                 front: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Frontend)?)?,
                 step: load_verified_ctc_streaming_cpu(pack.read_graph(CtcRole::Step)?)?,
                 e2e: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::E2e)?),
                 raw: StreamHead::Ctc(CtcHead::load(pack, TranscriptStyle::Raw)?),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::Ctc,
             })
-        };
-        load().map_err(|e| {
-            model_error(
-                format!("qualified v4 CTC streaming pack {}", pack.identity()),
-                e,
-            )
         })
     }
 }
@@ -172,10 +186,8 @@ impl MultilingualV2StreamingEngine {
         pack: &QualifiedMultilingualStreamingPack,
         mkl_runtime_dir: Option<&Path>,
     ) -> Result<Self, GigasttError> {
-        let load = || -> AnyResult<V4StreamingEngine> {
-            let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            Ok(V4StreamingEngine {
-                mel: Box::new(move |pcm| Ok(frontend.compute(pcm)?.values)),
+        let shared = StreamProfile::Multilingual.load(pack.identity(), mkl_runtime_dir, || {
+            Ok(StreamSessions {
                 front: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Frontend)?)?,
                 step: load_multilingual_streaming_cpu(pack.read_graph_bytes(Role::Step)?)?,
                 raw: StreamHead::Rnnt(Box::new(Head::load_multilingual(
@@ -186,22 +198,10 @@ impl MultilingualV2StreamingEngine {
                     pack,
                     TranscriptStyle::E2e,
                 )?)),
-                request: Mutex::new(()),
-                active: AtomicUsize::new(0),
-                pack_identity: pack.identity().to_owned(),
-                profile: StreamProfile::Multilingual,
             })
-        };
+        })?;
         Ok(Self {
-            shared: Arc::new(load().map_err(|e| {
-                model_error(
-                    format!(
-                        "qualified Multilingual-v2 streaming pack {}",
-                        pack.identity()
-                    ),
-                    e,
-                )
-            })?),
+            shared: Arc::new(shared),
         })
     }
 }
