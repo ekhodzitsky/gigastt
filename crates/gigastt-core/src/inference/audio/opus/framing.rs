@@ -1,4 +1,4 @@
-//! RFC 6716 packet framing for the in-tree Opus decoder.
+//! Borrow Opura's frame views and preserve gigastt's malformed-packet diagnostics.
 
 use anyhow::{Context as _, Result};
 
@@ -26,26 +26,16 @@ pub(crate) fn opus_samples_per_frame(toc: u8) -> usize {
     FRAME_DURATION_48K[(toc >> 3) as usize]
 }
 
-/// The frames of one Opus packet, sliced out of the packet buffer.
-pub(crate) struct OpusFraming<'a> {
-    /// The packet's TOC byte, verbatim.
-    pub(super) toc: u8,
-    /// Decoded samples per frame at 48 kHz — every frame in a packet shares
-    /// the single TOC, so one duration covers them all.
-    pub(super) samples_per_frame: usize,
-    frames: [&'a [u8]; OPUS_MAX_FRAMES],
-    count: usize,
-}
-
-impl<'a> OpusFraming<'a> {
-    /// The packet's frames, in order.
-    pub(super) fn frames(&self) -> &[&'a [u8]] {
-        &self.frames[..self.count]
-    }
-
-    /// Total decoded samples per channel for the whole packet at 48 kHz.
-    pub(super) fn packet_samples(&self) -> usize {
-        self.samples_per_frame * self.count
+pub(super) fn split_opus_packet(packet: &[u8]) -> Result<opura::Packet<'_>> {
+    match opura::Packet::parse(packet) {
+        Ok(parsed) => Ok(parsed),
+        Err(error) => {
+            diagnose(packet)?;
+            anyhow::bail!(
+                "Opus decode error: {}",
+                opura::decoder::DecoderError::Framing(error)
+            )
+        }
     }
 }
 
@@ -87,53 +77,35 @@ fn opus_padding_len(data: &[u8]) -> Result<(usize, usize)> {
     }
 }
 
-/// Slice an Opus packet into its frames per RFC 6716 §3.2.
-///
-/// The original `opus-rs` multi-frame parser had two bugs we hit in the wild:
-/// it never read the code 3 VBR flag (bit 7 of the frame-count byte), so a CBR code 3 packet — what Chromium's
-/// `MediaRecorder` emits at its 60 ms default, three 20 ms frames per packet —
-/// was parsed as though the frame lengths were on the wire and rejected; and it
-/// decoded frame lengths with a 15-bit continuation scheme instead of §3.2.1,
-/// which mis-sliced every explicit length of 128 bytes or more. Keep this
-/// validated single-frame path when switching decoder implementations.
-pub(crate) fn split_opus_packet(packet: &[u8]) -> Result<OpusFraming<'_>> {
+// The exported InvalidAudio reason distinguishes errors that Opura groups together.
+#[cold]
+fn diagnose(packet: &[u8]) -> Result<()> {
     let (&toc, payload) = packet.split_first().context("Opus packet is empty")?;
     let mut frames = [&[][..]; OPUS_MAX_FRAMES];
 
     let count = match toc & 3 {
-        0 => {
-            frames[0] = payload;
-            1
-        }
+        0 => 1,
         1 => {
             if !payload.len().is_multiple_of(2) {
                 anyhow::bail!("Opus packet: code 1 payload is not evenly divisible");
             }
-            (frames[0], frames[1]) = payload.split_at(payload.len() / 2);
             2
         }
         2 => {
             let (len, used) = opus_frame_len(payload)?;
-            (frames[0], frames[1]) = payload[used..]
+            payload[used..]
                 .split_at_checked(len)
                 .context("Opus packet: code 2 first frame overruns packet")?;
             2
         }
         _ => split_code3(payload, &mut frames)?,
     };
-    let framing = OpusFraming {
-        toc,
-        samples_per_frame: opus_samples_per_frame(toc),
-        frames,
-        count,
-    };
-    if framing.packet_samples() > OPUS_MAX_PACKET_SAMPLES {
-        anyhow::bail!(
-            "Opus packet: {} samples exceeds 120 ms",
-            framing.packet_samples()
-        );
-    }
-    Ok(framing)
+    let samples = opus_samples_per_frame(toc) * count;
+    anyhow::ensure!(
+        samples <= OPUS_MAX_PACKET_SAMPLES,
+        "Opus packet: {samples} samples exceeds 120 ms"
+    );
+    Ok(())
 }
 
 fn split_code3<'a>(payload: &'a [u8], frames: &mut [&'a [u8]]) -> Result<usize> {

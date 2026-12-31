@@ -90,15 +90,15 @@ impl OpusStream {
     /// validation can compare the two without parsing the packet again.
     pub(super) fn decode_interleaved_packet(&mut self, data: &[u8]) -> Result<(usize, &[f32])> {
         let framing = split_opus_packet(data)?;
-        let frame_size = framing.samples_per_frame;
-        self.pcm
-            .resize(framing.packet_samples() * self.channels, 0.0);
+        let frame_size = usize::from(framing.frame_samples());
+        let samples = usize::from(framing.duration_samples());
+        self.pcm.resize(samples * self.channels, 0.0);
         let mut decoded = 0;
         for frame in framing.frames() {
             self.frame.clear();
             self.frame.reserve(frame.len() + 1);
             // Preserve the configuration, changing only the TOC to single-frame code 0.
-            self.frame.push(framing.toc & 0xFC);
+            self.frame.push(data[0] & 0xFC);
             self.frame.extend_from_slice(frame);
             let written = self
                 .decoder
@@ -106,7 +106,7 @@ impl OpusStream {
                 .map_err(|e| anyhow::anyhow!("Opus decode error: {e}"))?;
             decoded += written.min(frame_size) * self.channels;
         }
-        Ok((framing.packet_samples(), &self.pcm[..decoded]))
+        Ok((samples, &self.pcm[..decoded]))
     }
 
     /// Append the mono mix or a selected channel and report the decoded frame count.

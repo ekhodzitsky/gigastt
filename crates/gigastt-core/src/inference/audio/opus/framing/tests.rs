@@ -28,7 +28,7 @@ fn test_split_code0_is_one_frame() {
     let packet = [celt_toc(0), 1, 2, 3];
     let framing = split_opus_packet(&packet).expect("code 0");
     assert_eq!(framing.frames(), [&[1u8, 2, 3][..]]);
-    assert_eq!(framing.packet_samples(), 960);
+    assert_eq!(framing.duration_samples(), 960);
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn test_split_code1_halves_the_payload() {
     // 120 ms cap: two 20 ms frames is fine, and the duration doubles.
     let packet = [celt_toc(1), 1, 2];
     let framing = split_opus_packet(&packet).expect("code 1");
-    assert_eq!(framing.packet_samples(), 1920);
+    assert_eq!(framing.duration_samples(), 1920);
 }
 
 #[test]
