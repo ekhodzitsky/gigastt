@@ -284,10 +284,8 @@ impl QualifiedMultilingualStreamingPack {
         checked_bytes(&self.dir.join(&a.file), a.bytes, &a.sha256)
     }
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        self.artifact_bytes(match style {
-            TranscriptStyle::Raw => Role::RawTokenizer,
-            TranscriptStyle::E2e => Role::E2eTokenizer,
-        })
+        let (_, _, tokenizer) = Role::for_style(style);
+        self.artifact_bytes(tokenizer)
     }
     #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(

@@ -3,17 +3,11 @@ use super::super::{engine::ctc::collapse_frame, session::argmax_first};
 use super::*;
 
 impl Head {
-    fn roles(style: TranscriptStyle) -> (Role, Role) {
-        match style {
-            TranscriptStyle::Raw => (Role::RawDecoder, Role::RawJoint),
-            TranscriptStyle::E2e => (Role::E2eDecoder, Role::E2eJoint),
-        }
-    }
     pub(super) fn load_multilingual(
         pack: &QualifiedMultilingualStreamingPack,
         style: TranscriptStyle,
     ) -> AnyResult<Self> {
-        let (predictor, joiner) = Self::roles(style);
+        let (predictor, joiner, _) = Role::for_style(style);
         Ok(Self {
             tokenizer: V4Tokenizer::from_multilingual_streaming_pack(pack, style)?,
             predictor: load_multilingual_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
@@ -21,7 +15,7 @@ impl Head {
         })
     }
     pub(super) fn load(pack: &QualifiedV4StreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner) = Self::roles(style);
+        let (predictor, joiner, _) = Role::for_style(style);
         Ok(Self {
             tokenizer: V4Tokenizer::from_bytes(style, &pack.read_tokenizer_bytes(style)?)?,
             predictor: load_verified_streaming_cpu(pack.read_graph_bytes(predictor)?)?,

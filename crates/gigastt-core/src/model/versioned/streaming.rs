@@ -131,6 +131,15 @@ pub enum StreamingArtifactRole {
     OfficialSavedConfig,
 }
 impl StreamingArtifactRole {
+    /// Predictor, joiner and tokenizer for the selected streaming style.
+    pub(crate) fn for_style(style: TranscriptStyle) -> (Self, Self, Self) {
+        use StreamingArtifactRole::*;
+        match style {
+            TranscriptStyle::Raw => (RawDecoder, RawJoint, RawTokenizer),
+            TranscriptStyle::E2e => (E2eDecoder, E2eJoint, E2eTokenizer),
+        }
+    }
+
     /// Stable role name in descriptors/content identities.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -307,10 +316,8 @@ impl QualifiedV4StreamingPack {
     }
     #[cfg(any(test, v4_ort))]
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        self.read_verified_bytes(match style {
-            TranscriptStyle::Raw => StreamingArtifactRole::RawTokenizer,
-            TranscriptStyle::E2e => StreamingArtifactRole::E2eTokenizer,
-        })
+        let (_, _, tokenizer) = StreamingArtifactRole::for_style(style);
+        self.read_verified_bytes(tokenizer)
     }
     #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
