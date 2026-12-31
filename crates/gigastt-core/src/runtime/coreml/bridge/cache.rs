@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2_core_ml::{MLComputeUnits, MLModel, MLModelConfiguration};
-use objc2_foundation::{NSString, NSURL};
+use objc2_foundation::{NSProcessInfo, NSString, NSURL};
 
 use super::ns_error_message;
 use crate::runtime::error::RuntimeError;
@@ -184,11 +184,10 @@ pub(super) fn compiled_cache_dir(package: &Path) -> PathBuf {
 /// Cached compiled-model path for `package`
 /// (`<package.parent>/compiled_cache/<stem>.mlmodelc`).
 pub(super) fn cached_model_path(package: &Path) -> PathBuf {
-    let stem = package
+    let mut name = package
         .file_stem()
-        .map(|s| s.to_os_string())
-        .unwrap_or_else(|| std::ffi::OsString::from("model"));
-    let mut name = stem;
+        .unwrap_or("model".as_ref())
+        .to_os_string();
     name.push(".mlmodelc");
     compiled_cache_dir(package).join(name)
 }
@@ -201,23 +200,16 @@ pub(super) fn cached_meta_path(package: &Path) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// macOS product version (e.g. `26.1`), part of the cache key so a Core ML OS
-/// update invalidates compiled models. Reads `sw_vers -productVersion`.
-fn macos_product_version() -> Result<String, RuntimeError> {
-    let out = std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .map_err(|e| RuntimeError::LoadFailed {
-            path: PathBuf::from("sw_vers"),
-            message: format!("failed to run sw_vers: {e}"),
-        })?;
-    if !out.status.success() {
-        return Err(RuntimeError::LoadFailed {
-            path: PathBuf::from("sw_vers"),
-            message: format!("sw_vers exited with {}", out.status),
-        });
+/// Keep the sw_vers spelling used in existing cache keys without spawning
+/// a process for every bucket load.
+pub(super) fn macos_product_version() -> String {
+    let version = NSProcessInfo::processInfo().operatingSystemVersion();
+    let mut product = format!("{}.{}", version.majorVersion, version.minorVersion);
+    // A zero patch component is omitted in existing sidecars (e.g. "26.1").
+    if version.patchVersion != 0 {
+        product.push_str(&format!(".{}", version.patchVersion));
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    product
 }
 
 /// Recursively sum the total byte size and find the newest mtime (as nanoseconds
@@ -258,7 +250,7 @@ pub(super) fn build_source_key(package: &Path, os_version: &str) -> Result<Strin
 
 /// Current validity key for `package` using the live macOS version.
 pub(super) fn current_source_key(package: &Path) -> Result<String, RuntimeError> {
-    build_source_key(package, &macos_product_version()?)
+    build_source_key(package, &macos_product_version())
 }
 
 /// True when the sidecar at `meta_path` exists and its content equals `key`

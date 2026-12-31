@@ -184,13 +184,9 @@ fn strides_of(arr: &MLMultiArray) -> Vec<usize> {
 }
 
 fn nsarray_usize(ns: &NSArray<NSNumber>) -> Vec<usize> {
-    let n = ns.count();
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let num = ns.objectAtIndex(i);
-        out.push(num.as_usize());
-    }
-    out
+    (0..ns.count())
+        .map(|i| ns.objectAtIndex(i).as_usize())
+        .collect()
 }
 
 /// Write `data` (logical row-major over `shape`) into a strided f16 buffer.
@@ -227,8 +223,14 @@ fn strided_offsets<'a>(
     shape: &'a [usize],
     strides: &'a [usize],
 ) -> impl Iterator<Item = usize> + 'a {
-    let mut idx = vec![0usize; shape.len()];
-    (0..shape.iter().product::<usize>()).map(move |_| {
+    // The encoder normally supplies contiguous [1, channels, time] arrays.
+    // The batch stride is immaterial because the only batch index is zero.
+    let dense = matches!((shape, strides), ([1, _, width], [_, row, 1]) if width == row);
+    let mut index = (!dense).then(|| vec![0usize; shape.len()]);
+    (0..shape.iter().product::<usize>()).map(move |linear| {
+        let Some(idx) = &mut index else {
+            return linear;
+        };
         let mut off = 0usize;
         for d in 0..shape.len() {
             off += idx[d] * strides[d];

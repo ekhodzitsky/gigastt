@@ -101,16 +101,22 @@ pub fn decode_telephony_raw_bounded_with_abort(
     let (rate, pcm) = decode_mono(data, codec, sample_rate, limit_secs)?;
     check_decode_abort(abort)?;
     check_duration(pcm.len(), rate, limit_secs)?;
-    // Preserve the cached resampler's established staging boundaries. The codec
-    // owns a whole source-rate PCM buffer; resampling also builds 16 kHz output.
-    let mut acc = ResampleTo16k::new(SampleRate(rate), Some(pcm.len()));
+    // G.722 already owns 16 kHz PCM even with an 8 kHz RTP clock. Keep the
+    // same cancellation boundaries without allocating a second PCM buffer.
+    let mut resampler =
+        (rate != 16_000).then(|| ResampleTo16k::new(SampleRate(rate), Some(pcm.len())));
     for piece in pcm.chunks(RESAMPLE_STAGING_FRAMES) {
         check_decode_abort(abort)?;
-        acc.stage().extend_from_slice(piece);
-        acc.flush_full()?;
+        if let Some(acc) = &mut resampler {
+            acc.stage().extend_from_slice(piece);
+            acc.flush_full()?;
+        }
     }
     check_decode_abort(abort)?;
-    let samples = acc.finish()?;
+    let samples = match resampler {
+        Some(acc) => acc.finish()?,
+        None => pcm,
+    };
     check_decode_abort(abort)?;
     check_duration(samples.len(), 16_000, limit_secs)?;
     Ok(samples)

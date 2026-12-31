@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn test_encoder_offsets_respect_row_and_batch_strides() {
+    for (rows, width) in [(64, 768), (768, 192)] {
+        let shape = [1, rows, width];
+        assert!(strided_offsets(&shape, &[0, width, 1]).eq(0..rows * width));
+    }
+    assert!(strided_offsets(&[1, 2, 3], &[8, 4, 1]).eq([0, 1, 2, 4, 5, 6]));
+    assert!(strided_offsets(&[2, 2, 3], &[7, 3, 1]).eq([0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12]));
+}
+
+#[test]
 fn test_noncontiguous_prediction_preserves_padding_and_logical_order() {
     let shape = [1, 2, 3];
     let strides = [8, 1, 3];

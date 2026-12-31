@@ -2,6 +2,8 @@ use super::*;
 #[cfg(feature = "file-decode")]
 mod fixtures;
 #[cfg(feature = "file-decode")]
+mod passthrough;
+#[cfg(feature = "file-decode")]
 use crate::error::GigasttError;
 #[cfg(feature = "file-decode")]
 use fixtures::*;

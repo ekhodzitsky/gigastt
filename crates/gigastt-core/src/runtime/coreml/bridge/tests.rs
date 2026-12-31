@@ -29,6 +29,19 @@ fn package_path() -> Option<PathBuf> {
 // ---- pure cache-logic tests (no Core ML / hardware) ------------------
 
 #[test]
+fn test_cached_os_version_matches_sw_vers() {
+    let result = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        super::cache::macos_product_version(),
+        std::str::from_utf8(&result.stdout).unwrap().trim()
+    );
+}
+
+#[test]
 fn cache_paths_are_sibling_compiled_cache_dir() {
     let pkg = Path::new("/models/ane/gigaam_v3_encoder_768.mlpackage");
     assert_eq!(
