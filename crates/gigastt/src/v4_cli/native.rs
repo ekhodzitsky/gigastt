@@ -1,40 +1,14 @@
-//! Native v4 model loading and command execution for supported v4 targets.
-use super::file::load_transcriber;
+//! Startup for the file server and optional streaming models.
 use super::{ServerModels, V4Selection};
 use anyhow::{Result, ensure};
-use gigastt::{
-    batch::TranscribeFn,
-    server::{self, NativeV4Streaming, ServerConfig},
-};
+use gigastt::server::{self, NativeV4Streaming, ServerConfig};
 use gigastt_core::{
-    inference::TranscribeResult,
     inference::v4::{GigaamVad, LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine},
     model::{
         PackHead, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext,
     },
 };
-use std::path::{Path, PathBuf};
-
-pub(crate) async fn transcribe(
-    selection: V4Selection,
-    args: crate::TranscribeArgs,
-) -> Result<TranscribeResult> {
-    tokio::task::spawn_blocking(move || {
-        let run = load_transcriber(selection, args.model.model_dir, args.v4_gigaam_vad_model)?;
-        run(args.file.into())
-    })
-    .await?
-}
-
-/// Load one qualified full-context engine for serial offline directory transcription.
-pub(crate) async fn batch_transcribe_fn(
-    selection: V4Selection,
-    model_dir: String,
-    gigaam_vad_model: Option<PathBuf>,
-) -> Result<TranscribeFn> {
-    tokio::task::spawn_blocking(move || load_transcriber(selection, model_dir, gigaam_vad_model))
-        .await?
-}
+use std::path::Path;
 
 pub(crate) async fn serve(
     selection: V4Selection,

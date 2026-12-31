@@ -17,7 +17,9 @@ mod file;
 #[cfg(v4_inference)]
 mod native;
 #[cfg(v4_inference)]
-pub(crate) use native::{batch_transcribe_fn, serve, transcribe};
+pub(crate) use file::{batch_transcribe_fn, transcribe};
+#[cfg(v4_inference)]
+pub(crate) use native::serve;
 
 #[cfg(not(v4_inference))]
 mod unsupported;
