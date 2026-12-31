@@ -24,7 +24,7 @@ fn compile(package: &str) -> (TempDir, PathBuf) {
 
 const COREML: Option<&str> = Some("CARGO_FEATURE_COREML");
 const ANE: Option<&str> = Some("CARGO_FEATURE_ANE");
-const PORTABLE: Option<&str> = Some("CARGO_FEATURE_V4_PORTABLE");
+const PORTABLE: &str = "CARGO_FEATURE_V4_PORTABLE";
 
 enum Xcode {
     Available,
@@ -67,7 +67,7 @@ fn invoke(script: &Path, target: &str, feature: Option<&str>, xcode: Xcode) -> (
 #[test]
 fn test_macos_coreml_links_selected_toolchain_runtime() {
     let (_dir, script) = compile("gigastt-core");
-    for feature in [COREML, ANE, PORTABLE] {
+    for feature in [COREML, ANE, Some(PORTABLE)] {
         let (result, directory) = invoke(&script, "macos", feature, Xcode::Available);
         assert_status(&result, 0, "macOS compiler runtime");
         let output = String::from_utf8(result.stdout).unwrap();
@@ -87,8 +87,8 @@ fn test_other_targets_and_cpu_only_do_not_require_xcode() {
         ("ios", COREML),
         ("linux", ANE),
         ("ios", ANE),
-        ("linux", PORTABLE),
-        ("ios", PORTABLE),
+        ("linux", Some(PORTABLE)),
+        ("ios", Some(PORTABLE)),
         ("macos", None),
     ] {
         let (result, _) = invoke(&script, target, feature, Xcode::ToolError);
@@ -104,5 +104,42 @@ fn test_compiler_runtime_discovery_fails_closed() {
         let (result, _) = invoke(&script, "macos", COREML, failure);
         assert!(!result.status.success());
         lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-lib");
+    }
+}
+
+#[test]
+fn test_v4_target_and_frontend_matrix() {
+    for package in ["gigastt-core", "gigastt"] {
+        let (_dir, script) = compile(package);
+        for (os, arch, abi, mkl_target) in [
+            ("linux", "x86_64", "gnu", true),
+            ("linux", "x86_64", "musl", false),
+            ("linux", "aarch64", "gnu", false),
+            ("windows", "x86_64", "gnu", false),
+        ] {
+            for (portable, mkl) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut cmd = Command::new(&script);
+                cmd.env_clear()
+                    .env("CARGO_CFG_TARGET_OS", os)
+                    .env("CARGO_CFG_TARGET_ARCH", arch)
+                    .env("CARGO_CFG_TARGET_ENV", abi);
+                if portable {
+                    cmd.env(PORTABLE, "1");
+                }
+                if mkl {
+                    cmd.env("CARGO_FEATURE_V4_MKL", "1");
+                }
+                let result = cmd.output().unwrap();
+                assert_status(&result, 0, package);
+                let output = String::from_utf8(result.stdout).unwrap();
+                let enabled = |name| output.contains(&format!("cargo:rustc-cfg={name}\n"));
+                let case = format!("{package} {os}/{arch}/{abi} portable={portable} mkl={mkl}");
+                let available = portable || (mkl && mkl_target);
+                assert_eq!(enabled("v4_inference"), available, "{case}");
+                let ort = package == "gigastt-core" && available;
+                assert_eq!(enabled("v4_ort"), ort, "{case}");
+                assert_eq!(enabled("v4_mkl_runtime"), ort && mkl_target, "{case}");
+            }
+        }
     }
 }
