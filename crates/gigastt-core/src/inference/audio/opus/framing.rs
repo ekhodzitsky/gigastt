@@ -22,52 +22,26 @@ pub(super) fn split_opus_packet(packet: &[u8]) -> Result<opura::Packet<'_>> {
     }
 }
 
-/// A frame length as written on the wire (RFC 6716 §3.2.1): one byte below
-/// 252, otherwise two bytes encoding `second * 4 + first`. Returns the length
-/// and how many bytes it occupied.
-fn opus_frame_len(data: &[u8]) -> Result<(usize, usize)> {
-    let first = usize::from(
-        *data
-            .first()
-            .context("Opus packet: truncated frame length")?,
-    );
-    if first < 252 {
-        return Ok((first, 1));
-    }
-    let second = usize::from(*data.get(1).context("Opus packet: truncated frame length")?);
-    Ok((second * 4 + first, 2))
-}
-
-/// The padding length of a code 3 packet (RFC 6716 §3.2.5): a run of bytes
-/// where 255 contributes 254 and continues, and any other value terminates.
-/// Returns the padding size and how many bytes the count itself occupied.
-fn opus_padding_len(data: &[u8]) -> Result<(usize, usize)> {
-    let mut padding = 0usize;
-    let mut used = 0usize;
-    loop {
-        let byte = usize::from(
-            *data
-                .get(used)
-                .context("Opus packet: truncated padding count")?,
-        );
-        used += 1;
-        if byte == 255 {
-            padding += 254;
-        } else {
-            padding += byte;
-            return Ok((padding, used));
-        }
-    }
+// Only inspect rejected headers to distinguish a short length field from a
+// complete length pointing beyond the packet. Opura owns all frame views.
+fn take_length(data: &mut &[u8]) -> Result<usize> {
+    let (length, tail) = match *data {
+        [first @ 0..=251, tail @ ..] => (usize::from(*first), tail),
+        [first, second, tail @ ..] => (usize::from(*first) + 4 * usize::from(*second), tail),
+        _ => anyhow::bail!("Opus packet: truncated frame length"),
+    };
+    *data = tail;
+    Ok(length)
 }
 
 // The exported InvalidAudio reason distinguishes errors that Opura groups together.
 #[cold]
 fn diagnose(packet: &[u8]) -> Result<()> {
-    let (&toc, payload) = packet.split_first().context("Opus packet is empty")?;
+    let (&toc, mut payload) = packet.split_first().context("Opus packet is empty")?;
     let count = match toc & 3 {
         1 => anyhow::bail!("Opus packet: code 1 payload is not evenly divisible"),
         2 => {
-            opus_frame_len(payload)?;
+            take_length(&mut payload)?;
             anyhow::bail!("Opus packet: code 2 first frame overruns packet");
         }
         3 => check_code3_header(payload)?,
@@ -96,9 +70,7 @@ fn check_code3_header(payload: &[u8]) -> Result<usize> {
     if flags & 0x80 != 0 {
         let mut claimed = 0;
         for _ in 1..count {
-            let (length, used) = opus_frame_len(body)?;
-            claimed += length;
-            body = &body[used..];
+            claimed += take_length(&mut body)?;
         }
         anyhow::ensure!(
             claimed <= body.len(),
@@ -116,13 +88,20 @@ fn check_code3_header(payload: &[u8]) -> Result<usize> {
 }
 
 fn unpadded_body(payload: &[u8]) -> Result<&[u8]> {
-    let (padding, used) = opus_padding_len(&payload[1..])?;
+    // A 255 byte contributes 254 padding bytes and continues the count.
+    let run = payload[1..]
+        .iter()
+        .position(|&byte| byte != 255)
+        .context("Opus packet: truncated padding count")?;
+    let padding = run
+        .saturating_mul(254)
+        .saturating_add(usize::from(payload[1 + run]));
     let end = payload
         .len()
         .checked_sub(padding)
         .context("Opus packet: padding overruns packet")?;
     payload
-        .get(1 + used..end)
+        .get(2 + run..end)
         .context("Opus packet: padding overlaps the frame data")
 }
 
