@@ -1,10 +1,7 @@
 //! Explicit family selection, isolated from the legacy model variant recipe.
 use anyhow::{Result, ensure};
 use clap::Args;
-use gigastt_core::{
-    inference::v4::LanguageHint,
-    model::{PackHead, TranscriptStyle},
-};
+use gigastt_core::{inference::v4::LanguageHint, model::TranscriptStyle};
 use std::path::PathBuf;
 
 mod validation;
@@ -69,18 +66,22 @@ pub(crate) struct FamilyArgs {
     v4_mkl_runtime_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Rnnt,
+    Ctc,
+    Multilingual(LanguageHint),
+}
+
 pub(crate) struct V4Selection {
-    pub head: PackHead,
-    pub style: TranscriptStyle,
-    pub mkl_dir: Option<PathBuf>,
-    pub multilingual_hint: Option<LanguageHint>,
+    model: Model,
+    style: TranscriptStyle,
+    mkl_dir: Option<PathBuf>,
 }
 
 impl V4Selection {
     fn supports_gigaam_vad(&self) -> bool {
-        self.style == TranscriptStyle::Raw
-            && self.head == PackHead::Rnnt
-            && self.multilingual_hint.is_none()
+        self.style == TranscriptStyle::Raw && self.model == Model::Rnnt
     }
 }
 
@@ -105,10 +106,12 @@ impl FamilyArgs {
     }
 
     fn selection(&self, multilingual: bool) -> Result<V4Selection> {
-        let head = match self.model_head.as_deref() {
-            None if multilingual => PackHead::Rnnt,
-            Some("rnnt") => PackHead::Rnnt,
-            Some("ctc") if !multilingual => PackHead::Ctc,
+        let model = match (multilingual, self.model_head.as_deref()) {
+            (true, None | Some("rnnt")) => {
+                Model::Multilingual(self.language_hint.unwrap_or_default())
+            }
+            (false, Some("rnnt")) => Model::Rnnt,
+            (false, Some("ctc")) => Model::Ctc,
             _ => anyhow::bail!(
                 "v4 requires explicit --model-head rnnt or ctc; Multilingual-v2 requires rnnt"
             ),
@@ -123,10 +126,9 @@ impl FamilyArgs {
             "v4 requires --v4-mkl-runtime-dir PATH"
         );
         Ok(V4Selection {
-            head,
+            model,
             style,
             mkl_dir: self.v4_mkl_runtime_dir.clone(),
-            multilingual_hint: multilingual.then(|| self.language_hint.unwrap_or_default()),
         })
     }
 }

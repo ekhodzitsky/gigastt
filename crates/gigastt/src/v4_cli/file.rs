@@ -1,11 +1,10 @@
 //! Offline file engines for transcribe, batch and watch.
-use super::V4Selection;
+use super::{Model, V4Selection};
 use crate::v4_file::{v4_ctc_result, v4_result};
 use anyhow::{Result, ensure};
 use gigastt::batch::TranscribeFn;
 use gigastt_core::inference::TranscribeResult;
 use gigastt_core::inference::v4::{GigaamVad, MultilingualV2Engine, V4CtcEngine, V4Engine};
-use gigastt_core::model::PackHead;
 use std::{path::PathBuf, sync::Arc};
 
 pub(crate) async fn transcribe(
@@ -50,20 +49,19 @@ fn load_transcriber(
                 .transcript)
         }));
     }
-    let run: TranscribeFn = match (selection.multilingual_hint, selection.head) {
-        (Some(hint), _) => {
+    let run: TranscribeFn = match selection.model {
+        Model::Multilingual(hint) => {
             let engine = MultilingualV2Engine::load_with_runtime(pack, mkl)?;
             Arc::new(move |path| Ok(v4_result(engine.transcribe_file(&path, style, hint, None)?)))
         }
-        (_, PackHead::Rnnt) => {
+        Model::Rnnt => {
             let engine = V4Engine::load_with_runtime(pack, mkl)?;
             Arc::new(move |path| Ok(v4_result(engine.transcribe_file(&path, style, None)?)))
         }
-        (_, PackHead::Ctc) => {
+        Model::Ctc => {
             let engine = V4CtcEngine::load_with_runtime(pack, mkl)?;
             Arc::new(move |path| Ok(v4_ctc_result(engine.transcribe_file(&path, style, None)?)))
         }
-        _ => anyhow::bail!("unsupported v4 head"),
     };
     Ok(run)
 }

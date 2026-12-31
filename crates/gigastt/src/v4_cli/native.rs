@@ -1,12 +1,10 @@
 //! Startup for the file server and optional streaming models.
-use super::{ServerModels, V4Selection};
+use super::{Model, ServerModels, V4Selection};
 use anyhow::{Result, ensure};
 use gigastt::server::{self, NativeV4Streaming, ServerConfig};
 use gigastt_core::{
     inference::v4::{GigaamVad, LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine},
-    model::{
-        PackHead, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext,
-    },
+    model::{QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext},
 };
 use std::path::Path;
 
@@ -20,7 +18,7 @@ pub(crate) async fn serve(
         "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
     );
     let style = selection.style;
-    if let Some(hint) = selection.multilingual_hint {
+    if let Model::Multilingual(hint) = selection.model {
         let (engine, streaming) = tokio::task::spawn_blocking(move || {
             models.load_multilingual(selection.mkl_dir.as_deref(), hint)
         })
@@ -29,13 +27,12 @@ pub(crate) async fn serve(
             engine, style, hint, config, streaming, None,
         )
         .await
-    } else if selection.head == PackHead::Ctc {
+    } else if selection.model == Model::Ctc {
         let (engine, streaming) =
             tokio::task::spawn_blocking(move || models.load_ctc(selection.mkl_dir.as_deref()))
                 .await??;
         server::run_v4_ctc_files_with_streaming(engine, style, config, streaming, None).await
     } else {
-        ensure!(selection.head == PackHead::Rnnt, "unsupported v4 head");
         let (engine, streaming, vad) =
             tokio::task::spawn_blocking(move || models.load_rnnt(selection.mkl_dir.as_deref()))
                 .await??;

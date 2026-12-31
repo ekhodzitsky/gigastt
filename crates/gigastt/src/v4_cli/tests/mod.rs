@@ -1,5 +1,5 @@
 //! Keep CLI process-isolated test paths stable for exact child invocations.
-use super::PackHead;
+use super::Model;
 use clap::Parser;
 
 mod directory;
@@ -24,10 +24,10 @@ crate::test_env::isolated_env_test!(test_versioned_profiles_allow_unambiguous_de
             assert!(implicit.offline);
             let implicit = implicit.family.resolve().unwrap().unwrap();
             let explicit = explicit.family.resolve().unwrap().unwrap();
-            assert_eq!(implicit.head, explicit.head);
+            assert_eq!(implicit.model, explicit.model);
             assert_eq!(implicit.style, explicit.style);
             assert_eq!(implicit.mkl_dir, explicit.mkl_dir);
-            assert_eq!(implicit.multilingual_hint.is_some(), family == multilingual);
+            assert_eq!(matches!(implicit.model, Model::Multilingual(_)), family == multilingual);
             assert!(profile(family, &["--model-head", head, "--model-precision", "int8"]).is_err());
         }
         assert!(profile("gigaam_v4", &[]).unwrap().family.resolve().is_err());
@@ -70,9 +70,9 @@ fn file_profile<'a>(family: &'a str, head: &'a str) -> impl Iterator<Item = &'a 
 
 #[test]
 fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
-    for (name, expected) in [("ctc", PackHead::Ctc), ("rnnt", PackHead::Rnnt)] {
+    for (name, expected) in [("ctc", Model::Ctc), ("rnnt", Model::Rnnt)] {
         let cli = crate::Cli::try_parse_from(file_profile("gigaam_v4", name)).unwrap();
-        assert_eq!(cli.family.resolve().unwrap().unwrap().head, expected);
+        assert_eq!(cli.family.resolve().unwrap().unwrap().model, expected);
     }
 }
 
@@ -132,10 +132,10 @@ fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {
     };
     let configured = parse("gigaam_multilingual_v2");
     let selected = configured.family.resolve().unwrap().unwrap();
-    assert_eq!(
-        selected.multilingual_hint.unwrap().as_vector()[1..3],
-        [0.5, 0.5]
-    );
+    let Model::Multilingual(hint) = selected.model else {
+        panic!("expected multilingual")
+    };
+    assert_eq!(hint.as_vector()[1..3], [0.5, 0.5]);
     for family in ["gigaam_v3", "gigaam_v4"] {
         assert!(parse(family).family.resolve().is_err());
     }
