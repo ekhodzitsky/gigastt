@@ -13,6 +13,8 @@ use validation::validate_command;
 pub(crate) use validation::validate_requested_profile;
 
 #[cfg(v4_inference)]
+mod file;
+#[cfg(v4_inference)]
 mod native;
 #[cfg(v4_inference)]
 pub(crate) use native::{batch_transcribe_fn, serve, transcribe};

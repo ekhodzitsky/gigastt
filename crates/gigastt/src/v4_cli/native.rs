@@ -1,6 +1,6 @@
 //! Native v4 model loading and command execution for supported v4 targets.
+use super::file::load_transcriber;
 use super::{ServerModels, V4Selection};
-use crate::v4_file::{v4_ctc_result, v4_result};
 use anyhow::{Result, ensure};
 use gigastt::{
     batch::TranscribeFn,
@@ -14,7 +14,6 @@ use gigastt_core::{
     },
 };
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 pub(crate) async fn transcribe(
     selection: V4Selection,
@@ -35,54 +34,6 @@ pub(crate) async fn batch_transcribe_fn(
 ) -> Result<TranscribeFn> {
     tokio::task::spawn_blocking(move || load_transcriber(selection, model_dir, gigaam_vad_model))
         .await?
-}
-
-fn load_transcriber(
-    selection: V4Selection,
-    model_dir: String,
-    vad_path: Option<PathBuf>,
-) -> Result<TranscribeFn> {
-    let pack = Path::new(&model_dir);
-    let style = selection.style;
-    if let Some(vad_path) = vad_path.as_deref() {
-        ensure!(
-            selection.supports_gigaam_vad(),
-            "GigaAM VAD requires explicit raw v4 RNNT"
-        );
-        let vad = GigaamVad::load_with_runtime(vad_path, selection.mkl_dir.as_deref())?;
-        let engine = V4Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-        return Ok(Arc::new(move |path| {
-            Ok(engine
-                .transcribe_file_with_gigaam_vad(&path, style, &vad, None)?
-                .transcript)
-        }));
-    }
-    if let Some(hint) = selection.multilingual_hint {
-        let engine = MultilingualV2Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-        return Ok(Arc::new(move |path| {
-            Ok(v4_result(engine.transcribe_file(&path, style, hint, None)?))
-        }));
-    }
-    load_single_head(selection, pack)
-}
-
-fn load_single_head(selection: V4Selection, pack: &Path) -> Result<TranscribeFn> {
-    let style = selection.style;
-    match selection.head {
-        PackHead::Rnnt => {
-            let engine = V4Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-            Ok(Arc::new(move |path| {
-                Ok(v4_result(engine.transcribe_file(&path, style, None)?))
-            }))
-        }
-        PackHead::Ctc => {
-            let engine = V4CtcEngine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-            Ok(Arc::new(move |path| {
-                Ok(v4_ctc_result(engine.transcribe_file(&path, style, None)?))
-            }))
-        }
-        _ => anyhow::bail!("unsupported v4 head"),
-    }
 }
 
 pub(crate) async fn serve(
