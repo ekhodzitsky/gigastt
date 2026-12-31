@@ -9,8 +9,8 @@ fn decode_both(
     let path = dir.path().join("audio.wav");
     std::fs::write(&path, &bytes).unwrap();
     [
-        decode_file(&path, limit, cancel),
-        decode_bytes(bytes, limit, cancel),
+        Input::Path(&path).full(limit, cancel),
+        Input::Bytes(bytes).full(limit, cancel),
     ]
 }
 

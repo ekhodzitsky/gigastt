@@ -1,33 +1,13 @@
 //! File recognition with the selected full-context model.
 
 use super::super::input::Input;
-#[cfg(test)]
-use super::super::input::{effective_limit, finish_decoded};
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
 };
-#[cfg(test)]
-use crate::inference::audio;
-use crate::inference::v4::{FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
+use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
 use crate::{error::GigasttError, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{path::Path, sync::atomic::AtomicBool};
-
-pub(super) fn decode_file(
-    path: &Path,
-    max_audio_secs: Option<f64>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    Input::Path(path).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
-}
-
-pub(super) fn decode_bytes(
-    bytes: Bytes,
-    max_audio_secs: Option<f64>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    Input::Bytes(bytes).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
-}
 
 impl V4Engine {
     /// Decode a supported container to native mono 16 kHz PCM and recognize
@@ -51,7 +31,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_file(path, max_audio_secs, cancel)?;
+        let pcm = Input::Path(path).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -90,7 +70,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -124,7 +104,7 @@ impl MultilingualV2Engine {
         language: LanguageHint,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_file(path, None, cancel)?;
+        let pcm = Input::Path(path).full(None, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
     }
 
@@ -149,7 +129,7 @@ impl MultilingualV2Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
     }
 }

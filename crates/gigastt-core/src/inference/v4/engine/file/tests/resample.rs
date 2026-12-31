@@ -18,11 +18,11 @@ fn test_v4_file_post_resample_limit_and_cancel() {
     ));
     let cancelled = AtomicBool::new(true);
     assert!(matches!(
-        decode_bytes(Bytes::from_static(b"invalid"), None, Some(&cancelled)),
+        Input::Bytes(Bytes::from_static(b"invalid")).full(None, Some(&cancelled)),
         Err(GigasttError::Cancelled)
     ));
     assert!(matches!(
-        decode_file(Path::new("/not/a/real/audio/file"), None, Some(&cancelled)),
+        Input::Path(Path::new("/not/a/real/audio/file")).full(None, Some(&cancelled)),
         Err(GigasttError::Cancelled)
     ));
     assert!(matches!(

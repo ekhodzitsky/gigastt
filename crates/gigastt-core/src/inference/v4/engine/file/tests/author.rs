@@ -27,8 +27,8 @@ fn test_multilingual_public_route_pcm_matches_archived_oracle() {
         let path = Path::new(f["source_wav"].as_str().unwrap());
         let raw = std::fs::read(path).unwrap();
         assert_eq!(digest(&raw), f["source_wav_sha256"].as_str().unwrap());
-        let actual_file = decode_file(path, None, None).unwrap();
-        let actual_bytes = decode_bytes(Bytes::from(raw), None, None).unwrap();
+        let actual_file = Input::Path(path).full(None, None).unwrap();
+        let actual_bytes = Input::Bytes(Bytes::from(raw)).full(None, None).unwrap();
         let bits = |data: Vec<f32>| {
             data.into_iter()
                 .flat_map(f32::to_le_bytes)
