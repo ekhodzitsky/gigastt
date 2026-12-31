@@ -24,11 +24,13 @@ fn test_v4_vad_bounded_bytes_and_cancel() {
     let ceiling = GIGAAM_VAD_MAX_INPUT_SECONDS as f64;
     let samples = vec![0.25; crate::inference::v4::GIGAAM_VAD_MAX_INPUT_SAMPLES];
     let wav = Bytes::from(audio::encode_wav_pcm16(&samples, 16_000));
-    let decoded = decode_bytes_bounded(wav.clone(), None, ceiling, None).unwrap();
+    let decoded = Input::Bytes(wav.clone())
+        .decode(None, ceiling, None)
+        .unwrap();
     assert_eq!(decoded.len(), samples.len());
     assert!(decoded.iter().all(|&sample| sample == 0.25));
     assert!(matches!(
-        decode_bytes_bounded(wav.clone(), Some(60.0), ceiling, None),
+        Input::Bytes(wav.clone()).decode(Some(60.0), ceiling, None),
         Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == 60.0
     ));
     let over = Bytes::from(audio::encode_wav_pcm16(
@@ -36,11 +38,11 @@ fn test_v4_vad_bounded_bytes_and_cancel() {
         16_000,
     ));
     assert!(matches!(
-        decode_bytes_bounded(over, Some(200.0), ceiling, None),
+        Input::Bytes(over).decode(Some(200.0), ceiling, None),
         Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == ceiling
     ));
     assert!(matches!(
-        decode_bytes_bounded(wav, None, ceiling, Some(&AtomicBool::new(true))),
+        Input::Bytes(wav).decode(None, ceiling, Some(&AtomicBool::new(true))),
         Err(GigasttError::Cancelled)
     ));
 }

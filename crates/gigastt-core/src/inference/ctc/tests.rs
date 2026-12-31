@@ -8,11 +8,7 @@ fn test_abort_between_ctc_frames_keeps_prefix() {
     for beam in [false, true] {
         let checks = AtomicUsize::new(0);
         let abort = || checks.fetch_add(1, Ordering::Relaxed) >= 2;
-        let tokens = if beam {
-            ctc_prefix_beam_decode_with_abort(&lp, 4, 3, 2, &biaser, Some(&abort))
-        } else {
-            ctc_greedy_decode_with_abort(&lp, 4, 3, 2, Some(&abort))
-        };
+        let tokens = Frames::new(&lp, 4, 3, 2).decode(beam.then_some(&biaser), Some(&abort));
         assert_eq!(
             tokens.iter().map(|t| t.token_id).collect::<Vec<_>>(),
             vec![0, 1]
@@ -35,7 +31,7 @@ fn logits(ids: &[usize], vocab: usize) -> Vec<f32> {
 fn collapses_repeats_and_drops_blank() {
     // vocab=3, blank=2. frames: a a <blk> b  ->  [a, b]
     let lp = logits(&[0, 0, 2, 1], 3);
-    let toks = ctc_greedy_decode(&lp, 4, 3, 2);
+    let toks = Frames::new(&lp, 4, 3, 2).decode(None, None);
     assert_eq!(
         toks.iter().map(|t| t.token_id).collect::<Vec<_>>(),
         vec![0, 1]
@@ -48,7 +44,7 @@ fn collapses_repeats_and_drops_blank() {
 fn blank_separates_identical_labels() {
     // a a <blk> a  ->  [a, a]  (blank breaks the run of identical labels)
     let lp = logits(&[0, 0, 2, 0], 3);
-    let toks = ctc_greedy_decode(&lp, 4, 3, 2);
+    let toks = Frames::new(&lp, 4, 3, 2).decode(None, None);
     assert_eq!(
         toks.iter().map(|t| t.token_id).collect::<Vec<_>>(),
         vec![0, 0]
@@ -59,7 +55,7 @@ fn blank_separates_identical_labels() {
 fn honours_t_len_truncation() {
     // 3 frames in the buffer, but only the first 2 are valid.
     let lp = logits(&[0, 1, 0], 3);
-    let toks = ctc_greedy_decode(&lp, 2, 3, 2);
+    let toks = Frames::new(&lp, 2, 3, 2).decode(None, None);
     assert_eq!(toks.len(), 2);
     assert_eq!(toks[1].frame_index, 1);
 }
@@ -91,8 +87,8 @@ fn beam_without_a_hotword_hit_matches_greedy() {
         vec![2, 2, 2],
     ] {
         let lp = logits(&ids, 3);
-        let beam = ctc_prefix_beam_decode(&lp, ids.len(), 3, 2, &b);
-        let greedy = ctc_greedy_decode(&lp, ids.len(), 3, 2);
+        let beam = Frames::new(&lp, ids.len(), 3, 2).decode(Some(&b), None);
+        let greedy = Frames::new(&lp, ids.len(), 3, 2).decode(None, None);
         assert_eq!(
             ids_of(&beam),
             ids_of(&greedy),
@@ -107,8 +103,8 @@ fn beam_keeps_the_frame_of_each_emitted_label() {
     // alignment, not just its text.
     let b = Biaser::from_sequences(vec![vec![99]], 5.0).expect("biaser");
     let lp = logits(&[0, 0, 2, 1], 3);
-    let beam = ctc_prefix_beam_decode(&lp, 4, 3, 2, &b);
-    let greedy = ctc_greedy_decode(&lp, 4, 3, 2);
+    let beam = Frames::new(&lp, 4, 3, 2).decode(Some(&b), None);
+    let greedy = Frames::new(&lp, 4, 3, 2).decode(None, None);
     assert_eq!(
         beam.iter().map(|t| t.frame_index).collect::<Vec<_>>(),
         greedy.iter().map(|t| t.frame_index).collect::<Vec<_>>()
@@ -125,11 +121,11 @@ fn boost_recovers_a_hotword_the_model_narrowly_missed() {
     lp[vocab + 1] = 4.6; // frame 1: label 1 just behind label 2
 
     let inert = Biaser::from_sequences(vec![vec![99]], 3.0).expect("biaser");
-    let unbiased = ids_of(&ctc_prefix_beam_decode(&lp, 2, vocab, 3, &inert));
+    let unbiased = ids_of(&Frames::new(&lp, 2, vocab, 3).decode(Some(&inert), None));
     assert_eq!(unbiased, vec![0, 2], "model's own pick");
 
     let hot = Biaser::from_sequences(vec![vec![0, 1]], 3.0).expect("biaser");
-    let biased = ids_of(&ctc_prefix_beam_decode(&lp, 2, vocab, 3, &hot));
+    let biased = ids_of(&Frames::new(&lp, 2, vocab, 3).decode(Some(&hot), None));
     assert_eq!(biased, vec![0, 1], "boost recovers the hotword");
 }
 
@@ -143,8 +139,8 @@ fn abandoned_partial_match_is_refunded() {
     let inert = Biaser::from_sequences(vec![vec![99]], 8.0).expect("biaser");
     let hot = Biaser::from_sequences(vec![vec![0, 1, 1, 1]], 8.0).expect("biaser");
     assert_eq!(
-        ids_of(&ctc_prefix_beam_decode(&lp, 5, 3, 2, &hot)),
-        ids_of(&ctc_prefix_beam_decode(&lp, 5, 3, 2, &inert)),
+        ids_of(&Frames::new(&lp, 5, 3, 2).decode(Some(&hot), None)),
+        ids_of(&Frames::new(&lp, 5, 3, 2).decode(Some(&inert), None)),
         "an unfinishable hotword must not bend the transcript"
     );
 }
@@ -155,7 +151,7 @@ fn beam_tolerates_a_hotword_token_outside_the_vocab() {
     // not have. Those must be dropped, not indexed.
     let b = Biaser::from_sequences(vec![vec![0, 250]], 5.0).expect("biaser");
     let lp = logits(&[0, 1], 3);
-    let out = ctc_prefix_beam_decode(&lp, 2, 3, 2, &b);
+    let out = Frames::new(&lp, 2, 3, 2).decode(Some(&b), None);
     assert_eq!(ids_of(&out), vec![0, 1]);
 }
 
@@ -163,14 +159,14 @@ fn beam_tolerates_a_hotword_token_outside_the_vocab() {
 fn beam_honours_t_len_truncation() {
     let b = Biaser::from_sequences(vec![vec![99]], 5.0).expect("biaser");
     let lp = logits(&[0, 1, 0], 3);
-    let out = ctc_prefix_beam_decode(&lp, 2, 3, 2, &b);
+    let out = Frames::new(&lp, 2, 3, 2).decode(Some(&b), None);
     assert_eq!(ids_of(&out), vec![0, 1]);
 }
 
 #[test]
 fn all_blank_is_empty() {
     let lp = logits(&[2, 2, 2], 3);
-    assert!(ctc_greedy_decode(&lp, 3, 3, 2).is_empty());
+    assert!(Frames::new(&lp, 3, 3, 2).decode(None, None).is_empty());
 }
 
 /// Build a CTC-style char tokenizer whose vocab[0] is the `▁` word-boundary
@@ -245,7 +241,7 @@ fn test_blank_repeated_frames_normalize_only_emissions() {
     ];
     let expected = token_confidence(&rows[1], 0).to_bits();
     CONFIDENCE_NORMALIZATIONS.with(|count| count.set(0));
-    let tokens = ctc_greedy_decode(&rows.concat(), rows.len(), 3, 2);
+    let tokens = Frames::new(&rows.concat(), rows.len(), 3, 2).decode(None, None);
     assert_eq!(
         tokens
             .iter()
@@ -255,8 +251,8 @@ fn test_blank_repeated_frames_normalize_only_emissions() {
     );
     assert!(tokens.iter().all(|t| t.confidence.to_bits() == expected));
     assert_eq!(CONFIDENCE_NORMALIZATIONS.with(|count| count.get()), 3);
-    assert!(ctc_greedy_decode(&[], 10, 0, 0).is_empty());
-    assert!(ctc_greedy_decode(&[], 10, 3, 2).is_empty());
+    assert!(Frames::new(&[], 10, 0, 0).decode(None, None).is_empty());
+    assert!(Frames::new(&[], 10, 3, 2).decode(None, None).is_empty());
 }
 
 #[test]
@@ -276,11 +272,10 @@ fn test_observer_preserves_alignment_ties_and_abort_boundaries() {
         for stop in 0..=12 {
             let checks = AtomicUsize::new(0);
             let abort = || checks.fetch_add(1, Ordering::Relaxed) >= stop;
-            let normal =
-                ctc_prefix_beam_decode_with_abort(&logits, 12, 3, 2, &biaser, Some(&abort));
+            let normal = Frames::new(&logits, 12, 3, 2).decode(Some(&biaser), Some(&abort));
             checks.store(0, Ordering::Relaxed);
             let mut counts = Counts(Vec::new());
-            let observed = beam_decode(&logits, 12, 3, 2, &biaser, Some(&abort), &mut counts);
+            let observed = Frames::new(&logits, 12, 3, 2).beam(&biaser, Some(&abort), &mut counts);
             let alignment = |tokens: Vec<TokenInfo>| {
                 tokens
                     .into_iter()
@@ -307,12 +302,13 @@ fn test_ctc_bpe_boundary_tokens_preserve_text_alignment_and_confidence() {
     let ids = [0, 1, 1, 4, 2, 3, 0];
     let mut scores = logits(&ids, tokenizer.vocab_size());
     scores[4 * tokenizer.vocab_size() + 2] = 0.0;
-    let tokens = ctc_greedy_decode(
+    let tokens = Frames::new(
         &scores,
         ids.len(),
         tokenizer.vocab_size(),
         tokenizer.blank_id(),
-    );
+    )
+    .decode(None, None);
     let words = ctc_tokens_to_words(&tokenizer, &tokens, 11);
 
     assert_eq!(words.len(), 2);
@@ -336,12 +332,13 @@ fn test_ctc_char_boundaries_preserve_alignment_and_confidence() {
     let ids = [0, 1, 1, 2, 0, 3, 0, 1, 0];
     let mut scores = logits(&ids, tokenizer.vocab_size());
     scores[3 * tokenizer.vocab_size() + 2] = 0.0;
-    let tokens = ctc_greedy_decode(
+    let tokens = Frames::new(
         &scores,
         ids.len(),
         tokenizer.vocab_size(),
         tokenizer.blank_id(),
-    );
+    )
+    .decode(None, None);
     let words = ctc_tokens_to_words(&tokenizer, &tokens, 11);
 
     assert_eq!(words.len(), 2);

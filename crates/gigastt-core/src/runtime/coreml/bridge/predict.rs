@@ -13,26 +13,15 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use super::ns_error_message;
 use crate::runtime::error::RuntimeError;
 
-/// Run a single prediction: feed an f32 `mel` (logical shape `shape`) as a
-/// Float16 `MLMultiArray` keyed by `input_name`, and return the named output
-/// (`output_name`) as `(Vec<f32>, Vec<usize>)` = (row-major data, shape).
-///
-/// The input mel is converted f32 -> f16 on write; the output is read f16 -> f32.
-/// Both directions honor the array's reported `strides()` rather than assuming
-/// C-contiguity.
-// `MLMultiArray::dataPointer` is deprecated in favor of the closure-scoped
-// `getBytesWithHandler` / `getMutableBytesWithHandler`, but for a fixed-shape
-// array owned exclusively by this call the raw pointer (read under tight SAFETY
-// notes below) is the simplest correct path; a later revision could switch to
-// the handler API.
-#[allow(deprecated)]
+type Prediction = (Vec<f32>, Vec<usize>);
+
+/// Feed the encoder's Float16 mel array and return row-major f32 samples and shape.
+/// Honor the element strides on both sides, including non-contiguous outputs.
 pub fn predict_f32(
     model: &MLModel,
-    input_name: &str,
     mel: &[f32],
     shape: &[usize],
-    output_name: &str,
-) -> Result<(Vec<f32>, Vec<usize>), RuntimeError> {
+) -> Result<Prediction, RuntimeError> {
     let expected_len: usize = shape.iter().product();
     if mel.len() != expected_len {
         return Err(RuntimeError::DataLengthMismatch {
@@ -48,7 +37,7 @@ pub fn predict_f32(
     // SAFETY: `initWithShape_dataType_error` consumes a freshly allocated
     // MLMultiArray (via `MLMultiArray::alloc()`), takes the shape by reference,
     // and returns an owned, zero-initialized Float16 array or an NSError.
-    let input: Retained<MLMultiArray> = unsafe {
+    let input = unsafe {
         MLMultiArray::initWithShape_dataType_error(
             MLMultiArray::alloc(),
             &ns_shape,
@@ -61,25 +50,33 @@ pub fn predict_f32(
             ns_error_message(&err)
         ))
     })?;
+    fill_input(&input, mel, shape);
+    predict_input(model, input)
+}
 
-    // Fill the input buffer honoring element strides (counts, not bytes).
-    let in_strides = strides_of(&input)?;
-    {
-        // SAFETY: `dataPointer` returns the backing store of the array we just
-        // created and exclusively own; no other reference reads/writes it while
-        // this slice is live. We write exactly `mel.len()` f16 values, each at an
-        // in-bounds element offset computed from the array's own strides.
-        let base = unsafe { input.dataPointer() }.as_ptr() as *mut f16;
-        write_strided(base, mel, shape, &in_strides);
-    }
+#[allow(
+    deprecated,
+    reason = "the local fixed-shape array stays exclusively owned during this write"
+)]
+fn fill_input(input: &MLMultiArray, mel: &[f32], shape: &[usize]) {
+    let in_strides = strides_of(input);
+    // SAFETY: `dataPointer` returns the backing store of the array we just
+    // created and exclusively own; no other reference reads/writes it while
+    // this slice is live. We write exactly `mel.len()` f16 values, each at an
+    // in-bounds element offset computed from the array's own strides.
+    let base = unsafe { input.dataPointer() }.as_ptr() as *mut f16;
+    write_strided(base, mel, shape, &in_strides);
+}
 
-    // Wrap the input array in an MLFeatureValue, then a single-entry
-    // MLDictionaryFeatureProvider keyed by `input_name`.
+fn predict_input(
+    model: &MLModel,
+    input: Retained<MLMultiArray>,
+) -> Result<Prediction, RuntimeError> {
     // SAFETY: `featureValueWithMultiArray` borrows the array and returns an owned
     // MLFeatureValue retaining it.
     let feat: Retained<MLFeatureValue> =
         unsafe { MLFeatureValue::featureValueWithMultiArray(&input) };
-    let key = NSString::from_str(input_name);
+    let key = NSString::from_str("mel");
     // The dictionary is typed NSDictionary<NSString, AnyObject>; an MLFeatureValue
     // *is* an AnyObject, so re-borrow it as such for the value slice.
     let value: &AnyObject = &feat;
@@ -104,7 +101,13 @@ pub fn predict_f32(
     // Erase the concrete provider to the MLFeatureProvider protocol object that
     // `predictionFromFeatures_error` expects (safe reference cast).
     let provider_obj: &ProtocolObject<dyn MLFeatureProvider> = ProtocolObject::from_ref(&*provider);
+    predict_output(model, provider_obj)
+}
 
+fn predict_output(
+    model: &MLModel,
+    provider_obj: &ProtocolObject<dyn MLFeatureProvider>,
+) -> Result<Prediction, RuntimeError> {
     // SAFETY: runs synchronous inference; borrows the provider and returns an
     // owned result provider (also an MLFeatureProvider protocol object) or NSError.
     let result: Retained<ProtocolObject<dyn MLFeatureProvider>> =
@@ -112,7 +115,7 @@ pub fn predict_f32(
             RuntimeError::InferenceFailed(format!("prediction failed: {}", ns_error_message(&err)))
         })?;
 
-    // Pull the named output feature value -> its MLMultiArray.
+    let output_name = "encoded";
     let out_key = NSString::from_str(output_name);
     // SAFETY: `featureValueForName` borrows the name and returns an optional
     // owned MLFeatureValue from the result provider.
@@ -125,9 +128,16 @@ pub fn predict_f32(
         unsafe { out_feat.multiArrayValue() }.ok_or_else(|| {
             RuntimeError::InferenceFailed(format!("output '{output_name}' is not a multi-array"))
         })?;
+    read_output(&out_arr)
+}
 
-    let out_shape = shape_of(&out_arr)?;
-    let out_strides = strides_of(&out_arr)?;
+#[allow(
+    deprecated,
+    reason = "the model-owned output array is retained throughout the read"
+)]
+fn read_output(out_arr: &MLMultiArray) -> Result<Prediction, RuntimeError> {
+    let out_shape = shape_of(out_arr);
+    let out_strides = strides_of(out_arr);
     let out_len: usize = out_shape.iter().product();
 
     // The output element type is whatever the converted model declares (this
@@ -157,32 +167,26 @@ pub fn predict_f32(
     Ok((data, out_shape))
 }
 
-// ---- helpers --------------------------------------------------------------
-
 /// Read the `shape()` NSArray<NSNumber> of an MLMultiArray as `Vec<usize>`.
-fn shape_of(arr: &MLMultiArray) -> Result<Vec<usize>, RuntimeError> {
+fn shape_of(arr: &MLMultiArray) -> Vec<usize> {
     // SAFETY: `shape` returns an owned NSArray<NSNumber>; element access is via
     // safe NSArray/NSNumber getters.
     let ns: Retained<NSArray<NSNumber>> = unsafe { arr.shape() };
-    Ok(nsarray_usize(&ns))
+    nsarray_usize(&ns)
 }
 
 /// Read the `strides()` NSArray<NSNumber> of an MLMultiArray as element strides.
-fn strides_of(arr: &MLMultiArray) -> Result<Vec<usize>, RuntimeError> {
+fn strides_of(arr: &MLMultiArray) -> Vec<usize> {
     // SAFETY: `strides` returns an owned NSArray<NSNumber> (element strides, not
     // byte strides); element access is via safe getters.
     let ns: Retained<NSArray<NSNumber>> = unsafe { arr.strides() };
-    Ok(nsarray_usize(&ns))
+    nsarray_usize(&ns)
 }
 
 fn nsarray_usize(ns: &NSArray<NSNumber>) -> Vec<usize> {
-    let n = ns.count();
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let num = ns.objectAtIndex(i);
-        out.push(num.as_usize());
-    }
-    out
+    (0..ns.count())
+        .map(|i| ns.objectAtIndex(i).as_usize())
+        .collect()
 }
 
 /// Write `data` (logical row-major over `shape`) into a strided f16 buffer.
@@ -191,69 +195,56 @@ fn nsarray_usize(ns: &NSArray<NSNumber>) -> Vec<usize> {
 /// every `sum(idx[d] * strides[d])` offset is in bounds (true for an
 /// MLMultiArray of `shape` with `strides`). Caller holds exclusive access.
 fn write_strided(base: *mut f16, data: &[f32], shape: &[usize], strides: &[usize]) {
-    let rank = shape.len();
-    let total = data.len();
-    let mut idx = vec![0usize; rank];
-    for &v in data.iter().take(total) {
-        let mut off = 0usize;
-        for d in 0..rank {
-            off += idx[d] * strides[d];
-        }
+    for (&v, off) in data.iter().zip(strided_offsets(shape, strides)) {
         // SAFETY: `off` is in bounds per the contract above; exclusive access.
         unsafe { *base.add(off) = f16::from_f32(v) };
-        // increment the row-major multi-index
-        for d in (0..rank).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
     }
 }
 
-/// Read a strided f16 buffer into a row-major `Vec<f32>` over `shape`.
-///
-/// SAFETY contract: `base` points at a readable f16 buffer where every
-/// `sum(idx[d] * strides[d])` offset is in bounds.
+/// Read strided f16 elements in logical row-major order.
 fn read_strided_f16(base: *const f16, shape: &[usize], strides: &[usize]) -> Vec<f32> {
-    // SAFETY (per element): `off` is in bounds per the contract above.
-    read_strided_with(shape, strides, |off| unsafe { (*base.add(off)).to_f32() })
+    // SAFETY: the output array owns all offsets given by its shape and strides.
+    strided_offsets(shape, strides)
+        .map(|off| unsafe { (*base.add(off)).to_f32() })
+        .collect()
 }
 
-/// Read a strided f32 buffer into a row-major `Vec<f32>` over `shape`.
-///
-/// SAFETY contract: `base` points at a readable f32 buffer where every
-/// `sum(idx[d] * strides[d])` offset is in bounds.
+/// Read strided f32 elements in logical row-major order.
 fn read_strided_f32(base: *const f32, shape: &[usize], strides: &[usize]) -> Vec<f32> {
-    // SAFETY (per element): `off` is in bounds per the contract above.
-    read_strided_with(shape, strides, |off| unsafe { *base.add(off) })
+    // SAFETY: the output array owns all offsets given by its shape and strides.
+    strided_offsets(shape, strides)
+        .map(|off| unsafe { *base.add(off) })
+        .collect()
 }
 
-/// Walk a row-major multi-index over `shape`, calling `read(off)` with the
-/// strided element offset for each position; collects the results.
-fn read_strided_with(
-    shape: &[usize],
-    strides: &[usize],
-    mut read: impl FnMut(usize) -> f32,
-) -> Vec<f32> {
-    let rank = shape.len();
-    let total: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(total);
-    let mut idx = vec![0usize; rank];
-    for _ in 0..total {
+/// Core ML strides count elements, not bytes. Walk the same logical order
+/// for writes and reads even when their physical storage has padding.
+fn strided_offsets<'a>(
+    shape: &'a [usize],
+    strides: &'a [usize],
+) -> impl Iterator<Item = usize> + 'a {
+    // The encoder normally supplies contiguous [1, channels, time] arrays.
+    // The batch stride is immaterial because the only batch index is zero.
+    let dense = matches!((shape, strides), ([1, _, width], [_, row, 1]) if width == row);
+    let mut index = (!dense).then(|| vec![0usize; shape.len()]);
+    (0..shape.iter().product::<usize>()).map(move |linear| {
+        let Some(idx) = &mut index else {
+            return linear;
+        };
         let mut off = 0usize;
-        for d in 0..rank {
+        for d in 0..shape.len() {
             off += idx[d] * strides[d];
         }
-        out.push(read(off));
-        for d in (0..rank).rev() {
+        for d in (0..shape.len()).rev() {
             idx[d] += 1;
             if idx[d] < shape[d] {
                 break;
             }
             idx[d] = 0;
         }
-    }
-    out
+        off
+    })
 }
+
+#[cfg(test)]
+mod tests;

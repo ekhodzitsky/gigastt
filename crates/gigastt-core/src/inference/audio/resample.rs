@@ -31,7 +31,7 @@ impl SampleRate {
 
 /// High-quality polyphase FIR resampler (rubato Async, sinc interpolation).
 ///
-/// Non-finite samples (NaN, infinity) are replaced with `0.0` before resampling.
+/// Rate conversion replaces non-finite samples with `0.0`. Equal rates pass through unchanged.
 ///
 /// ```text
 /// { from_rate.0 > 0 && to_rate.0 > 0 }
@@ -46,13 +46,26 @@ pub fn resample(samples: &[f32], from_rate: SampleRate, to_rate: SampleRate) -> 
         return Ok(samples.to_vec());
     }
 
-    // Sanitize non-finite values
-    let samples: Vec<f32> = samples
+    let samples = samples
         .iter()
-        .map(|&s| if s.is_finite() { s } else { 0.0 })
-        .collect();
+        .copied()
+        .map(finite_sample)
+        .collect::<Vec<_>>();
+    let mut resampler = make_resampler(from_rate, to_rate, samples.len())?;
+    let mut output = Vec::new();
+    process_chunk(&mut resampler, samples, &mut output)?;
+    Ok(output)
+}
 
-    use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+fn finite_sample(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
+fn make_resampler(
+    from_rate: SampleRate,
+    to_rate: SampleRate,
+    capacity: usize,
+) -> Result<rubato::Async<f32>> {
     use rubato::{
         Async, FixedAsync, SincInterpolationParameters, SincInterpolationType, WindowFunction,
     };
@@ -71,24 +84,8 @@ pub fn resample(samples: &[f32], from_rate: SampleRate, to_rate: SampleRate) -> 
     };
 
     let ratio = to_rate.0 as f64 / from_rate.0 as f64;
-    let chunk = samples.len();
-    let mut resampler = Async::<f32>::new_sinc(ratio, 2.0, &params, chunk, 1, FixedAsync::Input)
-        .map_err(|e| anyhow::anyhow!("Resampler init failed: {e}"))?;
-
-    let input_data = [samples];
-    let out_frames = resampler.output_frames_next();
-    let mut output_data = [vec![0.0f32; out_frames]];
-    {
-        let input = SequentialSliceOfVecs::new(&input_data, 1, chunk)
-            .map_err(|e| anyhow::anyhow!("Resampler input adapter failed: {e}"))?;
-        let mut output = SequentialSliceOfVecs::new_mut(&mut output_data, 1, out_frames)
-            .map_err(|e| anyhow::anyhow!("Resampler output adapter failed: {e}"))?;
-        resampler
-            .process_into_buffer(&input, &mut output, None)
-            .map_err(|e| anyhow::anyhow!("Resampling failed: {e}"))?;
-    }
-    let [out_vec] = output_data;
-    Ok(out_vec)
+    Async::new_sinc(ratio, 2.0, &params, capacity, 1, FixedAsync::Input)
+        .map_err(|e| anyhow::anyhow!("Resampler init failed: {e}"))
 }
 
 /// Lower bound for the cached streaming resampler's chunk capacity.
@@ -111,7 +108,7 @@ const MIN_RESAMPLER_CAPACITY: usize = 4096;
 /// without touching filter state), and larger chunks are fed through the same
 /// resampler in capacity-sized pieces.
 ///
-/// Non-finite samples are sanitized in-place.
+/// Rate conversion sanitizes non-finite samples in place. Equal rates pass through unchanged.
 ///
 /// `samples` is consumed (moved) so that in-place sanitization avoids an
 /// extra allocation. Callers that already own the input vector should pass
@@ -138,42 +135,25 @@ pub fn resample_with_cache(
         return Ok(());
     }
 
-    // Sanitize non-finite values in-place
-    for s in &mut samples {
-        if !s.is_finite() {
-            *s = 0.0;
-        }
+    for sample in &mut samples {
+        *sample = finite_sample(*sample);
     }
-
-    if cache.is_none() {
-        use rubato::{
-            Async, FixedAsync, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-        };
-        let params = SincInterpolationParameters {
-            sinc_len: 256,
-            // rubato 4 made this `Option`; `None` would derive a cutoff from
-            // `sinc_len` and the window instead of using this one, which is a
-            // different filter and so a different transcript. Both versions scale
-            // it by the resample ratio when downsampling, so `Some(0.95)` is the
-            // same filter 3.x built.
-            f_cutoff: Some(0.95),
-            interpolation: SincInterpolationType::Linear,
-            oversampling_factor: 256,
-            window: WindowFunction::BlackmanHarris2,
-        };
-        let ratio = to_rate.0 as f64 / from_rate.0 as f64;
-        // Fix the capacity up front: it can never be raised without
-        // recreating the resampler and losing the FIR state.
-        let capacity = samples.len().max(MIN_RESAMPLER_CAPACITY);
-        let r = Async::<f32>::new_sinc(ratio, 2.0, &params, capacity, 1, FixedAsync::Input)
-            .map_err(|e| anyhow::anyhow!("Resampler init failed: {e}"))?;
-        *cache = Some(r);
-    }
-
-    let resampler = match cache.as_mut() {
-        Some(r) => r,
-        None => anyhow::bail!("Resampler cache is None after initialization"),
+    let resampler = match cache {
+        Some(existing) => existing,
+        None => cache.insert(make_resampler(
+            from_rate,
+            to_rate,
+            samples.len().max(MIN_RESAMPLER_CAPACITY),
+        )?),
     };
+    process_cached_frame(resampler, samples, out_buf)
+}
+
+fn process_cached_frame(
+    resampler: &mut rubato::Async<f32>,
+    samples: Vec<f32>,
+    out_buf: &mut Vec<f32>,
+) -> Result<()> {
     out_buf.clear();
     let max_input = resampler.input_frames_max();
     if samples.len() <= max_input {
@@ -350,12 +330,20 @@ fn process_cached_chunk(
     samples: Vec<f32>,
     dst: &mut Vec<f32>,
 ) -> anyhow::Result<()> {
+    resampler
+        .set_chunk_size(samples.len())
+        .map_err(|e| anyhow::anyhow!("Resampler chunk resize failed: {e}"))?;
+    process_chunk(resampler, samples, dst)
+}
+
+fn process_chunk(
+    resampler: &mut rubato::Async<f32>,
+    samples: Vec<f32>,
+    dst: &mut Vec<f32>,
+) -> Result<()> {
     use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 
     let chunk = samples.len();
-    resampler
-        .set_chunk_size(chunk)
-        .map_err(|e| anyhow::anyhow!("Resampler chunk resize failed: {e}"))?;
     let needed = resampler.output_frames_next();
     dst.clear();
     dst.resize(needed, 0.0);

@@ -2,13 +2,12 @@
 
 use anyhow::{Context, Result};
 
-use crate::runtime::{
-    session::RuntimeSession,
-    tensor::{Shape, Tensor, TensorData, TensorView},
-};
+use crate::runtime::{session::RuntimeSession, tensor::TensorView};
 
-use super::bias::Biaser;
+mod backend;
+use super::bias::{BiasState, Biaser};
 use super::{DecoderState, PRED_HIDDEN};
+use backend::{DecodeBackend, RuntimeBackend};
 
 const MAX_TOKENS_PER_STEP: usize = 10;
 
@@ -110,7 +109,7 @@ pub(crate) fn argmax_with_confidence(logits: &[f32], blank_id: usize) -> (usize,
 /// runtime input wrappers and native inference allocations still remain.
 /// Other backends may use the compatibility path through owned outputs.
 #[derive(Default)]
-pub(crate) struct DecoderOutput {
+struct DecoderOutput {
     /// Decoder output vector [PRED_HIDDEN].
     dec_data: Vec<f32>,
     /// New LSTM hidden state [PRED_HIDDEN] — committed only on non-blank token.
@@ -119,427 +118,189 @@ pub(crate) struct DecoderOutput {
     new_c: Vec<f32>,
 }
 
-#[cfg(test)]
-impl DecoderOutput {
-    /// Overwrite `dst` in place with `src`, resizing only if the length differs
-    /// (first call / shape change). Steady-state calls hit the `copy_from_slice`
-    /// fast path and allocate nothing.
-    fn fill(dst: &mut Vec<f32>, src: &[f32]) {
-        if dst.len() != src.len() {
-            dst.resize(src.len(), 0.0);
-        }
-        dst.copy_from_slice(src);
-    }
+/// Per-window label selection and cancellation policy.
+pub(super) struct GreedyOptions<'a> {
+    pub(super) blank_id: usize,
+    pub(super) biaser: Option<&'a Biaser>,
+    pub(super) abort: Option<&'a (dyn Fn() -> bool + Sync)>,
 }
 
-/// Reusable input tensors for the decoder and joiner sessions.
-///
-/// These tensors are allocated once per decode and mutated in place, replacing
-/// the previous per-step `Vec::clone`/`to_vec` allocations.
-#[derive(Debug)]
-pub(crate) struct DecodeBuffers {
-    /// Decoder inputs: `[prev_token [1,1], h [1,1,PRED_HIDDEN], c [1,1,PRED_HIDDEN]]`.
-    decoder_inputs: Vec<Tensor>,
-    /// Joiner inputs: `[enc_frame [1,ENC_DIM,1], dec_data [1,PRED_HIDDEN,1]]`.
-    joiner_inputs: Vec<Tensor>,
-}
-
-impl DecodeBuffers {
-    fn new() -> Self {
-        Self {
-            decoder_inputs: vec![
-                Tensor::new_checked(Shape::new(vec![1, 1]), TensorData::I64(vec![0])),
-                Tensor::new_checked(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                ),
-                Tensor::new_checked(
-                    Shape::new(vec![1, 1, PRED_HIDDEN]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                ),
-            ],
-            joiner_inputs: vec![
-                Tensor::new_checked(
-                    Shape::new(vec![1, ENC_DIM, 1]),
-                    TensorData::F32(vec![0.0; ENC_DIM]),
-                ),
-                Tensor::new_checked(
-                    Shape::new(vec![1, PRED_HIDDEN, 1]),
-                    TensorData::F32(vec![0.0; PRED_HIDDEN]),
-                ),
-            ],
-        }
-    }
-}
-
-/// Run decoder ONNX session with current state, writing into reusable buffers.
-///
-/// Input: prev_token [1,1] + h [1,1,PRED_HIDDEN] + c [1,1,PRED_HIDDEN]
-/// Output: `out` is overwritten in place with dec_data, new_h, new_c.
-fn run_decoder(
-    decoder: &dyn RuntimeSession,
-    state: &DecoderState,
-    out: &mut DecoderOutput,
-    bufs: &mut DecodeBuffers,
-) -> Result<()> {
-    bufs.decoder_inputs[0]
-        .as_i64_mut()
-        .context("decoder prev_token tensor is not i64")?[0] = state.prev_token;
-    bufs.decoder_inputs[1]
-        .as_f32_mut()
-        .context("decoder h tensor is not f32")?
-        .copy_from_slice(&state.h);
-    bufs.decoder_inputs[2]
-        .as_f32_mut()
-        .context("decoder c tensor is not f32")?
-        .copy_from_slice(&state.c);
-
-    decoder
-        .run_f32_into(
-            &bufs.decoder_inputs,
-            &mut [&mut out.dec_data, &mut out.new_h, &mut out.new_c],
-        )
-        .context("Decoder inference failed")?;
-    Ok(())
-}
-
-/// Run joiner ONNX session on a single encoder frame.
-///
-/// Input: enc [1, ENC_DIM, 1] + dec [1, PRED_HIDDEN, 1]
-/// Output: logits [VOCAB_SIZE] (flattened from [1, 1, 1, VOCAB_SIZE]).
-fn run_joiner_single(
-    joiner: &dyn RuntimeSession,
-    enc_frame: &[f32],
-    dec_data: &[f32],
-    logits_buf: &mut Vec<f32>,
-    bufs: &mut DecodeBuffers,
-) -> Result<()> {
-    bufs.joiner_inputs[0]
-        .as_f32_mut()
-        .context("joiner enc_frame tensor is not f32")?
-        .copy_from_slice(enc_frame);
-    bufs.joiner_inputs[1]
-        .as_f32_mut()
-        .context("joiner dec_data tensor is not f32")?
-        .copy_from_slice(dec_data);
-
-    joiner
-        .run_f32_into(&bufs.joiner_inputs, &mut [logits_buf])
-        .context("Joiner inference failed")?;
-    Ok(())
-}
-
-/// Abstraction over the two ONNX session calls in the RNN-T inner loop, so the
-/// decode logic can be unit-tested with a deterministic stub instead of a real
-/// runtime session (which requires a model file on disk).
-pub(crate) trait DecodeBackend {
-    /// Run the prediction network for the current decoder state, overwriting
-    /// `out` in place (reused across calls to avoid per-token allocation).
-    fn decode_step(
-        &mut self,
-        state: &DecoderState,
-        out: &mut DecoderOutput,
-        bufs: &mut DecodeBuffers,
-    ) -> Result<()>;
-    /// Run the joiner for one encoder frame, writing logits into `logits_buf`.
-    fn joiner_step(
-        &mut self,
-        enc_frame: &[f32],
-        dec_data: &[f32],
-        logits_buf: &mut Vec<f32>,
-        bufs: &mut DecodeBuffers,
-    ) -> Result<()>;
-}
-
-/// Production backend over the real encoder/joiner runtime sessions.
-struct OrtBackend<'a> {
-    decoder: &'a dyn RuntimeSession,
-    joiner: &'a dyn RuntimeSession,
-}
-
-impl DecodeBackend for OrtBackend<'_> {
-    fn decode_step(
-        &mut self,
-        state: &DecoderState,
-        out: &mut DecoderOutput,
-        bufs: &mut DecodeBuffers,
-    ) -> Result<()> {
-        run_decoder(self.decoder, state, out, bufs)
-    }
-    fn joiner_step(
-        &mut self,
-        enc_frame: &[f32],
-        dec_data: &[f32],
-        logits_buf: &mut Vec<f32>,
-        bufs: &mut DecodeBuffers,
-    ) -> Result<()> {
-        run_joiner_single(self.joiner, enc_frame, dec_data, logits_buf, bufs)
-    }
-}
-
-/// Run RNN-T greedy decode on encoder output.
-///
-/// Encoder output layout: [1, 768, enc_len] (channels-first).
-/// Decoder LSTM state is read from and written back to `state`.
-///
-/// Optimization: during blank runs (consecutive frames where joiner outputs blank),
-/// the decoder call is skipped and the cached decoder output is reused, since
-/// decoder inputs (prev_token, h, c) are unchanged during blank runs.
-/// `biaser` is optional contextual hotword biasing: when `Some`, a fixed boost
-/// is added to the joiner logits of token-ids that extend an active hotword
-/// prefix, before the argmax. `None` ⇒ the decode is byte-for-byte identical to
-/// the un-biased path (zero regression risk when no hotwords are configured).
-#[allow(clippy::too_many_arguments)]
-pub fn greedy_decode(
-    decoder: &dyn RuntimeSession,
-    joiner: &dyn RuntimeSession,
-    encoded: &TensorView<'_>, // [1, 768, enc_len] — channels-first
-    encoded_len: usize,
-    blank_id: usize,
+/// Decode channels-first encoder output [1, 768, frames], updating the LSTM state.
+pub(super) fn greedy_decode(
+    sessions: (&dyn RuntimeSession, &dyn RuntimeSession),
+    encoded: (&TensorView<'_>, usize),
     state: &mut DecoderState,
-    biaser: Option<&Biaser>,
-    abort: Option<&(dyn Fn() -> bool + Sync)>,
+    options: GreedyOptions<'_>,
 ) -> Result<DecodeResult> {
-    let mut backend = OrtBackend { decoder, joiner };
-    greedy_decode_impl_with_abort(
-        &mut backend,
-        encoded,
-        encoded_len,
-        blank_id,
-        state,
-        biaser,
-        abort,
-    )
+    options.decode(&mut RuntimeBackend::new(sessions), encoded, state)
 }
 
-/// Pick the next token from joiner logits, optionally applying hotword bias.
-///
-/// The boost is applied to a copy so `logits` keeps the model's own scores:
-/// it decides the pick, it does not get to report on it. A pick it flips
-/// spends this frame's override budget — see [`MAX_BIAS_OVERRIDES_PER_STEP`].
-///
-/// Returns `(token, spent_override)`. Confidence is calculated only on emission.
-fn select_token(
-    logits: &[f32],
-    blank_id: usize,
-    biaser: Option<&Biaser>,
-    bias_state: Option<&super::bias::BiasState>,
-    bias_overrides: usize,
-    biased_buf: &mut Vec<f32>,
-) -> (usize, bool) {
-    match (biaser, bias_state) {
-        (Some(b), Some(bs)) if bias_overrides < MAX_BIAS_OVERRIDES_PER_STEP => {
-            biased_buf.clear();
-            biased_buf.extend_from_slice(logits);
-            b.boost_logits(bs, biased_buf);
-            let boosted = argmax(biased_buf, blank_id);
-            let spent = boosted != argmax(logits, blank_id);
-            (boosted, spent)
-        }
-        _ => (argmax(logits, blank_id), false),
-    }
-}
-
-/// Commit a non-blank token into decoder state and advance hotword prefix.
-fn commit_non_blank(
-    state: &mut DecoderState,
-    decoder_out: &DecoderOutput,
-    token: usize,
-    biaser: Option<&Biaser>,
-    bias_state: Option<&mut super::bias::BiasState>,
-) -> Result<()> {
-    state.consecutive_blanks = 0;
-    state.prev_token = token as i64;
-    if decoder_out.new_h.len() != PRED_HIDDEN || decoder_out.new_c.len() != PRED_HIDDEN {
-        anyhow::bail!(
-            "Unexpected decoder state shape: h={}, c={}, expected {}",
-            decoder_out.new_h.len(),
-            decoder_out.new_c.len(),
-            PRED_HIDDEN
+impl GreedyOptions<'_> {
+    fn decode(
+        self,
+        backend: &mut impl DecodeBackend,
+        (encoded, encoded_len): (&TensorView<'_>, usize),
+        state: &mut DecoderState,
+    ) -> Result<DecodeResult> {
+        let encoded = encoded
+            .data()
+            .as_f32()
+            .context("encoder output must be f32")?;
+        anyhow::ensure!(
+            encoded.len() >= ENC_DIM * encoded_len,
+            "Encoder output size mismatch: got {}, expected >= {}",
+            encoded.len(),
+            ENC_DIM * encoded_len
         );
-    }
-    state.h.copy_from_slice(&decoder_out.new_h);
-    state.c.copy_from_slice(&decoder_out.new_c);
-    // Advance the hotword prefix automaton on the emitted label. Blank
-    // frames emit no label, so a partial hotword survives silence gaps.
-    if let (Some(b), Some(bs)) = (biaser, bias_state) {
-        b.advance(bs, token);
-    }
-    Ok(())
-}
 
-/// Backend-generic greedy decode loop. Identical behaviour to the production
-/// path; extracted so unit tests can drive it with a stub [`DecodeBackend`].
-#[cfg(test)]
-fn greedy_decode_impl<B: DecodeBackend>(
-    backend: &mut B,
-    encoded: &TensorView<'_>, // [1, 768, enc_len] — channels-first
-    encoded_len: usize,
-    blank_id: usize,
-    state: &mut DecoderState,
-    biaser: Option<&Biaser>,
-) -> Result<DecodeResult> {
-    greedy_decode_impl_with_abort(backend, encoded, encoded_len, blank_id, state, biaser, None)
-}
-
-/// Cancellation returns the tokens decoded so far; the engine publishes them
-/// before returning its typed cancellation error. Never interrupt a runtime Run.
-fn greedy_decode_impl_with_abort<B: DecodeBackend>(
-    backend: &mut B,
-    encoded: &TensorView<'_>,
-    encoded_len: usize,
-    blank_id: usize,
-    state: &mut DecoderState,
-    biaser: Option<&Biaser>,
-    abort: Option<&(dyn Fn() -> bool + Sync)>,
-) -> Result<DecodeResult> {
-    let encoded = encoded
-        .data()
-        .as_f32()
-        .context("encoder output must be f32")?;
-
-    let mut tokens = Vec::new();
-    let mut endpoint_detected = false;
-
-    // Reusable input tensors for decoder/joiner and a reusable logits buffer.
-    let mut bufs = DecodeBuffers::new();
-    // Pre-allocate buffer for extracting a single encoder frame [768, 1].
-    // The data is copied into the reusable joiner input tensor inside
-    // `joiner_step`, avoiding a per-step `to_vec` allocation.
-    let mut enc_frame = vec![0.0_f32; ENC_DIM];
-    // Reusable joiner logits buffer to avoid per-call allocation.
-    let mut logits_buf = Vec::new();
-    let mut decoder_calls: u32 = 0;
-    let mut joiner_calls: u32 = 0;
-    let mut skipped_decoder_calls: u32 = 0;
-
-    // Decoder output caching: during blank runs, decoder inputs (prev_token, h, c)
-    // are unchanged, so the decoder output is deterministic and can be reused.
-    // `decoder_out` is an owned, reusable buffer overwritten in place on every
-    // non-blank decode call; `cache_valid` guards reuse during a blank run (the
-    // decoder is only ever called when NOT in a blank run, i.e. precisely when
-    // these buffers are about to be overwritten — so a blank run always reads a
-    // valid, stable cache). Future work (out of scope here): precompute the
-    // encoder-projection in the joiner / use ort IoBinding to also avoid the
-    // ONNX-side input/output copies.
-    let mut decoder_out = DecoderOutput::default();
-    let mut cache_valid = false;
-    let mut in_blank_run = false;
-
-    // Hotword prefix-tracking state, only when biasing is active. `None` keeps
-    // the loop on its exact pre-biasing path.
-    let mut bias_state = biaser.map(|b| b.new_state());
-    // Boosted copy of the joiner logits, allocated only when biasing is active.
-    let mut biased_buf: Vec<f32> = Vec::new();
-
-    anyhow::ensure!(
-        encoded.len() >= ENC_DIM * encoded_len,
-        "Encoder output size mismatch: got {}, expected >= {}",
-        encoded.len(),
-        ENC_DIM * encoded_len
-    );
-
-    'frames: for t in 0..encoded_len {
-        let mut tokens_this_step = 0;
-        // Per-frame biasing budget, spent only by picks the boost actually
-        // flipped. Reset here so a hotword resumes on the next frame.
-        let mut bias_overrides = 0usize;
-
-        extract_encoder_frame(encoded, encoded_len, t, &mut enc_frame);
-
-        loop {
-            if abort.is_some_and(|abort| abort()) {
-                endpoint_detected = false;
-                break 'frames;
-            }
-            // === DECODER CALL (skip if in blank run) ===
-            // During a blank run, prev_token/h/c are unchanged (state mutation
-            // at the end of this loop is only reached for non-blank tokens).
-            // Therefore run_decoder() with the same inputs produces identical
-            // output, so the reusable `decoder_out` buffers are read unchanged.
-            if in_blank_run {
-                skipped_decoder_calls += 1;
-                if !cache_valid {
-                    anyhow::bail!("blank run invariant violated: decoder output cache is stale");
-                }
-            } else {
-                decoder_calls += 1;
-                // Overwrites `decoder_out` in place — no per-token allocation.
-                backend.decode_step(state, &mut decoder_out, &mut bufs)?;
-                cache_valid = true;
-            }
-
-            // === JOINER CALL ===
-            joiner_calls += 1;
-            backend.joiner_step(
-                &enc_frame,
-                &decoder_out.dec_data,
-                &mut logits_buf,
-                &mut bufs,
-            )?;
-
-            // === CONTEXTUAL HOTWORD BIASING (shallow fusion) ===
-            let (token, spent) = select_token(
-                &logits_buf,
-                blank_id,
-                biaser,
-                bias_state.as_ref(),
-                bias_overrides,
-                &mut biased_buf,
-            );
-            if spent {
-                bias_overrides += 1;
-            }
-
-            // === TOKEN CLASSIFICATION ===
-            if token == blank_id {
-                // True blank: decoder state was NOT updated. Safe to cache.
-                in_blank_run = true;
-                state.consecutive_blanks += 1;
-                if state.consecutive_blanks >= state.endpoint_blank_threshold && !tokens.is_empty()
-                {
-                    endpoint_detected = true;
-                }
+        let mut window = GreedyWindow::new(self, state);
+        let mut frame = vec![0.0; ENC_DIM];
+        for t in 0..encoded_len {
+            extract_encoder_frame(encoded, encoded_len, t, &mut frame);
+            if window.decode_frame(backend, &frame, t)?.is_break() {
                 break;
             }
+        }
 
-            if tokens_this_step >= MAX_TOKENS_PER_STEP {
-                // Token cap: the joiner emitted MAX_TOKENS_PER_STEP non-blank tokens
-                // on this frame — dense speech, NOT silence. It is therefore NOT an
-                // endpoint signal, so reset the blank counter (consistent with the
-                // non-blank branch). The cached decoder output is stale.
-                in_blank_run = false;
-                cache_valid = false;
-                state.consecutive_blanks = 0;
-                endpoint_detected = false;
-                break;
-            }
+        tracing::debug!(
+            decoder_calls = window.decoder_calls,
+            joiner_calls = window.joiner_calls,
+            skipped_decoder_calls = window.skipped_decoder_calls,
+            encoded_len,
+            "decode_loop_stats"
+        );
+        Ok(window.result)
+    }
+}
 
-            // Only a trailing blank run can finish the current window.
-            endpoint_detected = false;
-            // === NON-BLANK TOKEN: commit state, emit token ===
-            in_blank_run = false;
-            commit_non_blank(state, &decoder_out, token, biaser, bias_state.as_mut())?;
-            tokens.push(TokenInfo {
-                token_id: token,
-                frame_index: t,
-                confidence: token_confidence(&logits_buf, token),
-            });
-            tokens_this_step += 1;
+struct GreedyWindow<'a> {
+    state: &'a mut DecoderState,
+    options: GreedyOptions<'a>,
+    result: DecodeResult,
+    prediction: DecoderOutput,
+    in_blank_run: bool,
+    logits: Vec<f32>,
+    biased_logits: Vec<f32>,
+    bias_state: Option<BiasState>,
+    decoder_calls: u32,
+    joiner_calls: u32,
+    skipped_decoder_calls: u32,
+}
+
+impl<'a> GreedyWindow<'a> {
+    fn new(options: GreedyOptions<'a>, state: &'a mut DecoderState) -> Self {
+        Self {
+            state,
+            bias_state: options.biaser.map(Biaser::new_state),
+            options,
+            result: DecodeResult {
+                tokens: Vec::new(),
+                endpoint_detected: false,
+            },
+            prediction: DecoderOutput::default(),
+            in_blank_run: false,
+            logits: Vec::new(),
+            biased_logits: Vec::new(),
+            decoder_calls: 0,
+            joiner_calls: 0,
+            skipped_decoder_calls: 0,
         }
     }
 
-    tracing::debug!(
-        decoder_calls,
-        joiner_calls,
-        skipped_decoder_calls,
-        encoded_len,
-        "decode_loop_stats"
-    );
-    Ok(DecodeResult {
-        tokens,
-        endpoint_detected,
-    })
+    fn decode_frame(
+        &mut self,
+        backend: &mut impl DecodeBackend,
+        frame: &[f32],
+        frame_index: usize,
+    ) -> Result<std::ops::ControlFlow<()>> {
+        let mut emitted = 0;
+        let mut overrides = 0;
+        loop {
+            // Never interrupt a runtime call. The engine publishes the decoded prefix.
+            if self.options.abort.is_some_and(|abort| abort()) {
+                self.result.endpoint_detected = false;
+                return Ok(std::ops::ControlFlow::Break(()));
+            }
+            self.predict(backend, frame)?;
+            let token = self.select_token(&mut overrides);
+            self.in_blank_run = token == self.options.blank_id;
+            if self.in_blank_run {
+                self.state.consecutive_blanks += 1;
+                if self.state.consecutive_blanks >= self.state.endpoint_blank_threshold
+                    && !self.result.tokens.is_empty()
+                {
+                    self.result.endpoint_detected = true;
+                }
+                break;
+            }
+
+            // A non-blank after the cap still signals speech. Only a trailing
+            // blank run can finish the window.
+            self.result.endpoint_detected = false;
+            self.state.consecutive_blanks = 0;
+            if emitted >= MAX_TOKENS_PER_STEP {
+                break;
+            }
+            self.emit(token, frame_index)?;
+            emitted += 1;
+        }
+        Ok(std::ops::ControlFlow::Continue(()))
+    }
+
+    fn predict(&mut self, backend: &mut impl DecodeBackend, frame: &[f32]) -> Result<()> {
+        // Blank leaves the prediction inputs unchanged. Only a completed
+        // joiner call can start a blank run, so the cached prediction is valid.
+        if self.in_blank_run {
+            self.skipped_decoder_calls += 1;
+        } else {
+            self.decoder_calls += 1;
+            backend.decode_step(self.state, &mut self.prediction)?;
+        }
+        self.joiner_calls += 1;
+        backend.joiner_step(frame, &self.prediction.dec_data, &mut self.logits)
+    }
+
+    /// Boost only a copy so confidence reflects the model's original logits.
+    fn select_token(&mut self, overrides: &mut usize) -> usize {
+        let blank_id = self.options.blank_id;
+        let original = argmax(&self.logits, blank_id);
+        if let (Some(biaser), Some(state)) = (self.options.biaser, &self.bias_state)
+            && *overrides < MAX_BIAS_OVERRIDES_PER_STEP
+        {
+            self.biased_logits.clone_from(&self.logits);
+            biaser.boost_logits(state, &mut self.biased_logits);
+            let boosted = argmax(&self.biased_logits, blank_id);
+            if boosted != original {
+                *overrides += 1;
+            }
+            return boosted;
+        }
+        original
+    }
+
+    fn emit(&mut self, token: usize, frame_index: usize) -> Result<()> {
+        self.state.prev_token = token as i64;
+        let out = &self.prediction;
+        if out.new_h.len() != PRED_HIDDEN || out.new_c.len() != PRED_HIDDEN {
+            anyhow::bail!(
+                "Unexpected decoder state shape: h={}, c={}, expected {}",
+                out.new_h.len(),
+                out.new_c.len(),
+                PRED_HIDDEN
+            );
+        }
+        self.state.h.copy_from_slice(&out.new_h);
+        self.state.c.copy_from_slice(&out.new_c);
+        if let (Some(biaser), Some(state)) = (self.options.biaser, &mut self.bias_state) {
+            biaser.advance(state, token);
+        }
+        self.result.tokens.push(TokenInfo {
+            token_id: token,
+            frame_index,
+            confidence: token_confidence(&self.logits, token),
+        });
+        Ok(())
+    }
 }
 
 #[cfg(test)]

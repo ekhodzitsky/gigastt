@@ -8,10 +8,16 @@
 
 use crate::sha256::{Sha256, hex_lower};
 use anyhow::{Context, Result};
-use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 
 use super::ModelVariant;
+
+mod dedupe;
+
+// Keep tracing filters stable for the extracted hardlink helpers.
+const TRACE_TARGET: &str = module_path!();
 
 /// Version-scoped subdirectory name for the CoreML compiled-model cache:
 /// `ort-<onnxruntime-minor>` (e.g. `ort-27`).
@@ -164,6 +170,33 @@ pub fn prune_optimized_cache_dir(
         return Ok(report);
     }
 
+    let Some(keep_hashes) = installed_hashes(model_dir)? else {
+        return Ok(report);
+    };
+
+    for entry in std::fs::read_dir(cache_dir)
+        .with_context(|| format!("failed to read optimized_cache at {}", cache_dir.display()))?
+    {
+        report.prune_entry(
+            entry.context("failed to read optimized_cache entry")?,
+            &keep_hashes,
+        )?;
+    }
+    if !report.removed.is_empty() {
+        tracing::info!(
+            dry_run,
+            kept = report.kept.len(),
+            removed = report.removed.len(),
+            freed_mib = report.freed_bytes / (1024 * 1024),
+            "optimized_cache prune finished"
+        );
+    }
+    Ok(report)
+}
+
+// None protects an incomplete install. Some(empty) means every installed
+// encoder has external weights, so none of the cached graphs are reusable.
+fn installed_hashes(model_dir: &Path) -> Result<Option<HashSet<String>>> {
     let mut encoders: Vec<PathBuf> = ModelVariant::ALL
         .into_iter()
         .filter_map(|v| preferred_encoder_path(v, model_dir))
@@ -180,63 +213,56 @@ pub fn prune_optimized_cache_dir(
             "optimized_cache prune: no usable encoder in {}; leaving cache untouched",
             model_dir.display()
         );
-        return Ok(report);
+        return Ok(None);
     }
+    let mut hashes = HashSet::new();
+    for path in encoders {
+        let digest =
+            optimized_source_hash(&path).with_context(|| format!("hash {}", path.display()))?;
+        hashes.extend(digest);
+    }
+    Ok(Some(hashes))
+}
 
-    let keep_hashes: std::collections::HashSet<String> = encoders
-        .iter()
-        .map(|path| optimized_source_hash(path).with_context(|| format!("hash {}", path.display())))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+fn matches_installed_graph(name: &str, keep_hashes: &HashSet<String>) -> bool {
+    let Some((hash, settings)) = name.split_once('-') else {
+        return false;
+    };
+    keep_hashes.contains(hash)
+        && settings
+            .strip_suffix("_optimized.ort")
+            .is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+}
 
-    for entry in std::fs::read_dir(cache_dir)
-        .with_context(|| format!("failed to read optimized_cache at {}", cache_dir.display()))?
-    {
-        let entry = entry.context("failed to read optimized_cache entry")?;
+impl OptimizedCachePruneReport {
+    fn prune_entry(&mut self, entry: DirEntry, keep_hashes: &HashSet<String>) -> Result<()> {
         let path = entry.path();
         if !path.is_file() {
-            continue;
+            return Ok(());
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
         // Only touch ORT optimized graphs (current `.ort` and legacy
         // `.onnx`); leave unrelated files alone.
         if !name.ends_with("_optimized.ort") && !name.ends_with("_optimized.onnx") {
-            continue;
+            return Ok(());
         }
-        if name.split_once('-').is_some_and(|(hash, settings)| {
-            keep_hashes.contains(hash)
-                && settings
-                    .strip_suffix("_optimized.ort")
-                    .is_some_and(|digest| {
-                        digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-                    })
-        }) {
-            report.kept.push(path);
-            continue;
+        if matches_installed_graph(&name, keep_hashes) {
+            self.kept.push(path);
+            return Ok(());
         }
         let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if !dry_run {
+        if !self.dry_run {
             std::fs::remove_file(&path).with_context(|| {
                 format!("failed to remove stale optimized graph {}", path.display())
             })?;
         }
-        report.removed.push(path);
-        report.freed_bytes = report.freed_bytes.saturating_add(len);
+        self.removed.push(path);
+        self.freed_bytes = self.freed_bytes.saturating_add(len);
+        Ok(())
     }
-
-    if !report.removed.is_empty() {
-        tracing::info!(
-            dry_run,
-            kept = report.kept.len(),
-            removed = report.removed.len(),
-            freed_mib = report.freed_bytes / (1024 * 1024),
-            "optimized_cache prune finished"
-        );
-    }
-    Ok(report)
 }
 
 /// Remove CoreML compiled-model caches produced by a different ONNX Runtime
@@ -266,24 +292,10 @@ pub fn prune_coreml_cache(model_dir: &Path, dry_run: bool) -> Result<CoremlCache
     for entry in std::fs::read_dir(&cache_root)
         .with_context(|| format!("failed to read coreml_cache at {}", cache_root.display()))?
     {
-        let entry = entry.context("failed to read coreml_cache entry")?;
-        let path = entry.path();
-        // Only compiled-model cache subdirectories are ours to manage.
-        if !path.is_dir() {
-            continue;
-        }
-        if entry.file_name().to_string_lossy() == keep_name {
-            report.kept = Some(path);
-            continue;
-        }
-        let size = dir_size_bytes(&path);
-        if !dry_run {
-            std::fs::remove_dir_all(&path).with_context(|| {
-                format!("failed to remove stale coreml cache {}", path.display())
-            })?;
-        }
-        report.removed.push(path);
-        report.freed_bytes = report.freed_bytes.saturating_add(size);
+        report.prune_entry(
+            entry.context("failed to read coreml_cache entry")?,
+            &keep_name,
+        )?;
     }
 
     if !report.removed.is_empty() {
@@ -296,6 +308,29 @@ pub fn prune_coreml_cache(model_dir: &Path, dry_run: bool) -> Result<CoremlCache
         );
     }
     Ok(report)
+}
+
+impl CoremlCachePruneReport {
+    fn prune_entry(&mut self, entry: DirEntry, keep_name: &str) -> Result<()> {
+        let path = entry.path();
+        // Only compiled-model cache subdirectories are ours to manage.
+        if !path.is_dir() {
+            return Ok(());
+        }
+        if entry.file_name().to_string_lossy() == keep_name {
+            self.kept = Some(path);
+            return Ok(());
+        }
+        let size = dir_size_bytes(&path);
+        if !self.dry_run {
+            std::fs::remove_dir_all(&path).with_context(|| {
+                format!("failed to remove stale coreml cache {}", path.display())
+            })?;
+        }
+        self.removed.push(path);
+        self.freed_bytes = self.freed_bytes.saturating_add(size);
+        Ok(())
+    }
 }
 
 /// Recursively sum the sizes of regular files under `path`. Best-effort:
@@ -338,53 +373,7 @@ pub fn dedupe_model_dir(model_dir: &Path, dry_run: bool) -> Result<DedupeReport>
     }
     super::manifest::reject_versioned_pack(model_dir)?;
 
-    let mut by_hash: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    collect_regular_files(model_dir, &mut by_hash)?;
-
-    for mut paths in by_hash.into_values() {
-        if paths.len() < 2 {
-            continue;
-        }
-        paths.sort();
-        report.groups += 1;
-        let keep = paths[0].clone();
-        let size = std::fs::metadata(&keep).map(|m| m.len()).unwrap_or(0);
-        for other in paths.into_iter().skip(1) {
-            if same_file(&keep, &other)? {
-                continue;
-            }
-            if dry_run {
-                report.hardlinked += 1;
-                report.freed_bytes = report.freed_bytes.saturating_add(size);
-                continue;
-            }
-            // Replace the redundant copy with a hardlink to `keep`.
-            let tmp = other.with_extension(format!("dedupe-tmp.{}", std::process::id()));
-            // Remove destination first so hard_link can create the name.
-            // Use a rename-to-tmp then hardlink then remove-tmp so a crash
-            // mid-way leaves either the original or a recoverable tmp.
-            std::fs::rename(&other, &tmp)
-                .with_context(|| format!("failed to stage {} for hardlink", other.display()))?;
-            match std::fs::hard_link(&keep, &other) {
-                Ok(()) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    report.hardlinked += 1;
-                    report.freed_bytes = report.freed_bytes.saturating_add(size);
-                }
-                Err(e) => {
-                    // Restore original name on failure (e.g. cross-device).
-                    let _ = std::fs::rename(&tmp, &other);
-                    tracing::warn!(
-                        keep = %keep.display(),
-                        other = %other.display(),
-                        error = %e,
-                        "hardlink dedupe skipped"
-                    );
-                }
-            }
-        }
-    }
-
+    report.dedupe(model_dir)?;
     if report.hardlinked > 0 {
         tracing::info!(
             dry_run,
@@ -395,78 +384,6 @@ pub fn dedupe_model_dir(model_dir: &Path, dry_run: bool) -> Result<DedupeReport>
         );
     }
     Ok(report)
-}
-
-fn collect_regular_files(root: &Path, by_hash: &mut HashMap<String, Vec<PathBuf>>) -> Result<()> {
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let rd = match std::fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(e) => {
-                tracing::warn!(path = %dir.display(), error = %e, "skip unreadable dir");
-                continue;
-            }
-        };
-        for entry in rd {
-            let entry = entry.with_context(|| format!("read_dir {}", dir.display()))?;
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            // Skip download staging and lock files.
-            if name.contains(".partial") || name.ends_with(".lock") || name.starts_with('.') {
-                continue;
-            }
-            let ft = entry
-                .file_type()
-                .with_context(|| format!("file_type {}", path.display()))?;
-            if ft.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if !ft.is_file() {
-                continue;
-            }
-            // Small files rarely reclaim meaningful space; still hash so exact
-            // dups of vocab-scale files hardlink when present.
-            let digest =
-                sha256_file_streaming(&path).with_context(|| format!("hash {}", path.display()))?;
-            by_hash.entry(digest).or_default().push(path);
-        }
-    }
-    Ok(())
-}
-
-fn sha256_file_streaming(path: &Path) -> Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-fn same_file(a: &Path, b: &Path) -> Result<bool> {
-    let ma = std::fs::metadata(a)?;
-    let mb = std::fs::metadata(b)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Ok(ma.dev() == mb.dev() && ma.ino() == mb.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        // Stable `MetadataExt` on Windows does not expose file index / volume
-        // serial (those APIs are still `windows_by_handle`). Treat as "not
-        // known to be the same" so the caller still attempts a hardlink.
-        let _ = (ma, mb);
-        Ok(false)
-    }
 }
 
 #[cfg(test)]

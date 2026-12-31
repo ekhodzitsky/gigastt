@@ -3,10 +3,12 @@ use super::{MAX_SAMPLE_RATE, map_aac, stream_options};
 use anyhow::{Context, Result};
 use std::io::{Read, Seek, SeekFrom};
 use syom::{AacError, M4aSeek};
+
 pub(crate) enum ProbeHit {
     FallThrough,
     Duration(Option<f64>),
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Transport {
     BareAdts,
@@ -14,6 +16,7 @@ pub(super) enum Transport {
     SeekableM4a,
     Matroska,
 }
+
 /// Header duration for a buffer already in memory. Does not decode PCM.
 pub(crate) fn probe_bytes(data: &[u8]) -> Result<ProbeHit> {
     if !sniff_slice(data) {
@@ -38,11 +41,7 @@ pub(crate) fn probe_file(mut file: std::fs::File) -> Result<ProbeHit> {
     if !sniff_file(&mut file).context("Failed to read audio file")? {
         return Ok(ProbeHit::FallThrough);
     }
-    let mut prefix = [0u8; 64];
-    let n = std::io::Read::read(&mut file, &mut prefix).context("Failed to read audio file")?;
-    file.seek(SeekFrom::Start(0))
-        .context("Failed to read audio file")?;
-    if !syom::sniff_is_isobmff(&prefix[..n]) {
+    if !has_m4a_prefix(&mut file).context("Failed to read audio file")? {
         return Ok(ProbeHit::Duration(None));
     }
     let opts = stream_options(None);
@@ -60,38 +59,36 @@ pub(crate) fn probe_file(mut file: std::fs::File) -> Result<ProbeHit> {
         rate = Some(frame.sample_rate);
         Err(AacError::decode("probe"))
     });
-    if let Err(err) = decoded {
-        let aborted = matches!(err, AacError::Decode(ref msg) if msg == "probe");
-        if !aborted || rate.is_none() {
-            return match err {
-                AacError::NotAac => Ok(ProbeHit::FallThrough),
-                AacError::Decode(ref msg) if msg == "probe" => Ok(ProbeHit::Duration(None)),
-                other => Err(map_aac(other)).context("Unsupported audio format"),
-            };
-        }
+    match decoded {
+        Ok(_) => {}
+        Err(AacError::Decode(msg)) if msg == "probe" => {}
+        Err(AacError::NotAac) => return Ok(ProbeHit::FallThrough),
+        Err(err) => return Err(map_aac(err)).context("Unsupported audio format"),
     }
-    let Some(rate) = rate else {
-        return Ok(ProbeHit::Duration(None));
-    };
-    if rate == 0 || rate > MAX_SAMPLE_RATE || samples == 0 {
-        return Ok(ProbeHit::Duration(None));
-    }
-    Ok(ProbeHit::Duration(Some(samples as f64 / f64::from(rate))))
+    Ok(ProbeHit::Duration(
+        rate.and_then(|rate| seconds(rate, samples)),
+    ))
+}
+
+/// Probe from the caller's current position and rewind before either decoder.
+pub(super) fn has_m4a_prefix(reader: &mut (impl Read + Seek)) -> std::io::Result<bool> {
+    let mut prefix = [0; 64];
+    let n = reader.read(&mut prefix)?;
+    reader.seek(SeekFrom::Start(0))?;
+    Ok(syom::sniff_is_isobmff(&prefix[..n]))
+}
+
+fn seconds(rate: u32, samples: u64) -> Option<f64> {
+    (rate > 0 && rate <= MAX_SAMPLE_RATE && samples > 0).then(|| samples as f64 / f64::from(rate))
 }
 
 fn duration_of(rate: u32, duration: syom::ProbeDuration) -> Option<f64> {
-    if rate == 0 || rate > MAX_SAMPLE_RATE {
-        return None;
-    }
-    let samples = match duration {
-        syom::ProbeDuration::Exact { samples } | syom::ProbeDuration::Estimated { samples }
-            if samples > 0 =>
-        {
-            samples
+    match duration {
+        syom::ProbeDuration::Exact { samples } | syom::ProbeDuration::Estimated { samples } => {
+            seconds(rate, samples)
         }
-        _ => return None,
-    };
-    Some(samples as f64 / f64::from(rate))
+        _ => None,
+    }
 }
 
 /// AAC, including one leading ID3v2.3/2.4 tag in front of ADTS, LATM, or M4A.
@@ -106,16 +103,12 @@ pub(super) fn sniff_slice(data: &[u8]) -> bool {
 fn classify_prefix(data: &[u8]) -> Option<Transport> {
     if super::matroska::sniff(data) {
         Some(Transport::Matroska)
-    } else if syom::sniff_aac(data) {
-        Some(if syom::sniff_is_isobmff(data) {
-            Transport::SeekableM4a
-        } else if syom::sniff_is_adts(data) {
-            Transport::BareAdts
-        } else {
-            Transport::Streaming
-        })
+    } else if syom::sniff_is_isobmff(data) {
+        Some(Transport::SeekableM4a)
+    } else if syom::sniff_is_adts(data) {
+        Some(Transport::BareAdts)
     } else {
-        None
+        syom::sniff_is_latm(data).then_some(Transport::Streaming)
     }
 }
 
@@ -139,24 +132,24 @@ pub(super) fn classify_file<R: Read + Seek>(file: &mut R) -> std::io::Result<Opt
     file.seek(SeekFrom::Start(0))?;
     let mut prefix = [0u8; 64];
     let n = file.read(&mut prefix)?;
-    if let Some(transport) = classify_prefix(&prefix[..n]) {
-        file.seek(SeekFrom::Start(0))?;
-        return Ok(Some(transport));
-    }
-    let Some(at) = id3v2_payload_at(&prefix[..n]) else {
-        file.seek(SeekFrom::Start(0))?;
-        return Ok(None);
-    };
-    let hit = if at < n {
-        syom::sniff_aac(&prefix[at..n])
-    } else {
-        file.seek(SeekFrom::Start(at as u64))?;
+    let prefix = &prefix[..n];
+    let transport = if let Some(kind) = classify_prefix(prefix) {
+        Some(kind)
+    } else if let Some(at) = id3v2_payload_at(prefix) {
         let mut audio = [0u8; 16];
-        let m = file.read(&mut audio)?;
-        syom::sniff_aac(&audio[..m])
+        let payload = if at < n {
+            &prefix[at..]
+        } else {
+            file.seek(SeekFrom::Start(at as u64))?;
+            let m = file.read(&mut audio)?;
+            &audio[..m]
+        };
+        syom::sniff_aac(payload).then_some(Transport::Streaming)
+    } else {
+        None
     };
     file.seek(SeekFrom::Start(0))?;
-    Ok(hit.then_some(Transport::Streaming))
+    Ok(transport)
 }
 
 /// Offset of the bytes after one ID3v2.3/2.4 header. `None` when those
@@ -186,90 +179,5 @@ fn id3v2_payload_at(data: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
-mod transport_tests {
-    use super::*;
-    use std::io::{Cursor, Error, ErrorKind};
-
-    #[test]
-    fn test_aac_transport_classification_preserves_bare_id3_m4a_and_rewind() {
-        let pcm = vec![0.0; 4096];
-        let tagged = syom::encode(&[&pcm], 48_000).unwrap();
-        let raw = &tagged[id3v2_payload_at(&tagged).unwrap_or(0)..];
-        let m4a = syom::encode_with(&[&pcm], 48_000, &syom::EncodeOptions::m4a()).unwrap();
-        for (bytes, expected) in [
-            (raw, Some(Transport::BareAdts)),
-            (&m4a, Some(Transport::SeekableM4a)),
-            (&b"garbage"[..], None),
-        ] {
-            assert_eq!(classify_slice(bytes), expected);
-            let mut cursor = Cursor::new(bytes);
-            assert_eq!(classify_file(&mut cursor).unwrap(), expected);
-            assert_eq!(cursor.position(), 0);
-            if expected.is_some() {
-                let mut wrapped = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 2, 44];
-                wrapped.resize(310, 0);
-                wrapped.extend_from_slice(bytes);
-                assert_eq!(classify_slice(&wrapped), Some(Transport::Streaming));
-                let mut cursor = Cursor::new(wrapped);
-                assert_eq!(
-                    classify_file(&mut cursor).unwrap(),
-                    Some(Transport::Streaming)
-                );
-                assert_eq!(cursor.position(), 0);
-            }
-        }
-    }
-
-    #[test]
-    fn test_aac_transport_classification_keeps_isobmff_priority_for_ambiguous_prefix() {
-        let bytes = [
-            0xff, 0xf1, 0x4c, 0, b'f', b't', b'y', b'p', b'M', b'4', b'A', b' ',
-        ];
-        assert!(syom::sniff_is_adts(&bytes));
-        assert!(syom::sniff_is_isobmff(&bytes));
-        assert_eq!(classify_slice(&bytes), Some(Transport::SeekableM4a));
-        assert_eq!(
-            classify_file(&mut Cursor::new(bytes)).unwrap(),
-            Some(Transport::SeekableM4a)
-        );
-    }
-
-    struct Failing {
-        cursor: Cursor<Vec<u8>>,
-        fail_read: bool,
-        fail_seek: usize,
-        seeks: usize,
-    }
-    impl Read for Failing {
-        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-            if self.fail_read {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-            self.cursor.read(bytes)
-        }
-    }
-    impl Seek for Failing {
-        fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
-            self.seeks += 1;
-            if self.seeks == self.fail_seek {
-                return Err(Error::from(ErrorKind::PermissionDenied));
-            }
-            self.cursor.seek(at)
-        }
-    }
-    #[test]
-    fn test_aac_transport_classification_propagates_initial_read_seek_rewind_errors() {
-        for (fail_read, fail_seek) in [(true, 0), (false, 1), (false, 2)] {
-            let mut reader = Failing {
-                cursor: Cursor::new(b"garbage".to_vec()),
-                fail_read,
-                fail_seek,
-                seeks: 0,
-            };
-            assert_eq!(
-                classify_file(&mut reader).unwrap_err().kind(),
-                ErrorKind::PermissionDenied
-            );
-        }
-    }
-}
+#[path = "probe/tests.rs"]
+mod transport_tests;

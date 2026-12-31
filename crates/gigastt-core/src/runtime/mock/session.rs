@@ -34,9 +34,7 @@ impl RuntimeFactory for MockFactory {
     }
 
     fn cpu_fallback(&self) -> Box<dyn RuntimeFactory> {
-        Box::new(MockFactory {
-            sessions: self.sessions.clone(),
-        })
+        Box::new(self.clone())
     }
 
     fn verify_on_disk_checksums(&self) -> bool {
@@ -62,17 +60,15 @@ impl Runtime for MockRuntime {
                 path: model_path.into(),
                 message: "empty path".into(),
             })?
-            .to_string_lossy()
-            .to_string();
+            .to_string_lossy();
         let session = self
             .sessions
-            .get(&key)
+            .get(key.as_ref())
             .ok_or_else(|| RuntimeError::LoadFailed {
                 path: model_path.into(),
                 message: format!("no mock for {key}"),
-            })?
-            .clone();
-        Ok(Box::new((*session).clone()))
+            })?;
+        Ok(Box::new(session.as_ref().clone()))
     }
 }
 
@@ -109,11 +105,8 @@ impl MockSession {
     /// Used for encoder mocks whose time dimension follows the clip length.
     pub fn unconstrained(outputs: Vec<Tensor>) -> Self {
         Self {
-            expected_inputs: Vec::new(),
-            outputs,
-            script: None,
-            call_count: AtomicUsize::new(0),
             check_inputs: false,
+            ..Self::new(Vec::new(), outputs)
         }
     }
 
@@ -172,102 +165,4 @@ impl RuntimeSession for MockSession {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::runtime::tensor::TensorData;
-
-    #[test]
-    fn test_mock_session_returns_recorded_outputs() {
-        let session = MockSession::new(
-            vec![Shape::new(vec![1, 2])],
-            vec![Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![42.0])).unwrap()],
-        );
-        let input = Tensor::new(Shape::new(vec![1, 2]), TensorData::F32(vec![0.0, 0.0])).unwrap();
-        let outputs = session.run(&[input]).unwrap();
-        assert_eq!(outputs.len(), 1);
-        assert_eq!(session.call_count(), 1);
-    }
-
-    #[test]
-    fn test_mock_session_rejects_mismatched_shape() {
-        let session = MockSession::new(
-            vec![Shape::new(vec![1, 2])],
-            vec![Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![42.0])).unwrap()],
-        );
-        let input = Tensor::new(Shape::new(vec![1, 3]), TensorData::F32(vec![0.0; 3])).unwrap();
-        let err = session.run(&[input]).unwrap_err();
-        match err {
-            RuntimeError::InvalidShape { expected, got } => {
-                assert_eq!(expected.dims(), &[1, 2]);
-                assert_eq!(got.dims(), &[1, 3]);
-            }
-            other => panic!("expected InvalidShape, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_mock_session_rejects_wrong_input_count() {
-        let session = MockSession::new(
-            vec![Shape::new(vec![1]), Shape::new(vec![1])],
-            vec![Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![42.0])).unwrap()],
-        );
-        let input = Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![0.0])).unwrap();
-        let err = session.run(&[input]).unwrap_err();
-        match err {
-            RuntimeError::InvalidInputCount { expected, got } => {
-                assert_eq!(expected, 2);
-                assert_eq!(got, 1);
-            }
-            other => panic!("expected InvalidInputCount, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_mock_runtime_loads_session_by_stem() {
-        let mut sessions = HashMap::new();
-        sessions.insert(
-            "encoder".into(),
-            Arc::new(MockSession::new(
-                vec![Shape::new(vec![1])],
-                vec![Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![1.0])).unwrap()],
-            )),
-        );
-        let runtime = MockRuntime { sessions };
-        let session = runtime
-            .load_session(Path::new("/models/encoder.onnx"), true)
-            .expect("load by stem");
-        let input = Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![0.0])).unwrap();
-        let outputs = session.run(&[input]).unwrap();
-        assert_eq!(outputs.len(), 1);
-    }
-
-    #[test]
-    fn test_mock_session_unconstrained_accepts_any_input_shape() {
-        let session = MockSession::unconstrained(vec![
-            Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![7.0])).unwrap(),
-        ]);
-        let input =
-            Tensor::new(Shape::new(vec![1, 64, 9]), TensorData::F32(vec![0.0; 576])).unwrap();
-        let outputs = session.run(&[input]).unwrap();
-        assert_eq!(outputs[0].view().data().as_f32().unwrap()[0], 7.0);
-        assert_eq!(session.call_count(), 1);
-    }
-
-    #[test]
-    fn test_mock_runtime_missing_session_fails() {
-        let runtime = MockRuntime {
-            sessions: HashMap::new(),
-        };
-        let result = runtime.load_session(Path::new("/models/missing.onnx"), false);
-        let err = match result {
-            Ok(_) => panic!("expected load to fail"),
-            Err(e) => e,
-        };
-        match err {
-            RuntimeError::LoadFailed { message, .. } => {
-                assert!(message.contains("no mock for missing"));
-            }
-            other => panic!("expected LoadFailed, got {other:?}"),
-        }
-    }
-}
+mod tests;

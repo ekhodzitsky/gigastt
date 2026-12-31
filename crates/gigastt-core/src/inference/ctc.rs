@@ -1,4 +1,4 @@
-//! CTC greedy decoding for the GigaAM Multilingual CTC head.
+//! Greedy and prefix beam CTC decoding for the GigaAM Multilingual CTC head.
 //!
 //! Unlike the RNN-T path (encoder + prediction network + joiner), the CTC head is
 //! a single encoder that emits per-frame class log-probabilities. Greedy CTC
@@ -16,7 +16,101 @@ use super::decode::{TokenInfo, argmax, token_confidence};
 use super::token_format::TokenFormatter;
 use super::tokenizer::Tokenizer;
 
-/// Hypotheses kept per frame by [`ctc_prefix_beam_decode_with_abort`].
+type Abort<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
+type Beam = Vec<(Vec<usize>, Hypothesis)>;
+
+/// Frame-major encoder output. Ignore padding and any incomplete trailing row.
+pub(super) struct Frames<'a> {
+    logits: &'a [f32],
+    count: usize,
+    vocab: usize,
+    blank: usize,
+}
+
+impl<'a> Frames<'a> {
+    pub(super) fn new(logits: &'a [f32], count: usize, vocab: usize, blank: usize) -> Self {
+        Self {
+            logits,
+            count,
+            vocab,
+            blank,
+        }
+    }
+
+    fn rows(&self, abort: Abort<'a>) -> impl Iterator<Item = &'a [f32]> {
+        self.logits
+            .chunks_exact(self.vocab)
+            .take(self.count)
+            .take_while(move |_| !abort.is_some_and(|stop| stop()))
+    }
+
+    /// Only prefix search has continuation state for hotwords.
+    pub(super) fn decode(&self, biaser: Option<&Biaser>, abort: Abort<'a>) -> Vec<TokenInfo> {
+        match biaser {
+            Some(biaser) => self.beam(biaser, abort, &mut ()),
+            None => self.greedy(abort),
+        }
+    }
+
+    fn greedy(&self, abort: Abort<'a>) -> Vec<TokenInfo> {
+        if self.vocab == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut prev = None;
+        for (frame_index, row) in self.rows(abort).enumerate() {
+            let id = argmax(row, self.blank);
+            // A blank between identical labels breaks the run.
+            if prev.replace(id) != Some(id) && id != self.blank {
+                out.push(TokenInfo {
+                    token_id: id,
+                    frame_index,
+                    confidence: token_confidence(row, id),
+                });
+            }
+        }
+        out
+    }
+
+    fn beam(
+        &self,
+        biaser: &Biaser,
+        abort: Abort<'a>,
+        observer: &mut impl BeamObserver,
+    ) -> Vec<TokenInfo> {
+        if self.vocab == 0 {
+            return Vec::new();
+        }
+        let mut beams = vec![(Vec::new(), Hypothesis::empty())];
+        let mut lp = vec![0.0; self.vocab];
+        let mut candidates = Vec::new();
+        for (index, row) in self.rows(abort).enumerate() {
+            log_softmax(row, &mut lp);
+            let frame = Frame {
+                index,
+                lp: &lp,
+                blank: self.blank,
+                biaser,
+            };
+            let mut next = frame.expand(&beams, &mut candidates);
+            observer.frame(candidates.len(), &next);
+            if next.is_empty() {
+                break;
+            }
+            next.sort_by(|a, b| b.1.total().total_cmp(&a.1.total()));
+            next.truncate(BEAM_WIDTH);
+            beams = next;
+        }
+
+        beams
+            .into_iter()
+            .max_by(|a, b| a.1.settled_total().total_cmp(&b.1.settled_total()))
+            .map(|(_, hyp)| hyp.tokens)
+            .unwrap_or_default()
+    }
+}
+
+/// Hypotheses kept per frame by [`Frames::beam`].
 ///
 /// Small on purpose: the vocabulary is 71 classes and biasing needs breadth
 /// only where a hotword competes with what the model heard, not everywhere.
@@ -60,6 +154,17 @@ struct Hypothesis {
 }
 
 impl Hypothesis {
+    // Empty prefix reached by a blank-only path with probability one.
+    fn empty() -> Self {
+        Self {
+            p_blank: 0.0,
+            p_nonblank: f32::NEG_INFINITY,
+            tokens: Vec::new(),
+            bias: BiasPath::default(),
+            anchor: 0.0,
+        }
+    }
+
     fn total(&self) -> f32 {
         log_add_exp(self.p_blank, self.p_nonblank)
     }
@@ -76,40 +181,6 @@ impl Hypothesis {
     }
 }
 
-/// Contextual CTC decoding by prefix beam search.
-///
-/// Greedy CTC takes a per-frame argmax and has no continuation state, so there
-/// is nothing for a hotword boost to steer — biasing was inert on these heads.
-/// A beam keeps competing prefixes alive, which gives a boost something to act
-/// on and, just as importantly, gives a wrong guess somewhere to lose: a
-/// hypothesis that walks into a hotword and abandons it is refunded the boost
-/// it was granted (see [`Biaser::score_token`]), so only a phrase the audio
-/// actually supports keeps its advantage.
-///
-/// Arguments match [`ctc_greedy_decode_with_abort`]; `log_probs` is likewise the raw
-/// encoder output, normalized per frame here.
-#[cfg(test)]
-pub(crate) fn ctc_prefix_beam_decode(
-    log_probs: &[f32],
-    t_len: usize,
-    vocab: usize,
-    blank_id: usize,
-    biaser: &Biaser,
-) -> Vec<TokenInfo> {
-    ctc_prefix_beam_decode_with_abort(log_probs, t_len, vocab, blank_id, biaser, None)
-}
-
-pub(crate) fn ctc_prefix_beam_decode_with_abort(
-    log_probs: &[f32],
-    t_len: usize,
-    vocab: usize,
-    blank_id: usize,
-    biaser: &Biaser,
-    abort: Option<&(dyn Fn() -> bool + Sync)>,
-) -> Vec<TokenInfo> {
-    beam_decode(log_probs, t_len, vocab, blank_id, biaser, abort, &mut ())
-}
-
 /// A separate profiling instantiation can observe frame bounds. The production
 /// unit observer is statically dispatched and optimized out of normal decoding.
 trait BeamObserver {
@@ -117,103 +188,68 @@ trait BeamObserver {
 }
 impl BeamObserver for () {}
 
-fn beam_decode(
-    log_probs: &[f32],
-    t_len: usize,
-    vocab: usize,
-    blank_id: usize,
-    biaser: &Biaser,
-    abort: Option<&(dyn Fn() -> bool + Sync)>,
-    observer: &mut impl BeamObserver,
-) -> Vec<TokenInfo> {
-    if vocab == 0 {
-        return Vec::new();
-    }
-    let usable = t_len.min(log_probs.len() / vocab);
+struct Frame<'a> {
+    index: usize,
+    lp: &'a [f32],
+    blank: usize,
+    biaser: &'a Biaser,
+}
 
-    // The empty prefix, reached by a blank-only path with probability 1.
-    let mut beams: Vec<(Vec<usize>, Hypothesis)> = vec![(
-        Vec::new(),
-        Hypothesis {
-            p_blank: 0.0,
-            p_nonblank: f32::NEG_INFINITY,
-            tokens: Vec::new(),
-            bias: BiasPath::default(),
-            anchor: 0.0,
-        },
-    )];
-
-    let mut lp = vec![0.0_f32; vocab];
-    let mut candidates: Vec<usize> = Vec::new();
-
-    for t in 0..usable {
-        if abort.is_some_and(|abort| abort()) {
-            break;
-        }
-        log_softmax(&log_probs[t * vocab..(t + 1) * vocab], &mut lp);
-
-        // Candidates: the most likely classes this frame, plus every token that
-        // could extend a hotword any live beam is inside. The second half is
-        // what lets a boosted continuation be considered at all when the model
-        // ranks it below the cut.
-        candidates.clear();
-        top_k_into(&lp, BEAM_TOP_K, &mut candidates);
-        if !candidates.contains(&blank_id) {
-            candidates.push(blank_id);
-        }
-        for (_, hyp) in &beams {
-            biaser.continuations(hyp.bias, &mut candidates);
-        }
-        // A hotword compiled against a different vocabulary can name a token id
-        // this head does not have; drop those rather than index past the frame.
-        candidates.retain(|&c| c < vocab);
-        candidates.sort_unstable();
-        candidates.dedup();
-
-        let mut next: Vec<(Vec<usize>, Hypothesis)> = Vec::new();
-        for (labels, hyp) in &beams {
-            for &c in &candidates {
-                if lp[c] == f32::NEG_INFINITY {
-                    continue;
-                }
-                if c == blank_id {
-                    // No label emitted: the prefix is unchanged and the path
-                    // now ends in blank.
-                    let p = hyp.total() + lp[c];
-                    merge(&mut next, labels, hyp, Emission::Blank(p));
-                    continue;
-                }
-                if labels.last() == Some(&c) {
-                    // Repeat of the last label. Without an intervening blank it
-                    // collapses into the same prefix; with one it emits a
-                    // second copy.
-                    let same = hyp.p_nonblank + lp[c];
-                    merge(&mut next, labels, hyp, Emission::Repeat(same));
-                    let (bonus, bias) = biaser.score_token(hyp.bias, c);
-                    let extended = hyp.p_blank + lp[c] + bonus;
-                    merge_extension(&mut next, labels, hyp, c, extended, bias, t, lp[c].exp());
-                    continue;
-                }
-                let (bonus, bias) = biaser.score_token(hyp.bias, c);
-                let extended = hyp.total() + lp[c] + bonus;
-                merge_extension(&mut next, labels, hyp, c, extended, bias, t, lp[c].exp());
+impl Frame<'_> {
+    fn expand(&self, beams: &Beam, candidates: &mut Vec<usize>) -> Beam {
+        self.candidates(beams, candidates);
+        let mut next = Vec::new();
+        for prefix in beams {
+            for &token in candidates.iter() {
+                self.advance(prefix, token, &mut next);
             }
         }
-
-        observer.frame(candidates.len(), &next);
-        if next.is_empty() {
-            break;
-        }
-        next.sort_by(|a, b| b.1.total().total_cmp(&a.1.total()));
-        next.truncate(BEAM_WIDTH);
-        beams = next;
+        next
     }
 
-    beams
-        .into_iter()
-        .max_by(|a, b| a.1.settled_total().total_cmp(&b.1.settled_total()))
-        .map(|(_, hyp)| hyp.tokens)
-        .unwrap_or_default()
+    fn candidates(&self, beams: &Beam, out: &mut Vec<usize>) {
+        out.clear();
+        top_k_into(self.lp, BEAM_TOP_K, out);
+        if !out.contains(&self.blank) {
+            out.push(self.blank);
+        }
+        // Glossary continuations may fall below the acoustic cut or belong to another vocabulary.
+        for (_, hyp) in beams {
+            self.biaser.continuations(hyp.bias, out);
+        }
+        out.retain(|&c| c < self.lp.len());
+        out.sort_unstable();
+        out.dedup();
+    }
+
+    fn advance(&self, (labels, hyp): &(Vec<usize>, Hypothesis), token: usize, next: &mut Beam) {
+        let lp = self.lp[token];
+        if lp == f32::NEG_INFINITY {
+            return;
+        }
+        if token == self.blank {
+            merge(next, labels, hyp, Emission::Blank(hyp.total() + lp));
+            return;
+        }
+        // A repeat can extend the prefix only after an intervening blank.
+        let prior = if labels.last() == Some(&token) {
+            merge(next, labels, hyp, Emission::Repeat(hyp.p_nonblank + lp));
+            hyp.p_blank
+        } else {
+            hyp.total()
+        };
+        let (bonus, bias) = self.biaser.score_token(hyp.bias, token);
+        let extension = Extension {
+            token: TokenInfo {
+                token_id: token,
+                frame_index: self.index,
+                confidence: lp.exp(),
+            },
+            p: prior + lp + bonus,
+            bias,
+        };
+        extension.merge(next, labels, hyp);
+    }
 }
 
 /// A contribution to a prefix that emits no new label.
@@ -225,12 +261,7 @@ enum Emission {
 }
 
 /// Fold a same-prefix contribution into `next`.
-fn merge(
-    next: &mut Vec<(Vec<usize>, Hypothesis)>,
-    labels: &[usize],
-    from: &Hypothesis,
-    emission: Emission,
-) {
+fn merge(next: &mut Beam, labels: &[usize], from: &Hypothesis, emission: Emission) {
     let slot = match next.iter_mut().find(|(l, _)| l == labels) {
         Some((_, hyp)) => hyp,
         None => {
@@ -253,59 +284,51 @@ fn merge(
     }
 }
 
-/// Fold an extension by `token` into `next`, keeping the alignment of whichever
-/// contribution is best supported.
-#[allow(clippy::too_many_arguments)]
-fn merge_extension(
-    next: &mut Vec<(Vec<usize>, Hypothesis)>,
-    labels: &[usize],
-    from: &Hypothesis,
-    token: usize,
+struct Extension {
+    token: TokenInfo,
     p: f32,
     bias: BiasPath,
-    frame: usize,
-    confidence: f32,
-) {
-    if p == f32::NEG_INFINITY {
-        return;
-    }
-    let mut extended = Vec::with_capacity(labels.len() + 1);
-    extended.extend_from_slice(labels);
-    extended.push(token);
-
-    let build = |from: &Hypothesis| {
-        let mut tokens = Vec::with_capacity(from.tokens.len() + 1);
-        tokens.extend_from_slice(&from.tokens);
-        tokens.push(TokenInfo {
-            token_id: token,
-            frame_index: frame,
-            confidence,
-        });
-        tokens
-    };
-
-    match next.iter_mut().find(|(l, _)| *l == extended) {
-        Some((_, hyp)) => {
-            hyp.p_nonblank = log_add_exp(hyp.p_nonblank, p);
-            if p > hyp.anchor {
-                hyp.tokens = build(from);
-                hyp.bias = bias;
-                hyp.anchor = p;
-            }
-        }
-        None => next.push((
-            extended,
-            Hypothesis {
-                p_blank: f32::NEG_INFINITY,
-                p_nonblank: p,
-                tokens: build(from),
-                bias,
-                anchor: p,
-            },
-        )),
-    }
 }
 
+impl Extension {
+    fn alignment(&self, from: &Hypothesis) -> Vec<TokenInfo> {
+        let mut tokens = Vec::with_capacity(from.tokens.len() + 1);
+        tokens.extend_from_slice(&from.tokens);
+        tokens.push(self.token.clone());
+        tokens
+    }
+
+    // Keep the best-supported alignment when contributions share a prefix.
+    fn merge(self, next: &mut Beam, labels: &[usize], from: &Hypothesis) {
+        let p = self.p;
+        if p == f32::NEG_INFINITY {
+            return;
+        }
+        let mut extended = Vec::with_capacity(labels.len() + 1);
+        extended.extend_from_slice(labels);
+        extended.push(self.token.token_id);
+        match next.iter_mut().find(|(l, _)| *l == extended) {
+            Some((_, hyp)) => {
+                hyp.p_nonblank = log_add_exp(hyp.p_nonblank, p);
+                if p > hyp.anchor {
+                    hyp.tokens = self.alignment(from);
+                    hyp.bias = self.bias;
+                    hyp.anchor = p;
+                }
+            }
+            None => next.push((
+                extended,
+                Hypothesis {
+                    p_blank: f32::NEG_INFINITY,
+                    p_nonblank: p,
+                    tokens: self.alignment(from),
+                    bias: self.bias,
+                    anchor: p,
+                },
+            )),
+        }
+    }
+}
 /// Normalize one frame of encoder output into log-probabilities.
 fn log_softmax(row: &[f32], out: &mut [f32]) {
     let max = row.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
@@ -322,64 +345,6 @@ fn top_k_into(lp: &[f32], k: usize, out: &mut Vec<usize>) {
     let k = k.min(idx.len());
     idx.select_nth_unstable_by(k.saturating_sub(1), |&a, &b| lp[b].total_cmp(&lp[a]));
     out.extend_from_slice(&idx[..k]);
-}
-
-/// Greedy CTC decode over a flat `log_probs` buffer of shape `[t_total, vocab]`
-/// (row-major). Returns the collapsed, blank-stripped tokens with a per-token
-/// frame index (relative to this window) and softmax confidence — the same
-/// [`TokenInfo`] the RNN-T path emits, so downstream word formatting is shared.
-///
-/// - `t_len`: number of valid frames (from the encoder's `encoded_lengths[0]`);
-///   frames past it are right-padding and ignored, even if the tensor's outer dim
-///   is larger.
-/// - `vocab`: class count (71 for GigaAM Multilingual).
-/// - `blank_id`: CTC blank (70 = `vocab - 1`).
-#[cfg(test)]
-pub(crate) fn ctc_greedy_decode(
-    log_probs: &[f32],
-    t_len: usize,
-    vocab: usize,
-    blank_id: usize,
-) -> Vec<TokenInfo> {
-    ctc_greedy_decode_with_abort(log_probs, t_len, vocab, blank_id, None)
-}
-
-pub(crate) fn ctc_greedy_decode_with_abort(
-    log_probs: &[f32],
-    t_len: usize,
-    vocab: usize,
-    blank_id: usize,
-    abort: Option<&(dyn Fn() -> bool + Sync)>,
-) -> Vec<TokenInfo> {
-    if vocab == 0 {
-        return Vec::new();
-    }
-    let usable = t_len.min(log_probs.len() / vocab);
-    let mut out = Vec::new();
-    let mut prev: Option<usize> = None;
-    for t in 0..usable {
-        if abort.is_some_and(|abort| abort()) {
-            break;
-        }
-        let row = &log_probs[t * vocab..(t + 1) * vocab];
-        let id = argmax(row, blank_id);
-        // Collapse: skip a frame whose argmax equals the previous frame's argmax
-        // (blank or not). Tracking the raw argmax — not the last *emitted* token —
-        // is what makes a blank between two identical labels keep both.
-        if Some(id) == prev {
-            continue;
-        }
-        prev = Some(id);
-        if id == blank_id {
-            continue;
-        }
-        out.push(TokenInfo {
-            token_id: id,
-            frame_index: t,
-            confidence: token_confidence(row, id),
-        });
-    }
-    out
 }
 
 /// Group decoded character or BPE tokens into words with timestamps and confidence.

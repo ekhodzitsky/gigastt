@@ -4,15 +4,15 @@ use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
     decode,
 };
-use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
+use crate::inference::v4::{
+    FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, SAMPLE_RATE,
+};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-
-const FULL_CONTEXT_SECONDS: f64 = 30.0;
 
 fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f64, GigasttError> {
     match requested {
@@ -30,13 +30,13 @@ fn finish_decoded(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
     decode::check_cancel(cancel)?;
-    if pcm.len() > audio::max_samples_for_secs(Some(limit), 16_000) {
+    if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
         return Err(GigasttError::AudioTooLong {
-            observed_secs: pcm.len() as f64 / 16_000.0,
+            observed_secs: pcm.len() as f64 / SAMPLE_RATE as f64,
             limit_secs: limit,
         });
     }
-    if pcm.len() < 320 {
+    if pcm.len() < crate::inference::N_FFT {
         return Err(GigasttError::InvalidAudio {
             reason: "v4 requires at least one complete 320-sample window".into(),
         });
@@ -49,29 +49,7 @@ pub(super) fn decode_file(
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
-    decode::check_cancel(cancel)?;
-    let limit = effective_limit(max_audio_secs, FULL_CONTEXT_SECONDS)?;
-    decode_file_bounded(path, limit, cancel)
-}
-
-pub(super) fn decode_file_bounded(
-    path: &Path,
-    limit: f64,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
-        message: "audio path must be valid UTF-8".into(),
-    })?;
-    let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
-    let pcm = audio::decode_audio_file_with_abort(
-        path,
-        Some(limit),
-        abort
-            .as_ref()
-            .map(|abort| abort as &(dyn Fn() -> bool + Sync)),
-    )
-    .map_err(audio::decode_error)?;
-    finish_decoded(pcm, limit, cancel)
+    Input::Path(path).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
 }
 
 pub(super) fn decode_bytes(
@@ -79,27 +57,39 @@ pub(super) fn decode_bytes(
     max_audio_secs: Option<f64>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
-    decode_bytes_bounded(bytes, max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
+    Input::Bytes(bytes).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
 }
 
-fn decode_bytes_bounded(
-    bytes: Bytes,
-    max_audio_secs: Option<f64>,
-    ceiling: f64,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    decode::check_cancel(cancel)?;
-    let limit = effective_limit(max_audio_secs, ceiling)?;
-    let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
-    let pcm = audio::decode_audio_bytes_with_abort(
-        bytes,
-        Some(limit),
-        abort
+pub(super) enum Input<'a> {
+    Path(&'a Path),
+    Bytes(Bytes),
+}
+
+impl Input<'_> {
+    pub(super) fn decode(
+        self,
+        max_audio_secs: Option<f64>,
+        ceiling: f64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>, GigasttError> {
+        decode::check_cancel(cancel)?;
+        let limit = effective_limit(max_audio_secs, ceiling)?;
+        let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
+        let abort = abort
             .as_ref()
-            .map(|abort| abort as &(dyn Fn() -> bool + Sync)),
-    )
-    .map_err(audio::decode_error)?;
-    finish_decoded(pcm, limit, cancel)
+            .map(|check| check as &(dyn Fn() -> bool + Sync));
+        let pcm = match self {
+            Self::Path(path) => {
+                let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
+                    message: "audio path must be valid UTF-8".into(),
+                })?;
+                audio::decode_audio_file_with_abort(path, Some(limit), abort)
+            }
+            Self::Bytes(bytes) => audio::decode_audio_bytes_with_abort(bytes, Some(limit), abort),
+        }
+        .map_err(audio::decode_error)?;
+        finish_decoded(pcm, limit, cancel)
+    }
 }
 
 impl V4Engine {
@@ -137,9 +127,7 @@ impl V4Engine {
         vad: &GigaamVad,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        decode::check_cancel(cancel)?;
-        let limit = GIGAAM_VAD_MAX_INPUT_SECONDS as f64;
-        let pcm = decode_file_bounded(path, limit, cancel)?;
+        let pcm = Input::Path(path).decode(None, GIGAAM_VAD_MAX_INPUT_SECONDS as f64, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
     }
 
@@ -180,8 +168,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        let pcm = decode_bytes_bounded(
-            bytes,
+        let pcm = Input::Bytes(bytes).decode(
             max_audio_secs,
             GIGAAM_VAD_MAX_INPUT_SECONDS as f64,
             cancel,

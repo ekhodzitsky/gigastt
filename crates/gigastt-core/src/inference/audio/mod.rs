@@ -5,6 +5,8 @@ mod aac;
 #[cfg(feature = "file-decode")]
 mod chunks;
 mod decode;
+#[cfg(feature = "file-decode")]
+mod input;
 mod opus;
 mod pcm;
 #[cfg(feature = "file-decode")]
@@ -41,7 +43,7 @@ pub(crate) const MAX_BUFFER_SAMPLES: usize = 16000 * 5; // 5 seconds at 16kHz
 /// hold the **whole** decoded buffer in RAM: speaker diarization,
 /// `channels=split` (including its per-channel Opus decode), and the raw
 /// headerless telephony codecs, which have no packet-wise decoder. The default
-/// file path streams overlapping windows (see `Engine::decode_words_streaming`),
+/// file path streams overlapping windows,
 /// the VAD file path streams through
 /// [`VadWindows`](super::audio::VadWindows), and OGG/Opus streams packet-wise
 /// through the `opura` fallback, so all three have peak audio memory O(one

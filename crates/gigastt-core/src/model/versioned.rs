@@ -15,6 +15,12 @@ use crate::sha256::{Sha256, hex_lower};
 
 use super::{MANIFEST_FILE, ModelPrecision};
 
+mod abi;
+mod artifacts;
+mod rnnt;
+pub use abi::V4_RNNT_SPLIT_ABI;
+use abi::tensor;
+use artifacts::*;
 mod ctc;
 mod ctc_streaming;
 pub use ctc::{CtcArtifactRole, CtcPackAbi, CtcPackDescriptor, QualifiedV4CtcPack, ctc_classes};
@@ -139,16 +145,6 @@ pub enum PackAbi {
     V4RnntSplitV1,
 }
 
-impl PackAbi {
-    /// Semantic tensor specification for this ABI. Symbolic ONNX dimension
-    /// names are not the actual physical or valid lengths.
-    pub const fn specification(self) -> &'static SplitAbi {
-        match self {
-            Self::V4RnntSplitV1 => &V4_RNNT_SPLIT_ABI,
-        }
-    }
-}
-
 /// Tensor element types used by the qualified split ABI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TensorElement {
@@ -234,68 +230,8 @@ pub struct SplitAbi {
     pub encoder_cache: &'static [TensorSpec],
 }
 
-const fn tensor(
-    name: &'static str,
-    element: TensorElement,
-    axes: &'static [TensorAxis],
-) -> TensorSpec {
-    TensorSpec {
-        name,
-        element,
-        axes,
-    }
-}
-
 use TensorAxis::{Batch, Fixed, Frames, MelFrames};
 use TensorElement::{F32, I64};
-
-/// The first qualified v4 RNN-T metadata-preserving split contract.
-pub const V4_RNNT_SPLIT_ABI: SplitAbi = SplitAbi {
-    opset: 17,
-    sample_rate: 16_000,
-    mel_bins: 64,
-    fft_size: 320,
-    hop_length: 160,
-    center: false,
-    subsampling: 4,
-    encoder_channels: 768,
-    predictor_hidden: 320,
-    predictor_layers: 1,
-    tokenizer_format: "sentencepiece",
-    vocabulary_pieces: 1024,
-    blank_id: 1024,
-    max_symbols_per_step: 10,
-    joiner_window: 8,
-    max_batch_size: 1,
-    encoder_inputs: &[
-        tensor("audio_signal", F32, &[Batch, Fixed(64), MelFrames]),
-        tensor("length", I64, &[Batch]),
-    ],
-    encoder_outputs: &[
-        tensor("encoded", F32, &[Batch, Fixed(768), Frames]),
-        tensor("encoded_len", I64, &[Batch]),
-    ],
-    decoder_inputs: &[
-        tensor("x", I64, &[Batch, Fixed(1)]),
-        tensor("hi", F32, &[Fixed(1), Batch, Fixed(320)]),
-        tensor("ci", F32, &[Fixed(1), Batch, Fixed(320)]),
-    ],
-    decoder_outputs: &[
-        tensor("dec", F32, &[Batch, Fixed(1), Fixed(320)]),
-        tensor("ho", F32, &[Fixed(1), Batch, Fixed(320)]),
-        tensor("co", F32, &[Fixed(1), Batch, Fixed(320)]),
-    ],
-    joint_inputs: &[
-        tensor("enc", F32, &[Batch, Fixed(768), Frames]),
-        tensor("dec", F32, &[Batch, Fixed(320), Fixed(1)]),
-    ],
-    joint_outputs: &[tensor(
-        "joint",
-        F32,
-        &[Batch, Frames, Fixed(1), Fixed(1025)],
-    )],
-    encoder_cache: &[],
-};
 
 /// Logical artifact roles. Equal tensor shapes do not make independent heads
 /// interchangeable: the release profile pins each role separately.
@@ -319,79 +255,12 @@ pub enum ArtifactRole {
     E2eTokenizer,
 }
 
-impl ArtifactRole {
-    /// Stable role name used in manifests and content identities.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Encoder => "encoder",
-            Self::RawDecoder => "raw_decoder",
-            Self::RawJoint => "raw_joint",
-            Self::RawTokenizer => "raw_tokenizer",
-            Self::E2eDecoder => "e2e_decoder",
-            Self::E2eJoint => "e2e_joint",
-            Self::E2eTokenizer => "e2e_tokenizer",
-        }
-    }
-}
-
-const REQUIRED_ROLES: [ArtifactRole; 7] = [
-    ArtifactRole::Encoder,
-    ArtifactRole::RawDecoder,
-    ArtifactRole::RawJoint,
-    ArtifactRole::RawTokenizer,
-    ArtifactRole::E2eDecoder,
-    ArtifactRole::E2eJoint,
-    ArtifactRole::E2eTokenizer,
-];
-
 #[derive(Clone, Copy)]
 struct ArtifactPin<'a> {
     role: ArtifactRole,
     bytes: u64,
     sha256: &'a str,
 }
-
-// Exact locally qualified FP32 exports from the pinned official HF checkpoint.
-// Their actual ONNX ABI and token/frame/confidence parity were validated before
-// admission. A different export requires a separately qualified profile, even
-// if it declares the same tensor shapes and an internally consistent digest.
-const V4_SPLIT_PINS: [ArtifactPin<'static>; 7] = [
-    ArtifactPin {
-        role: ArtifactRole::Encoder,
-        bytes: 951_218_063,
-        sha256: "62fd1735d1a3cf45d83d525c1857fd5df807be9c5d38cd61a5af52f9de2888b6",
-    },
-    ArtifactPin {
-        role: ArtifactRole::RawDecoder,
-        bytes: 4_599_970,
-        sha256: "2881cef81aa7f1e559293306bdbc2059be209065f6ce4ac45140b1c818cc8879",
-    },
-    ArtifactPin {
-        role: ArtifactRole::RawJoint,
-        bytes: 2_712_938,
-        sha256: "38815775659e398cf9b0d977b92707557f2dcaea73c482233b7d5c6fb86fe95f",
-    },
-    ArtifactPin {
-        role: ArtifactRole::RawTokenizer,
-        bytes: 15_374,
-        sha256: "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc",
-    },
-    ArtifactPin {
-        role: ArtifactRole::E2eDecoder,
-        bytes: 4_599_970,
-        sha256: "087ea392f825547ecc707e37f091d31ab211ec3ca2ee23dd86298d07621d4545",
-    },
-    ArtifactPin {
-        role: ArtifactRole::E2eJoint,
-        bytes: 2_712_938,
-        sha256: "4964b0a350f35c78da1d100705b83fe05dfdf95e8535b970192985385f366ed7",
-    },
-    ArtifactPin {
-        role: ArtifactRole::E2eTokenizer,
-        bytes: 14_686,
-        sha256: "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39",
-    },
-];
 
 /// Authority and integrity declaration for one artifact.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -456,268 +325,6 @@ pub struct VersionedPackDescriptor {
     pub external_data: Vec<PackArtifact>,
 }
 
-impl VersionedPackDescriptor {
-    /// Parse a versioned descriptor without accessing artifact files.
-    pub fn parse(text: &str) -> Result<Self> {
-        ensure!(
-            text.len() as u64 <= MAX_DESCRIPTOR_BYTES,
-            "versioned pack manifest is too large"
-        );
-        let descriptor: Self =
-            toml::from_str(text).context("invalid versioned model pack manifest")?;
-        descriptor.validate_profile()?;
-        Ok(descriptor)
-    }
-
-    /// Load a regular, bounded `manifest.toml`. A missing manifest is an error
-    /// here, not permission to fall back to a legacy model directory.
-    pub fn load(dir: &Path) -> Result<Self> {
-        Self::parse(&read_manifest_text(dir)?)
-    }
-
-    fn validate_profile(&self) -> Result<()> {
-        ensure!(
-            self.schema_version == SCHEMA_VERSION,
-            "unsupported model pack schema version"
-        );
-        ensure!(
-            self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Rnnt
-                && self.abi == PackAbi::V4RnntSplitV1,
-            "unsupported model pack family/head/ABI"
-        );
-        ensure!(
-            self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
-            "only the explicit CPU FP32 full-context v4 split profile is qualified"
-        );
-        ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
-            "versioned v4 pack requires both distinct raw and e2e styles"
-        );
-        let p = &self.provenance;
-        ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL_REPOSITORY
-                && p.model_revision == MODEL_REVISION
-                && p.checkpoint_sha256 == CHECKPOINT_SHA256
-                && p.license == "MIT",
-            "unqualified v4 source/checkpoint provenance"
-        );
-        ensure!(
-            self.external_data.is_empty(),
-            "external ONNX data is not qualified by this profile"
-        );
-        ensure!(
-            self.artifacts.len() == REQUIRED_ROLES.len(),
-            "versioned v4 pack must declare exactly seven artifact roles"
-        );
-        let mut filenames = BTreeSet::new();
-        for role in REQUIRED_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .with_context(|| format!("missing artifact role {}", role.as_str()))?;
-            ensure!(
-                valid_basename(&artifact.file),
-                "artifact {} must use a safe basename",
-                role.as_str()
-            );
-            ensure!(
-                filenames.insert(artifact.file.to_ascii_lowercase()),
-                "duplicate artifact basename"
-            );
-            ensure!(
-                artifact.bytes > 0 && valid_digest(&artifact.sha256),
-                "invalid size or SHA-256 for artifact {}",
-                role.as_str()
-            );
-        }
-        Ok(())
-    }
-
-    /// Verify both heads and all other declared files against the exact known
-    /// release profile, then hash each local regular file. No network, graph
-    /// loading, implicit selection, or fallback is performed.
-    pub fn validate_in_dir(&self, dir: &Path) -> Result<QualifiedV4Pack> {
-        self.validate_with_pins(dir, &V4_SPLIT_PINS)
-    }
-
-    // Kept private: tests can exercise byte verification with tiny fixtures,
-    // but public callers cannot supply trust roots or bypass role-specific pins.
-    fn validate_with_pins(&self, dir: &Path, pins: &[ArtifactPin<'_>]) -> Result<QualifiedV4Pack> {
-        self.validate_profile()?;
-        let dir = dir
-            .canonicalize()
-            .context("model pack directory is unavailable")?;
-        ensure!(dir.is_dir(), "model pack path is not a directory");
-        // Reject all mismatched declarations before reading large graphs.
-        for role in REQUIRED_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .context("missing required artifact")?;
-            let pin = pins
-                .iter()
-                .find(|p| p.role == role)
-                .context("missing qualified artifact pin")?;
-            ensure!(
-                artifact.bytes == pin.bytes && artifact.sha256 == pin.sha256,
-                "artifact {} is not qualified by the v4 split profile",
-                role.as_str()
-            );
-        }
-        for role in REQUIRED_ROLES {
-            let artifact = self
-                .artifacts
-                .get(&role)
-                .context("missing required artifact")?;
-            verify_artifact(&dir.join(&artifact.file), artifact)
-                .with_context(|| format!("invalid {} artifact", role.as_str()))?;
-        }
-        Ok(QualifiedV4Pack {
-            descriptor: self.clone(),
-            dir,
-            identity: self.content_identity(),
-        })
-    }
-
-    fn content_identity(&self) -> String {
-        let mut hash = Sha256::new();
-        hash_field(&mut hash, b"gigastt/versioned-pack/schema-1/gigaam-v4/rnnt/raw+e2e/full-context/fp32/cpu/v4-rnnt-split-v1");
-        hash_provenance(&mut hash, &self.provenance);
-        // A basename is only a local locator. Role + exact bytes identify
-        // content, independently of paths, TOML ordering, or selected style.
-        for (role, artifact) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &artifact.bytes.to_le_bytes());
-            hash_field(&mut hash, artifact.sha256.as_bytes());
-        }
-        hex_lower(&hash.finalize())
-    }
-}
-
-fn read_manifest_text(dir: &Path) -> Result<String> {
-    let path = dir.join(MANIFEST_FILE);
-    let meta = std::fs::symlink_metadata(&path).context("missing versioned model pack manifest")?;
-    ensure!(
-        meta.is_file() && meta.len() <= MAX_DESCRIPTOR_BYTES,
-        "versioned pack manifest must be a bounded regular file"
-    );
-    let mut text = String::new();
-    std::fs::File::open(&path)?
-        .take(MAX_DESCRIPTOR_BYTES + 1)
-        .read_to_string(&mut text)?;
-    Ok(text)
-}
-
-fn read_artifact_bytes(path: &Path, artifact: &PackArtifact) -> Result<Vec<u8>> {
-    let meta = std::fs::symlink_metadata(path)?;
-    ensure!(
-        meta.is_file() && meta.len() == artifact.bytes,
-        "artifact is not a regular file of the verified size"
-    );
-    let file = std::fs::File::open(path)?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() == artifact.bytes,
-        "artifact changed before reading"
-    );
-    let mut bytes = Vec::new();
-    let limit = artifact
-        .bytes
-        .checked_add(1)
-        .context("artifact size overflow")?;
-    bytes
-        .try_reserve_exact(usize::try_from(limit)?)
-        .context("allocate verified artifact buffer")?;
-    file.take(limit).read_to_end(&mut bytes)?;
-    let mut hash = Sha256::new();
-    hash.update(&bytes);
-    ensure!(
-        bytes.len() as u64 == artifact.bytes && hex_lower(&hash.finalize()) == artifact.sha256,
-        "artifact bytes changed after pack validation"
-    );
-    Ok(bytes)
-}
-
-fn valid_basename(name: &str) -> bool {
-    !name.eq_ignore_ascii_case(MANIFEST_FILE)
-        && name.len() <= 255
-        && name
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-        && !name.ends_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-fn verify_artifact(path: &Path, artifact: &PackArtifact) -> Result<()> {
-    let meta = std::fs::symlink_metadata(path).context("artifact missing")?;
-    ensure!(
-        meta.is_file() && meta.len() == artifact.bytes,
-        "artifact must be a regular file with the declared size"
-    );
-    let file = std::fs::File::open(path)?;
-    let current = file.metadata()?;
-    ensure!(
-        current.is_file() && current.len() == artifact.bytes,
-        "artifact changed before verification"
-    );
-    let limit = artifact
-        .bytes
-        .checked_add(1)
-        .context("artifact size overflow")?;
-    let mut reader = file.take(limit);
-    let mut hash = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut bytes = 0u64;
-    loop {
-        let read = reader.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        bytes += read as u64;
-        hash.update(&buf[..read]);
-    }
-    ensure!(
-        bytes == artifact.bytes,
-        "artifact size changed while reading"
-    );
-    ensure!(
-        hex_lower(&hash.finalize()) == artifact.sha256,
-        "artifact SHA-256 mismatch"
-    );
-    Ok(())
-}
-
-fn hash_provenance(hash: &mut Sha256, source: &PackProvenance) {
-    hash_field(hash, source.source_repository.as_bytes());
-    hash_field(hash, source.source_revision.as_bytes());
-    hash_field(hash, source.model_repository.as_bytes());
-    hash_field(hash, source.model_revision.as_bytes());
-    hash_field(hash, source.checkpoint_sha256.as_bytes());
-    hash_field(hash, source.license.as_bytes());
-}
-
-fn hash_field(hash: &mut Sha256, bytes: &[u8]) {
-    hash.update(&(bytes.len() as u64).to_le_bytes());
-    hash.update(bytes);
-}
-
 /// Validation snapshot of the exact qualified CPU FP32 v4 split pack.
 ///
 /// This is not an inference session or a guarantee about future mutable disk
@@ -746,19 +353,6 @@ pub struct PackSelection {
     pub batch_size: usize,
 }
 
-impl PackSelection {
-    /// Explicit CPU FP32 full-context batch-one request for the chosen style.
-    pub const fn cpu_full_context(style: TranscriptStyle) -> Self {
-        Self {
-            style,
-            mode: PackMode::FullContext,
-            precision: ModelPrecision::Fp32,
-            provider: ExecutionProviderChoice::Cpu,
-            batch_size: 1,
-        }
-    }
-}
-
 /// Paths and cache identity for a validated style. The identity includes the
 /// complete pack (both heads), not merely the selected encoder or head.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -781,114 +375,5 @@ pub(crate) struct VerifiedV4Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(v4_inference)]
-impl VerifiedV4Graph {
-    pub(crate) fn role(&self) -> ArtifactRole {
-        self.role
-    }
-    pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-}
-
-impl QualifiedV4Pack {
-    /// Load and verify a versioned local pack, without inference or download.
-    pub fn load(dir: &Path) -> Result<Self> {
-        VersionedPackDescriptor::load(dir)?.validate_in_dir(dir)
-    }
-
-    /// Immutable descriptor of the validated bytes.
-    pub fn descriptor(&self) -> &VersionedPackDescriptor {
-        &self.descriptor
-    }
-
-    /// Re-read the selected small tokenizer and verify the bytes passed to its
-    /// parser; a validated pack snapshot alone does not protect mutable files.
-    pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        let role = match style {
-            TranscriptStyle::Raw => ArtifactRole::RawTokenizer,
-            TranscriptStyle::E2e => ArtifactRole::E2eTokenizer,
-        };
-        self.read_verified_artifact_bytes(role)
-    }
-
-    #[cfg(v4_inference)]
-    pub(crate) fn read_graph_bytes(&self, role: ArtifactRole) -> Result<VerifiedV4Graph> {
-        ensure!(
-            !matches!(
-                role,
-                ArtifactRole::RawTokenizer | ArtifactRole::E2eTokenizer
-            ),
-            "tokenizer role is not an ONNX graph"
-        );
-        Ok(VerifiedV4Graph {
-            role,
-            bytes: self.read_verified_artifact_bytes(role)?,
-        })
-    }
-
-    fn read_verified_artifact_bytes(&self, role: ArtifactRole) -> Result<Vec<u8>> {
-        let artifact = self
-            .descriptor
-            .artifacts
-            .get(&role)
-            .context("missing validated artifact")?;
-        read_artifact_bytes(&self.dir.join(&artifact.file), artifact)
-    }
-
-    /// Stable whole-pack content identity, separate from the legacy optimized
-    /// encoder cache's source-file digest.
-    pub fn identity(&self) -> &str {
-        &self.identity
-    }
-
-    /// Validate supported selection and return the corresponding artifact paths.
-    /// This method does not create or enable the v4 runtime.
-    pub fn select(&self, request: PackSelection) -> Result<V4HeadFiles> {
-        ensure!(
-            request.mode == self.descriptor.mode
-                && request.precision == self.descriptor.precision
-                && request.provider == ExecutionProviderChoice::Cpu
-                && request.batch_size == self.descriptor.abi.specification().max_batch_size,
-            "unsupported v4 selection: require full-context FP32, explicit CPU, batch one"
-        );
-        ensure!(
-            self.descriptor.styles.contains(&request.style),
-            "selected style is not available"
-        );
-        let (decoder, joint, tokenizer) = match request.style {
-            TranscriptStyle::Raw => (
-                ArtifactRole::RawDecoder,
-                ArtifactRole::RawJoint,
-                ArtifactRole::RawTokenizer,
-            ),
-            TranscriptStyle::E2e => (
-                ArtifactRole::E2eDecoder,
-                ArtifactRole::E2eJoint,
-                ArtifactRole::E2eTokenizer,
-            ),
-        };
-        let mut hash = Sha256::new();
-        hash_field(&mut hash, b"gigastt/versioned-pack/selection-v1");
-        hash_field(&mut hash, self.identity.as_bytes());
-        hash_field(&mut hash, request.style.as_str().as_bytes());
-        let path = |role: ArtifactRole| -> Result<PathBuf> {
-            let artifact = self
-                .descriptor
-                .artifacts
-                .get(&role)
-                .context("missing validated artifact")?;
-            Ok(self.dir.join(&artifact.file))
-        };
-        Ok(V4HeadFiles {
-            encoder: path(ArtifactRole::Encoder)?,
-            decoder: path(decoder)?,
-            joint: path(joint)?,
-            tokenizer: path(tokenizer)?,
-            cache_identity: hex_lower(&hash.finalize()),
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests;

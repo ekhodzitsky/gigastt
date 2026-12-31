@@ -1,23 +1,22 @@
 use super::*;
-use crate::transcript::WordInfo;
+fn transcript(text: &str, words: Vec<WordInfo>, confidence: Option<f32>) -> TranscribeResult {
+    TranscribeResult {
+        text: text.to_owned(),
+        words,
+        duration_s: 0.02,
+        confidence,
+    }
+}
 
 #[test]
 fn test_vad_file_preserves_source_offsets_gaps_and_eof() {
     let mut values = Vec::new();
-    let output = assemble(
-        &vec![0.0; 16_320],
-        [320..640, 16_000..16_320],
-        None,
-        |part| {
-            values.push(part.len());
-            Ok(TranscribeResult {
-                text: "нет".to_owned(),
-                words: vec![WordInfo::new("нет", 0.0, 0.02, 0.75, None)],
-                duration_s: 0.02,
-                confidence: Some(0.75),
-            })
-        },
-    )
+    let pcm = vec![0.0; 16_320];
+    let output = assemble(&pcm, [320..640, 16_000..16_320], None, |part| {
+        values.push(part.len());
+        let word = WordInfo::new("нет", 0.0, 0.02, 0.75, None);
+        Ok(transcript("нет", vec![word], Some(0.75)))
+    })
     .unwrap();
     assert_eq!(values, [320, 320]);
     assert_eq!(output.text, "нет нет");
@@ -37,12 +36,8 @@ fn test_vad_file_rejects_invalid_plan_and_bad_word_timing() {
         assert!(assemble(&pcm, wrong, None, |_| panic!("validated before ASR")).is_err());
     }
     let bad = assemble(&pcm, std::iter::once(0..320), None, |_| {
-        Ok(TranscribeResult {
-            text: "bad".into(),
-            words: vec![WordInfo::new("bad", 0.0, 0.020_000_1, 0.5, None)],
-            duration_s: 0.02,
-            confidence: Some(0.5),
-        })
+        let word = WordInfo::new("bad", 0.0, 0.020_000_1, 0.5, None);
+        Ok(transcript("bad", vec![word], Some(0.5)))
     });
     assert!(bad.is_err());
 }
@@ -55,12 +50,7 @@ fn test_vad_file_cancellation_never_returns_a_partial_transcript() {
     let result = assemble(&pcm, [0..320, 320..640], Some(&flag), |_| {
         calls += 1;
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        Ok(TranscribeResult {
-            text: "discarded".to_owned(),
-            words: vec![],
-            duration_s: 0.02,
-            confidence: None,
-        })
+        Ok(transcript("discarded", Vec::new(), None))
     });
     assert_eq!(calls, 1);
     assert!(matches!(result, Err(GigasttError::Cancelled)));

@@ -2,14 +2,14 @@
 
 use super::{
     MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, PackArtifact, PackFamily, PackHead, PackMode,
-    PackProvenance, SCHEMA_VERSION, SOURCE_REPOSITORY, SOURCE_REVISION, TranscriptStyle,
-    hash_field, read_artifact_bytes, read_manifest_text, valid_basename, valid_digest,
-    verify_artifact,
+    PackProvenance, SCHEMA_VERSION, TranscriptStyle, both_styles, pack_identity,
+    read_artifact_bytes, read_manifest_text, valid_basename, valid_digest, verify_artifact,
 };
-use crate::{
-    model::ModelPrecision,
-    sha256::{Sha256, hex_lower},
-};
+#[cfg(test)]
+use super::{SOURCE_REPOSITORY, SOURCE_REVISION};
+use crate::model::ModelPrecision;
+#[cfg(test)]
+use crate::sha256::{Sha256, hex_lower};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{
@@ -17,8 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MODEL_REVISION: &str = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b";
-const CHECKPOINT_SHA256: &str = "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed";
+pub(super) const MODEL_REVISION: &str = "5b81216afa29c8b5a1a3e64c424c8416e18c1e5b";
+pub(super) const CHECKPOINT_SHA256: &str =
+    "f82cd5d3ef5158ac0318a21c207129da04040a191ca1c49078192826e3c01eed";
 
 /// ABI for the split encoder and actual CTC log-probability heads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -129,19 +130,12 @@ impl CtcPackDescriptor {
             "unsupported v4 CTC pack profile; require CPU FP32 full context",
         );
         ensure!(
-            self.styles.len() == 2
-                && self.styles.contains(&TranscriptStyle::Raw)
-                && self.styles.contains(&TranscriptStyle::E2e),
+            both_styles(&self.styles),
             "v4 CTC pack requires distinct raw and e2e styles"
         );
-        let p = &self.provenance;
         ensure!(
-            p.source_repository == SOURCE_REPOSITORY
-                && p.source_revision == SOURCE_REVISION
-                && p.model_repository == MODEL_REPOSITORY
-                && p.model_revision == MODEL_REVISION
-                && p.checkpoint_sha256 == CHECKPOINT_SHA256
-                && p.license == "MIT",
+            self.provenance
+                .matches(MODEL_REPOSITORY, MODEL_REVISION, CHECKPOINT_SHA256),
             "unqualified v4 CTC source/checkpoint provenance"
         );
         ensure!(
@@ -152,6 +146,10 @@ impl CtcPackDescriptor {
             self.artifacts.len() == PINS.len(),
             "v4 CTC pack must declare exactly four roles"
         );
+        self.validate_artifacts()
+    }
+
+    fn validate_artifacts(&self) -> Result<()> {
         let mut filenames = BTreeSet::new();
         for (role, _, _) in PINS {
             let a = self
@@ -201,25 +199,11 @@ impl CtcPackDescriptor {
     }
 
     fn content_identity(&self) -> String {
-        let mut hash = Sha256::new();
-        hash_field(&mut hash, b"gigastt/versioned-pack/schema-1/gigaam-v4/ctc/raw+e2e/full-context/fp32/cpu/v4-ctc-split-v1");
-        let p = &self.provenance;
-        for f in [
-            &p.source_repository,
-            &p.source_revision,
-            &p.model_repository,
-            &p.model_revision,
-            &p.checkpoint_sha256,
-            &p.license,
-        ] {
-            hash_field(&mut hash, f.as_bytes());
-        }
-        for (role, a) in &self.artifacts {
-            hash_field(&mut hash, role.as_str().as_bytes());
-            hash_field(&mut hash, &a.bytes.to_le_bytes());
-            hash_field(&mut hash, a.sha256.as_bytes());
-        }
-        hex_lower(&hash.finalize())
+        pack_identity(
+            b"gigastt/versioned-pack/schema-1/gigaam-v4/ctc/raw+e2e/full-context/fp32/cpu/v4-ctc-split-v1",
+            &self.provenance,
+            self.artifacts.iter().map(|(role, artifact)| (role.as_str(), artifact)),
+        )
     }
 }
 

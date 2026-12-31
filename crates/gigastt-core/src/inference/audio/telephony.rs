@@ -12,9 +12,9 @@ use ryf::{ChannelMode, G711Law};
 #[cfg(feature = "file-decode")]
 use super::resample::{RESAMPLE_STAGING_FRAMES, ResampleTo16k, SampleRate};
 #[cfg(feature = "file-decode")]
-use super::wave::{decode_options, map_ryf_err, take_mono};
+use super::wave::{check_budget, decode_options, map_ryf_err, take_mono};
 #[cfg(feature = "file-decode")]
-use super::{audio_too_long_err, check_decode_abort, resolve_budget, whole_buffer_limit_secs};
+use super::{check_decode_abort, max_samples_for_secs, whole_buffer_limit_secs};
 
 /// Headerless telephony codecs accepted for raw uploads (`?codec=` on REST,
 /// `--codec` on the CLI). WAV-carried G.711/G.722 needs no such hint — the
@@ -98,44 +98,50 @@ pub fn decode_telephony_raw_bounded_with_abort(
         .validate_sample_rate(sample_rate)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let limit_secs = whole_buffer_limit_secs(max_audio_secs);
-    let opts = decode_options(Some(limit_secs), ChannelMode::Mono);
-    let (rate, pcm) = match codec {
-        TelephonyCodec::Pcmu => {
-            let decoded = ryf::decode_g711(data, G711Law::MuLaw, sample_rate, 1, &opts)
-                .map_err(map_ryf_err)?;
-            take_mono(decoded)?
-        }
-        TelephonyCodec::Pcma => {
-            let decoded = ryf::decode_g711(data, G711Law::ALaw, sample_rate, 1, &opts)
-                .map_err(map_ryf_err)?;
-            take_mono(decoded)?
-        }
-        TelephonyCodec::G722 => {
-            let decoded = ryf::decode_g722(data, sample_rate, 1, &opts).map_err(map_ryf_err)?;
-            take_mono(decoded)?
-        }
-    };
+    let (rate, pcm) = decode_mono(data, codec, sample_rate, limit_secs)?;
     check_decode_abort(abort)?;
-    let (max_samples, _) = resolve_budget(Some(limit_secs), rate);
-    if pcm.len() > max_samples {
-        return Err(audio_too_long_err(pcm.len(), rate, limit_secs));
-    }
-    // Preserve the cached resampler's established staging boundaries. The codec
-    // owns a whole source-rate PCM buffer; resampling also builds 16 kHz output.
-    let mut acc = ResampleTo16k::new(SampleRate(rate), Some(pcm.len()));
+    check_duration(pcm.len(), rate, limit_secs)?;
+    // G.722 already owns 16 kHz PCM even with an 8 kHz RTP clock. Keep the
+    // same cancellation boundaries without allocating a second PCM buffer.
+    let mut resampler =
+        (rate != 16_000).then(|| ResampleTo16k::new(SampleRate(rate), Some(pcm.len())));
     for piece in pcm.chunks(RESAMPLE_STAGING_FRAMES) {
         check_decode_abort(abort)?;
-        acc.stage().extend_from_slice(piece);
-        acc.flush_full()?;
+        if let Some(acc) = &mut resampler {
+            acc.stage().extend_from_slice(piece);
+            acc.flush_full()?;
+        }
     }
     check_decode_abort(abort)?;
-    let samples = acc.finish()?;
+    let samples = match resampler {
+        Some(acc) => acc.finish()?,
+        None => pcm,
+    };
     check_decode_abort(abort)?;
-    let (max_samples, _) = resolve_budget(Some(limit_secs), 16_000);
-    if samples.len() > max_samples {
-        return Err(audio_too_long_err(samples.len(), 16_000, limit_secs));
-    }
+    check_duration(samples.len(), 16_000, limit_secs)?;
     Ok(samples)
+}
+
+#[cfg(feature = "file-decode")]
+fn decode_mono(
+    data: &[u8],
+    codec: TelephonyCodec,
+    sample_rate: u32,
+    limit_secs: f64,
+) -> Result<(u32, Vec<f32>)> {
+    let opts = decode_options(Some(limit_secs), ChannelMode::Mono);
+    let decoded = match codec {
+        TelephonyCodec::Pcmu => ryf::decode_g711(data, G711Law::MuLaw, sample_rate, 1, &opts),
+        TelephonyCodec::Pcma => ryf::decode_g711(data, G711Law::ALaw, sample_rate, 1, &opts),
+        TelephonyCodec::G722 => ryf::decode_g722(data, sample_rate, 1, &opts),
+    };
+    take_mono(decoded.map_err(map_ryf_err)?)
+}
+
+#[cfg(feature = "file-decode")]
+fn check_duration(frames: usize, rate: u32, limit_secs: f64) -> Result<()> {
+    let max_frames = max_samples_for_secs(Some(limit_secs), rate);
+    check_budget(frames, rate, max_frames, limit_secs)
 }
 
 /// Wrap mono f32 samples in a PCM16 RIFF/WAVE container. Samples are
@@ -182,27 +188,4 @@ fn pcm16_sample(sample: f32) -> i16 {
         0.0
     };
     (sample * 32767.0).round() as i16
-}
-
-/// Locate a RIFF chunk payload by 4-byte id, tolerating a truncated final
-/// chunk (clamped to the buffer end so decoders see the bytes that actually
-/// arrived). Test helper for fixtures that are not WAVE-decoded end-to-end.
-#[cfg(all(test, feature = "file-decode"))]
-pub(super) fn find_riff_chunk<'a>(data: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]> {
-    if data.len() < 12 {
-        return None;
-    }
-    let mut pos = 12usize;
-    while pos + 8 <= data.len() {
-        let id = &data[pos..pos + 4];
-        let size = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]])
-            as usize;
-        let start = pos + 8;
-        let end = start.saturating_add(size).min(data.len());
-        if id == want {
-            return Some(&data[start..end]);
-        }
-        pos = start.saturating_add(size).saturating_add(size & 1);
-    }
-    None
 }

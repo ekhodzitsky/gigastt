@@ -7,12 +7,12 @@ use super::super::variant::ANE_BUCKETS;
 #[cfg(feature = "net")]
 use super::super::variant::{ANE_RELEASE_BASE, ANE_TAR_CHECKSUMS};
 
-use super::home_dir;
+use super::default_path;
 
 #[cfg(all(unix, feature = "net"))]
 use super::acquire_download_lock;
 #[cfg(feature = "net")]
-use super::fetch::stream_to_partial_then_finalize;
+use super::fetch::{staging_suffix, stream_to_partial_then_finalize};
 #[cfg(feature = "net")]
 use anyhow::Context;
 
@@ -46,15 +46,7 @@ fn ane_tar_checksum(bucket: usize) -> Option<&'static str> {
 /// ANE path is requested (`gigastt download --ane`).
 #[cfg(feature = "ane")]
 pub fn default_ane_model_dir() -> String {
-    home_dir()
-        .map(|h| {
-            h.join(".gigastt")
-                .join("models")
-                .join("ane")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .unwrap_or_else(|| ".gigastt/models/ane".into())
+    default_path(Some("ane"))
 }
 
 /// True when `pkg_dir` is a fully-formed Core ML `.mlpackage` directory.
@@ -128,33 +120,32 @@ pub async fn ensure_ane_packages(model_dir: &str) -> Result<()> {
     tracing::info!("Downloading ANE encoder packages from {ANE_RELEASE_BASE}...");
 
     for &bucket in ANE_BUCKETS {
-        let pkg_name = ane_package_dir_name(bucket);
-        if ane_package_complete(&dir.join(&pkg_name)) {
-            continue;
-        }
-        let checksum = require_ane_tar_checksum(bucket)?;
-        let tar_name = ane_tar_name(bucket);
-        let tar_dest = dir.join(&tar_name);
-        let url = format!("{ANE_RELEASE_BASE}/{tar_name}");
-        stream_to_partial_then_finalize(&url, &tar_dest, Some(checksum), &tar_name).await?;
-
-        // Extract atomically: unpack into a unique staging dir on the SAME
-        // filesystem, then rename the reconstructed package into place so the
-        // present-check only ever observes a fully-formed `.mlpackage`. A torn
-        // unpack (disk-full / SIGKILL) leaves only the staging dir + the `.tar`,
-        // both of which we remove on every error path so a retry starts clean.
-        tracing::info!("Unpacking {tar_name} into {model_dir}");
-        if let Err(e) = extract_ane_tar_atomic(&tar_dest, dir, &pkg_name) {
-            let _ = std::fs::remove_file(&tar_dest);
-            return Err(e);
-        }
-        // `.tar` removed only AFTER a successful rename, so a failed run above
-        // retains it for retry.
-        std::fs::remove_file(&tar_dest)
-            .with_context(|| format!("Failed to remove {}", tar_dest.display()))?;
+        ensure_bucket(dir, bucket).await?;
     }
-
     tracing::info!("ANE encoder packages download complete");
+    Ok(())
+}
+
+#[cfg(feature = "net")]
+async fn ensure_bucket(dir: &Path, bucket: usize) -> Result<()> {
+    let pkg_name = ane_package_dir_name(bucket);
+    if ane_package_complete(&dir.join(&pkg_name)) {
+        return Ok(());
+    }
+    let checksum = require_ane_tar_checksum(bucket)?;
+    let tar_name = ane_tar_name(bucket);
+    let tar_dest = dir.join(&tar_name);
+    let url = format!("{ANE_RELEASE_BASE}/{tar_name}");
+    stream_to_partial_then_finalize(&url, &tar_dest, Some(checksum), &tar_name).await?;
+
+    tracing::info!("Unpacking {tar_name} into {}", dir.display());
+    if let Err(error) = extract_ane_tar_atomic(&tar_dest, dir, &pkg_name) {
+        // A cleanup failure must not obscure the extraction error.
+        let _ = std::fs::remove_file(&tar_dest);
+        return Err(error);
+    }
+    std::fs::remove_file(&tar_dest)
+        .with_context(|| format!("Failed to remove {}", tar_dest.display()))?;
     Ok(())
 }
 
@@ -170,49 +161,35 @@ pub async fn ensure_ane_packages(model_dir: &str) -> Result<()> {
 /// retry starts clean; the caller removes the `.tar`.
 #[cfg(all(feature = "net", feature = "ane"))]
 pub(crate) fn extract_ane_tar_atomic(tar_dest: &Path, dir: &Path, pkg_name: &str) -> Result<()> {
-    // Unique per-process staging dir, same pid+nanos scheme as
-    // `partial_path_unique`, kept under `dir` so the final rename is atomic.
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let staging = dir.join(format!(".extract.{}.{}", std::process::id(), stamp));
+    let staging = dir.join(staging_suffix("extract"));
+    let result = unpack_and_install(tar_dest, &staging, dir, pkg_name);
+    // Best-effort cleanup on both success and failure, including a partial mkdir.
+    let _ = std::fs::remove_dir_all(&staging);
+    result
+}
 
-    // Best-effort staging cleanup before any `?`-bail.
-    let cleanup_staging = || {
-        let _ = std::fs::remove_dir_all(&staging);
-    };
+#[cfg(feature = "net")]
+fn unpack_and_install(tar_dest: &Path, staging: &Path, dir: &Path, pkg_name: &str) -> Result<()> {
+    std::fs::create_dir_all(staging)
+        .with_context(|| format!("Failed to create staging dir {}", staging.display()))?;
+    let tar_file = std::fs::File::open(tar_dest)
+        .with_context(|| format!("Failed to open {}", tar_dest.display()))?;
+    tar::Archive::new(tar_file)
+        .unpack(staging)
+        .with_context(|| format!("Failed to unpack {}", tar_dest.display()))?;
 
-    if let Err(e) = std::fs::create_dir_all(&staging)
-        .with_context(|| format!("Failed to create staging dir {}", staging.display()))
-    {
-        cleanup_staging();
-        return Err(e);
+    let src = staging.join(pkg_name);
+    let dest = dir.join(pkg_name);
+    // A torn package from a prior aborted run (the strengthened present-check
+    // now rejects it) must be cleared before rename, or `rename` fails with
+    // "directory not empty".
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)
+            .with_context(|| format!("Failed to remove stale {}", dest.display()))?;
     }
-
-    let unpack = (|| -> Result<()> {
-        let tar_file = std::fs::File::open(tar_dest)
-            .with_context(|| format!("Failed to open {}", tar_dest.display()))?;
-        tar::Archive::new(tar_file)
-            .unpack(&staging)
-            .with_context(|| format!("Failed to unpack {}", tar_dest.display()))?;
-
-        let src = staging.join(pkg_name);
-        let dest = dir.join(pkg_name);
-        // A torn package from a prior aborted run (the strengthened present-check
-        // now rejects it) must be cleared before rename, or `rename` fails with
-        // "directory not empty".
-        if dest.exists() {
-            std::fs::remove_dir_all(&dest)
-                .with_context(|| format!("Failed to remove stale {}", dest.display()))?;
-        }
-        std::fs::rename(&src, &dest)
-            .with_context(|| format!("Failed to rename {} -> {}", src.display(), dest.display()))?;
-        Ok(())
-    })();
-
-    cleanup_staging();
-    unpack
+    std::fs::rename(&src, &dest)
+        .with_context(|| format!("Failed to rename {} -> {}", src.display(), dest.display()))?;
+    Ok(())
 }
 
 /// Resolve the pinned `.tar` checksum for `bucket`, bailing with the

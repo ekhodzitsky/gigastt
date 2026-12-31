@@ -7,189 +7,21 @@
 //! namespace and never attempt to replace it.
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use super::AlignedFloats;
-use crate::sha256::{Sha256, hex_lower};
+mod profile;
+mod status;
+pub(super) use profile::validate_runtime_dir;
+use profile::{
+    VerifiedRuntime, check_abi, check_version, reject_arithmetic_overrides, verify_namespace_paths,
+};
+use status::MklStatus;
 
-const PROFILE: &str = include_str!("mkl-profile.json");
-const SYSTEM_NAMES: &[&str] = &[
-    "libc.so.6",
-    "libm.so.6",
-    "libdl.so.2",
-    "libpthread.so.0",
-    "ld-linux-x86-64.so.2",
-];
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Pin {
-    file: String,
-    bytes: u64,
-    sha256: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Profile {
-    schema_version: u32,
-    #[serde(rename = "wheel")]
-    _wheel: Pin,
-    version: String,
-    shim_abi: u32,
-    libraries: Vec<Pin>,
-    shim: Pin,
-    message_catalog: Pin,
-}
-
-pub(super) struct VerifiedRuntime {
-    dir: PathBuf,
-    profile: Profile,
-    expected_mapped: BTreeSet<PathBuf>,
-}
-
-fn regular_dir(path: &Path) -> Result<()> {
-    ensure!(
-        std::fs::symlink_metadata(path)?.is_dir(),
-        "runtime directory must not be a symlink"
-    );
-    Ok(())
-}
-
-fn verify_file(dir: &Path, pin: &Pin) -> Result<()> {
-    let path = dir.join(&pin.file);
-    let meta = std::fs::symlink_metadata(&path)
-        .with_context(|| format!("missing MKL artifact {}", pin.file))?;
-    ensure!(
-        meta.is_file() && meta.len() == pin.bytes,
-        "invalid MKL artifact size or type: {}",
-        pin.file
-    );
-    let file = std::fs::File::open(&path)?;
-    let meta = file.metadata()?;
-    ensure!(
-        meta.is_file() && meta.len() == pin.bytes,
-        "MKL artifact changed before reading: {}",
-        pin.file
-    );
-    let limit = pin
-        .bytes
-        .checked_add(1)
-        .context("MKL artifact size overflow")?;
-    let mut reader = file.take(limit);
-    let mut hash = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    let mut count = 0u64;
-    loop {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        count += n as u64;
-        hash.update(&buf[..n]);
-    }
-    ensure!(
-        count == pin.bytes && hex_lower(&hash.finalize()) == pin.sha256,
-        "MKL artifact SHA-256 mismatch: {}",
-        pin.file
-    );
-    Ok(())
-}
-
-pub(super) fn validate_runtime_dir(dir: &Path) -> Result<VerifiedRuntime> {
-    regular_dir(dir).context("invalid MKL runtime directory")?;
-    let dir = dir.canonicalize()?;
-    let profile: Profile = serde_json::from_str(PROFILE).context("invalid built-in MKL profile")?;
-    ensure!(
-        profile.schema_version == 1 && profile.libraries.len() == 12 && profile.shim_abi == 1,
-        "invalid built-in MKL profile"
-    );
-    let allowed: BTreeSet<_> = profile
-        .libraries
-        .iter()
-        .chain(std::iter::once(&profile.shim))
-        .map(|p| OsStr::new(&p.file))
-        .chain([OsStr::new("locale"), OsStr::new("license")])
-        .collect();
-    // $ORIGIN search includes glibc-hwcaps overlays. Reject unexpected root
-    // entries before loading any code, not merely after a constructor runs.
-    for entry in std::fs::read_dir(&dir)? {
-        let entry = entry?;
-        ensure!(
-            allowed.contains(entry.file_name().as_os_str()),
-            "unexpected MKL runtime directory entry"
-        );
-        let ty = entry.file_type()?;
-        ensure!(
-            !ty.is_symlink(),
-            "symlinks are not supported in MKL runtime directory"
-        );
-        if entry.file_name() == "locale" || entry.file_name() == "license" {
-            ensure!(ty.is_dir(), "invalid runtime directory entry type");
-        } else {
-            ensure!(ty.is_file(), "invalid runtime artifact type");
-        }
-    }
-    regular_dir(&dir.join("locale"))?;
-    regular_dir(&dir.join("locale/en_US"))?;
-    let mut expected_mapped = BTreeSet::new();
-    for pin in profile
-        .libraries
-        .iter()
-        .chain(std::iter::once(&profile.shim))
-    {
-        verify_file(&dir, pin)?;
-        expected_mapped.insert(dir.join(&pin.file));
-    }
-    verify_file(&dir, &profile.message_catalog)?;
-    Ok(VerifiedRuntime {
-        dir,
-        profile,
-        expected_mapped,
-    })
-}
-
-fn reject_arithmetic_overrides() -> Result<()> {
-    // These oneMKL knobs can change dispatch, numerical reproducibility or
-    // threading. The first profile was qualified without them. Do not mutate
-    // the caller's process environment or silently ignore an explicit override.
-    for name in [
-        "MKL_CBWR",
-        "MKL_ENABLE_INSTRUCTIONS",
-        "MKL_DEBUG_CPU_TYPE",
-        "MKL_THREADING_LAYER",
-        "MKL_INTERFACE_LAYER",
-        "MKL_DYNAMIC",
-        "MKL_NUM_THREADS",
-        "MKL_DOMAIN_NUM_THREADS",
-        "MKL_NUM_STRIPES",
-        "MKL_ENABLE_AVX512",
-    ] {
-        ensure!(
-            std::env::var_os(name).is_none(),
-            "unsupported MKL override for qualified v4 frontend: {name}"
-        );
-    }
-    Ok(())
-}
-
-#[repr(C)]
-#[derive(Debug, Default)]
-struct MklStatus {
-    native_status: i64,
-    cleanup_status: i64,
-    stage: i32,
-    prior_threads: i32,
-    effective_threads: i32,
-    restored_previous: i32,
-    descriptor_released: i32,
-}
 type AbiFn = unsafe extern "C" fn() -> u32;
 type VersionFn = unsafe extern "C" fn(*mut c_char, usize) -> i32;
 type ForwardFn =
@@ -291,49 +123,8 @@ fn namespace_paths(handle: usize) -> Result<Vec<PathBuf>> {
     }
 }
 
-fn verify_namespace_paths(paths: &[PathBuf], expected: &BTreeSet<PathBuf>) -> Result<()> {
-    let mut actual = BTreeSet::new();
-    for path in paths {
-        ensure!(
-            path.is_absolute(),
-            "unexpected non-absolute MKL namespace path"
-        );
-        let canonical = path.canonicalize()?;
-        if expected.contains(&canonical) {
-            ensure!(
-                actual.insert(canonical),
-                "duplicate MKL artifact in namespace"
-            );
-        } else {
-            let name = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .context("invalid system library name")?;
-            ensure!(
-                SYSTEM_NAMES.contains(&name)
-                    && (canonical.starts_with("/usr/lib") || canonical.starts_with("/lib")),
-                "unexpected library in isolated MKL namespace"
-            );
-        }
-    }
-    ensure!(
-        &actual == expected,
-        "isolated MKL namespace does not contain exact verified closure"
-    );
-    Ok(())
-}
-
 fn verify_namespace(handle: usize, expected: &BTreeSet<PathBuf>) -> Result<()> {
     verify_namespace_paths(&namespace_paths(handle)?, expected)
-}
-
-fn check_abi(actual: u32, expected: u32) -> Result<()> {
-    ensure!(actual == expected, "unsupported MKL bridge ABI");
-    Ok(())
-}
-fn check_version(actual: &str, expected: &str) -> Result<()> {
-    ensure!(actual == expected, "unqualified MKL version");
-    Ok(())
 }
 
 fn load_functions(handle: usize, verified: &VerifiedRuntime) -> Result<Functions> {
@@ -378,15 +169,8 @@ static RUNTIME: OnceLock<RuntimeAttempt> = OnceLock::new();
 impl RuntimeAttempt {
     fn load(verified: VerifiedRuntime) -> Self {
         let shim = verified.dir.join(&verified.profile.shim.file);
-        let cpath = match CString::new(shim.as_os_str().as_bytes()) {
-            Ok(cpath) => cpath,
-            Err(_) => {
-                return Self {
-                    dir: verified.dir,
-                    _handle: None,
-                    result: Err("invalid MKL shim path".to_owned()),
-                };
-            }
+        let Ok(cpath) = CString::new(shim.as_os_str().as_bytes()) else {
+            return Self::failed(verified.dir, "invalid MKL shim path".to_owned());
         };
         // SAFETY: explicit, trusted directory and every artifact's exact
         // bytes are verified before dlmopen; old RPATH=$ORIGIN, no global
@@ -399,11 +183,7 @@ impl RuntimeAttempt {
             )
         };
         if raw.is_null() {
-            return Self {
-                dir: verified.dir,
-                _handle: None,
-                result: Err(last_loader_error()),
-            };
+            return Self::failed(verified.dir, last_loader_error());
         }
         let handle = raw as usize;
         let result = load_functions(handle, &verified)
@@ -421,6 +201,14 @@ impl RuntimeAttempt {
         }
     }
 
+    fn failed(dir: PathBuf, error: String) -> Self {
+        Self {
+            dir,
+            _handle: None,
+            result: Err(error),
+        }
+    }
+
     fn get_for(&self, dir: &Path) -> Result<&MklRuntime> {
         ensure!(
             self.dir == dir,
@@ -433,6 +221,45 @@ impl RuntimeAttempt {
 }
 
 impl MklRuntime {
+    fn transform(
+        &self,
+        input: &mut AlignedFloats,
+        output: &mut AlignedFloats,
+        frames: usize,
+    ) -> Result<()> {
+        verify_namespace(self.handle, &self.expected_mapped)?;
+        ensure!(
+            input.guards_intact() && output.guards_intact(),
+            "MKL FFT buffer guard changed before transform"
+        );
+        let mut status = MklStatus::default();
+        let frames = libc::c_long::try_from(frames).context("MKL frame count overflow")?;
+        let code = {
+            let input = input.as_mut_slice();
+            let output = output.as_mut_slice();
+            // SAFETY: checked exact sizes/alignment and distinct mutable
+            // Rust allocations; fixed ABI returns synchronously and never
+            // retains pointers. Mutex serializes calls and namespace changes.
+            unsafe {
+                (self.functions.forward)(
+                    input.as_mut_ptr(),
+                    input.len(),
+                    output.as_mut_ptr(),
+                    output.len(),
+                    frames,
+                    &mut status,
+                )
+            }
+        };
+        status.check(code)?;
+        ensure!(
+            input.guards_intact() && output.guards_intact(),
+            "MKL FFT buffer guard changed"
+        );
+        verify_namespace(self.handle, &self.expected_mapped)?;
+        Ok(())
+    }
+
     pub(super) fn open(dir: &Path) -> Result<&'static Self> {
         reject_arithmetic_overrides()?;
         // Preflight path/hash failures do not create a namespace. Once a
@@ -466,49 +293,7 @@ impl MklRuntime {
             .lock()
             .map_err(|_| anyhow::anyhow!("MKL runtime lock poisoned"))?;
         ensure!(!*failed, "MKL runtime failed; restart required");
-        let call = (|| {
-            verify_namespace(self.handle, &self.expected_mapped)?;
-            ensure!(
-                input.guards_intact() && output.guards_intact(),
-                "MKL FFT buffer guard changed before transform"
-            );
-            let mut status = MklStatus::default();
-            let frames = libc::c_long::try_from(frames).context("MKL frame count overflow")?;
-            let code = {
-                let input = input.as_mut_slice();
-                let output = output.as_mut_slice();
-                // SAFETY: checked exact sizes/alignment and distinct mutable
-                // Rust allocations; fixed ABI returns synchronously and never
-                // retains pointers. Mutex serializes calls and namespace changes.
-                unsafe {
-                    (self.functions.forward)(
-                        input.as_mut_ptr(),
-                        input.len(),
-                        output.as_mut_ptr(),
-                        output.len(),
-                        frames,
-                        &mut status,
-                    )
-                }
-            };
-            ensure!(
-                code == 0
-                    && status.stage == 0
-                    && status.native_status == 0
-                    && status.cleanup_status == 0
-                    && status.prior_threads >= 0
-                    && status.effective_threads == 1
-                    && status.restored_previous == 1
-                    && status.descriptor_released == 1,
-                "MKL DFTI failed: {status:?}"
-            );
-            ensure!(
-                input.guards_intact() && output.guards_intact(),
-                "MKL FFT buffer guard changed"
-            );
-            verify_namespace(self.handle, &self.expected_mapped)?;
-            Ok(())
-        })();
+        let call = self.transform(input, output, frames);
         if call.is_err() {
             *failed = true;
         }
@@ -589,83 +374,15 @@ impl Drop for FakeSymbolControl {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_mkl_artifact_hash_size_and_regular_file_are_required() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.so");
-        let mut h = Sha256::new();
-        h.update(b"trusted");
-        let pin = Pin {
-            file: "test.so".into(),
-            bytes: 7,
-            sha256: hex_lower(&h.finalize()),
-        };
-        assert!(verify_file(dir.path(), &pin).is_err());
-        std::fs::write(&path, b"trusted").unwrap();
-        assert!(verify_file(dir.path(), &pin).is_ok());
-        std::fs::write(&path, b"trusteD").unwrap();
-        assert!(verify_file(dir.path(), &pin).is_err());
-        std::fs::write(&path, b"short").unwrap();
-        assert!(verify_file(dir.path(), &pin).is_err());
-        std::fs::remove_file(&path).unwrap();
-        let other = dir.path().join("other");
-        std::fs::write(&other, b"trusted").unwrap();
-        std::os::unix::fs::symlink(other, path).unwrap();
-        assert!(verify_file(dir.path(), &pin).is_err());
-    }
-
-    #[test]
-    fn test_mkl_wrong_abi_and_runtime_version_are_rejected() {
-        let profile: Profile = serde_json::from_str(PROFILE).unwrap();
-        assert!(check_abi(profile.shim_abi, profile.shim_abi).is_ok());
-        assert!(check_abi(profile.shim_abi + 1, profile.shim_abi).is_err());
-        assert!(check_version(&profile.version, &profile.version).is_ok());
-        assert!(check_version("2025.0", &profile.version).is_err());
-    }
-
-    #[test]
-    fn test_mkl_status_c_layout_and_missing_symbol() {
-        assert_eq!(std::mem::size_of::<MklStatus>(), 40);
-        // SAFETY: NULL requests the live main executable handle, not any
-        // vendor library. This is a model-free missing-symbol test only.
-        let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        assert!(!handle.is_null());
-        assert!(symbol(handle as usize, c"gigastt_v4_mkl_missing_test_symbol").is_err());
-        // SAFETY: the handle was just opened and no symbol is retained.
-        assert_eq!(unsafe { libc::dlclose(handle) }, 0);
-    }
-
-    #[test]
-    fn test_mkl_namespace_rejects_unknown_paths_without_loading() {
-        let expected = BTreeSet::from([PathBuf::from("/not-a-real-library")]);
-        assert!(verify_namespace_paths(&[], &expected).is_err());
-        assert!(verify_namespace_paths(&[PathBuf::from("relative.so")], &expected).is_err());
-    }
-    #[test]
-    fn test_mkl_failed_attempt_cannot_reload_another_directory() {
-        let attempt = RuntimeAttempt {
-            dir: PathBuf::from("/first"),
-            _handle: None,
-            result: Err("fake load failure".into()),
-        };
-        assert!(
-            attempt
-                .get_for(Path::new("/first"))
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("restart required")
-        );
-        assert!(
-            attempt
-                .get_for(Path::new("/other"))
-                .err()
-                .unwrap()
-                .to_string()
-                .contains("different")
-        );
-    }
+fn check_missing_symbol() {
+    // SAFETY: NULL requests the live main executable handle, not any
+    // vendor library. This is a model-free missing-symbol test only.
+    let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    assert!(!handle.is_null());
+    assert!(symbol(handle as usize, c"gigastt_v4_mkl_missing_test_symbol").is_err());
+    // SAFETY: the handle was just opened and no symbol is retained.
+    assert_eq!(unsafe { libc::dlclose(handle) }, 0);
 }
+
+#[cfg(test)]
+mod tests;

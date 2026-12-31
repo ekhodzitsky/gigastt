@@ -277,4 +277,5 @@ mod tests;
 /// over the whole buffer (matching `Engine::decode_words`' non-windowed branch).
 /// No model is required.
 #[cfg(all(test, feature = "file-decode"))]
+#[path = "stream/tests/file_windows.rs"]
 mod file_windows_tests;

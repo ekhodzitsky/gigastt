@@ -1,19 +1,21 @@
 //! Exact batch-one author windowed greedy schedule for verified v4 RNNT.
 
-use anyhow::{Context, Result as AnyResult, ensure};
+use anyhow::{Context, Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{V4FrameGrid, V4Token, inference_error};
+use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
+use crate::inference::N_MELS;
+use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 
 pub(super) const CHANNELS: usize = 768;
 const MULTILINGUAL_CHANNELS: usize = 1024;
 const HIDDEN: usize = 320;
-const BLANK: usize = 1024;
+const BLANK: usize = V4_RNNT_SPLIT_ABI.blank_id;
 const CLASSES: usize = BLANK + 1;
 const WINDOW: usize = 8;
-const MAX_SYMBOLS: usize = 10;
+const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
 
 pub(in crate::inference::v4) fn check_cancel(
     cancel: Option<&AtomicBool>,
@@ -40,19 +42,15 @@ pub(in crate::inference::v4) fn f32_tensor(
     shape: &[usize],
     data: Vec<f32>,
 ) -> Result<Tensor, GigasttError> {
-    Ok(Tensor::new(
-        Shape::new(shape.to_vec()),
-        TensorData::F32(data),
-    )?)
+    let shape = Shape::new(shape.to_vec());
+    Ok(Tensor::new(shape, TensorData::F32(data))?)
 }
 pub(in crate::inference::v4) fn i64_tensor(
     shape: &[usize],
     data: Vec<i64>,
 ) -> Result<Tensor, GigasttError> {
-    Ok(Tensor::new(
-        Shape::new(shape.to_vec()),
-        TensorData::I64(data),
-    )?)
+    let shape = Shape::new(shape.to_vec());
+    Ok(Tensor::new(shape, TensorData::I64(data))?)
 }
 pub(in crate::inference::v4) fn f32_output(
     tensor: Tensor,
@@ -74,22 +72,14 @@ pub(in crate::inference::v4) struct Encoded {
     pub(in crate::inference::v4) channels: usize,
 }
 impl Encoded {
-    #[cfg(test)]
-    pub(in crate::inference::v4) fn from_outputs(
-        outputs: Vec<Tensor>,
-        grid: &V4FrameGrid,
-    ) -> AnyResult<Self> {
-        Self::from_profile_outputs(outputs, grid, CHANNELS)
-    }
-
-    fn from_profile_outputs(
+    pub(super) fn from_profile_outputs(
         outputs: Vec<Tensor>,
         grid: &V4FrameGrid,
         channels: usize,
     ) -> AnyResult<Self> {
         let [values, length]: [Tensor; 2] = outputs
             .try_into()
-            .map_err(|_| anyhow::anyhow!("expected two v4 encoder outputs"))?;
+            .map_err(|_| anyhow!("expected two v4 encoder outputs"))?;
         let physical = grid.encoder_frames();
         let data = f32_output(values, &[1, channels, physical], "v4 encoder")?;
         ensure!(
@@ -124,9 +114,8 @@ impl Encoded {
         self
     }
     fn window(&self, pos: usize) -> Result<Tensor, GigasttError> {
-        // The upstream gather clamps to the physical final frame, not the
-        // valid final frame. The
-        // valid prefix is applied only when searching the joiner outputs.
+        // Gather through the physical tail, including padding. Only the
+        // valid prefix participates in token selection.
         let mut values = Vec::with_capacity(self.channels * WINDOW);
         for channel in self.data.chunks_exact(self.physical) {
             for offset in 0..WINDOW {
@@ -137,50 +126,38 @@ impl Encoded {
     }
 }
 
-pub(in crate::inference::v4) fn encode_features(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    encode(session, values, grid, None, cancel)
+pub(super) enum Encoder<'a> {
+    Bilingual(&'a dyn RuntimeSession),
+    Multilingual(&'a dyn RuntimeSession, LanguageHint),
 }
 
-pub(super) fn encode_multilingual(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    language: super::LanguageHint,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    encode(session, values, grid, Some(language), cancel)
-}
-
-fn encode(
-    session: &dyn RuntimeSession,
-    values: Vec<f32>,
-    grid: &V4FrameGrid,
-    language: Option<super::LanguageHint>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Encoded, GigasttError> {
-    let mel = grid.mel_frames();
-    if values.len() != 64 * mel || values.iter().any(|x| !x.is_finite()) {
-        return Err(inference_error(anyhow::anyhow!("invalid v4 mel tensor")));
+impl Encoder<'_> {
+    pub(super) fn run(
+        self,
+        values: Vec<f32>,
+        grid: &V4FrameGrid,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Encoded, GigasttError> {
+        let mel = grid.mel_frames();
+        if values.len() != N_MELS * mel || values.iter().any(|x| !x.is_finite()) {
+            return Err(inference_error(anyhow!("invalid v4 mel tensor")));
+        }
+        let length =
+            i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
+        let mel = f32_tensor(&[1, N_MELS, mel], values)?;
+        let length = i64_tensor(&[1], vec![length])?;
+        let (outputs, channels) = match self {
+            Self::Bilingual(session) => (run_session(session, &[mel, length], cancel)?, CHANNELS),
+            Self::Multilingual(session, language) => {
+                let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
+                (
+                    run_session(session, &[mel, length, vector], cancel)?,
+                    MULTILINGUAL_CHANNELS,
+                )
+            }
+        };
+        Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
     }
-    let length =
-        i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
-    let mel = f32_tensor(&[1, 64, mel], values)?;
-    let length = i64_tensor(&[1], vec![length])?;
-    let (outputs, channels) = if let Some(language) = language {
-        let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
-        (
-            run_session(session, &[mel, length, vector], cancel)?,
-            MULTILINGUAL_CHANNELS,
-        )
-    } else {
-        (run_session(session, &[mel, length], cancel)?, CHANNELS)
-    };
-    Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
 }
 
 pub(in crate::inference::v4) struct Prediction {
@@ -190,16 +167,11 @@ pub(in crate::inference::v4) struct Prediction {
 }
 
 #[cfg(test)]
-#[derive(Debug, Default, Clone)]
-pub(in crate::inference::v4) struct Trace {
-    pub predictor_inputs: Vec<[usize; 2]>,
-    pub joint_inputs: Vec<[usize; 4]>,
-    pub prediction: Vec<f32>,
-    pub h: Vec<f32>,
-    pub c: Vec<f32>,
-    pub log_probs: Vec<f32>,
-}
+mod trace_tests;
+#[cfg(test)]
+pub(in crate::inference::v4) use trace_tests::Trace;
 
+#[derive(Default)]
 pub(in crate::inference::v4) struct Trajectory {
     pub tokens: Vec<V4Token>,
     #[cfg(test)]
@@ -208,21 +180,19 @@ pub(in crate::inference::v4) struct Trajectory {
 
 fn predictor(
     session: &dyn RuntimeSession,
-    label: usize,
-    h: &[f32],
-    c: &[f32],
+    state: &GreedyState,
     cancel: Option<&AtomicBool>,
 ) -> Result<Prediction, GigasttError> {
-    let label = i64::try_from(label).map_err(|err| inference_error(err.into()))?;
+    let label = i64::try_from(state.label).map_err(|err| inference_error(err.into()))?;
     let inputs = [
         i64_tensor(&[1, 1], vec![label])?,
-        f32_tensor(&[1, 1, HIDDEN], h.to_vec())?,
-        f32_tensor(&[1, 1, HIDDEN], c.to_vec())?,
+        f32_tensor(&[1, 1, HIDDEN], state.h.clone())?,
+        f32_tensor(&[1, 1, HIDDEN], state.c.clone())?,
     ];
     let outputs = run_session(session, &inputs, cancel)?;
     let [pred, h, c]: [Tensor; 3] = outputs
         .try_into()
-        .map_err(|_| inference_error(anyhow::anyhow!("expected three v4 predictor outputs")))?;
+        .map_err(|_| inference_error(anyhow!("expected three v4 predictor outputs")))?;
     Ok(Prediction {
         values: f32_output(pred, &[1, 1, HIDDEN], "v4 prediction").map_err(inference_error)?,
         h: f32_output(h, &[1, 1, HIDDEN], "v4 predictor hidden state").map_err(inference_error)?,
@@ -250,14 +220,18 @@ pub(in crate::inference::v4) struct GreedyState {
     pub(in crate::inference::v4) prediction: Option<Prediction>,
     pub(in crate::inference::v4) frame_offset: usize,
 }
-impl Default for GreedyState {
-    fn default() -> Self {
-        // Fresh author prediction uses a zero embedding. The exact qualified
-        // ONNX decoder's blank embedding row is zero.
-        Self::new(BLANK)
-    }
-}
 impl GreedyState {
+    fn commit(&mut self, token: usize) -> Result<(), GigasttError> {
+        self.label = token;
+        let Some(prediction) = self.prediction.take() else {
+            return Err(inference_error(anyhow!("missing v4 committed prediction")));
+        };
+        self.h = prediction.h;
+        self.c = prediction.c;
+        Ok(())
+    }
+
+    // The qualified predictor has a zero embedding at the blank label.
     pub(in crate::inference::v4) fn new(blank: usize) -> Self {
         Self {
             label: blank,
@@ -269,173 +243,141 @@ impl GreedyState {
     }
 }
 
-pub(in crate::inference::v4) fn greedy(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    greedy_block(predict, join, encoded, &mut GreedyState::default(), cancel)
+pub(in crate::inference::v4) struct Rnnt<'a> {
+    pub predict: &'a dyn RuntimeSession,
+    pub join: &'a dyn RuntimeSession,
+    pub multilingual: Option<TranscriptStyle>,
 }
 
-pub(super) fn greedy_multilingual(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    style: crate::model::TranscriptStyle,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    use crate::model::TranscriptStyle;
-    match style {
-        TranscriptStyle::Raw => {
-            greedy_profile::<2027, 3>(predict, join, encoded, &mut GreedyState::new(2026), cancel)
-        }
-        TranscriptStyle::E2e => {
-            greedy_profile::<4027, 3>(predict, join, encoded, &mut GreedyState::new(4026), cancel)
+impl Rnnt<'_> {
+    pub(super) fn run(
+        &self,
+        encoded: &Encoded,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Trajectory, GigasttError> {
+        let blank = self
+            .multilingual
+            .map_or(BLANK, |style| multilingual_v2_abi(style).blank_id);
+        self.block(encoded, &mut GreedyState::new(blank), cancel)
+    }
+
+    pub(in crate::inference::v4) fn block(
+        &self,
+        encoded: &Encoded,
+        state: &mut GreedyState,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Trajectory, GigasttError> {
+        let block = BlockScorer {
+            head: self,
+            encoded,
+            cancel,
+            predictor_calls: 0,
+            joint_calls: 0,
+            output: Trajectory::default(),
+        };
+        match self.multilingual {
+            None => greedy_profile::<CLASSES, MAX_SYMBOLS>(block, state),
+            Some(TranscriptStyle::Raw) => greedy_profile::<2027, 3>(block, state),
+            Some(TranscriptStyle::E2e) => greedy_profile::<4027, 3>(block, state),
         }
     }
 }
 
-pub(in crate::inference::v4) fn greedy_multilingual_block(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    style: crate::model::TranscriptStyle,
-    state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    match style {
-        crate::model::TranscriptStyle::Raw => {
-            greedy_profile::<2027, 3>(predict, join, encoded, state, cancel)
+// Call limits reset for each block. The prediction cache lives in GreedyState.
+struct BlockScorer<'a> {
+    head: &'a Rnnt<'a>,
+    cancel: Option<&'a AtomicBool>,
+    encoded: &'a Encoded,
+    predictor_calls: usize,
+    joint_calls: usize,
+    output: Trajectory,
+}
+
+impl BlockScorer<'_> {
+    fn scores<const CLASSES: usize>(
+        &mut self,
+        state: &mut GreedyState,
+        pos: usize,
+        cap: usize,
+    ) -> Result<Vec<f32>, GigasttError> {
+        check_cancel(self.cancel)?;
+        let prediction = if let Some(cached) = &state.prediction {
+            cached
+        } else {
+            if self.predictor_calls >= cap {
+                return Err(inference_error(anyhow!("v4 predictor call cap exceeded")));
+            }
+            let p = predictor(self.head.predict, state, self.cancel)?;
+            self.predictor_calls += 1;
+            #[cfg(test)]
+            self.output.trace.predict(state.label, pos, &p);
+            state.prediction.insert(p)
+        };
+        if self.joint_calls >= cap {
+            return Err(inference_error(anyhow!("v4 joiner call cap exceeded")));
         }
-        crate::model::TranscriptStyle::E2e => {
-            greedy_profile::<4027, 3>(predict, join, encoded, state, cancel)
-        }
+        let window = self.encoded.window(pos)?;
+        let input = f32_tensor(&[1, HIDDEN, 1], prediction.values.clone())?;
+        let outputs = run_session(self.head.join, &[window, input], self.cancel)?;
+        self.joint_calls += 1;
+        let [joint]: [Tensor; 1] = outputs
+            .try_into()
+            .map_err(|_| inference_error(anyhow!("expected one v4 joiner output")))?;
+        f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax").map_err(inference_error)
     }
 }
 
-pub(in crate::inference::v4) fn greedy_block(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
-    state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
-) -> Result<Trajectory, GigasttError> {
-    greedy_profile::<CLASSES, MAX_SYMBOLS>(predict, join, encoded, state, cancel)
+fn first_nonblank<const N: usize>(rows: &[[f32; N]]) -> AnyResult<Option<(usize, usize, f64)>> {
+    for (delta, row) in rows.iter().enumerate() {
+        let token = argmax_first(row);
+        if token != N - 1 {
+            let confidence = f64::from(row[token]).exp();
+            ensure!(
+                (0.0..=1.0).contains(&confidence),
+                "invalid selected v4 log-softmax confidence"
+            );
+            return Ok(Some((delta, token, confidence)));
+        }
+    }
+    Ok(None)
 }
 
 fn greedy_profile<const CLASSES: usize, const MAX_SYMBOLS: usize>(
-    predict: &dyn RuntimeSession,
-    join: &dyn RuntimeSession,
-    encoded: &Encoded,
+    mut block: BlockScorer<'_>,
     state: &mut GreedyState,
-    cancel: Option<&AtomicBool>,
 ) -> Result<Trajectory, GigasttError> {
-    let blank = CLASSES - 1;
-    let cap = encoded.valid * (MAX_SYMBOLS + 1);
+    let cap = block.encoded.valid * (MAX_SYMBOLS + 1);
     let mut pos = 0;
     let mut repeat = 0;
-    // Per-block counters; recurrent state, cached prediction and absolute offset remain session owned.
-    let GreedyState {
-        label,
-        h,
-        c,
-        prediction,
-        frame_offset,
-    } = state;
-    let mut tokens = Vec::new();
-    let mut predictor_calls = 0;
-    let mut joint_calls = 0;
-    #[cfg(test)]
-    let mut trace = Trace::default();
-    while pos < encoded.valid {
-        check_cancel(cancel)?;
-        if prediction.is_none() {
-            if predictor_calls >= cap {
-                return Err(inference_error(anyhow::anyhow!(
-                    "v4 predictor call cap exceeded"
-                )));
-            }
-            let p = predictor(predict, *label, h, c, cancel)?;
-            predictor_calls += 1;
-            #[cfg(test)]
-            {
-                trace.predictor_inputs.push([*label, pos]);
-                trace.prediction.extend_from_slice(&p.values);
-                trace.h.extend_from_slice(&p.h);
-                trace.c.extend_from_slice(&p.c);
-            }
-            *prediction = Some(p);
-        }
-        if joint_calls >= cap {
-            return Err(inference_error(anyhow::anyhow!(
-                "v4 joiner call cap exceeded"
-            )));
-        }
-        let p = prediction
-            .as_ref()
-            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 cached prediction")))?;
-        let inputs = [
-            encoded.window(pos)?,
-            f32_tensor(&[1, HIDDEN, 1], p.values.clone())?,
-        ];
-        let outputs = run_session(join, &inputs, cancel)?;
-        joint_calls += 1;
-        let [joint]: [Tensor; 1] = outputs
-            .try_into()
-            .map_err(|_| inference_error(anyhow::anyhow!("expected one v4 joiner output")))?;
-        let logp = f32_output(joint, &[1, WINDOW, 1, CLASSES], "v4 log-softmax")
-            .map_err(inference_error)?;
-        let count = WINDOW.min(encoded.valid - pos);
+    while pos < block.encoded.valid {
+        let logp = block.scores::<CLASSES>(state, pos, cap)?;
+        let count = WINDOW.min(block.encoded.valid - pos);
         #[cfg(test)]
-        {
-            trace.joint_inputs.push([pos, *label, repeat, count]);
-            trace.log_probs.extend_from_slice(&logp);
-        }
-        let nonblank = logp
-            .as_chunks::<CLASSES>()
-            .0
-            .iter()
-            .take(count)
-            .enumerate()
-            .find_map(|(delta, row)| {
-                let token = argmax_first(row);
-                (token != blank).then_some((delta, token, row[token]))
-            });
-        let Some((delta, token, selected)) = nonblank else {
+        block
+            .output
+            .trace
+            .join([pos, state.label, repeat, count], &logp);
+        let rows = &logp.as_chunks::<CLASSES>().0[..count];
+        let Some((delta, token, confidence)) = first_nonblank(rows).map_err(inference_error)?
+        else {
             pos += count;
             repeat = 0;
             continue;
         };
         pos += delta;
         repeat = if delta == 0 { repeat + 1 } else { 1 };
-        let confidence = f64::from(selected).exp();
-        if !(0.0..=1.0).contains(&confidence) {
-            return Err(inference_error(anyhow::anyhow!(
-                "invalid selected v4 log-softmax confidence"
-            )));
-        }
-        tokens.push(V4Token {
+        block.output.tokens.push(V4Token {
             id: token,
-            frame: *frame_offset + pos,
+            frame: state.frame_offset + pos,
             confidence,
         });
-        *label = token;
-        let p = prediction
-            .take()
-            .ok_or_else(|| inference_error(anyhow::anyhow!("missing v4 committed prediction")))?;
-        *h = p.h;
-        *c = p.c;
+        state.commit(token)?;
         if repeat >= MAX_SYMBOLS {
             pos += 1;
             repeat = 0;
         }
     }
-    check_cancel(cancel)?;
-    *frame_offset += encoded.valid;
-    Ok(Trajectory {
-        tokens,
-        #[cfg(test)]
-        trace,
-    })
+    check_cancel(block.cancel)?;
+    state.frame_offset += block.encoded.valid;
+    Ok(block.output)
 }

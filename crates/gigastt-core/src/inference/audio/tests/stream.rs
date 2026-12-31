@@ -1,160 +1,13 @@
+//! Streaming decode equivalence, channel selection and preparation.
 use super::*;
 #[cfg(feature = "file-decode")]
 use bytes::Bytes;
 
-// --- streaming resample equivalence (whole-buffer reference) ---
-
-/// PCM16 samples of a committed 16 kHz mono WAV fixture, used as a real-signal
-/// input for the streaming-resample equivalence tests.
+mod channels;
 #[cfg(feature = "file-decode")]
-fn fixture_tone_pcm() -> Vec<i16> {
-    let wav = include_bytes!("../../../../tests/fixtures/telephony/tone_src.wav");
-    let data = crate::inference::audio::telephony::find_riff_chunk(wav, b"data")
-        .expect("fixture data chunk");
-    data.as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| i16::from_le_bytes(*b))
-        .collect()
-}
-
-/// Linear sine sweep, PCM16. Sweeping across the whole band is the adversarial
-/// case for a resampler seam: any FIR-history reset shows up as a spike.
+mod resampling;
 #[cfg(feature = "file-decode")]
-fn sweep_pcm(rate: u32, seconds: f32) -> Vec<i16> {
-    let n = (rate as f32 * seconds) as usize;
-    (0..n)
-        .map(|i| {
-            let t = i as f32 / rate as f32;
-            let f = 50.0 + (0.45 * rate as f32 - 50.0) * (t / seconds);
-            (0.8 * (std::f32::consts::PI * f * t).sin() * 32000.0) as i16
-        })
-        .collect()
-}
-
-/// Pure tone, PCM16, with the phase accumulated in f64 so the *input* carries
-/// no drift of its own. Where `sweep_pcm` probes chunk seams, a single tone
-/// probes long-run phase accumulation: it has an analytic ground truth, so each
-/// path can be scored against the truth instead of only against the other one.
-/// `freq` is chosen to complete a whole number of cycles per 16 kHz analysis
-/// window, which makes the phase estimate below leakage-free.
-#[cfg(feature = "file-decode")]
-fn tone_pcm(rate: u32, seconds: f64, freq: f64) -> Vec<i16> {
-    let n = (f64::from(rate) * seconds) as usize;
-    (0..n)
-        .map(|i| {
-            let t = i as f64 / f64::from(rate);
-            (0.8 * (std::f64::consts::TAU * freq * t).sin() * 32000.0) as i16
-        })
-        .collect()
-}
-
-/// Largest deviation, across one-second windows, of the measured phase of
-/// `freq` from the phase of the first window. A resampler whose fractional read
-/// position accumulates error stretches time slightly, which shows up here as a
-/// phase that walks away from where it started.
-#[cfg(feature = "file-decode")]
-fn max_phase_drift_16k(samples: &[f32], freq: f64) -> f64 {
-    const WINDOW: usize = 16_000;
-    let phase_of = |start: usize| {
-        let mut re = 0.0f64;
-        let mut im = 0.0f64;
-        for (i, &v) in samples[start..start + WINDOW].iter().enumerate() {
-            let w = std::f64::consts::TAU * freq * ((start + i) as f64 / 16_000.0);
-            re += f64::from(v) * w.cos();
-            im += f64::from(v) * w.sin();
-        }
-        im.atan2(re)
-    };
-    let first = phase_of(0);
-    let mut worst = 0.0f64;
-    for w in 0..samples.len() / WINDOW {
-        let mut d = phase_of(w * WINDOW) - first;
-        // Wrap into (-pi, pi] so a drift that crosses a cycle stays comparable.
-        d -= std::f64::consts::TAU * (d / std::f64::consts::TAU).round();
-        worst = worst.max(d.abs());
-    }
-    worst
-}
-
-/// Signal-to-error ratio, in dB, of `candidate` measured against `reference`.
-#[cfg(feature = "file-decode")]
-fn signal_to_error_db(reference: &[f32], candidate: &[f32]) -> f64 {
-    let mut err = 0.0f64;
-    let mut sig = 0.0f64;
-    for (&r, &c) in reference.iter().zip(candidate) {
-        let d = f64::from(r) - f64::from(c);
-        err += d * d;
-        sig += f64::from(r) * f64::from(r);
-    }
-    if err == 0.0 {
-        return f64::INFINITY;
-    }
-    10.0 * (sig / err).log10()
-}
-
-/// Assert the streaming path agrees with a whole-buffer `resample()` of the
-/// same decoded signal: same length within one sample, max per-sample delta
-/// below 1e-4.
-#[cfg(feature = "file-decode")]
-fn assert_matches_whole_buffer(streamed: &[f32], reference: &[f32], what: &str) {
-    let len_diff = streamed.len().abs_diff(reference.len());
-    assert!(
-        len_diff <= 1,
-        "{what}: length diverged, streaming {} vs whole-buffer {}",
-        streamed.len(),
-        reference.len()
-    );
-    let cmp = streamed.len().min(reference.len());
-    assert!(cmp > 0, "{what}: nothing to compare");
-    let mut max_diff = 0.0f32;
-    let mut max_at = 0usize;
-    for i in 0..cmp {
-        let d = (streamed[i] - reference[i]).abs();
-        if d > max_diff {
-            max_diff = d;
-            max_at = i;
-        }
-    }
-    assert!(
-        max_diff <= 1e-4,
-        "{what}: max |streaming - whole-buffer| = {max_diff} at sample {max_at}"
-    );
-}
-
-/// Decoding the same PCM twice — once with a 16 kHz header (passthrough, so
-/// the result is exactly what the decoder produced) and once with a `rate`
-/// header (the streaming resample path) — must agree with running the
-/// passthrough result through the whole-buffer `resample()`.
-#[cfg(feature = "file-decode")]
-fn check_mono_equivalence(pcm: &[i16], rate: u32, what: &str) {
-    let at_source = decode_audio_bytes(&make_wav_bytes(pcm, 16000)).unwrap();
-    let reference = resample(&at_source, SampleRate(rate), SampleRate(16000)).unwrap();
-    let streamed = decode_audio_bytes(&make_wav_bytes(pcm, rate)).unwrap();
-    assert_matches_whole_buffer(&streamed, &reference, what);
-}
-
-#[cfg(feature = "file-decode")]
-fn check_stereo_equivalence(left: &[i16], right: &[i16], rate: u32, what: &str) {
-    // Mono-mix path.
-    let mixed_at_source = decode_audio_bytes(&make_stereo_wav_bytes(left, right, 16000)).unwrap();
-    let mixed_reference = resample(&mixed_at_source, SampleRate(rate), SampleRate(16000)).unwrap();
-    let mixed_streamed = decode_audio_bytes(&make_stereo_wav_bytes(left, right, rate)).unwrap();
-    assert_matches_whole_buffer(&mixed_streamed, &mixed_reference, &format!("{what} mixed"));
-
-    // Split-channel path.
-    let split_at_source =
-        decode_audio_bytes_shared_channels(Bytes::from(make_stereo_wav_bytes(left, right, 16000)))
-            .unwrap();
-    let split_streamed =
-        decode_audio_bytes_shared_channels(Bytes::from(make_stereo_wav_bytes(left, right, rate)))
-            .unwrap();
-    assert_eq!(split_streamed.len(), split_at_source.len());
-    for (c, (streamed, source)) in split_streamed.iter().zip(&split_at_source).enumerate() {
-        let reference = resample(source, SampleRate(rate), SampleRate(16000)).unwrap();
-        assert_matches_whole_buffer(streamed, &reference, &format!("{what} channel {c}"));
-    }
-}
+use resampling::*;
 
 #[cfg(feature = "file-decode")]
 #[test]
@@ -190,80 +43,12 @@ fn test_streaming_decode_matches_whole_buffer_resample_stereo_44k1() {
     check_stereo_equivalence(&left, &right, 44_100, "44.1k sweep stereo");
 }
 
-/// Long-input gate for the staged resample at a NON-INTEGER ratio.
-///
-/// The fixtures above hold both paths to 1e-4 per sample, but they are 2.5 s
-/// long and that tolerance is only reachable at that scale. rubato carries its
-/// fractional read position in a single f64 that runs monotonically for the
-/// whole of one `process` call (`idx += 1/ratio` per output sample) and takes
-/// the sub-sample offset as `idx * 256 - floor(idx * 256)`, so the resolution
-/// of that offset halves every time `idx` doubles. One whole-buffer call over
-/// 300 s of 44.1 kHz audio drives `idx` to 13.2 million, where the offset is
-/// quantised to ~1e-6; the staged path restarts `idx` near zero on every flush
-/// and holds ~1e-9. The two therefore separate as the input grows, and past
-/// ~300 s the gap is over the 1e-4 per-sample bound the short fixtures use —
-/// this case measures 1.2e-4, which is why it is scored on the error-to-signal
-/// ratio instead. Sweeping the duration over the same comparison gives max
-/// per-sample deltas of 6.7e-7 at 30 s, 1.2e-5 at 120 s, 1.3e-4 at 300 s and
-/// 4.1e-4 at 600 s.
-///
-/// What separates is the *reference*, not the path under test. Against the
-/// analytic tone the staged path's phase is flat with duration (9.2e-5 rad at
-/// 30 s, 9.3e-5 rad at 600 s) while the whole-buffer path's walks (9.3e-5 rad
-/// at 30 s, 4.2e-4 rad at 600 s); this case measures 8.4e-5 rad staged against
-/// 2.4e-4 rad whole-buffer. Asserting the ordering pins that direction: a plain
-/// delta cannot say which side moved, but this fails if the staged path ever
-/// becomes the one that drifts. Integer ratios are exempt from all of it —
-/// `1/ratio` is exact in f64 at 48/32/8 kHz, so those stay bit-identical at any
-/// length and keep the strict per-sample gate.
-///
-/// Costs ~50 s in a debug build, which is why one duration is covered rather
-/// than a sweep; 300 s is the shortest that reaches the regime. That cost is
-/// also why it is `#[ignore]`d: PR CI runs `cargo test --workspace --lib` and
-/// stays fast, while the main-push lane runs this by name.
 #[cfg(feature = "file-decode")]
 #[test]
 #[ignore = "~50 s in debug; long-duration numeric gate, run on main push"]
 #[cfg_attr(miri, ignore = "rubato sinc resampler is too slow under Miri")]
 fn test_streaming_decode_long_44k1_input_holds_phase_better_than_whole_buffer() {
-    // A whole number of cycles per one-second analysis window, so the phase
-    // estimate sees no spectral leakage.
-    const FREQ: f64 = 1_000.0;
-    let pcm = tone_pcm(44_100, 300.0, FREQ);
-
-    let at_source = decode_audio_bytes(&make_wav_bytes(&pcm, 16000)).unwrap();
-    let reference = resample(&at_source, SampleRate(44_100), SampleRate(16000)).unwrap();
-    let streamed = decode_audio_bytes(&make_wav_bytes(&pcm, 44_100)).unwrap();
-
-    // Length stays exact: the divergence is sub-sample phase, never a dropped
-    // or duplicated frame at a flush boundary.
-    assert_eq!(
-        streamed.len(),
-        reference.len(),
-        "long 44.1k input: length diverged"
-    );
-
-    // Error-to-signal floor for non-integer ratios at this length, in place of
-    // the per-sample tolerance the short fixtures use.
-    let snr = signal_to_error_db(&reference, &streamed);
-    assert!(
-        snr >= 70.0,
-        "long 44.1k input: streaming vs whole-buffer SNR {snr:.1} dB below the 70 dB floor"
-    );
-
-    let streamed_drift = max_phase_drift_16k(&streamed, FREQ);
-    let reference_drift = max_phase_drift_16k(&reference, FREQ);
-    assert!(
-        streamed_drift <= reference_drift,
-        "long 44.1k input: staged path drifted {streamed_drift:.3e} rad, \
-         more than the whole-buffer reference's {reference_drift:.3e} rad"
-    );
-    // Absolute floor as well, so the ordering assertion cannot be satisfied by
-    // both paths degrading together.
-    assert!(
-        streamed_drift <= 2e-4,
-        "long 44.1k input: staged path phase drift {streamed_drift:.3e} rad exceeds 2e-4"
-    );
+    check_long_tone();
 }
 
 #[cfg(feature = "file-decode")]
@@ -288,44 +73,7 @@ fn test_streaming_decode_matches_whole_buffer_resample_fixture() {
 #[cfg(feature = "file-decode")]
 #[test]
 fn test_streaming_decode_16k_input_is_bit_identical() {
-    // A 16 kHz source must never reach the resampler: every sample stays the
-    // raw PCM16 conversion and the frame count is preserved exactly.
-    // The fixture is a few seconds; Miri checks the same identity on a short
-    // tone so the nightly job still finishes.
-    let pcm = if cfg!(miri) {
-        (0..2_000)
-            .map(|i| ((i as f32 * 0.02).sin() * 8000.0) as i16)
-            .collect()
-    } else {
-        fixture_tone_pcm()
-    };
-    let mono = decode_audio_bytes(&make_wav_bytes(&pcm, 16000)).unwrap();
-    assert_eq!(mono.len(), pcm.len());
-    for (i, (&raw, &got)) in pcm.iter().zip(&mono).enumerate() {
-        let expected = f32::from(raw) / 32768.0;
-        assert_eq!(
-            got.to_bits(),
-            expected.to_bits(),
-            "sample {i} was filtered: {got} vs {expected}"
-        );
-    }
-
-    let right: Vec<i16> = pcm.iter().rev().copied().collect();
-    let channels =
-        decode_audio_bytes_shared_channels(Bytes::from(make_stereo_wav_bytes(&pcm, &right, 16000)))
-            .unwrap();
-    assert_eq!(channels.len(), 2);
-    for (c, raw) in [&pcm, &right].iter().enumerate() {
-        assert_eq!(channels[c].len(), raw.len());
-        for (i, (&r, &got)) in raw.iter().zip(&channels[c]).enumerate() {
-            let expected = f32::from(r) / 32768.0;
-            assert_eq!(
-                got.to_bits(),
-                expected.to_bits(),
-                "channel {c} sample {i} was filtered: {got} vs {expected}"
-            );
-        }
-    }
+    check_pcm16_passthrough();
 }
 
 #[cfg(feature = "file-decode")]
@@ -354,8 +102,6 @@ fn test_telephony_raw_streaming_matches_whole_buffer_resample() {
     assert_matches_whole_buffer(&streamed, &reference, "pcmu 8k");
 }
 
-// --- AudioChunks (fixed-size streaming decode) ---
-
 /// The chunk sequence must be exactly `slice.chunks(n)` over the flat decode —
 /// same samples, same boundaries — because the streaming recognizer's state
 /// depends on the chunk cadence, so any drift here would change a transcript.
@@ -370,25 +116,24 @@ fn test_audio_chunks_match_flat_decode_chunked() {
         &[1, 999, 16_000, 16_001, 48_000, 120_000]
     };
     for &n in lengths {
-        for &chunk in &[16_000usize, 640, 7_000] {
-            let src: Vec<f32> = (0..n)
-                .map(|i| 0.4 * ((i as f32) * 0.017).sin() + 0.2 * ((i as f32) * 0.0031).sin())
-                .collect();
-            let wav = bytes::Bytes::from(encode_wav_pcm16(&src, 16000));
-            let flat = decode_audio_bytes(&wav).expect("flat decode");
-
-            let mut chunks = AudioChunks::from_bytes(wav, chunk, None).expect("open chunks");
-            let mut got: Vec<Vec<f32>> = Vec::new();
-            while let Some(c) = chunks.next_chunk().expect("chunk") {
-                got.push(c.to_vec());
+        let src: Vec<f32> = (0..n)
+            .map(|i| 0.4 * ((i as f32) * 0.017).sin() + 0.2 * ((i as f32) * 0.0031).sin())
+            .collect();
+        let wav = Bytes::from(encode_wav_pcm16(&src, 16000));
+        let flat = decode_audio_bytes(&wav).expect("flat decode");
+        for chunk in [16_000, 640, 7_000] {
+            let mut chunks =
+                AudioChunks::from_bytes(wav.clone(), chunk, None).expect("open chunks");
+            for want in flat.chunks(chunk) {
+                assert_eq!(
+                    chunks.next_chunk().unwrap(),
+                    Some(want),
+                    "n={n} chunk={chunk}"
+                );
             }
-            let want: Vec<Vec<f32>> = flat.chunks(chunk).map(<[f32]>::to_vec).collect();
-            assert_eq!(got, want, "n={n} chunk={chunk}");
-            assert_eq!(
-                chunks.total_16k_samples(),
-                flat.len(),
-                "n={n} chunk={chunk}"
-            );
+            assert!(chunks.next_chunk().unwrap().is_none());
+            let total = chunks.total_16k_samples();
+            assert_eq!(total, flat.len(), "n={n} chunk={chunk}");
         }
     }
 }
@@ -430,8 +175,6 @@ fn test_audio_chunks_honour_max_audio_secs() {
     );
 }
 
-// --- Streaming dual-mono detection ---
-
 /// The streaming detector must agree with the batch pair
 /// (`normalized_correlation` behind `is_dual_mono`) on both the value and, more
 /// importantly, the *verdict*: it decides whether `channels=split` transcribes
@@ -449,60 +192,25 @@ fn test_dual_mono_detector_matches_batch_correlation() {
         .map(|i| 0.5 * ((i as f32) * 0.031 + 1.7).sin() - 0.3 * ((i as f32) * 0.0021).cos())
         .collect();
 
-    let cases: Vec<(&str, Vec<f32>, Vec<f32>)> = vec![
-        // Identical: the PBX-recorded-the-mix case the check exists for.
-        ("identical", base.clone(), base.clone()),
-        // Same content, slightly attenuated — still dual-mono.
-        (
-            "attenuated",
-            base.clone(),
-            base.iter().map(|v| v * 0.85).collect(),
-        ),
-        // Same content plus a small amount of the other — near the threshold.
-        (
-            "mostly-same",
-            base.clone(),
-            base.iter()
-                .zip(&other)
-                .map(|(l, r)| l * 0.9 + r * 0.1)
-                .collect(),
-        ),
-        // Genuine stereo: two different sources.
-        ("independent", base.clone(), other.clone()),
-        // Phase-inverted: strongly anti-correlated, must not read as dual-mono.
-        ("inverted", base.clone(), base.iter().map(|v| -v).collect()),
-        // One channel silent.
-        ("right-silent", base.clone(), vec![0.0; n]),
-        // Both silent.
-        ("both-silent", vec![0.0; n], vec![0.0; n]),
-        // DC offset on both: the case naive power sums would lose.
-        (
-            "dc-offset",
-            base.iter().map(|v| v + 0.7).collect(),
-            base.iter().map(|v| v + 0.7).collect(),
-        ),
-    ];
-
-    for (label, left, right) in cases {
-        let batch = crate::inference::audio::decode::normalized_correlation_for_test(&left, &right);
-        // Feed in irregular blocks so the recurrence is exercised across pushes.
-        let mut det = DualMonoDetector::new();
-        let mut i = 0;
-        let mut step = 1;
-        while i < left.len() {
-            let end = (i + step).min(left.len());
-            det.push(&left[i..end], &right[i..end]);
-            i = end;
-            step = step % 1_237 + 1;
-        }
-        assert!(
-            (det.correlation() - batch).abs() < 1e-6,
-            "{label}: streaming {} vs batch {batch}",
-            det.correlation()
-        );
-        let want = is_dual_mono(&[left, right]);
-        assert_eq!(det.is_dual_mono(), want, "{label}: verdict diverged");
+    let attenuated = base.iter().map(|v| v * 0.85).collect();
+    let near_threshold = base
+        .iter()
+        .zip(&other)
+        .map(|(l, r)| l * 0.9 + r * 0.1)
+        .collect();
+    let offset: Vec<_> = base.iter().map(|v| v + 0.7).collect();
+    for (label, right) in [
+        ("identical", base.clone()),
+        ("attenuated", attenuated),
+        ("mostly-same", near_threshold),
+        ("independent", other),
+        ("inverted", base.iter().map(|v| -v).collect()),
+        ("right-silent", vec![0.; n]),
+    ] {
+        channels::check_dual_mono(label, base.clone(), right);
     }
+    channels::check_dual_mono("both-silent", vec![0.; n], vec![0.; n]);
+    channels::check_dual_mono("dc-offset", offset.clone(), offset);
 }
 
 #[test]
@@ -528,34 +236,8 @@ fn test_dual_mono_detector_uses_the_overlap_only() {
     assert!((det.correlation() - batch).abs() < 1e-9);
 }
 
-// --- One-pass channel scan (channels=split decision) ---
-
-/// Two-channel PCM16 WAV with the given channels.
 #[cfg(feature = "file-decode")]
-pub(super) fn stereo_wav(left: &[f32], right: &[f32], rate: u32) -> bytes::Bytes {
-    let frames = left.len().min(right.len());
-    let data_bytes = (frames * 4) as u32;
-    let mut w = Vec::with_capacity(44 + data_bytes as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    w.extend_from_slice(b"WAVE");
-    w.extend_from_slice(b"fmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&rate.to_le_bytes());
-    w.extend_from_slice(&(rate * 4).to_le_bytes());
-    w.extend_from_slice(&4u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&data_bytes.to_le_bytes());
-    let q = |s: f32| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-    for i in 0..frames {
-        w.extend_from_slice(&q(left[i]).to_le_bytes());
-        w.extend_from_slice(&q(right[i]).to_le_bytes());
-    }
-    bytes::Bytes::from(w)
-}
+pub(in crate::inference::audio) use channels::stereo_wav;
 
 /// The scan replaces "decode every channel of the whole file, then correlate".
 /// Its verdict picks between transcribing two speakers and mixing to mono, so
@@ -580,25 +262,13 @@ fn test_scan_channels_matches_batch_dual_mono_verdict() {
             .map(|i| 0.45 * ((i as f32) * 0.029 + 0.9).sin())
             .collect();
 
-        for (label, left, right) in [
-            ("identical", a.clone(), a.clone()),
-            ("attenuated", a.clone(), a.iter().map(|v| v * 0.8).collect()),
-            ("stereo", a.clone(), b.clone()),
+        let attenuated: Vec<_> = a.iter().map(|v| v * 0.8).collect();
+        for (label, right) in [
+            ("identical", &a),
+            ("attenuated", &attenuated),
+            ("stereo", &b),
         ] {
-            let wav = stereo_wav(&left, &right, rate);
-            let batch = decode_audio_bytes_shared_channels(wav.clone()).expect("batch");
-            let want = is_dual_mono(&batch);
-            let scan = scan_channels(wav, None).expect("scan");
-            assert_eq!(scan.channels, 2, "{label} @{rate}");
-            assert_eq!(
-                scan.dual_mono, want,
-                "{label} @{rate}: scan verdict diverged from batch"
-            );
-            assert_eq!(
-                scan.mono_fallback_reason().is_some(),
-                want,
-                "{label} @{rate}"
-            );
+            channels::check_scan(label, &a, right, rate);
         }
     }
 }
@@ -639,63 +309,7 @@ fn test_channel_scan_fallback_reasons() {
 #[test]
 #[ignore = "manual container decode benchmark; requires an explicit fixture"]
 fn benchmark_split_channel_decode() {
-    use super::super::stream::{FileWindows, PcmWindows, WindowSpec};
-    let Ok(path) = std::env::var("GIGASTT_STEREO_BENCH_FILE") else {
-        eprintln!("Skipping manual container benchmark: set GIGASTT_STEREO_BENCH_FILE");
-        return;
-    };
-    let vad = std::env::var("GIGASTT_STEREO_BENCH_VAD").expect("VAD mode required") == "1";
-    let body = bytes::Bytes::from(std::fs::read(&path).expect("read fixture"));
-    let started = std::time::Instant::now();
-    let reuse = std::env::var("GIGASTT_STEREO_BENCH_REUSE").is_ok_and(|value| value == "1");
-    let mut retained = None;
-    super::super::opus::CHANNEL_DECODE_PASSES.with(|count| count.set(0));
-    let scan = if reuse {
-        assert!(vad, "retained preparation is only for VAD");
-        let prepared = prepare_channels_for_vad(body.clone(), None).expect("prepare");
-        retained = prepared.decoded;
-        prepared.scan
-    } else {
-        scan_channels(body.clone(), None).expect("scan")
-    };
-    let scanned = started.elapsed();
-    let mut samples = 0;
-    if scan.mono_fallback_reason().is_some() {
-        // Measure container decoding only; VAD inference and its speech-window buffer
-        // are excluded. Its raw source uses this same two-second pull geometry.
-        let mut source = AudioChunks::from_bytes(body, 32_000, None).expect("mono source");
-        while let Some(chunk) = source.next_chunk().expect("mono chunk") {
-            samples += chunk.len();
-        }
-    } else if vad {
-        samples = retained
-            .unwrap_or_else(|| decode_audio_bytes_shared_channels(body).expect("channel decode"))
-            .iter()
-            .map(Vec::len)
-            .sum();
-    } else {
-        for channel in 0..scan.channels {
-            let mut source = FileWindows::from_bytes_channel(
-                body.clone(),
-                WindowSpec::new(480_000, 384_000, 32_000),
-                None,
-                channel,
-            )
-            .expect("channel source");
-            while let Some(window) = source.next_window().expect("channel window") {
-                std::hint::black_box(window.samples);
-            }
-            samples += source.total_16k_samples();
-        }
-    }
-    println!(
-        "vad={vad} channels={} dual_mono={} samples={samples} opus_whole_passes={} scan_ms={:.3} total_ms={:.3}",
-        scan.channels,
-        scan.dual_mono,
-        super::super::opus::CHANNEL_DECODE_PASSES.with(|count| count.get()),
-        scanned.as_secs_f64() * 1000.,
-        started.elapsed().as_secs_f64() * 1000.
-    );
+    channels::benchmark_decode();
 }
 
 #[cfg(feature = "file-decode")]

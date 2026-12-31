@@ -211,14 +211,7 @@ fn test_require_ane_tar_checksum_resolves_pinned_and_bails_unpinned() {
 #[cfg(feature = "net")]
 #[test]
 fn test_fetch_offline_models_script_pins_match_crate_constants() {
-    let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../scripts/packaging/fetch_offline_models.sh");
-    let script = std::fs::read_to_string(&script_path)
-        .expect("read fetch_offline_models.sh")
-        // Windows checkouts may use CRLF; join-continuations below match on `\n`.
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-
+    let script = offline_script();
     assert!(
         script.contains(PREQUANT_RELEASE_BASE),
         "script must fetch the model bundle from the release the crate pins ({PREQUANT_RELEASE_BASE})"
@@ -241,15 +234,7 @@ fn test_fetch_offline_models_script_pins_match_crate_constants() {
         assert!(parts.len() >= 6, "unparseable fetch line: {line}");
         let (dest, sha) = (parts[3], parts[5]);
         let file = dest.rsplit('/').next().expect("dest basename");
-        let expected = if file == ModelVariant::Rnnt.encoder_int8_file() {
-            ModelVariant::Rnnt.encoder_int8_checksum()
-        } else if let Some(c) = ModelVariant::Rnnt.checksum(file) {
-            c
-        } else if let Some((_, c)) = PUNCT_FILES.iter().find(|(f, _)| *f == file) {
-            c
-        } else {
-            panic!("script fetches {file}, which the crate has no pin for");
-        };
+        let expected = offline_checksum(file);
         assert_eq!(
             sha, expected,
             "SHA-256 pin drift for {file}: script says {sha}, crate says {expected}"
@@ -260,4 +245,28 @@ fn test_fetch_offline_models_script_pins_match_crate_constants() {
         checked >= 7,
         "expected the script to pin at least 7 files, parsed {checked}"
     );
+}
+
+#[cfg(feature = "net")]
+fn offline_checksum(file: &str) -> &'static str {
+    if file == ModelVariant::Rnnt.encoder_int8_file() {
+        ModelVariant::Rnnt.encoder_int8_checksum()
+    } else if let Some(c) = ModelVariant::Rnnt.checksum(file) {
+        c
+    } else if let Some((_, c)) = PUNCT_FILES.iter().find(|(f, _)| *f == file) {
+        c
+    } else {
+        panic!("script fetches {file}, which the crate has no pin for");
+    }
+}
+
+#[cfg(feature = "net")]
+fn offline_script() -> String {
+    let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/packaging/fetch_offline_models.sh");
+    std::fs::read_to_string(&script_path)
+        .expect("read fetch_offline_models.sh")
+        // Windows checkouts may use CRLF; join-continuations below match on `\n`.
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
 }

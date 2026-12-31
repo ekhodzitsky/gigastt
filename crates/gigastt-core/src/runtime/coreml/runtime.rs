@@ -25,14 +25,14 @@ use super::encoder_session::{AneEncoderSession, BucketModel, SharedModel};
 pub struct AneRuntime {
     ort: Box<dyn Runtime>,
     /// `bucket size -> compiled model`, shared across pool slots.
-    bucket_cache: Arc<Mutex<HashMap<usize, Arc<SharedModel>>>>,
+    bucket_cache: Mutex<HashMap<usize, Arc<SharedModel>>>,
 }
 
 impl AneRuntime {
     pub fn new(ort: Box<dyn Runtime>) -> Self {
         Self {
             ort,
-            bucket_cache: Arc::new(Mutex::new(HashMap::new())),
+            bucket_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -61,6 +61,37 @@ impl AneRuntime {
         cache.insert(bucket, Arc::clone(&shared));
         Ok(shared)
     }
+    fn load_buckets(&self, model_path: &Path) -> Result<Vec<BucketModel>, RuntimeError> {
+        let ane_dir = model_path
+            .parent()
+            .ok_or_else(|| RuntimeError::LoadFailed {
+                path: model_path.to_path_buf(),
+                message: "encoder model path has no parent directory".into(),
+            })?
+            .join("ane");
+        let available: Vec<_> = ANE_BUCKETS
+            .iter()
+            .copied()
+            .filter(|&b| ane_package_complete(&ane_dir.join(ane_package_dir_name(b))))
+            .collect();
+        if available.is_empty() {
+            return Err(RuntimeError::LoadFailed {
+                path: model_path.to_path_buf(),
+                message: format!(
+                    "ANE encoder packages not found in {}; run `gigastt download --ane` (or convert locally)",
+                    ane_dir.display()
+                ),
+            });
+        }
+        // Discover the complete set before compiling any package.
+        available
+            .into_iter()
+            .map(|size| {
+                let model = self.shared_bucket_model(&ane_dir, size)?;
+                Ok(BucketModel { size, model })
+            })
+            .collect()
+    }
 }
 
 impl Runtime for AneRuntime {
@@ -75,43 +106,7 @@ impl Runtime for AneRuntime {
             return self.ort.load_session(model_path, false);
         }
 
-        // The per-bucket `.mlpackage`s live in an `ane/` sibling of the ONNX
-        // encoder file (`<model_dir>/ane/gigaam_v3_encoder_<bucket>.mlpackage`).
-        let ane_dir =
-            model_path
-                .parent()
-                .map(|p| p.join("ane"))
-                .ok_or_else(|| RuntimeError::LoadFailed {
-                    path: model_path.to_path_buf(),
-                    message: "encoder model path has no parent directory".to_string(),
-                })?;
-
-        let available: Vec<usize> = ANE_BUCKETS
-            .iter()
-            .copied()
-            .filter(|&b| ane_package_complete(&ane_dir.join(ane_package_dir_name(b))))
-            .collect();
-
-        if available.is_empty() {
-            return Err(RuntimeError::LoadFailed {
-                path: model_path.to_path_buf(),
-                message: format!(
-                    "ANE encoder packages not found in {}; run `gigastt download --ane` (or convert locally)",
-                    ane_dir.display()
-                ),
-            });
-        }
-
-        // Compile (once) + share each present bucket on CPU_AND_NE, then build the
-        // ort encoder fallback for clips outside the fill-floor / bucket range.
-        let mut buckets = Vec::with_capacity(available.len());
-        for bucket in available {
-            let model = self.shared_bucket_model(&ane_dir, bucket)?;
-            buckets.push(BucketModel {
-                size: bucket,
-                model,
-            });
-        }
+        let buckets = self.load_buckets(model_path)?;
         let ort_fallback = self.ort.load_session(model_path, true)?;
         Ok(Box::new(AneEncoderSession::new(buckets, ort_fallback)))
     }

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::error::GigasttError;
 use crate::model::ModelVariant;
-#[allow(unused_imports)]
 use crate::runtime::factory::RuntimeFactory;
 use crate::runtime::production_factory_variant_with_cache;
 use crate::runtime::tensor::{Shape, TensorDataView};
@@ -26,7 +25,8 @@ use super::load_files::{
 use super::pool::{Pool, PoolError, PoolGuard, SessionPool, SessionTriplet};
 use super::sizing;
 use super::state::{
-    CommitPolicy, DecoderState, EndpointMode, FeatureExtractor, StreamingState, TranscriptAssembler,
+    CommitPolicy, DecoderState, EndpointMode, FeatureExtractor, StreamingState,
+    TranscriptAssembler, WordUpdate,
 };
 use super::token_format::{TokenFormatter, overlap_seconds, stitch_chunk_words_retained};
 use super::tokenizer::Tokenizer;
@@ -44,12 +44,6 @@ use super::{ENCODER_SUBSAMPLING, HOP_LENGTH, N_FFT, N_MELS, SECONDS_PER_FRAME, n
 #[cfg(feature = "diarization")]
 use super::diarization::{self, LazySpeakerEncoder};
 
-pub(crate) struct WordUpdate {
-    pub(crate) retained: usize,
-    pub(crate) words: Vec<WordInfo>,
-    pub(crate) channel: Option<usize>,
-}
-
 type PartialSink<'a> = &'a dyn Fn(WordUpdate);
 
 /// Cooperative-run hooks threaded through the decode call chain.
@@ -65,6 +59,18 @@ pub(crate) struct DecodeControls<'a> {
     pub(crate) on_progress: Option<&'a dyn Fn(u64)>,
     pub(crate) on_partial: Option<PartialSink<'a>>,
     pub(crate) file_zero_context: bool,
+}
+
+#[derive(Clone, Copy)]
+struct DecodeOptions<'a> {
+    overrides: &'a TranscribeOverrides,
+    hotwords: Option<&'a HotwordOverride>,
+    ctl: DecodeControls<'a>,
+}
+
+struct Postprocess {
+    itn: bool,
+    punctuation: bool,
 }
 
 impl DecodeControls<'_> {
@@ -223,9 +229,15 @@ mod channels;
 mod config;
 mod file_stream;
 mod infer;
+use infer::InferenceWindow;
 #[cfg(test)]
+#[path = "tests/live_probe/mod.rs"]
 mod live_probe;
 mod load;
+#[cfg(any(test, feature = "__internals"))]
+pub(crate) use load::LoadOptions;
+#[cfg(test)]
+pub(crate) use load::LoadedParts;
 mod speech_admission;
 mod stream;
 #[cfg(test)]

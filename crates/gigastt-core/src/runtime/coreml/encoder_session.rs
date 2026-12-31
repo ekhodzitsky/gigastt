@@ -15,7 +15,7 @@ use objc2_core_ml::MLModel;
 use crate::runtime::{
     error::RuntimeError,
     session::RuntimeSession,
-    tensor::{Shape, Tensor, TensorData, TensorView},
+    tensor::{Shape, Tensor, TensorData},
 };
 
 use super::bridge;
@@ -97,9 +97,13 @@ pub fn calc_output_length(t: usize) -> usize {
 /// Pick the smallest available bucket `N >= t` whose fill ratio `t / N` meets
 /// `floor`. Returns `None` when no bucket satisfies both (caller falls back to
 /// the variable-length ort encoder). `buckets` need not be sorted.
-pub fn select_bucket(t: usize, buckets: &[usize], floor: f64) -> Option<usize> {
+pub fn select_bucket<'a>(
+    t: usize,
+    buckets: impl IntoIterator<Item = &'a usize>,
+    floor: f64,
+) -> Option<usize> {
     buckets
-        .iter()
+        .into_iter()
         .copied()
         .filter(|&n| n >= t && t as f64 / n as f64 >= floor)
         .min()
@@ -158,17 +162,6 @@ impl AneEncoderSession {
         }
     }
 
-    fn bucket_sizes(&self) -> Vec<usize> {
-        self.buckets.iter().map(|b| b.size).collect()
-    }
-
-    fn model_for(&self, size: usize) -> Option<&Arc<SharedModel>> {
-        self.buckets
-            .iter()
-            .find(|b| b.size == size)
-            .map(|b| &b.model)
-    }
-
     /// Encoder contract (mirrors the ort ONNX encoder, which emits two outputs):
     /// `inputs[0] = mel [1, 64, T] F32`, `inputs[1] = length [1]` (ignored; T is
     /// read from the mel shape, which is authoritative on this path). Returns
@@ -178,77 +171,77 @@ impl AneEncoderSession {
     /// `floor` is the pad fill floor: file mode uses [`FILL_FLOOR`], streaming
     /// uses [`STREAMING_FILL_FLOOR`].
     fn run_with_floor(&self, inputs: &[Tensor], floor: f64) -> Result<Vec<Tensor>, RuntimeError> {
-        if inputs.is_empty() {
-            return Err(RuntimeError::InvalidInputCount {
-                expected: 2,
-                got: inputs.len(),
-            });
-        }
-
-        let mel_view: TensorView<'_> = inputs[0].view();
-        let mel = mel_view.data().as_f32().ok_or_else(|| {
-            RuntimeError::InferenceFailed("ANE encoder mel input is not f32".to_string())
+        let (mel, t) = mel_input(inputs)?;
+        let sizes = self.buckets.iter().map(|bucket| &bucket.size);
+        let Some(n) = select_bucket(t, sizes, floor) else {
+            tracing::debug!(
+                t,
+                floor,
+                "ANE encoder path (ort fallback: no bucket within fill-floor)"
+            );
+            return self.ort_fallback.run(inputs);
+        };
+        let bucket = self.buckets.iter().find(|b| b.size == n).ok_or_else(|| {
+            RuntimeError::InferenceFailed(format!("no compiled model for bucket {n}"))
         })?;
-        let dims = mel_view.shape().dims();
-        if dims.len() != 3 || dims[0] != 1 || dims[1] != N_MELS {
-            return Err(RuntimeError::InferenceFailed(format!(
-                "ANE encoder expects mel shape [1, {N_MELS}, T], got {dims:?}"
-            )));
-        }
-        let t = dims[2];
-
-        let sizes = self.bucket_sizes();
-        match select_bucket(t, &sizes, floor) {
-            Some(n) => {
-                let model = self.model_for(n).ok_or_else(|| {
-                    RuntimeError::InferenceFailed(format!("no compiled model for bucket {n}"))
-                })?;
-                let padded = pad_time(mel, N_MELS, t, n);
-                let (out, out_shape) =
-                    bridge::predict_f32(&model.0, "mel", &padded, &[1, N_MELS, n], "encoded")?;
-                // The package emits [1, 768, T'_N] for the padded window N.
-                if out_shape.len() != 3 || out_shape[0] != 1 || out_shape[1] != ENC_DIM {
-                    return Err(RuntimeError::InferenceFailed(format!(
-                        "ANE encoder output shape {out_shape:?} != [1, {ENC_DIM}, T']"
-                    )));
-                }
-                let t_padded_prime = out_shape[2];
-                let t_real_prime = calc_output_length(t);
-                if t_real_prime > t_padded_prime {
-                    return Err(RuntimeError::InferenceFailed(format!(
-                        "computed encoder output length {t_real_prime} exceeds bucket output {t_padded_prime}"
-                    )));
-                }
-                tracing::debug!(
-                    t,
-                    bucket = n,
-                    floor,
-                    t_real_prime,
-                    t_padded_prime,
-                    "ANE encoder path (bucketed pad-up)"
-                );
-                let trimmed = trim_time(&out, ENC_DIM, t_padded_prime, t_real_prime);
-                Ok(vec![
-                    Tensor::new(
-                        Shape::new(vec![1, ENC_DIM, t_real_prime]),
-                        TensorData::F32(trimmed),
-                    )?,
-                    Tensor::new(
-                        Shape::new(vec![1]),
-                        TensorData::I64(vec![t_real_prime as i64]),
-                    )?,
-                ])
-            }
-            None => {
-                tracing::debug!(
-                    t,
-                    floor,
-                    "ANE encoder path (ort fallback: no bucket within fill-floor)"
-                );
-                self.ort_fallback.run(inputs)
-            }
-        }
+        let padded = pad_time(mel, N_MELS, t, n);
+        let (out, shape) = bridge::predict_f32(&bucket.model.0, &padded, &[1, N_MELS, n])?;
+        let t_real_prime = output_length(&shape, t)?;
+        let t_padded_prime = shape[2];
+        tracing::debug!(
+            t,
+            bucket = n,
+            floor,
+            t_real_prime,
+            t_padded_prime,
+            "ANE encoder path (bucketed pad-up)"
+        );
+        let trimmed = trim_time(&out, ENC_DIM, t_padded_prime, t_real_prime);
+        Ok(vec![
+            Tensor::new(
+                Shape::new(vec![1, ENC_DIM, t_real_prime]),
+                TensorData::F32(trimmed),
+            )?,
+            Tensor::new(
+                Shape::new(vec![1]),
+                TensorData::I64(vec![t_real_prime as i64]),
+            )?,
+        ])
     }
+}
+
+fn mel_input(inputs: &[Tensor]) -> Result<(&[f32], usize), RuntimeError> {
+    let input = inputs.first().ok_or(RuntimeError::InvalidInputCount {
+        expected: 2,
+        got: inputs.len(),
+    })?;
+    let view = input.view();
+    let mel = view
+        .data()
+        .as_f32()
+        .ok_or_else(|| RuntimeError::InferenceFailed("ANE encoder mel input is not f32".into()))?;
+    let dims = view.shape().dims();
+    let [1, N_MELS, t] = dims else {
+        return Err(RuntimeError::InferenceFailed(format!(
+            "ANE encoder expects mel shape [1, {N_MELS}, T], got {dims:?}"
+        )));
+    };
+    Ok((mel, *t))
+}
+
+fn output_length(shape: &[usize], t: usize) -> Result<usize, RuntimeError> {
+    let [1, ENC_DIM, padded] = shape else {
+        return Err(RuntimeError::InferenceFailed(format!(
+            "ANE encoder output shape {shape:?} != [1, {ENC_DIM}, T']"
+        )));
+    };
+    let real = calc_output_length(t);
+    if real > *padded {
+        return Err(RuntimeError::InferenceFailed(format!(
+            "computed encoder output length {real} exceeds bucket output {padded}"
+        )));
+    }
+    Ok(real)
 }
 
 impl RuntimeSession for AneEncoderSession {

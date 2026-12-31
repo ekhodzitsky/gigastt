@@ -1,7 +1,6 @@
 //! Model presence, ensure/download, and the streaming SHA-256 fetch.
 
 use crate::error::GigasttError;
-use crate::sha256::{Sha256, hex_lower};
 #[cfg(feature = "net")]
 use anyhow::Context;
 use anyhow::Result;
@@ -16,18 +15,8 @@ use super::variant::PREQUANT_RELEASE_BASE;
 /// Used at engine load (not just download) so a tampered file in
 /// `~/.gigastt/models/` cannot be silently mapped.
 pub(crate) fn hash_file_sha256(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
+    let file = std::fs::File::open(path)?;
+    super::hash_reader(file).map(|(_, digest)| digest)
 }
 
 /// Refuse `path` when its digest is not `expected`.
@@ -60,53 +49,31 @@ pub(super) fn home_dir() -> Option<std::path::PathBuf> {
 ///
 /// Falls back to `.gigastt/models` if the home directory cannot be determined.
 pub fn default_model_dir() -> String {
-    home_dir()
-        .map(|h| {
-            h.join(".gigastt")
-                .join("models")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .unwrap_or_else(|| ".gigastt/models".into())
+    default_path(None)
 }
 
-/// Return the default punctuation-model directory (`~/.gigastt/models/punct/`),
-/// a sibling of [`default_model_dir`].
-///
-/// Holds the optional RUPunct ONNX punctuation/casing restorer used to
-/// post-process the plain `rnnt` head's bare lowercase output. The artifact
-/// auto-downloads from `ekhodzitsky/rupunct-small-onnx` via
-/// [`ensure_punct_model`] when the punct pass is enabled (see
-/// [`crate::punctuation`]); a download failure simply disables the punct pass.
+/// Default directory for the optional RuPunct model (`~/.gigastt/models/punct/`).
 pub fn default_punct_model_dir() -> String {
-    home_dir()
-        .map(|h| {
-            h.join(".gigastt")
-                .join("models")
-                .join("punct")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .unwrap_or_else(|| ".gigastt/models/punct".into())
+    default_path(Some("punct"))
 }
 
-/// Return the default VAD-model directory (`~/.gigastt/models/vad/`), a sibling
-/// of [`default_model_dir`].
-///
-/// Holds the optional Silero v5 ONNX voice-activity detector used for file
-/// silence skipping and streaming endpointing. The artifact auto-downloads via
-/// [`ensure_vad_model`] when VAD is enabled (see [`crate::vad`]); a download
-/// failure simply disables VAD.
+/// Default directory for the optional Silero VAD model (`~/.gigastt/models/vad/`).
 pub fn default_vad_model_dir() -> String {
-    home_dir()
-        .map(|h| {
-            h.join(".gigastt")
-                .join("models")
-                .join("vad")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .unwrap_or_else(|| ".gigastt/models/vad".into())
+    default_path(Some("vad"))
+}
+
+fn default_path(sidecar: Option<&str>) -> String {
+    let Some(home) = home_dir() else {
+        return match sidecar {
+            Some(name) => format!(".gigastt/models/{name}"),
+            None => ".gigastt/models".into(),
+        };
+    };
+    let mut path = home.join(".gigastt").join("models");
+    if let Some(name) = sidecar {
+        path.push(name);
+    }
+    path.to_string_lossy().into_owned()
 }
 
 /// Acquire an advisory exclusive lock on a file inside `dir` so that only
@@ -192,39 +159,12 @@ pub async fn ensure_model_variant(
 ) -> Result<ModelVariant> {
     let dir = Path::new(model_dir);
 
-    if let Some(configured) = super::manifest::ConfiguredManifest::load(dir)? {
-        let manifest = &configured.manifest;
-        anyhow::ensure!(
-            requested.is_none_or(|variant| variant == manifest.architecture),
-            "requested model variant conflicts with manifest architecture '{}'",
-            manifest.architecture.as_str()
-        );
-        let encoder = configured.resolve_encoder(dir)?;
-        let files = [
-            Some(encoder.path),
-            Some(manifest.vocab_path(dir)),
-            manifest.decoder_path(dir),
-            manifest.joint_path(dir),
-        ];
-        for path in files.into_iter().flatten() {
-            anyhow::ensure!(
-                path.is_file(),
-                "custom model pack file missing: {}",
-                path.display()
-            );
-        }
-        tracing::info!(
-            "Using custom {:?} model pack at {model_dir}",
-            manifest.architecture
-        );
-        return Ok(manifest.architecture);
+    if let Some(variant) = custom_variant(dir, requested)? {
+        tracing::info!("Using custom {variant:?} model pack at {model_dir}");
+        return Ok(variant);
     }
 
-    // Determine the variant that is fully usable on disk. `detect_in_dir` only
-    // checks for an encoder file, so we filter to variants whose complete INT8
-    // set is present (FP32-only is not usable).
-    let existing = ModelVariant::detect_in_dir(dir).filter(|&v| is_usable_present(v, dir));
-
+    let existing = installed_variant(dir);
     let variant = match resolve_variant(requested, existing) {
         VariantAction::Use(v) => {
             tracing::info!("Using existing {v:?} model at {model_dir}");
@@ -242,46 +182,74 @@ pub async fn ensure_model_variant(
         );
     }
 
-    // Create the directory before acquiring the lock so the lock file can be
-    // created inside it.
-    std::fs::create_dir_all(dir).context("Failed to create model directory")?;
-
-    #[cfg(unix)]
-    let _lock = acquire_download_lock(dir)?;
-
-    // Double-check after acquiring the lock in case another process finished
-    // the download while we were waiting (prequantized INT8 set).
+    let _lock = prepare_download(dir)?;
+    // Another process may have finished the download while we waited.
     if is_usable_present(variant, dir) {
         tracing::info!("Model ({variant:?}) found at {model_dir} after lock acquisition");
         return Ok(variant);
     }
 
-    // Default fetch is the lean pre-quantized INT8 bundle for RNN-T heads
-    // (GitHub Release). CTC heads already download INT8 from HuggingFace.
-    // Use the FP32 HF path only when the lean path is unavailable for a head
-    // that has no prequantized set (should not happen for shipped variants).
+    download_builtin(variant, dir).await?;
+    tracing::info!("Model download complete");
+    Ok(variant)
+}
+
+#[cfg(feature = "net")]
+fn installed_variant(dir: &Path) -> Option<ModelVariant> {
+    // Detection only finds the encoder. Require the entire INT8 set.
+    ModelVariant::detect_in_dir(dir).filter(|&v| is_usable_present(v, dir))
+}
+
+#[cfg(feature = "net")]
+async fn download_builtin(variant: ModelVariant, dir: &Path) -> Result<()> {
     if variant.is_ctc() {
         tracing::info!("Model ({variant:?}) not found, downloading from HuggingFace...");
-        for file in variant.download_files() {
-            download_file(variant, file, dir).await?;
-        }
+        download_hf_files(variant, dir).await
     } else {
         tracing::info!(
             "Model ({variant:?}) not found, downloading pre-quantized INT8 bundle from {PREQUANT_RELEASE_BASE}..."
         );
-        for file in variant.prequantized_files() {
-            let final_dest = dir.join(file);
-            if final_dest.exists() {
-                continue;
-            }
-            let url = format!("{PREQUANT_RELEASE_BASE}/{file}");
-            let expected = variant.prequantized_checksum(file);
-            stream_to_partial_then_finalize(&url, &final_dest, expected, file).await?;
-        }
+        download_prequantized_files(variant, dir).await
     }
+}
 
-    tracing::info!("Model download complete");
-    Ok(variant)
+/// Invalid custom packs must never fall back to a network download.
+#[cfg(feature = "net")]
+fn custom_variant(dir: &Path, requested: Option<ModelVariant>) -> Result<Option<ModelVariant>> {
+    let Some(configured) = super::manifest::ConfiguredManifest::load(dir)? else {
+        return Ok(None);
+    };
+    let manifest = &configured.manifest;
+    anyhow::ensure!(
+        requested.is_none_or(|variant| variant == manifest.architecture),
+        "requested model variant conflicts with manifest architecture '{}'",
+        manifest.architecture.as_str()
+    );
+    let encoder = configured.resolve_encoder(dir)?;
+    let files = [
+        Some(encoder.path),
+        Some(manifest.vocab_path(dir)),
+        manifest.decoder_path(dir),
+        manifest.joint_path(dir),
+    ];
+    for path in files.into_iter().flatten() {
+        anyhow::ensure!(
+            path.is_file(),
+            "custom model pack file missing: {}",
+            path.display()
+        );
+    }
+    Ok(Some(manifest.architecture))
+}
+
+#[cfg(feature = "net")]
+fn prepare_download(dir: &Path) -> Result<Option<std::fs::File>> {
+    std::fs::create_dir_all(dir).context("Failed to create model directory")?;
+    #[cfg(unix)]
+    let lock = Some(acquire_download_lock(dir)?);
+    #[cfg(not(unix))]
+    let lock = None;
+    Ok(lock)
 }
 
 /// Ensure the **FP32 download set** for `requested` (or the variant already on
@@ -307,9 +275,7 @@ pub async fn ensure_fp32_model_variant(
         VariantAction::Download(v) => v,
     };
 
-    std::fs::create_dir_all(dir).context("Failed to create model directory")?;
-    #[cfg(unix)]
-    let _lock = acquire_download_lock(dir)?;
+    let _lock = prepare_download(dir)?;
 
     if is_model_present(variant, dir) {
         tracing::info!("FP32 model ({variant:?}) found at {model_dir} after lock");
@@ -317,9 +283,7 @@ pub async fn ensure_fp32_model_variant(
     }
 
     tracing::info!("Downloading FP32 {variant:?} model set from HuggingFace...");
-    for file in variant.download_files() {
-        download_file(variant, file, dir).await?;
-    }
+    download_hf_files(variant, dir).await?;
     tracing::info!("FP32 model download complete");
     Ok(variant)
 }
@@ -343,7 +307,7 @@ pub async fn ensure_prequantized_model_variant(
     let dir = Path::new(model_dir);
     super::manifest::reject_versioned_pack(dir)?;
     let variant = requested
-        .or_else(|| ModelVariant::detect_in_dir(dir).filter(|&v| is_usable_present(v, dir)))
+        .or_else(|| installed_variant(dir))
         .unwrap_or_default();
 
     if is_prequantized_present(variant, dir) {
@@ -351,10 +315,7 @@ pub async fn ensure_prequantized_model_variant(
         return Ok(variant);
     }
 
-    std::fs::create_dir_all(dir).context("Failed to create model directory")?;
-
-    #[cfg(unix)]
-    let _lock = acquire_download_lock(dir)?;
+    let _lock = prepare_download(dir)?;
 
     // Re-check after acquiring the lock in case another process finished.
     if is_prequantized_present(variant, dir) {
@@ -364,16 +325,7 @@ pub async fn ensure_prequantized_model_variant(
 
     tracing::info!("Downloading pre-quantized {variant:?} model from {PREQUANT_RELEASE_BASE}...");
 
-    for file in variant.prequantized_files() {
-        let final_dest = dir.join(file);
-        if final_dest.exists() {
-            continue;
-        }
-        let url = format!("{PREQUANT_RELEASE_BASE}/{file}");
-        let expected = variant.prequantized_checksum(file);
-        stream_to_partial_then_finalize(&url, &final_dest, expected, file).await?;
-    }
-
+    download_prequantized_files(variant, dir).await?;
     tracing::info!("Pre-quantized model download complete");
     Ok(variant)
 }
@@ -424,7 +376,7 @@ pub(super) fn partial_path(final_path: &Path) -> std::path::PathBuf {
 #[cfg(feature = "net")]
 pub(super) mod fetch;
 #[cfg(feature = "net")]
-use fetch::{download_file, stream_to_partial_then_finalize};
+use fetch::{download_hf_files, download_prequantized_files};
 
 #[cfg(feature = "ane")]
 pub(super) mod ane;

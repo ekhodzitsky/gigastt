@@ -1,13 +1,5 @@
+use super::super::tests::write_file;
 use super::*;
-use std::io::Write;
-
-fn write_file(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let mut f = std::fs::File::create(path).unwrap();
-    f.write_all(bytes).unwrap();
-}
 
 #[test]
 fn test_cache_settings_include_runtime_threads_and_prepacking() {

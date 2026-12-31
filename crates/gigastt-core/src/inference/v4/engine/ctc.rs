@@ -102,8 +102,7 @@ fn interpret(
     style: TranscriptStyle,
     grid: V4FrameGrid,
 ) -> AnyResult<V4CtcTranscription> {
-    let blank = vocab.len();
-    let classes = blank + 1;
+    let classes = vocab.len() + 1;
     ensure!(
         vocab.first() == Some(&' ') && log_probs.len() == grid.encoder_frames() * classes,
         "unexpected v4 CTC geometry"
@@ -112,79 +111,77 @@ fn interpret(
         log_probs.iter().all(|x| x.is_finite()),
         "non-finite v4 CTC log probability"
     );
-    let mut text = String::new();
-    let mut tokens = Vec::new();
-    let mut words = Vec::new();
-    #[cfg(test)]
-    let mut labels = Vec::new();
-    #[cfg(test)]
-    let mut word_spans = Vec::new();
-    let mut previous = blank;
-    let mut word = String::new();
-    let mut word_start = None;
-    for (frame, row) in log_probs
-        .chunks_exact(classes)
-        .take(grid.valid_encoder_frames())
-        .enumerate()
-    {
-        let id = decode::argmax_first(row);
-        #[cfg(test)]
-        labels.push(id);
-        let emit = id != previous && id != blank;
-        previous = id;
-        if !emit {
-            continue;
-        }
-        let piece = vocab[id];
-        let logp = row[id];
-        ensure!(
-            logp <= 0.0,
-            "invalid positive v4 CTC selected log probability"
-        );
-        text.push(piece);
-        if piece == ' ' {
-            if let Some(start) = word_start.take() {
-                let span = start..tokens.len();
-                words.push(make_word(
-                    std::mem::take(&mut word),
-                    &tokens[span.clone()],
-                    &grid,
-                )?);
-                #[cfg(test)]
-                word_spans.push(span);
-            }
-        } else {
-            word_start.get_or_insert(tokens.len());
-            word.push(piece);
-        }
-        tokens.push(V4Token {
-            id,
-            frame,
-            confidence: f64::from(logp).exp(),
-        });
-    }
-    if let Some(start) = word_start {
-        let span = start..tokens.len();
-        words.push(make_word(word, &tokens[span.clone()], &grid)?);
-        #[cfg(test)]
-        word_spans.push(span);
-    }
-    let confidence = aggregate_confidence(&words);
-    Ok(V4CtcTranscription {
+    let mut out = V4CtcTranscription {
         style,
-        text,
-        tokens,
-        words,
+        text: String::new(),
+        tokens: Vec::new(),
+        words: Vec::new(),
         grid,
-        duration_s: grid.valid_samples() as f64 / 16_000.0,
-        confidence,
+        duration_s: grid.valid_samples() as f64 / super::super::SAMPLE_RATE as f64,
+        confidence: None,
         #[cfg(test)]
-        labels,
+        labels: Vec::new(),
         #[cfg(test)]
-        log_probs: log_probs.to_vec(),
+        log_probs: Vec::new(),
         #[cfg(test)]
-        word_spans,
-    })
+        word_spans: Vec::new(),
+    };
+    out.collapse(log_probs, vocab)?;
+    out.confidence = aggregate_confidence(&out.words);
+    #[cfg(test)]
+    out.log_probs.extend_from_slice(log_probs);
+    Ok(out)
+}
+
+impl V4CtcTranscription {
+    fn collapse(&mut self, log_probs: &[f32], vocab: &[char]) -> AnyResult<()> {
+        let blank = vocab.len();
+        let mut previous = blank;
+        let mut word = String::new();
+        let mut start = 0;
+        let rows = log_probs
+            .chunks_exact(blank + 1)
+            .take(self.grid.valid_encoder_frames());
+        for (frame, row) in rows.enumerate() {
+            let id = decode::argmax_first(row);
+            #[cfg(test)]
+            self.labels.push(id);
+            let emit = id != previous && id != blank;
+            previous = id;
+            if !emit {
+                continue;
+            }
+            let piece = vocab[id];
+            let logp = row[id];
+            ensure!(
+                logp <= 0.0,
+                "invalid positive v4 CTC selected log probability"
+            );
+            self.text.push(piece);
+            if piece == ' ' {
+                self.finish_word(start, std::mem::take(&mut word))?;
+                start = self.tokens.len() + 1;
+            } else {
+                word.push(piece);
+            }
+            self.tokens.push(V4Token {
+                id,
+                frame,
+                confidence: f64::from(logp).exp(),
+            });
+        }
+        self.finish_word(start, word)
+    }
+
+    fn finish_word(&mut self, start: usize, word: String) -> AnyResult<()> {
+        if !word.is_empty() {
+            let tokens = &self.tokens[start..];
+            self.words.push(make_word(word, tokens, &self.grid)?);
+            #[cfg(test)]
+            self.word_spans.push(start..self.tokens.len());
+        }
+        Ok(())
+    }
 }
 
 fn make_word(text: String, tokens: &[V4Token], grid: &V4FrameGrid) -> AnyResult<WordInfo> {
@@ -269,7 +266,8 @@ impl V4CtcEngine {
         grid: &V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<Tensor, GigasttError> {
-        let encoded = decode::encode_features(self.encoder.as_ref(), values, grid, cancel)?;
+        let encoded =
+            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
         decode::f32_tensor(&[1, decode::CHANNELS, encoded.physical], encoded.data)
     }
 
@@ -282,7 +280,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
-        let features = super::compute_features(&self.frontend, input, cancel)?;
+        let features = super::native_features(&self.frontend, input, cancel)?;
         let encoded = self.encode(features.values, &features.grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
@@ -299,7 +297,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcDualTranscription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
-        let features = super::compute_features(&self.frontend, input, cancel)?;
+        let features = super::native_features(&self.frontend, input, cancel)?;
         #[cfg(test)]
         let saved_features = features.values.clone();
         let encoded = self.encode(features.values, &features.grid, cancel)?;
@@ -346,6 +344,7 @@ impl V4CtcEngine {
 }
 
 #[cfg(all(test, not(miri)))]
+#[path = "ctc/tests/oracle.rs"]
 mod oracle;
 #[cfg(test)]
 mod tests;

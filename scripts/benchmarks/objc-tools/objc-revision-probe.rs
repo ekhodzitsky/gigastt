@@ -8,13 +8,31 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-#[test]
-#[ignore = "run with scripts/compare-objc-revisions.py on macOS"]
-#[allow(clippy::assertions_on_constants)]
-fn test_objc_revision_probe() {
-    assert!(!cfg!(debug_assertions), "release probe required");
-    let package = PathBuf::from(std::env::var_os("GIGASTT_OBJC_PROBE_MODEL").unwrap());
-    assert!(package.is_dir(), "verified model package missing");
+// The same probe is compiled against both revisions. Older bridges take
+// explicit feature names, newer ones bind the encoder's names internally.
+use objc2_core_ml::MLModel;
+type Output = (Vec<f32>, Vec<usize>);
+type Prediction = Result<Output, crate::runtime::RuntimeError>;
+
+trait Predict<Signature> {
+    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output;
+}
+
+struct Named;
+impl<F: Fn(&MLModel, &str, &[f32], &[usize], &str) -> Prediction> Predict<Named> for F {
+    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output {
+        self(model, "mel", mel, &[1, 64, 768], "encoded").unwrap()
+    }
+}
+
+struct Fixed;
+impl<F: Fn(&MLModel, &[f32], &[usize]) -> Prediction> Predict<Fixed> for F {
+    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output {
+        self(model, mel, &[1, 64, 768]).unwrap()
+    }
+}
+
+fn fixtures() -> (Vec<String>, Vec<Vec<f32>>) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../gigastt/tests/fixtures");
     let features = crate::inference::FeatureExtractor::new();
     let mut fixtures = Vec::new();
@@ -32,16 +50,28 @@ fn test_objc_revision_probe() {
         }
         inputs.push(padded);
     }
-    let fingerprint = |values: &[f32], shape: &[usize]| {
-        assert!(!values.is_empty());
-        assert!(values.iter().all(|v| v.is_finite()));
-        assert_eq!(shape.iter().product::<usize>(), values.len());
-        let mut hash = Sha256::new();
-        for value in values {
-            hash.update(value.to_bits().to_le_bytes());
-        }
-        serde_json::json!({"sha256": hex(&hash.finalize()), "shape": shape})
-    };
+    (fixtures, inputs)
+}
+
+fn fingerprint(values: &[f32], shape: &[usize]) -> serde_json::Value {
+    assert!(!values.is_empty());
+    assert!(values.iter().all(|v| v.is_finite()));
+    assert_eq!(shape.iter().product::<usize>(), values.len());
+    let mut hash = Sha256::new();
+    for value in values {
+        hash.update(value.to_bits().to_le_bytes());
+    }
+    serde_json::json!({"sha256": hex(&hash.finalize()), "shape": shape})
+}
+
+#[test]
+#[ignore = "run with scripts/compare-objc-revisions.py on macOS"]
+#[allow(clippy::assertions_on_constants)]
+fn test_objc_revision_probe() {
+    assert!(!cfg!(debug_assertions), "release probe required");
+    let package = PathBuf::from(std::env::var_os("GIGASTT_OBJC_PROBE_MODEL").unwrap());
+    assert!(package.is_dir(), "verified model package missing");
+    let (fixtures, inputs) = fixtures();
     let mut modes = serde_json::Map::new();
     for (name, cpu_and_ne) in [("cpu", false), ("cpu_and_ne", true)] {
         let cached = super::cache::cached_model_path(&package).is_dir();
@@ -50,16 +80,14 @@ fn test_objc_revision_probe() {
         let load_seconds = started.elapsed().as_secs_f64();
         let mut outputs = Vec::new();
         for input in &inputs {
-            let (values, shape) =
-                predict_f32(&model, "mel", input, &[1, 64, 768], "encoded").unwrap();
+            let (values, shape) = predict_f32.predict(&model, input);
             outputs.push(fingerprint(&values, &shape));
         }
         let mut seconds = 0.0;
         for _ in 0..3 {
             for (input, expected) in inputs.iter().zip(&outputs) {
                 let started = Instant::now();
-                let (values, shape) =
-                    predict_f32(&model, "mel", input, &[1, 64, 768], "encoded").unwrap();
+                let (values, shape) = predict_f32.predict(&model, input);
                 seconds += started.elapsed().as_secs_f64();
                 assert_eq!(&fingerprint(&values, &shape), expected, "unstable encoder");
             }

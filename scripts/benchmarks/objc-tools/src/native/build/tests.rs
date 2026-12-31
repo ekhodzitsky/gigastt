@@ -27,6 +27,29 @@ fn fixture_artifact(tree: &Path, root: &Path) -> Value {
 }
 
 #[test]
+fn test_gate_passes_compiler_runtime_to_both_revisions() {
+    let root = Path::new("/repo");
+    let flags = encoded_flags(None, "", Path::new("/Xcode SDK/libclang_rt.osx.a")).unwrap();
+    for arm in ["base", "candidate"] {
+        let tree = root.join(arm);
+        let command = build_command(&BuildSpec {
+            root,
+            tree: &tree,
+            temp: root,
+            output: root,
+            arm,
+            revision: "fixture",
+            harness: b"harness",
+            mode: BuildMode::Gate { flags: &flags },
+        });
+        assert_eq!(command.get_current_dir(), Some(root));
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "CARGO_ENCODED_RUSTFLAGS" && value == Some(flags.as_ref())
+        }));
+    }
+}
+
+#[test]
 fn test_matching_fresh_pilot_artifact_and_exact_overlay() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

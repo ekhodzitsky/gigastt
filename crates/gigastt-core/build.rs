@@ -20,6 +20,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     configure_v4();
     let is_macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let needs_compiler_rt = env::var_os("CARGO_FEATURE_COREML").is_some()
+        || env::var_os("CARGO_FEATURE_ANE").is_some()
         || env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some();
     if !is_macos || !needs_compiler_rt {
         return Ok(());

@@ -1,5 +1,6 @@
 use super::super::{N_FFT, N_MELS, PRED_HIDDEN};
 use super::*;
+use crate::transcript::EndpointReason;
 
 fn word(text: &str, start: f64, end: f64) -> WordInfo {
     WordInfo::new(text, start, end, 1.0, None)
@@ -340,18 +341,18 @@ fn test_covered_prefix_requires_complete_ordered_buffered_suffix_and_resets() {
         word("не", 1.4, 1.5),
         word("молчи", 1.6, 1.8),
     ];
-    assert_eq!(asm.covered_committed_prefix_len(&raw, 8000, 32000, 0.0), 2);
+    assert_eq!(asm.covered_committed_prefix_len(&raw, 8000..32000, 0.0), 2);
     assert_eq!(
-        asm.covered_committed_prefix_len(&raw[..1], 8000, 32000, 0.0),
+        asm.covered_committed_prefix_len(&raw[..1], 8000..32000, 0.0),
         0
     );
     assert_eq!(
-        asm.covered_committed_prefix_len(&raw[1..], 8000, 32000, 0.0),
+        asm.covered_committed_prefix_len(&raw[1..], 8000..32000, 0.0),
         0
     );
-    assert_eq!(asm.covered_committed_prefix_len(&raw, 21000, 32000, 0.0), 0);
+    assert_eq!(asm.covered_committed_prefix_len(&raw, 21000..32000, 0.0), 0);
     asm.finalize(2.0);
-    assert_eq!(asm.covered_committed_prefix_len(&raw, 0, 32000, 0.0), 0);
+    assert_eq!(asm.covered_committed_prefix_len(&raw, 0..32000, 0.0), 0);
 }
 
 #[test]
@@ -366,7 +367,7 @@ fn test_covered_prefix_rejects_invalid_anchor_intervals() {
         asm.append(vec![word("да", start, end)]);
         asm.commit_live();
         assert_eq!(
-            asm.covered_committed_prefix_len(&[word("да", 1.0, 1.2)], 0, 32000, 0.0),
+            asm.covered_committed_prefix_len(&[word("да", 1.0, 1.2)], 0..32000, 0.0),
             0
         );
     }
@@ -388,9 +389,9 @@ fn test_covered_prefix_offset_obeys_exact_coverage_boundary() {
             word("не", 1.3, 1.4),
         ];
         assert_eq!(
-            asm.covered_committed_prefix_len(&raw, 0, 32000, 1.0),
+            asm.covered_committed_prefix_len(&raw, 0..32000, 1.0),
             consumed
         );
-        assert_eq!(asm.covered_committed_prefix_len(&raw, 0, 32000, 0.0), 0);
+        assert_eq!(asm.covered_committed_prefix_len(&raw, 0..32000, 0.0), 0);
     }
 }

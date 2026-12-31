@@ -3,18 +3,43 @@ use super::cache::{
     current_source_key, meta_matches, populate_cache,
 };
 use super::*;
+use objc2::rc::Retained;
+use objc2_core_ml::MLModel;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 mod objc_lifetime;
 
-fn package_path() -> PathBuf {
+const PACKAGE: &str = "gigaam_v3_encoder_768.mlpackage";
+const INPUT_SHAPE: [usize; 3] = [1, 64, 768];
+
+fn package_path() -> Option<PathBuf> {
     let home = std::env::var("HOME").expect("HOME set");
-    PathBuf::from(home).join(".gigastt/models/ane/gigaam_v3_encoder_768.mlpackage")
+    let pkg = PathBuf::from(home)
+        .join(".gigastt/models/ane")
+        .join(PACKAGE);
+    if !pkg.exists() {
+        eprintln!("SKIP: missing package {pkg:?} (run convert_gigaam_ane.py --buckets 768)");
+        return None;
+    }
+    Some(pkg)
 }
 
 // ---- pure cache-logic tests (no Core ML / hardware) ------------------
+
+#[test]
+fn test_cached_os_version_matches_sw_vers() {
+    let result = std::process::Command::new("sw_vers")
+        .arg("-productVersion")
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert_eq!(
+        super::cache::macos_product_version(),
+        std::str::from_utf8(&result.stdout).unwrap().trim()
+    );
+}
 
 #[test]
 fn cache_paths_are_sibling_compiled_cache_dir() {
@@ -90,13 +115,21 @@ fn copy_dir_recursive_reproduces_tree() {
     );
 }
 
+fn assert_current_sidecar(pkg: &Path) {
+    let key = current_source_key(pkg).expect("source key");
+    assert!(
+        meta_matches(&cached_meta_path(pkg), &key),
+        "sidecar must match the current source key"
+    );
+}
+
 #[test]
 fn populate_cache_atomically_places_model_and_sidecar() {
     // No Core ML: stage a fake "compiled" dir + a fake source package, then
     // assert populate_cache mirrors it into compiled_cache/ with a sidecar
     // whose key matches the current source key (so a subsequent hit works).
     let tmp = tempfile::tempdir().expect("tempdir");
-    let pkg = tmp.path().join("gigaam_v3_encoder_768.mlpackage");
+    let pkg = tmp.path().join(PACKAGE);
     fs::create_dir_all(&pkg).unwrap();
     fs::write(pkg.join("Manifest.json"), b"{}").unwrap();
 
@@ -117,13 +150,7 @@ fn populate_cache_atomically_places_model_and_sidecar() {
         fs::read(cached.join("model").join("net.bin")).unwrap(),
         b"net"
     );
-
-    // The sidecar must match the current source key -> meta_matches hit.
-    let key = current_source_key(&pkg).expect("source key");
-    assert!(
-        meta_matches(&cached_meta_path(&pkg), &key),
-        "sidecar key must match the current source key after populate_cache"
-    );
+    assert_current_sidecar(&pkg);
 
     // No staging dirs left behind.
     let leftover: Vec<_> = fs::read_dir(compiled_cache_dir(&pkg))
@@ -176,37 +203,7 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-/// GO/NO-GO smoke test. Touches the filesystem + ANE, so `#[ignore]`d like the
-/// e2e tests; run manually:
-///   cargo test -p gigastt-core --features ane bridge -- --ignored --nocapture
-#[test]
-#[ignore = "requires the 768 bucket .mlpackage + Python bridge_ref/; runs on ANE"]
-fn bridge_loads_predicts_matches_python_reference() {
-    let pkg = package_path();
-    let refd = ref_dir();
-    if !pkg.exists() {
-        eprintln!("SKIP: missing package {pkg:?} (run convert_gigaam_ane.py --buckets 768)");
-        return;
-    }
-    if !refd.join("shapes.txt").exists() {
-        eprintln!("SKIP: missing {refd:?}/shapes.txt (run dump_bridge_ref.py)");
-        return;
-    }
-
-    let (in_shape, ref_out_shape) = read_shapes(&refd.join("shapes.txt"));
-    let mel = read_f32(&refd.join("mel_in.f32"));
-    let ref_out = read_f32(&refd.join("encoded_ref.f32"));
-    assert_eq!(
-        in_shape,
-        vec![1, 64, 768],
-        "unexpected reference input shape"
-    );
-
-    let model = compile_and_load(&pkg, true).expect("compile_and_load");
-
-    let (out, out_shape) =
-        predict_f32(&model, "mel", &mel, &in_shape, "encoded").expect("predict_f32");
-
+fn assert_reference(out: &[f32], out_shape: &[usize], ref_out: &[f32], ref_out_shape: &[usize]) {
     println!("out_shape={out_shape:?} ref_out_shape={ref_out_shape:?}");
     assert_eq!(
         out_shape, ref_out_shape,
@@ -222,7 +219,7 @@ fn bridge_loads_predicts_matches_python_reference() {
         "output has non-finite values"
     );
 
-    let cos = cosine(&out, &ref_out);
+    let cos = cosine(out, ref_out);
     let max_abs = out
         .iter()
         .zip(ref_out.iter())
@@ -230,16 +227,18 @@ fn bridge_loads_predicts_matches_python_reference() {
         .fold(0.0f32, f32::max);
     println!("cosine={cos:.6}  max_abs={max_abs:.6}");
     assert!(cos > 0.999, "cosine {cos:.6} <= 0.999 vs Python reference");
+}
 
+fn measure_predictions(model: &MLModel, mel: &[f32], in_shape: &[usize]) {
     // RTFx: warm 4x, then time ~12 predicts. audio_secs = N/100 (mel hop 10ms).
     for _ in 0..4 {
-        let _ = predict_f32(&model, "mel", &mel, &in_shape, "encoded").expect("warm predict");
+        let _ = predict_f32(model, mel, in_shape).expect("warm predict");
     }
     let iters = 12;
     let mut times_ms = Vec::with_capacity(iters);
     for _ in 0..iters {
         let t = Instant::now();
-        let _ = predict_f32(&model, "mel", &mel, &in_shape, "encoded").expect("timed predict");
+        let _ = predict_f32(model, mel, in_shape).expect("timed predict");
         times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -247,6 +246,87 @@ fn bridge_loads_predicts_matches_python_reference() {
     let audio_secs = in_shape[2] as f64 / 100.0;
     let rtfx = audio_secs / (median_ms / 1000.0);
     println!("median_ms={median_ms:.3}  audio_secs={audio_secs:.3}  RTFx={rtfx:.1}");
+}
+
+/// GO/NO-GO smoke test. Touches the filesystem + ANE, so `#[ignore]`d like the
+/// e2e tests; run manually:
+///   cargo test -p gigastt-core --features ane bridge -- --ignored --nocapture
+#[test]
+#[ignore = "requires the 768 bucket .mlpackage + Python bridge_ref/; runs on ANE"]
+fn bridge_loads_predicts_matches_python_reference() {
+    let Some(pkg) = package_path() else {
+        return;
+    };
+    let refd = ref_dir();
+    if !refd.join("shapes.txt").exists() {
+        eprintln!("SKIP: missing {refd:?}/shapes.txt (run dump_bridge_ref.py)");
+        return;
+    }
+
+    let (in_shape, ref_out_shape) = read_shapes(&refd.join("shapes.txt"));
+    let mel = read_f32(&refd.join("mel_in.f32"));
+    let ref_out = read_f32(&refd.join("encoded_ref.f32"));
+    assert_eq!(in_shape, INPUT_SHAPE, "unexpected reference input shape");
+    let model = compile_and_load(&pkg, true).expect("compile_and_load");
+
+    let (out, out_shape) = predict_f32(&model, &mel, &in_shape).expect("predict_f32");
+    assert_reference(&out, &out_shape, &ref_out, &ref_out_shape);
+    measure_predictions(&model, &mel, &in_shape);
+}
+
+fn cold_package(root: &Path, real_pkg: &Path) -> PathBuf {
+    let pkg = root.join(PACKAGE);
+    std::os::unix::fs::symlink(real_pkg, &pkg).expect("symlink package into tempdir");
+    // The cache must start empty inside the hermetic tempdir.
+    let cache_dir = compiled_cache_dir(&pkg);
+    assert!(!cached_model_path(&pkg).exists(), "cache must start empty");
+    assert_eq!(
+        cache_dir,
+        root.join("compiled_cache"),
+        "cache must derive inside the tempdir, not the real cache"
+    );
+    pkg
+}
+
+fn timed_load(pkg: &Path) -> (Retained<MLModel>, f64) {
+    let start = Instant::now();
+    let model = compile_and_load(pkg, true).expect("compile_and_load");
+    (model, start.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn assert_cache_speedup(first_ms: f64, second_ms: f64) {
+    println!("cold_start_first_ms={first_ms:.1}  cache_hit_second_ms={second_ms:.1}");
+
+    // The cache hit must be dramatically faster than the cold compile.
+    assert!(
+        first_ms > 5_000.0,
+        "expected cold compile > 5s, got {first_ms:.1} ms"
+    );
+    assert!(
+        second_ms < 2_000.0,
+        "expected cache-hit load < 2s, got {second_ms:.1} ms"
+    );
+    assert!(
+        second_ms < first_ms / 2.0,
+        "cache hit ({second_ms:.1} ms) must be much faster than cold ({first_ms:.1} ms)"
+    );
+}
+
+fn assert_identical_outputs(first: &(Vec<f32>, Vec<usize>), second: &(Vec<f32>, Vec<usize>)) {
+    let (out1, shape1) = first;
+    let (out2, shape2) = second;
+    // Caching must not change results: byte-identical output both times.
+    assert_eq!(shape1, shape2, "output shape changed across cache hit");
+    assert_eq!(
+        out1.len(),
+        out2.len(),
+        "output length changed across cache hit"
+    );
+    assert_eq!(
+        out1.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+        out2.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
+        "cache hit must produce byte-identical output"
+    );
 }
 
 /// Cold-start cache GO/NO-GO. Loads the SAME package twice in one process:
@@ -264,89 +344,29 @@ fn bridge_loads_predicts_matches_python_reference() {
 #[test]
 #[ignore = "requires the 768 bucket .mlpackage; compiles on ANE (~20s first load)"]
 fn bridge_disk_cache_skips_recompile_and_preserves_output() {
-    let real_pkg = package_path();
-    if !real_pkg.exists() {
-        eprintln!("SKIP: missing package {real_pkg:?} (run convert_gigaam_ane.py --buckets 768)");
+    let Some(real_pkg) = package_path() else {
         return;
-    }
-
-    // Hermetic workspace: symlink the real package into a fresh tempdir so
-    // the cache derives to <tmp>/compiled_cache/, leaving the real
-    // ~/.gigastt/models/ane/compiled_cache/ untouched (TempDir cleans up).
+    };
     let tmp = tempfile::tempdir().expect("tempdir");
-    let pkg = tmp.path().join("gigaam_v3_encoder_768.mlpackage");
-    std::os::unix::fs::symlink(&real_pkg, &pkg).expect("symlink package into tempdir");
-
+    let pkg = cold_package(tmp.path(), &real_pkg);
     let real_cache = compiled_cache_dir(&real_pkg);
     let real_cache_existed = real_cache.exists();
+    let mel: Vec<f32> = (0..INPUT_SHAPE.iter().product::<usize>())
+        .map(|i| (i as f32 % 17.0) * 0.01)
+        .collect();
 
-    // The cache must start empty inside the hermetic tempdir.
-    let cache_dir = compiled_cache_dir(&pkg);
-    assert!(!cached_model_path(&pkg).exists(), "cache must start empty");
-    assert_eq!(
-        cache_dir,
-        tmp.path().join("compiled_cache"),
-        "cache must derive inside the tempdir, not the real cache"
-    );
-
-    // Fixed input: a deterministic ramp over the 768 bucket's mel shape.
-    let in_shape = vec![1usize, 64, 768];
-    let n: usize = in_shape.iter().product();
-    let mel: Vec<f32> = (0..n).map(|i| (i as f32 % 17.0) * 0.01).collect();
-
-    // First load: cold compile + cache populate.
-    let t0 = Instant::now();
-    let model1 = compile_and_load(&pkg, true).expect("first compile_and_load");
-    let first_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let (out1, shape1) =
-        predict_f32(&model1, "mel", &mel, &in_shape, "encoded").expect("predict 1");
-
+    let (model1, first_ms) = timed_load(&pkg);
+    let first = predict_f32(&model1, &mel, &INPUT_SHAPE).expect("predict 1");
     assert!(
         cached_model_path(&pkg).exists(),
         "first load must populate the disk cache"
     );
-    let key = current_source_key(&pkg).expect("source key");
-    assert!(
-        meta_matches(&cached_meta_path(&pkg), &key),
-        "sidecar must match the current source key after first load"
-    );
+    assert_current_sidecar(&pkg);
 
-    // Second load: cache hit, no compile.
-    let t1 = Instant::now();
-    let model2 = compile_and_load(&pkg, true).expect("second compile_and_load");
-    let second_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    let (out2, shape2) =
-        predict_f32(&model2, "mel", &mel, &in_shape, "encoded").expect("predict 2");
-
-    println!("cold_start_first_ms={first_ms:.1}  cache_hit_second_ms={second_ms:.1}");
-
-    // The cache hit must be dramatically faster than the cold compile.
-    assert!(
-        first_ms > 5_000.0,
-        "expected cold compile > 5s, got {first_ms:.1} ms"
-    );
-    assert!(
-        second_ms < 2_000.0,
-        "expected cache-hit load < 2s, got {second_ms:.1} ms"
-    );
-    assert!(
-        second_ms < first_ms / 2.0,
-        "cache hit ({second_ms:.1} ms) must be much faster than cold ({first_ms:.1} ms)"
-    );
-
-    // Caching must not change results: byte-identical output both times.
-    assert_eq!(shape1, shape2, "output shape changed across cache hit");
-    assert_eq!(
-        out1.len(),
-        out2.len(),
-        "output length changed across cache hit"
-    );
-    assert_eq!(
-        out1.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
-        out2.iter().map(|f| f.to_bits()).collect::<Vec<_>>(),
-        "cache hit must produce byte-identical output"
-    );
-
+    let (model2, second_ms) = timed_load(&pkg);
+    let second = predict_f32(&model2, &mel, &INPUT_SHAPE).expect("predict 2");
+    assert_cache_speedup(first_ms, second_ms);
+    assert_identical_outputs(&first, &second);
     // Hermetic guarantee: caching happened in the tempdir, so the real
     // cache must be in the exact state we found it (this test never created
     // or wiped the developer's warm ~/.gigastt cache).

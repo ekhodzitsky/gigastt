@@ -120,8 +120,6 @@ fn test_pad_then_trim_roundtrip_recovers_prefix() {
 /// session and asserting it was invoked.
 #[test]
 fn test_file_mode_underfilled_window_routes_to_ort_fallback() {
-    use crate::runtime::mock::MockSession;
-
     // Production buckets; none has a compiled model loaded here.
     const SHIPPED_BUCKETS: &[usize] = &[512, 768, 1536, 3000];
     // A streaming-sized window: 250 mel frames (the 2.5 s window cap).
@@ -138,32 +136,11 @@ fn test_file_mode_underfilled_window_routes_to_ort_fallback() {
         Some(512)
     );
 
-    // Mock ort encoder fallback: accepts the [1,64,T] mel + [1] length pair
-    // and returns the encoder's two-output contract ([encoded], [encoded_len]).
     let t_prime = calc_output_length(T);
-    let fallback = MockSession::new(
-        vec![Shape::new(vec![1, N_MELS, T]), Shape::new(vec![1])],
-        vec![
-            Tensor::new(
-                Shape::new(vec![1, ENC_DIM, t_prime]),
-                TensorData::F32(vec![0.0; ENC_DIM * t_prime]),
-            )
-            .unwrap(),
-            Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![t_prime as i64])).unwrap(),
-        ],
-    );
-
-    // No bucket models -> every window falls back (file-mode or streaming).
-    let session = AneEncoderSession::new(Vec::new(), Box::new(fallback));
+    let session = fallback_session(T);
     assert!(session.is_ane_encoder());
-
-    let mel = Tensor::new(
-        Shape::new(vec![1, N_MELS, T]),
-        TensorData::F32(vec![0.0; N_MELS * T]),
-    )
-    .unwrap();
-    let len = Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![T as i64])).unwrap();
-    let out = session.run(&[mel, len]).expect("fallback run succeeds");
+    let inputs = mel_tensors(T);
+    let out = session.run(&inputs).expect("fallback run succeeds");
 
     // The fallback's recorded contract flows straight through.
     assert_eq!(out.len(), 2, "encoder emits [encoded, encoded_len]");
@@ -174,4 +151,49 @@ fn test_file_mode_underfilled_window_routes_to_ort_fallback() {
         }
         other => panic!("expected I64 encoded_len, got {other:?}"),
     }
+}
+
+fn fallback_session(t: usize) -> AneEncoderSession {
+    use crate::runtime::mock::MockSession;
+    let frames = calc_output_length(t);
+    let fallback = MockSession::new(
+        vec![Shape::new(vec![1, N_MELS, t]), Shape::new(vec![1])],
+        vec![
+            Tensor::new(
+                Shape::new(vec![1, ENC_DIM, frames]),
+                TensorData::F32(vec![0.0; ENC_DIM * frames]),
+            )
+            .unwrap(),
+            Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![frames as i64])).unwrap(),
+        ],
+    );
+    AneEncoderSession::new(Vec::new(), Box::new(fallback))
+}
+
+fn mel_tensors(t: usize) -> [Tensor; 2] {
+    [
+        Tensor::new(
+            Shape::new(vec![1, N_MELS, t]),
+            TensorData::F32(vec![0.0; N_MELS * t]),
+        )
+        .unwrap(),
+        Tensor::new(Shape::new(vec![1]), TensorData::I64(vec![t as i64])).unwrap(),
+    ]
+}
+
+#[test]
+fn test_ane_rejects_malformed_inputs_and_short_bucket_output() {
+    let inputs = mel_tensors(249);
+    assert_eq!(mel_input(&inputs).unwrap().1, 249);
+    assert!(matches!(
+        mel_input(&[]),
+        Err(RuntimeError::InvalidInputCount {
+            expected: 2,
+            got: 0
+        })
+    ));
+    assert!(mel_input(&inputs[1..]).is_err());
+    assert_eq!(output_length(&[1, ENC_DIM, 128], 249).unwrap(), 63);
+    assert!(output_length(&[1, ENC_DIM, 62], 249).is_err());
+    assert!(output_length(&[1, 64, 128], 249).is_err());
 }

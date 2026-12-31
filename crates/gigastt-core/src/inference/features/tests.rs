@@ -70,7 +70,7 @@ fn test_sparsify_mel_filterbank_matches_dense_dot() {
     let n_fft = crate::inference::N_FFT;
     let n_mels = crate::inference::N_MELS;
     let n_freqs = n_fft / 2 + 1;
-    let dense = MelSpectrogram::create_mel_filterbank(n_fft, n_mels, 16000.0, 0.0, 8000.0);
+    let dense = MelSpectrogram::create_mel_filterbank();
     let bands = MelSpectrogram::sparsify_mel_filterbank(&dense, n_mels, n_freqs);
 
     // Synthetic power spectrum with energy across the band.
@@ -107,17 +107,29 @@ fn test_sparsify_mel_filterbank_matches_dense_dot() {
 fn test_sparse_compute_matches_dense_reference() {
     // Reconstruct a dense-apply reference and compare against the product
     // sparse path on a short sine — features must match within float noise.
-    let n_fft = crate::inference::N_FFT;
-    let n_mels = crate::inference::N_MELS;
-    let hop = crate::inference::HOP_LENGTH;
-    let n_freqs = n_fft / 2 + 1;
-    let dense = MelSpectrogram::create_mel_filterbank(n_fft, n_mels, 16000.0, 0.0, 8000.0);
     let mel = MelSpectrogram::new();
     let samples: Vec<f32> = (0..3200)
         .map(|i| (2.0 * std::f32::consts::PI * 440.0 * i as f32 / 16000.0).sin())
         .collect();
     let (sparse_feats, n_frames) = mel.compute(&samples);
 
+    let dense_feats = dense_reference(&samples, n_frames);
+    assert_eq!(sparse_feats.len(), dense_feats.len());
+    for (i, (s, d)) in sparse_feats.iter().zip(dense_feats.iter()).enumerate() {
+        let tol = 1e-4_f32 * d.abs().max(1.0);
+        assert!(
+            (s - d).abs() <= tol,
+            "feat[{i}]: sparse={s} dense={d} tol={tol}"
+        );
+    }
+}
+
+fn dense_reference(samples: &[f32], n_frames: usize) -> Vec<f32> {
+    let n_fft = crate::inference::N_FFT;
+    let n_mels = crate::inference::N_MELS;
+    let hop = crate::inference::HOP_LENGTH;
+    let n_freqs = n_fft / 2 + 1;
+    let dense = MelSpectrogram::create_mel_filterbank();
     // Dense reference: same window + FFT plan, dense filterbank rows.
     let mut planner = FftPlanner::<f32>::new();
     let fft = planner.plan_fft_forward(n_fft);
@@ -147,24 +159,11 @@ fn test_sparse_compute_matches_dense_reference() {
         }
     }
 
-    assert_eq!(sparse_feats.len(), dense_feats.len());
-    for (i, (s, d)) in sparse_feats.iter().zip(dense_feats.iter()).enumerate() {
-        let tol = 1e-4_f32 * d.abs().max(1.0);
-        assert!(
-            (s - d).abs() <= tol,
-            "feat[{i}]: sparse={s} dense={d} tol={tol}"
-        );
-    }
+    dense_feats
 }
 
-/// Log-mel of `golos_00.wav` against the author package preprocessor
-/// (`center=false`, HTK, hop 160, n_fft 320). The dump is float32, shape
-/// `[64, 399]`, time fastest. The author clamps energy at `1e-9` before
-/// `log`; this frontend uses `1e-10`, so silent bins differ by `ln(10)` and
-/// are excluded from the active-bin check.
 #[cfg(feature = "file-decode")]
-#[test]
-fn test_golos_00_mel_matches_author_preprocessor() {
+fn golos_features(mel: &MelSpectrogram) -> (Vec<f32>, Vec<f32>) {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let wav = root.join("../gigastt/tests/fixtures/golos_00.wav");
     let author_path = root.join("../../benchmark/oracle/golos_00_author_mel.f32");
@@ -172,7 +171,7 @@ fn test_golos_00_mel_matches_author_preprocessor() {
         crate::inference::audio::decode_audio_file(wav.to_str().expect("fixture path is utf-8"))
             .expect("decode golos_00");
     assert_eq!(samples.len(), 64_000, "golos_00 is 4 seconds at 16 kHz");
-    let (features, frames) = MelSpectrogram::new().compute(&samples);
+    let (features, frames) = mel.compute(&samples);
     assert_eq!(frames, 399);
     let bytes = std::fs::read(&author_path).expect("author mel dump");
     let (chunks, rest) = bytes.as_chunks::<4>();
@@ -182,6 +181,12 @@ fn test_golos_00_mel_matches_author_preprocessor() {
     );
     assert_eq!(chunks.len(), features.len());
     let author: Vec<f32> = chunks.iter().copied().map(f32::from_le_bytes).collect();
+    (features, author)
+}
+
+#[cfg(feature = "file-decode")]
+fn author_errors(mel: &MelSpectrogram) -> (f32, f32, f64, usize) {
+    let (features, author) = golos_features(mel);
     let author_floor = (1e-9_f32).ln();
     let mut max_abs = 0.0_f32;
     let mut active_max = 0.0_f32;
@@ -201,6 +206,18 @@ fn test_golos_00_mel_matches_author_preprocessor() {
         "expected speech bins above the author floor, got {active}"
     );
     let active_mean = active_sum / active as f64;
+    (max_abs, active_max, active_mean, active)
+}
+
+/// Log-mel of `golos_00.wav` against the author package preprocessor
+/// (`center=false`, HTK, hop 160, n_fft 320). The dump is float32, shape
+/// `[64, 399]`, time fastest. The author clamps energy at `1e-9` before
+/// `log`; this frontend uses `1e-10`, so silent bins differ by `ln(10)` and
+/// are excluded from the active-bin check.
+#[cfg(feature = "file-decode")]
+#[test]
+fn test_golos_00_mel_matches_author_preprocessor() {
+    let (max_abs, active_max, active_mean, active) = author_errors(&MelSpectrogram::new());
     // Silent bins sit on different clamps (author 1e-9, here 1e-10), so the
     // worst bin is ln(10) ≈ 2.303. Measured active-bin gap: mean 0.0088, max 0.307.
     assert!(
@@ -222,8 +239,14 @@ fn test_short_input_clears_reused_mel_output() {
     for len in [960, 0, 960, 319, 320, 1, 640, 0] {
         let (expected, expected_frames) = mel.compute(&samples[..len]);
         let retained = (output.as_ptr(), output.capacity());
-        let frames =
-            mel.compute_with_buffers(&samples[..len], &mut fft_input, &mut power, &mut output);
+        let frames = mel.compute_with_buffers(
+            &samples[..len],
+            MelBuffers {
+                fft_input: &mut fft_input,
+                power: &mut power,
+            },
+            &mut output,
+        );
         assert_eq!(frames, expected_frames, "sample count {len}");
         assert_eq!(output, expected, "sample count {len}");
         if len < mel.n_fft {
@@ -239,15 +262,28 @@ fn test_fft_scratch_retained_with_reused_feature_buffers() {
     let mut power = Vec::new();
     let mut output = Vec::new();
     let samples: Vec<f32> = (0..80_000).map(|i| (i as f32 * 0.17).sin()).collect();
-    mel.compute_with_buffers(&samples, &mut fft_input, &mut power, &mut output);
+    mel.compute_with_buffers(
+        &samples,
+        MelBuffers {
+            fft_input: &mut fft_input,
+            power: &mut power,
+        },
+        &mut output,
+    );
     assert!(fft_input.len() >= mel.n_fft + mel.fft.get_inplace_scratch_len());
     let buffer = fft_input.as_ptr();
     // Growing, shrinking, and sub-frame inputs must not disturb subsequent FFTs.
     for len in [320, 480, 16_000, 80_000, 319, 0, 320, 32_000] {
         let mut expected = Vec::new();
         let expected_frames = allocating_reference(&mel, &samples[..len], &mut expected);
-        let frames =
-            mel.compute_with_buffers(&samples[..len], &mut fft_input, &mut power, &mut output);
+        let frames = mel.compute_with_buffers(
+            &samples[..len],
+            MelBuffers {
+                fft_input: &mut fft_input,
+                power: &mut power,
+            },
+            &mut output,
+        );
         assert_eq!(frames, expected_frames);
         assert_eq!(output, expected);
         assert_eq!(fft_input.as_ptr(), buffer);
@@ -282,42 +318,7 @@ fn allocating_reference(mel: &MelSpectrogram, samples: &[f32], output: &mut Vec<
 #[cfg(feature = "file-decode")]
 #[test]
 fn test_fp32_golos_00_mel_matches_author_preprocessor() {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let wav = root.join("../gigastt/tests/fixtures/golos_00.wav");
-    let author_path = root.join("../../benchmark/oracle/golos_00_author_mel.f32");
-    let samples =
-        crate::inference::audio::decode_audio_file(wav.to_str().expect("fixture path is utf-8"))
-            .expect("decode golos_00");
-    assert_eq!(samples.len(), 64_000, "golos_00 is 4 seconds at 16 kHz");
-    let (features, frames) = MelSpectrogram::new_e2e_rnnt().compute(&samples);
-    assert_eq!(frames, 399);
-    let bytes = std::fs::read(&author_path).expect("author mel dump");
-    let (chunks, rest) = bytes.as_chunks::<4>();
-    assert!(
-        rest.is_empty(),
-        "author mel dump is not a whole number of f32s"
-    );
-    assert_eq!(chunks.len(), features.len());
-    let author: Vec<f32> = chunks.iter().copied().map(f32::from_le_bytes).collect();
-    let author_floor = (1e-9_f32).ln();
-    let mut max_abs = 0.0_f32;
-    let mut active_max = 0.0_f32;
-    let mut active_sum = 0.0_f64;
-    let mut active = 0_usize;
-    for (&ours, &theirs) in features.iter().zip(author.iter()) {
-        let delta = (ours - theirs).abs();
-        max_abs = max_abs.max(delta);
-        if (theirs - author_floor).abs() > 0.05 {
-            active_max = active_max.max(delta);
-            active_sum += f64::from(delta);
-            active += 1;
-        }
-    }
-    assert!(
-        active > 1_000,
-        "expected speech bins above the author floor, got {active}"
-    );
-    let active_mean = active_sum / active as f64;
+    let (max_abs, active_max, active_mean, active) = author_errors(&MelSpectrogram::new_e2e_rnnt());
     // FFT and sparse filterbank accumulation may differ by float32 rounding;
     // silent bins must no longer have a systematic log-floor offset.
     assert!(

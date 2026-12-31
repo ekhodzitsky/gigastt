@@ -1,12 +1,18 @@
+use super::dedupe::same_file;
 use super::*;
-use std::io::Write;
+use crate::model::download::hash_file_sha256;
 
 fn write_file(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
-    let mut f = std::fs::File::create(path).unwrap();
-    f.write_all(bytes).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn install(dir: &Path, variant: ModelVariant) {
+    for f in variant.prequantized_files() {
+        write_file(&dir.join(f), f.as_bytes());
+    }
 }
 
 fn content_cache_path(cache: &Path, encoder: &Path) -> PathBuf {
@@ -30,9 +36,7 @@ fn test_prune_optimized_cache_keeps_active_int8_drops_zombies() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     // Active rnnt INT8 install (lean set stub).
-    for f in ModelVariant::Rnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::Rnnt);
     let cache = dir.join("optimized_cache");
     let keep = content_cache_path(&cache, &dir.join("v3_rnnt_encoder_int8.onnx"));
     let legacy_active = cache.join("v3_rnnt_encoder_int8_optimized.onnx");
@@ -61,12 +65,8 @@ fn test_prune_optimized_cache_keeps_every_installed_head() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     // Two heads installed (rnnt + e2e_rnnt); ml_ctc is not.
-    for f in ModelVariant::Rnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
-    for f in ModelVariant::E2eRnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::Rnnt);
+    install(dir, ModelVariant::E2eRnnt);
     let cache = dir.join("optimized_cache");
     let rnnt = content_cache_path(&cache, &dir.join("v3_rnnt_encoder_int8.onnx"));
     let e2e = content_cache_path(&cache, &dir.join("v3_e2e_rnnt_encoder_int8.onnx"));
@@ -97,9 +97,7 @@ fn test_prune_optimized_cache_keeps_ctc_head_dotted_stem() {
     let dir = tmp.path();
     // ml_ctc-only install: dotted stem (`multilingual_ctc.int8`) must
     // survive `file_stem` handling on the keep path.
-    for f in ModelVariant::MlCtc.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::MlCtc);
     let cache = dir.join("optimized_cache");
     let keep = content_cache_path(&cache, &dir.join("multilingual_ctc.int8.onnx"));
     let zombie = cache.join("v3_rnnt_encoder_int8_optimized.ort");
@@ -149,9 +147,7 @@ vocab = "custom_vocab.txt"
 "#,
     );
     write_file(&dir.join("custom_enc_int8.onnx"), b"stub");
-    for f in ModelVariant::Rnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::Rnnt);
     let cache = dir.join("optimized_cache");
     let custom = content_cache_path(&cache, &dir.join("custom_enc_int8.onnx"));
     let rnnt = content_cache_path(&cache, &dir.join("v3_rnnt_encoder_int8.onnx"));
@@ -174,9 +170,7 @@ vocab = "custom_vocab.txt"
 fn test_prune_optimized_cache_dry_run_does_not_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    for f in ModelVariant::Rnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::Rnnt);
     let cache = dir.join("optimized_cache");
     let zombie = cache.join("v3_rnnt_encoder_optimized.onnx");
     write_file(&zombie, &[9u8; 50]);
@@ -208,9 +202,7 @@ fn test_prune_optimized_cache_dir_prunes_explicit_dir() {
     let dir = tmp.path();
     // Active rnnt INT8 install with a relocated cache (e.g. systemd
     // CacheDirectory) outside the model dir.
-    for f in ModelVariant::Rnnt.prequantized_files() {
-        write_file(&dir.join(f), f.as_bytes());
-    }
+    install(dir, ModelVariant::Rnnt);
     let cache = tmp.path().join("relocated_cache");
     let keep = content_cache_path(&cache, &dir.join("v3_rnnt_encoder_int8.onnx"));
     let zombie = cache.join("v3_e2e_rnnt_encoder_int8_optimized.ort");
@@ -341,7 +333,7 @@ fn test_source_hash_rejects_external_marker_across_read_boundaries() {
     write_file(&path, &[42; 131080]);
     assert_eq!(
         optimized_source_hash(&path).unwrap().unwrap(),
-        sha256_file_streaming(&path).unwrap()
+        hash_file_sha256(&path).unwrap()
     );
 }
 

@@ -41,8 +41,7 @@ fn verified_reader_rejects_mutation_and_links() {
     }
 }
 
-#[test]
-fn multilingual_manifest_rejects_v4_and_rejects_misdeclared_index() {
+fn fixture_manifest() -> String {
     let mut manifest = format!(
         r#"
 schema_version = 1
@@ -73,6 +72,12 @@ sha256 = "{INDEX_SHA256}"
             pin.bytes, pin.sha256,
         ));
     }
+    manifest
+}
+
+#[test]
+fn multilingual_manifest_rejects_v4_and_rejects_misdeclared_index() {
+    let manifest = fixture_manifest();
     let descriptor = MultilingualV2PackDescriptor::parse(&manifest).unwrap();
     assert_eq!(descriptor.family, PackFamily::GigaamMultilingualV2);
     assert!(VersionedPackDescriptor::parse(&manifest).is_err());

@@ -1,4 +1,4 @@
-//! `impl Engine` methods — split out of the former god-file.
+//! Engine defaults, request overrides and transcript postprocessing.
 use super::*;
 impl Engine {
     /// Provider bound at load (`cpu`, `coreml`, `cuda`, `candle`, `ane`).
@@ -130,11 +130,10 @@ impl Engine {
     /// Apply ITN then punctuation to joined text. Shared by the streaming
     /// finalizer and the file-transcription result builder so the order and
     /// guards stay identical.
-    pub(crate) fn apply_text_postprocess(
+    pub(super) fn apply_text_postprocess(
         &self,
         text: String,
-        itn: bool,
-        punctuation: bool,
+        Postprocess { itn, punctuation }: Postprocess,
         ctl: DecodeControls,
     ) -> Result<String, GigasttError> {
         ctl.check_abort()?;

@@ -1,63 +1,8 @@
+use super::rnnt::V4_SPLIT_PINS;
 use super::*;
 use std::fs;
-
-fn document(pins: &[ArtifactPin<'_>]) -> String {
-    let mut text = format!(
-        r#"schema_version = 1
-family = "gigaam_v4"
-head = "rnnt"
-styles = ["raw", "e2e"]
-mode = "full_context"
-precision = "fp32"
-provider = "cpu"
-abi = "v4_rnnt_split_v1"
-external_data = []
-
-[provenance]
-source_repository = "{SOURCE_REPOSITORY}"
-source_revision = "{SOURCE_REVISION}"
-model_repository = "{MODEL_REPOSITORY}"
-model_revision = "{MODEL_REVISION}"
-checkpoint_sha256 = "{CHECKPOINT_SHA256}"
-license = "MIT"
-"#
-    );
-    for pin in pins {
-        text.push_str(&format!(
-            "\n[artifacts.{}]\nfile = \"{}.bin\"\nbytes = {}\nsha256 = \"{}\"\n",
-            pin.role.as_str(),
-            pin.role.as_str(),
-            pin.bytes,
-            pin.sha256,
-        ));
-    }
-    text
-}
-
-fn fake_artifacts(dir: &Path) -> Vec<(ArtifactRole, u64, String)> {
-    V4_SPLIT_PINS
-        .iter()
-        .enumerate()
-        .map(|(i, pin)| {
-            let path = dir.join(format!("{}.bin", pin.role.as_str()));
-            let bytes = format!("unique test artifact {i}");
-            fs::write(&path, bytes.as_bytes()).unwrap();
-            let sha256 = crate::model::download::hash_file_sha256(&path).unwrap();
-            (pin.role, bytes.len() as u64, sha256)
-        })
-        .collect()
-}
-
-fn test_pins(artifacts: &[(ArtifactRole, u64, String)]) -> Vec<ArtifactPin<'_>> {
-    artifacts
-        .iter()
-        .map(|(role, bytes, sha256)| ArtifactPin {
-            role: *role,
-            bytes: *bytes,
-            sha256,
-        })
-        .collect()
-}
+mod fixtures;
+use fixtures::*;
 
 #[test]
 fn test_versioned_descriptor_parse_and_derived_abi() {
@@ -128,6 +73,10 @@ fn test_versioned_descriptor_rejects_unsupported_declared_contracts() {
     assert!(
         VersionedPackDescriptor::parse(&text.replacen("family = \"gigaam_v4\"\n", "", 1)).is_err()
     );
+    reject_missing_or_duplicate_roles(&text);
+}
+
+fn reject_missing_or_duplicate_roles(text: &str) {
     let without_raw_joint = document(
         &V4_SPLIT_PINS
             .iter()
@@ -187,22 +136,10 @@ fn test_versioned_pack_checks_all_artifact_bytes_and_selected_paths() {
     let qualified = descriptor.validate_with_pins(dir.path(), &pins).unwrap();
     assert_eq!(qualified.identity().len(), 64);
     let raw = qualified
-        .select(PackSelection {
-            style: TranscriptStyle::Raw,
-            mode: PackMode::FullContext,
-            precision: ModelPrecision::Fp32,
-            provider: ExecutionProviderChoice::Cpu,
-            batch_size: 1,
-        })
+        .select(PackSelection::cpu_full_context(TranscriptStyle::Raw))
         .unwrap();
     let e2e = qualified
-        .select(PackSelection {
-            style: TranscriptStyle::E2e,
-            mode: PackMode::FullContext,
-            precision: ModelPrecision::Fp32,
-            provider: ExecutionProviderChoice::Cpu,
-            batch_size: 1,
-        })
+        .select(PackSelection::cpu_full_context(TranscriptStyle::E2e))
         .unwrap();
     assert_eq!(raw.encoder, e2e.encoder);
     let canonical_dir = dir.path().canonicalize().unwrap();
@@ -232,10 +169,7 @@ fn test_versioned_pack_checks_all_artifact_bytes_and_selected_paths() {
 #[test]
 fn test_versioned_tokenizer_is_reverified_after_pack_validation() {
     let dir = tempfile::tempdir().unwrap();
-    let artifacts = fake_artifacts(dir.path());
-    let pins = test_pins(&artifacts);
-    let descriptor = VersionedPackDescriptor::parse(&document(&pins)).unwrap();
-    let qualified = descriptor.validate_with_pins(dir.path(), &pins).unwrap();
+    let qualified = qualified_pack(dir.path());
     for (style, file) in [
         (TranscriptStyle::Raw, "raw_tokenizer.bin"),
         (TranscriptStyle::E2e, "e2e_tokenizer.bin"),
@@ -319,19 +253,8 @@ fn test_versioned_pack_identity_is_location_and_spelling_independent() {
 #[test]
 fn test_versioned_pack_selection_rejects_unqualified_mode_precision_provider_and_batch() {
     let dir = tempfile::tempdir().unwrap();
-    let artifacts = fake_artifacts(dir.path());
-    let pins = test_pins(&artifacts);
-    let qualified = VersionedPackDescriptor::parse(&document(&pins))
-        .unwrap()
-        .validate_with_pins(dir.path(), &pins)
-        .unwrap();
-    let base = PackSelection {
-        style: TranscriptStyle::Raw,
-        mode: PackMode::FullContext,
-        precision: ModelPrecision::Fp32,
-        provider: ExecutionProviderChoice::Cpu,
-        batch_size: 1,
-    };
+    let qualified = qualified_pack(dir.path());
+    let base = PackSelection::cpu_full_context(TranscriptStyle::Raw);
     assert!(qualified.select(base).is_ok());
     for request in [
         PackSelection {
@@ -418,12 +341,7 @@ fn test_qualified_v4_split_pack_local_hash_only() {
 #[test]
 fn test_versioned_graph_reverified_bytes_and_role() {
     let dir = tempfile::tempdir().unwrap();
-    let artifacts = fake_artifacts(dir.path());
-    let pins = test_pins(&artifacts);
-    let qualified = VersionedPackDescriptor::parse(&document(&pins))
-        .unwrap()
-        .validate_with_pins(dir.path(), &pins)
-        .unwrap();
+    let qualified = qualified_pack(dir.path());
     let path = dir.path().join("encoder.bin");
     let mut bytes = fs::read(&path).unwrap();
     let graph = qualified.read_graph_bytes(ArtifactRole::Encoder).unwrap();

@@ -1,13 +1,15 @@
-//! `impl Engine` methods — split out of the former god-file.
+//! Resolve model and provider choices, then load the verified session pools.
 use super::*;
+use crate::runtime::Runtime;
+
+mod pools;
+pub(crate) use pools::{LoadOptions, LoadedParts};
+
 impl Engine {
-    /// Load ONNX models from the given directory and create an inference engine.
-    ///
-    /// Creates a pool of `DEFAULT_POOL_SIZE` session triplets for concurrent inference.
-    /// The recognition head ([`ModelVariant`]) is auto-detected from the encoder
-    /// file present on disk: `v3_rnnt_encoder.onnx` (or `_int8.onnx`) selects the
-    /// plain rnnt head, else `v3_e2e_rnnt_encoder.onnx` selects e2e_rnnt. The
-    /// matching decoder, joiner, and vocab files must also be present.
+    /// Load ONNX models with `DEFAULT_POOL_SIZE` concurrent session triplets.
+    /// Auto-detection checks the manifest first, then encoder filenames with
+    /// `rnnt` taking precedence over `e2e_rnnt`. Supply the matching decoder,
+    /// joiner and vocabulary for RNN-T models.
     ///
     /// # Errors
     ///
@@ -23,11 +25,8 @@ impl Engine {
         Self::load_with_pool_size_min(model_dir, pool_size, pool_size)
     }
 
-    /// Load ONNX models with a custom pool size, tolerating a partial pool down
-    /// to `min_size` triplets when the rest fail to load. Boots a degraded pool
-    /// with a warning when `min_size <= loaded < pool_size`; errors only when
-    /// fewer than `min_size` triplets load. `min_size` is clamped to
-    /// `1..=pool_size`.
+    /// Load up to `pool_size` triplets. Clamp `min_size` to `1..=pool_size`.
+    /// Fail below that minimum; warn and keep a smaller pool otherwise.
     pub fn load_with_pool_size_min(
         model_dir: &str,
         pool_size: usize,
@@ -37,12 +36,9 @@ impl Engine {
         Self::load_with_pools(model_dir, pool_size, min_size, 0)
     }
 
-    /// Load ONNX models splitting the pool into an interactive pool (WebSocket +
-    /// SSE) and a dedicated batch pool of `batch_pool_size` triplets for REST
-    /// file transcription, so a long batch job can't starve real-time
-    /// streaming. `batch_pool_size == 0` disables the split (REST shares the
-    /// interactive pool); it is clamped to leave at least one interactive
-    /// triplet. Partial-load tolerance follows `min_size` as in
+    /// Reserve `batch_pool_size` triplets for REST file transcription and
+    /// leave at least one for interactive WebSocket and SSE requests. Zero
+    /// shares the interactive pool. Partial loading follows
     /// [`Engine::load_with_pool_size_min`].
     pub fn load_with_pools(
         model_dir: &str,
@@ -53,14 +49,10 @@ impl Engine {
         Self::load_with_pools_threads(model_dir, pool_size, min_size, batch_pool_size, 1)
     }
 
-    /// Like [`Engine::load_with_pools`], but with a configurable encoder
-    /// intra-op thread count for the CPU EP. `encoder_intra_threads == 1` (the
-    /// default everywhere else) builds sessions identical to the prior
-    /// behaviour. Values `> 1` give the dominant encoder more intra-op
-    /// parallelism on weak CPUs / long single-file jobs; the count is clamped
-    /// against the logical CPU count so `pool_size * threads` can't oversubscribe
-    /// the machine (see `Engine::clamp_encoder_intra_threads`). Ignored by the
-    /// CoreML / CUDA builds (the accelerator owns scheduling there).
+    /// Like [`Engine::load_with_pools`], with CPU encoder intra-op threads.
+    /// Defaults to one. Higher counts can speed up long recordings; a clamp
+    /// prevents `pool_size * threads` from oversubscribing logical CPUs.
+    /// CoreML and CUDA use accelerator scheduling.
     pub fn load_with_pools_threads(
         model_dir: &str,
         pool_size: usize,
@@ -78,14 +70,9 @@ impl Engine {
         )
     }
 
-    /// Like [`Engine::load_with_pools_threads`], but lets the caller force which
-    /// recognition head to load instead of auto-detecting it.
-    ///
-    /// When `variant` is `Some(v)`, head `v` is loaded (and the load fails with a
-    /// clear `ModelLoad` error if `v`'s files aren't in `model_dir`). When it is
-    /// `None`, the on-disk layout is auto-detected with `rnnt` precedence, exactly
-    /// as [`Engine::load_with_pools_threads`]. This is the entry point that makes
-    /// `--model-variant` effective when a directory holds more than one head.
+    /// Like [`Engine::load_with_pools_threads`], with an optional explicit
+    /// recognition head (`--model-variant`). Missing files for the selected
+    /// head fail with `ModelLoad`; `None` keeps automatic selection.
     pub fn load_with_pools_threads_variant(
         model_dir: &str,
         variant: Option<ModelVariant>,
@@ -105,11 +92,9 @@ impl Engine {
         )
     }
 
-    /// Like [`Engine::load_with_pools_threads_variant`], with an optional
-    /// override for the CPU encoder's ORT optimized-graph cache directory.
-    /// `None` keeps the default `<model_dir>/optimized_cache`; `Some(dir)`
-    /// relocates the cache (e.g. a writable cache directory when the model
-    /// dir is read-only). Only used by the CPU ort backend.
+    /// Like [`Engine::load_with_pools_threads_variant`], with an optional ORT
+    /// CPU graph cache directory. Defaults to `<model_dir>/optimized_cache`;
+    /// choose a writable directory for read-only model installs.
     #[allow(clippy::too_many_arguments)]
     pub fn load_with_pools_threads_variant_cache(
         model_dir: &str,
@@ -148,170 +133,171 @@ impl Engine {
         execution_provider: crate::runtime::ExecutionProviderChoice,
     ) -> Result<Self, GigasttError> {
         let dir = Path::new(model_dir);
-        // Resolve the head once, up front: an explicit `variant` wins, else
-        // manifest.toml architecture, else detect from disk (rnnt precedence).
-        // Resolving here (not just inside `load_with_factory`) keeps the RAM cap
-        // sized to the head that will actually load.
+        // Size the pool for the selected head before creating the runtime.
         let variant = resolve_variant_required(variant, dir)?;
-        // Bound the idle footprint: each pooled triplet deserializes its own
-        // encoder copy, so a large `--pool-size` on a small host can OOM at
-        // load. Clamp by available RAM (logs when it clamps); a no-op on hosts
-        // with ample memory.
-        let encoder_bytes = std::fs::metadata(encoder_model_path(dir, variant))
-            .map(|m| m.len())
-            .unwrap_or(0);
-        let pool_size =
-            Self::cap_pool_size_for_ram(pool_size, encoder_bytes, sizing::effective_ram_bytes());
-        // Don't let `pool_size * encoder_intra_threads` oversubscribe the CPU
-        // (no-op when the default `1` is requested).
-        let logical_cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        let encoder_intra_threads =
-            Self::clamp_encoder_intra_threads(pool_size, encoder_intra_threads, logical_cpus);
-
-        let provider_error = |message: String| GigasttError::ModelLoad {
-            path: model_dir.to_string(),
-            source: Some(message.into()),
-        };
+        let (pool_size, encoder_intra_threads) =
+            resource_limits(dir, variant, pool_size, encoder_intra_threads);
         let allow_cpu_fallback =
             crate::runtime::bind_after_primary_failure(execution_provider).is_ok();
-        let (factory, backend_name) = match execution_provider {
-            crate::runtime::ExecutionProviderChoice::Auto => (
-                production_factory_variant_with_cache(
-                    dir,
-                    Some(variant),
-                    optimized_cache_dir.clone(),
-                ),
-                crate::runtime::auto_backend_name(variant),
-            ),
-            exact => {
-                let bound = crate::runtime::resolve_ort_provider(exact).map_err(provider_error)?;
-                (
-                    crate::runtime::exact_ort_factory(bound, dir, optimized_cache_dir.clone()),
-                    bound.as_str(),
-                )
-            }
-        };
-        Self::load_with_factory(
-            dir,
-            Some(variant),
+        let (factory, execution_provider) =
+            provider_factory(model_dir, variant, optimized_cache_dir, execution_provider)?;
+        let options = LoadOptions {
             pool_size,
             min_size,
             batch_pool_size,
-            factory,
             encoder_intra_threads,
             allow_cpu_fallback,
-            backend_name,
-        )
+            execution_provider,
+        };
+        Self::load_with_factory(dir, Some(variant), factory, options)
     }
+}
 
-    /// Assemble an engine from already-loaded sessions, tokenizer, and variant.
-    ///
-    /// Optional attachments (punctuator, ITN, biaser, VAD) stay off — callers
-    /// chain [`Engine::with_punctuator`] / [`Engine::with_itn`] / etc.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn from_loaded_parts(
-        pool: SessionPool,
-        batch_pool: Option<SessionPool>,
-        tokenizer: Tokenizer,
-        variant: ModelVariant,
-        int8: bool,
-        ane_encoder: bool,
-        execution_provider: impl Into<String>,
-        #[cfg(feature = "diarization")] speaker_encoder: Option<LazySpeakerEncoder>,
-    ) -> Self {
-        Self {
-            speech_admission: None,
+fn resource_limits(
+    dir: &Path,
+    variant: ModelVariant,
+    requested: usize,
+    threads: usize,
+) -> (usize, usize) {
+    // A pooled triplet can deserialize a separate encoder. Bound idle memory
+    // before clamping encoder threads to avoid oversubscribing logical CPUs.
+    let bytes = std::fs::metadata(encoder_model_path(dir, variant))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let size = sizing::cap_pool_size_for_ram(requested, bytes, sizing::effective_ram_bytes());
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    (
+        size,
+        sizing::clamp_encoder_intra_threads(size, threads, cpus),
+    )
+}
+
+fn provider_factory(
+    model_dir: &str,
+    variant: ModelVariant,
+    cache: Option<PathBuf>,
+    provider: crate::runtime::ExecutionProviderChoice,
+) -> Result<(Box<dyn RuntimeFactory>, &'static str), GigasttError> {
+    let dir = Path::new(model_dir);
+    if provider == crate::runtime::ExecutionProviderChoice::Auto {
+        return Ok((
+            production_factory_variant_with_cache(dir, Some(variant), cache),
+            crate::runtime::auto_backend_name(variant),
+        ));
+    }
+    let bound = crate::runtime::resolve_ort_provider(provider).map_err(|error| {
+        GigasttError::ModelLoad {
+            path: model_dir.to_string(),
+            source: Some(error.into()),
+        }
+    })?;
+    Ok((
+        crate::runtime::exact_ort_factory(bound, dir, cache),
+        bound.as_str(),
+    ))
+}
+
+struct SessionLoader<'a> {
+    dir: &'a Path,
+    factory: &'a dyn RuntimeFactory,
+    options: LoadOptions,
+    files: ResolvedModelFiles,
+}
+
+impl Engine {
+    /// Load through the selected factory, including caller-injected test runtimes.
+    pub(crate) fn load_with_factory(
+        dir: &Path,
+        variant: Option<ModelVariant>,
+        factory: Box<dyn RuntimeFactory>,
+        mut options: LoadOptions,
+    ) -> Result<Self, GigasttError> {
+        // A present manifest is validated even with an explicit head.
+        let variant = resolve_variant_required(variant, dir)?;
+        options.pool_size = options.pool_size.max(1);
+        options.min_size = options.min_size.clamp(1, options.pool_size);
+
+        let runtime = factory.create(options.encoder_intra_threads)?;
+        let mut files =
+            ResolvedModelFiles::resolve(dir, variant).map_err(|e| load_error(dir, e))?;
+        if factory.verify_on_disk_checksums() {
+            files.verify_pinned_checksums()?;
+        }
+        let loader = SessionLoader {
+            dir,
+            factory: factory.as_ref(),
+            options,
+            files,
+        };
+        let engine = loader.build(runtime.as_ref())?;
+        tracing::info!(
+            execution_provider = engine.execution_provider(),
+            "execution provider bound"
+        );
+        Ok(engine)
+    }
+}
+
+fn load_error(dir: &Path, error: anyhow::Error) -> GigasttError {
+    GigasttError::ModelLoad {
+        path: dir.display().to_string(),
+        source: Some(error.into()),
+    }
+}
+
+impl SessionLoader<'_> {
+    fn build(&self, runtime: &dyn Runtime) -> Result<Engine, GigasttError> {
+        let pool_size = self.options.pool_size;
+        let variant = self.files.variant;
+        tracing::info!("Detected model variant: {variant:?}");
+        self.log_backend();
+        let (triplets, execution_provider) = self.sessions(runtime)?;
+        let tokenizer = Tokenizer::load(&self.files.vocab).map_err(|e| load_error(self.dir, e))?;
+        tracing::info!(
+            "Models loaded (vocab_size={}, pool_size={pool_size})",
+            tokenizer.vocab_size()
+        );
+        // Probe only. The first diarization request opens the speaker session.
+        #[cfg(feature = "diarization")]
+        let speaker_encoder = diarization::probe_speaker_encoder(self.dir);
+        // Only actual ANE sessions use the fixed-shape 30s chunk window.
+        let ane_encoder = triplets.first().is_some_and(|t| t.encoder.is_ane_encoder());
+        let (pool, batch_pool) = Engine::split_pool(triplets, self.options.batch_pool_size);
+        let engine = Engine::from_loaded_parts(LoadedParts {
             pool,
             batch_pool,
             tokenizer,
-            features: if int8 {
-                FeatureExtractor::new()
-            } else {
-                FeatureExtractor::for_variant(variant)
-            },
             variant,
-            punctuator: None,
-            itn: false,
-            biaser: None,
-            vad: None,
-            vad_config: crate::vad::VadConfig::default(),
-            endpoint_mode: EndpointMode::Auto,
-            endpoint_silence: crate::inference::EndpointSilence::default(),
-            stream_max_window_samples: STREAM_MAX_WINDOW_SAMPLES,
-            // Default on: stable-prefix commits cut long-phrase streaming WER
-            // loss at slide boundaries (10.6% → 2.1% corpus WER on 10 labelled
-            // Golos fixtures at the default 2.5 s window) with no measurable
-            // TTFP or encoder-cost change.
-            stream_stable_prefix: true,
-            int8,
+            int8: self.options.execution_provider != "candle" && self.files.using_int8,
             ane_encoder,
-            execution_provider: execution_provider.into(),
-            file_window_concurrency: 1,
+            execution_provider,
             #[cfg(feature = "diarization")]
             speaker_encoder,
-        }
+        });
+        #[cfg(feature = "coreml")]
+        let engine = self.probe(engine)?;
+        Ok(engine)
     }
 
-    /// Package-private factory-based loader. Used by production code paths and
-    /// by tests that inject a [`crate::runtime::factory::RuntimeFactory`].
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn load_with_factory(
-        model_dir: &Path,
-        variant_override: Option<ModelVariant>,
-        pool_size: usize,
-        min_size: usize,
-        batch_pool_size: usize,
-        factory: Box<dyn crate::runtime::factory::RuntimeFactory>,
-        encoder_intra_threads: usize,
-        allow_cpu_fallback: bool,
-        execution_provider: &'static str,
-    ) -> Result<Self, GigasttError> {
-        // Honor an explicit variant (e.g. from `--model-variant`) when the caller
-        // resolved one; otherwise prefer `manifest.toml`, else auto-detect from
-        // the on-disk layout (rnnt precedence). Passing the override through is
-        // what makes `--model-variant` effective when a directory holds more than
-        // one head — without it the engine always re-detects and silently loads
-        // the highest-precedence head.
-        let variant = resolve_variant_required(variant_override, model_dir)?;
-        let pool_size = pool_size.max(1);
-        let min_size = min_size.clamp(1, pool_size);
-
-        let runtime = factory.create(encoder_intra_threads)?;
-        let model_load = |e: anyhow::Error| GigasttError::ModelLoad {
-            path: model_dir.display().to_string(),
-            source: Some(e.into()),
-        };
-
-        let mut files = ResolvedModelFiles::resolve(model_dir, variant).map_err(model_load)?;
-        if factory.verify_on_disk_checksums() {
-            files.verify_pinned_checksums(variant)?;
-        }
-
-        tracing::info!("Detected model variant: {variant:?}");
-        // The candle backend loads FP32 `candle/*.safetensors` and ignores the
-        // INT8 ONNX encoder, so report no INT8 there and gate out the INT8 / ONNX
-        // / CPU-EP logs below (which are wrong for candle), emitting an accurate
-        // candle line instead. The default (ort) logging is unchanged.
-        let is_candle = execution_provider == "candle";
-        let is_int8 = !is_candle && files.using_int8;
-        if !is_candle {
-            if files.using_int8 {
+    fn log_backend(&self) {
+        let pool_size = self.options.pool_size;
+        // Candle uses FP32 safetensors even when the pack contains an INT8 encoder.
+        if self.options.execution_provider == "candle" {
+            tracing::info!(
+                "Loading Candle models from {} (pool_size={pool_size})...",
+                self.dir.display()
+            );
+        } else {
+            if self.files.using_int8 {
                 tracing::info!("Using INT8 quantized encoder");
             } else {
                 tracing::info!("Using explicitly configured FP32 encoder");
             }
             tracing::info!(
                 "Loading ONNX models from {} (pool_size={pool_size})...",
-                model_dir.display()
-            );
-        }
-
-        if is_candle {
-            tracing::info!(
-                "Loading Candle models from {} (pool_size={pool_size})...",
-                model_dir.display()
+                self.dir.display()
             );
         }
         #[cfg(feature = "coreml")]
@@ -320,205 +306,64 @@ impl Engine {
         tracing::info!("Using CUDA execution provider (falls back to CPU if unavailable)");
         #[cfg(not(any(feature = "coreml", feature = "cuda", feature = "candle")))]
         tracing::info!("Using CPU execution provider");
+    }
 
-        // CoreML can reject a model at load time. `auto` rebuilds on CPU.
-        // An exact `coreml` request fails instead of changing device.
-        #[cfg(feature = "coreml")]
-        let (triplets, fell_back) = match load_triplets_runtime(
-            &*runtime, &files, variant, pool_size, min_size,
+    fn triplets(&self, runtime: &dyn Runtime) -> anyhow::Result<Vec<SessionTriplet>> {
+        load_triplets_runtime(
+            runtime,
+            &self.files,
+            self.options.pool_size,
+            self.options.min_size,
         )
-        .map_err(model_load)
-        {
-            Ok(triplets) => (triplets, false),
-            Err(load_err) if allow_cpu_fallback => {
+    }
+
+    fn sessions(
+        &self,
+        runtime: &dyn Runtime,
+    ) -> Result<(Vec<SessionTriplet>, &'static str), GigasttError> {
+        let model_load = |e| load_error(self.dir, e);
+        #[cfg(not(feature = "coreml"))]
+        let _ = (self.factory, self.options.allow_cpu_fallback);
+        match self.triplets(runtime).map_err(model_load) {
+            Ok(triplets) => Ok((triplets, self.options.execution_provider)),
+            #[cfg(feature = "coreml")]
+            Err(load_err) if self.options.allow_cpu_fallback => {
                 tracing::warn!(
                     "CoreML EP failed to load sessions ({load_err:#}); falling back to CPU execution provider"
                 );
-                let cpu_factory = factory.cpu_fallback();
-                let runtime = cpu_factory.create(encoder_intra_threads)?;
-                let triplets =
-                    load_triplets_runtime(&*runtime, &files, variant, pool_size, min_size)
-                        .map_err(model_load)?;
-                (triplets, true)
+                let cpu_factory = self.factory.cpu_fallback();
+                let cpu = cpu_factory.create(self.options.encoder_intra_threads)?;
+                Ok((self.triplets(cpu.as_ref()).map_err(model_load)?, "cpu"))
             }
-            Err(load_err) => return Err(load_err),
-        };
-        #[cfg(not(feature = "coreml"))]
-        let fell_back = false;
-        #[cfg(not(feature = "coreml"))]
-        let _ = allow_cpu_fallback;
-        #[cfg(not(feature = "coreml"))]
-        let triplets = load_triplets_runtime(&*runtime, &files, variant, pool_size, min_size)
-            .map_err(model_load)?;
+            Err(error) => Err(error),
+        }
+    }
 
-        let tokenizer = Tokenizer::load(&files.vocab).map_err(model_load)?;
-
-        tracing::info!(
-            "Models loaded (vocab_size={}, pool_size={pool_size})",
-            tokenizer.vocab_size()
-        );
-
-        // Probe only — do not open the WeSpeaker encoder session at boot. The
-        // encoder is loaded on the first diarization request.
-        #[cfg(feature = "diarization")]
-        let speaker_encoder = diarization::probe_speaker_encoder(model_dir);
-
-        // Detect ANE from the loaded encoder session (not compile-time alone) so
-        // non-rnnt heads / injected factories keep the ort chunk window.
-        let ane_encoder = triplets.first().is_some_and(|t| t.encoder.is_ane_encoder());
-        let (pool, batch_pool) = Self::split_triplets(triplets, batch_pool_size);
-        let engine = Self::from_loaded_parts(
-            pool,
-            batch_pool,
-            tokenizer,
-            variant,
-            is_int8,
-            ane_encoder,
-            if fell_back { "cpu" } else { execution_provider },
-            #[cfg(feature = "diarization")]
-            speaker_encoder,
-        );
-
-        // CoreML compiles its graph partitions lazily, so sessions that loaded
-        // fine can still fail at the first `Run()`. Probe one triplet now; if the
-        // probe fails, rebuild the pool on the CPU EP.
-        #[cfg(feature = "coreml")]
-        let engine = if allow_cpu_fallback {
-            sizing::probe_or_rebuild(
-                engine,
-                |e: &Self| e.warmup_one().map_err(anyhow::Error::from),
-                |mut e, probe_err| {
-                    tracing::warn!(
-                        "CoreML EP failed at runtime ({probe_err:#}); falling back to CPU execution provider"
-                    );
-                    let cpu_factory = factory.cpu_fallback();
-                    let runtime = cpu_factory
-                        .create(encoder_intra_threads)
-                        .map_err(|e| anyhow::anyhow!(e))?;
-                    let triplets =
-                        load_triplets_runtime(&*runtime, &files, variant, pool_size, min_size)?;
-                    let (pool, batch_pool) = Self::split_triplets(triplets, batch_pool_size);
-                    e.pool = pool;
-                    e.batch_pool = batch_pool;
-                    e.execution_provider = "cpu".to_string();
-                    Ok(e)
-                },
-            )
-            .map_err(model_load)?
-        } else {
+    // CoreML compiles lazily. Auto can retry a failed probe on CPU; an exact
+    // provider must report the original probe error instead of switching.
+    #[cfg(feature = "coreml")]
+    fn probe(&self, engine: Engine) -> Result<Engine, GigasttError> {
+        if !self.options.allow_cpu_fallback {
             engine.warmup_one()?;
-            engine
-        };
-
-        tracing::info!(
-            execution_provider = engine.execution_provider(),
-            "execution provider bound"
-        );
-        Ok(engine)
-    }
-
-    /// Split loaded triplets into an interactive pool and an optional batch
-    /// pool of `batch_pool_size` triplets. Always leaves at least one triplet
-    /// for the interactive pool; `batch_pool_size == 0` (or a pool too small to
-    /// split) yields no batch pool.
-    pub(crate) fn split_triplets(
-        triplets: Vec<SessionTriplet>,
-        batch_pool_size: usize,
-    ) -> (SessionPool, Option<SessionPool>) {
-        Self::split_pool(triplets, batch_pool_size)
-    }
-
-    /// Generic pool split underlying [`Engine::split_triplets`]: partition
-    /// `items` into an interactive pool and an optional batch pool of
-    /// `batch_pool_size` items, always leaving at least one item interactive.
-    /// `batch_pool_size == 0` (or too few items to split) yields no batch pool.
-    /// Generic over the item type so the routing can be unit-tested with a
-    /// synthetic `Pool<u32>` instead of model-backed `SessionTriplet`s.
-    pub(crate) fn split_pool<T: Send>(
-        items: Vec<T>,
-        batch_pool_size: usize,
-    ) -> (Pool<T>, Option<Pool<T>>) {
-        let (interactive, batch) = sizing::split_pool_items(items, batch_pool_size);
-        (Pool::new(interactive), batch.map(Pool::new))
-    }
-
-    /// See [`sizing::cap_pool_size_for_ram`].
-    pub(crate) fn cap_pool_size_for_ram(
-        requested: usize,
-        encoder_bytes: u64,
-        total_ram: u64,
-    ) -> usize {
-        sizing::cap_pool_size_for_ram(requested, encoder_bytes, total_ram)
-    }
-
-    /// See [`sizing::clamp_encoder_intra_threads`].
-    pub(crate) fn clamp_encoder_intra_threads(
-        pool_size: usize,
-        requested: usize,
-        logical_cpus: usize,
-    ) -> usize {
-        sizing::clamp_encoder_intra_threads(pool_size, requested, logical_cpus)
-    }
-
-    /// Run one ~1 s silent inference on a single pooled session triplet.
-    ///
-    /// Exercises the full mel + encoder + RNN-T decode pipeline, forcing
-    /// lazy EP work (CoreML partition compilation, first-run allocations) to
-    /// happen now instead of on the first real request — and doubling as a
-    /// runtime self-check for EPs that can fail at prediction time even
-    /// though their sessions loaded fine (issue #42).
-    pub(crate) fn warmup_one(&self) -> Result<(), GigasttError> {
-        self.warmup_one_on(&self.pool)
-    }
-
-    /// Warm a single triplet from a specific pool with ~1 s of silence.
-    pub(crate) fn warmup_one_on(&self, pool: &SessionPool) -> Result<(), GigasttError> {
-        let silence = vec![0.0f32; 16000]; // 1 s at 16 kHz
-        let mut guard = pool
-            .checkout_blocking()
-            .map_err(|e| GigasttError::Inference {
-                source: Box::new(e),
-            })?;
-        self.transcribe_samples(&silence, &mut guard)?;
-        Ok(())
-    }
-
-    /// Warm up every pooled session triplet with a ~1 s silent inference
-    /// so the first real request doesn't pay the EP compile /
-    /// first-allocation cost.
-    ///
-    /// Sequential checkouts visit each pooled triplet exactly once because
-    /// check-in returns items to the back of the FIFO queue.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GigasttError::Inference`] if a warmup inference fails — with
-    /// the `coreml` feature this is unexpected, because [`Engine::load`]
-    /// already probed the pool and fell back to the CPU EP if needed.
-    pub fn warmup(&self) -> Result<(), GigasttError> {
-        for _ in 0..self.pool.total() {
-            self.warmup_one()?;
+            return Ok(engine);
         }
-        if let Some(ref batch) = self.batch_pool {
-            for _ in 0..batch.total() {
-                self.warmup_one_on(batch)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// The pool REST file transcription should use: the dedicated batch pool
-    /// when one was split off, otherwise the interactive pool.
-    pub fn pool_for_batch(&self) -> &SessionPool {
-        self.batch_pool.as_ref().unwrap_or(&self.pool)
-    }
-
-    /// Close both the interactive and batch pools so every waiter wakes with
-    /// `PoolError::Closed` during graceful shutdown.
-    pub fn close_pools(&self) {
-        self.pool.close();
-        if let Some(ref batch) = self.batch_pool {
-            batch.close();
-        }
+        sizing::probe_or_rebuild(
+            engine,
+            |e| e.warmup_one().map_err(anyhow::Error::from),
+            |mut e, probe_err| {
+                tracing::warn!(
+                    "CoreML EP failed at runtime ({probe_err:#}); falling back to CPU execution provider"
+                );
+                let cpu_factory = self.factory.cpu_fallback();
+                let runtime = cpu_factory
+                    .create(self.options.encoder_intra_threads)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let triplets = self.triplets(runtime.as_ref())?;
+                (e.pool, e.batch_pool) = Engine::split_pool(triplets, self.options.batch_pool_size);
+                e.execution_provider = "cpu".to_string();
+                Ok(e)
+            },
+        )
+        .map_err(|e| load_error(self.dir, e))
     }
 }

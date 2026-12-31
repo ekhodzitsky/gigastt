@@ -1,17 +1,19 @@
+use super::super::tests::write_file;
 use super::*;
-use std::io::Write;
-
-fn write_file(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
-    }
-    let mut f = std::fs::File::create(path).unwrap();
-    f.write_all(bytes).unwrap();
-}
 
 fn write_identity_model(path: &Path) {
     // ONNX IR 8, opset 13: Identity(x: float[1]) -> y: float[1].
     write_file(path, b"\x08\x08\x3a\x40\x0a\x10\x0a\x01x\x12\x01y\x22\x08Identity\x12\x0acache-test\x5a\x0f\x0a\x01x\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x01\x62\x0f\x0a\x01y\x12\x0a\x0a\x08\x08\x01\x12\x04\x0a\x02\x08\x01\x42\x02\x10\x0d");
+}
+
+fn scalar(value: f32) -> Tensor {
+    use crate::runtime::tensor::{Shape, TensorData};
+    Tensor::new_checked(Shape::new(vec![1]), TensorData::F32(vec![value]))
+}
+
+fn cached_session(runtime: &OrtRuntime, model: &Path) -> Option<Session> {
+    let hash = crate::model::optimized_source_hash(model).unwrap().unwrap();
+    runtime.try_load_cached_encoder(model, runtime.optimized_cache.as_ref().unwrap(), &hash)
 }
 
 fn optimized_cache_path(cache_dir: &Path, model: &Path) -> std::path::PathBuf {
@@ -31,8 +33,13 @@ fn test_ort_f32_workspace_errors_preserve_destinations() {
     write_identity_model(&path);
     let runtime = cached_runtime(dir.path());
     let session = runtime.load_session(&path, false).unwrap();
-    let inputs = [Tensor::new(Shape::new(vec![1]), TensorData::F32(vec![3.0])).unwrap()];
-    let mut first = vec![9.0];
+    let inputs = [scalar(3.0)];
+    let mut first = Vec::with_capacity(32);
+    let storage = first.as_ptr();
+    session.run_f32_into(&inputs, &mut [&mut first]).unwrap();
+    assert_eq!(first, [3.0]);
+    assert_eq!(first.as_ptr(), storage);
+    first[0] = 9.0;
     let mut second = vec![8.0];
     assert!(
         session
@@ -59,14 +66,46 @@ fn test_ort_f32_workspace_errors_preserve_destinations() {
     assert_eq!(first, [9.0]);
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "calls into onnxruntime FFI")]
+fn test_ort_late_type_error_preserves_all_output_buffers() {
+    use crate::runtime::tensor::{Shape, TensorData};
+    // ONNX IR 8, opset 13. Expose both inputs directly as outputs, f32 then i64.
+    let mut graph = protobuf_bytes(2, b"mixed-outputs");
+    for (name, element) in [(b'x', 1), (b'y', 7)] {
+        let value = [10, 1, name, 18, 10, 10, 8, 8, element, 18, 4, 10, 2, 8, 1];
+        graph.extend(protobuf_bytes(11, &value));
+        graph.extend(protobuf_bytes(12, &value));
+    }
+    let mut bytes = vec![8, 8];
+    bytes.extend(protobuf_bytes(7, &graph));
+    bytes.extend([66, 2, 16, 13]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.onnx");
+    write_file(&path, &bytes);
+    let runtime = cached_runtime(dir.path());
+    let session = runtime.load_session(&path, false).unwrap();
+    let inputs = [
+        scalar(3.0),
+        Tensor::new_checked(Shape::new(vec![1]), TensorData::I64(vec![4])),
+    ];
+    assert_eq!(session.run(&inputs).unwrap(), inputs);
+    let mut first = vec![9.0];
+    let mut second = vec![8.0];
+    assert!(
+        session
+            .run_f32_into(&inputs, &mut [&mut first, &mut second])
+            .is_err()
+    );
+    assert_eq!(first, [9.0]);
+    assert_eq!(second, [8.0]);
+}
+
 fn cached_runtime(cache_dir: &Path) -> OrtRuntime {
     OrtRuntime::new(
         super::super::factory::shared_environment().unwrap(),
         1,
-        OrtExecutionProvider::Cpu,
-        true,
-        None,
-        Some(cache_dir.to_path_buf()),
+        &OrtFactory::cpu().with_optimized_cache_dir(cache_dir),
     )
 }
 
@@ -93,14 +132,8 @@ fn test_cache_changed_contents_with_preserved_size_and_time() {
         .set_modified(modified)
         .unwrap();
     let session = runtime.load_session(&model, true).unwrap();
-    let input = Tensor::new_checked(
-        crate::runtime::tensor::Shape::new(vec![1]),
-        crate::runtime::tensor::TensorData::F32(vec![42.0]),
-    );
-    let expected = Tensor::new_checked(
-        crate::runtime::tensor::Shape::new(vec![1]),
-        crate::runtime::tensor::TensorData::F32(vec![42.0 / 43.0]),
-    );
+    let input = scalar(42.0);
+    let expected = scalar(42.0 / 43.0);
     assert_eq!(session.run(&[input]).unwrap(), vec![expected]);
 }
 
@@ -199,6 +232,19 @@ fn test_cache_external_weights_changes_are_observed() {
     let model = tmp.path().join("encoder.onnx");
     let weights = tmp.path().join("weights.bin");
     let cache_dir = tmp.path().join("cache");
+    write_external_model(&model);
+    let runtime = cached_runtime(&cache_dir);
+    for value in [42.0f32, 10.0] {
+        write_file(&weights, &value.to_le_bytes());
+        let session = runtime.load_session(&model, true).unwrap();
+        let input = scalar(1.0);
+        let expected = scalar(value + 1.0);
+        assert_eq!(session.run(&[input]).unwrap(), vec![expected]);
+    }
+    assert!(!cache_dir.exists());
+}
+
+fn write_external_model(model: &Path) {
     // Add(x, w) -> y with w stored outside the ModelProto.
     let mut node = protobuf_bytes(1, b"x");
     node.extend(protobuf_bytes(1, b"w"));
@@ -224,22 +270,7 @@ fn test_cache_external_weights_changes_are_observed() {
     let mut bytes = vec![8, 8];
     bytes.extend(protobuf_bytes(7, &graph));
     bytes.extend([66, 2, 16, 13]);
-    write_file(&model, &bytes);
-    let runtime = cached_runtime(&cache_dir);
-    for value in [42.0f32, 10.0] {
-        write_file(&weights, &value.to_le_bytes());
-        let session = runtime.load_session(&model, true).unwrap();
-        let input = Tensor::new_checked(
-            crate::runtime::tensor::Shape::new(vec![1]),
-            crate::runtime::tensor::TensorData::F32(vec![1.0]),
-        );
-        let expected = Tensor::new_checked(
-            crate::runtime::tensor::Shape::new(vec![1]),
-            crate::runtime::tensor::TensorData::F32(vec![value + 1.0]),
-        );
-        assert_eq!(session.run(&[input]).unwrap(), vec![expected]);
-    }
-    assert!(!cache_dir.exists());
+    write_file(model, &bytes);
 }
 
 #[test]
@@ -267,30 +298,11 @@ fn test_cache_broken_graph_is_replaced_on_source_load() {
     let cache = optimized_cache_path(&cache_dir, &model);
     write_file(&cache, b"invalid ORT");
     let runtime = cached_runtime(&cache_dir);
-    assert!(
-        runtime
-            .try_load_cached_encoder(
-                &model,
-                &crate::model::optimized_source_hash(&model)
-                    .unwrap()
-                    .unwrap()
-            )
-            .is_none()
-    );
+    assert!(cached_session(&runtime, &model).is_none());
     // A failed reader must not delete a path another process can replace.
     assert_eq!(std::fs::read(&cache).unwrap(), b"invalid ORT");
     drop(runtime.load_session(&model, true).unwrap());
-    assert!(
-        runtime
-            .try_load_cached_encoder(
-                &model,
-                &crate::model::optimized_source_hash(&model)
-                    .unwrap()
-                    .unwrap()
-            )
-            .unwrap()
-            .is_ok()
-    );
+    assert!(cached_session(&runtime, &model).is_some());
     assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 1);
 }
 
@@ -319,17 +331,7 @@ fn test_cache_refresh_replaces_file_without_truncating_readers() {
         reader.metadata().unwrap().ino(),
         std::fs::metadata(&cache).unwrap().ino()
     );
-    assert!(
-        runtime
-            .try_load_cached_encoder(
-                &model,
-                &crate::model::optimized_source_hash(&model)
-                    .unwrap()
-                    .unwrap()
-            )
-            .unwrap()
-            .is_ok()
-    );
+    assert!(cached_session(&runtime, &model).is_some());
     assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 1);
 }
 
@@ -353,27 +355,14 @@ fn test_cache_concurrent_cold_loads_leave_reusable_graph() {
             .collect();
         for handle in handles {
             let session = handle.join().unwrap();
-            let input = Tensor::new_checked(
-                crate::runtime::tensor::Shape::new(vec![1]),
-                crate::runtime::tensor::TensorData::F32(vec![42.0]),
-            );
+            let input = scalar(42.0);
             assert_eq!(
                 session.run(std::slice::from_ref(&input)).unwrap(),
                 vec![input]
             );
         }
     });
-    assert!(
-        cached_runtime(&cache_dir)
-            .try_load_cached_encoder(
-                &model,
-                &crate::model::optimized_source_hash(&model)
-                    .unwrap()
-                    .unwrap()
-            )
-            .unwrap()
-            .is_ok()
-    );
+    assert!(cached_session(&cached_runtime(&cache_dir), &model).is_some());
     assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 1);
 }
 

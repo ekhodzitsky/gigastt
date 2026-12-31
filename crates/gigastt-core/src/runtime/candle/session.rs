@@ -18,10 +18,6 @@ const ENC_DIM: usize = 768;
 /// rnnt char vocab size (incl. blank).
 const VOCAB: usize = 34;
 
-fn backend_err(e: impl std::fmt::Display) -> RuntimeError {
-    RuntimeError::InferenceFailed(e.to_string())
-}
-
 /// Wraps a loaded Candle Conformer encoder behind the [`RuntimeSession`] seam.
 pub struct EncoderSession {
     enc: ConformerEncoder,
@@ -49,10 +45,7 @@ impl RuntimeSession for EncoderSession {
             });
         }
         let mel = super::tensor::to_candle(&inputs[0], &self.device)?;
-        let out = self
-            .enc
-            .forward(&mel)
-            .map_err(|e| RuntimeError::InferenceFailed(e.to_string()))?;
+        let out = self.enc.forward(&mel).map_err(RuntimeError::inference)?;
         // Output time dimension (channels-first `[1, 768, T']`) is the encoded
         // frame count the RNN-T decode loop iterates over.
         let enc_len = out.dims().get(2).copied().ok_or_else(|| {
@@ -93,15 +86,19 @@ impl DecoderSession {
     pub(crate) fn load(vb: VarBuilder, device: Device) -> Result<Self, RuntimeError> {
         let embed = vb
             .get((VOCAB, PRED_HIDDEN), "embed.weight")
-            .map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
         let w_ih = vb
             .get((4 * PRED_HIDDEN, PRED_HIDDEN), "lstm.w_ih")
-            .map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
         let w_hh = vb
             .get((4 * PRED_HIDDEN, PRED_HIDDEN), "lstm.w_hh")
-            .map_err(backend_err)?;
-        let b_ih = vb.get(4 * PRED_HIDDEN, "lstm.b_ih").map_err(backend_err)?;
-        let b_hh = vb.get(4 * PRED_HIDDEN, "lstm.b_hh").map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
+        let b_ih = vb
+            .get(4 * PRED_HIDDEN, "lstm.b_ih")
+            .map_err(RuntimeError::inference)?;
+        let b_hh = vb
+            .get(4 * PRED_HIDDEN, "lstm.b_hh")
+            .map_err(RuntimeError::inference)?;
         Ok(Self {
             embed,
             w_ih,
@@ -112,9 +109,33 @@ impl DecoderSession {
         })
     }
 
+    fn token_id(input: &Tensor) -> Result<usize, RuntimeError> {
+        let token = input
+            .view()
+            .data()
+            .as_i64()
+            .and_then(|s| s.first().copied())
+            .ok_or_else(|| {
+                RuntimeError::InferenceFailed("decoder prev_token must be i64 [1,1]".to_string())
+            })?;
+        if !(0..VOCAB as i64).contains(&token) {
+            return Err(RuntimeError::InferenceFailed(format!(
+                "decoder prev_token {token} out of range [0,{VOCAB})"
+            )));
+        }
+
+        Ok(token as usize)
+    }
+
+    fn state(&self, input: &Tensor) -> Result<CandleTensor, RuntimeError> {
+        super::tensor::to_candle(input, &self.device)?
+            .reshape(PRED_HIDDEN)
+            .map_err(RuntimeError::inference)
+    }
+
     /// One LSTM timestep over column vectors (all `[PRED_HIDDEN]`).
     ///
-    /// `g = W_ih·x + b_ih + W_hh·h_prev + b_hh`  (gate pre-activations, iofc)
+    /// `g = (W_ih·x + W_hh·h_prev) + b_ih + b_hh`  (gate pre-activations, iofc)
     /// `i,o,f = sigmoid(g[..])`, `cg = tanh(g[..])`
     /// `c_new = f*c_prev + i*cg`, `h_new = o*tanh(c_new)`.
     fn lstm_step(
@@ -122,52 +143,30 @@ impl DecoderSession {
         x: &CandleTensor,      // [PRED_HIDDEN]
         h_prev: &CandleTensor, // [PRED_HIDDEN]
         c_prev: &CandleTensor, // [PRED_HIDDEN]
-    ) -> Result<(CandleTensor, CandleTensor), RuntimeError> {
-        // matmul wants 2-D operands: weight [4H, H] · x [H, 1] -> [4H, 1].
-        let x_col = x.reshape((PRED_HIDDEN, 1)).map_err(backend_err)?;
-        let h_col = h_prev.reshape((PRED_HIDDEN, 1)).map_err(backend_err)?;
-
+    ) -> candle_core::Result<(CandleTensor, CandleTensor)> {
+        // Sum both matrix products before the biases to preserve f32 rounding.
+        let x_col = x.reshape((PRED_HIDDEN, 1))?;
+        let h_col = h_prev.reshape((PRED_HIDDEN, 1))?;
         let gates = self
             .w_ih
-            .matmul(&x_col)
-            .map_err(backend_err)?
-            .add(&self.w_hh.matmul(&h_col).map_err(backend_err)?)
-            .map_err(backend_err)?
-            .reshape(4 * PRED_HIDDEN) // [4H]
-            .map_err(backend_err)?
-            .add(&self.b_ih)
-            .map_err(backend_err)?
-            .add(&self.b_hh)
-            .map_err(backend_err)?;
+            .matmul(&x_col)?
+            .add(&self.w_hh.matmul(&h_col)?)?
+            .reshape(4 * PRED_HIDDEN)?
+            .add(&self.b_ih)?
+            .add(&self.b_hh)?;
 
-        // iofc gate blocks.
-        let i = gates.narrow(0, 0, PRED_HIDDEN).map_err(backend_err)?;
-        let o = gates
-            .narrow(0, PRED_HIDDEN, PRED_HIDDEN)
-            .map_err(backend_err)?;
-        let f = gates
-            .narrow(0, 2 * PRED_HIDDEN, PRED_HIDDEN)
-            .map_err(backend_err)?;
-        let cg = gates
-            .narrow(0, 3 * PRED_HIDDEN, PRED_HIDDEN)
-            .map_err(backend_err)?;
+        // ONNX orders the four gate blocks as input, output, forget, cell.
+        let i = gates.narrow(0, 0, PRED_HIDDEN)?;
+        let o = gates.narrow(0, PRED_HIDDEN, PRED_HIDDEN)?;
+        let f = gates.narrow(0, 2 * PRED_HIDDEN, PRED_HIDDEN)?;
+        let cg = gates.narrow(0, 3 * PRED_HIDDEN, PRED_HIDDEN)?;
 
-        let i = candle_nn::ops::sigmoid(&i).map_err(backend_err)?;
-        let o = candle_nn::ops::sigmoid(&o).map_err(backend_err)?;
-        let f = candle_nn::ops::sigmoid(&f).map_err(backend_err)?;
-        let cg = cg.tanh().map_err(backend_err)?;
-
-        // c_new = f*c_prev + i*cg
-        let c_new = f
-            .mul(c_prev)
-            .map_err(backend_err)?
-            .add(&i.mul(&cg).map_err(backend_err)?)
-            .map_err(backend_err)?;
-        // h_new = o*tanh(c_new)
-        let h_new = o
-            .mul(&c_new.tanh().map_err(backend_err)?)
-            .map_err(backend_err)?;
-
+        let i = candle_nn::ops::sigmoid(&i)?;
+        let o = candle_nn::ops::sigmoid(&o)?;
+        let f = candle_nn::ops::sigmoid(&f)?;
+        let cg = cg.tanh()?;
+        let c_new = f.mul(c_prev)?.add(&i.mul(&cg)?)?;
+        let h_new = o.mul(&c_new.tanh()?)?;
         Ok((h_new, c_new))
     }
 }
@@ -184,47 +183,27 @@ impl RuntimeSession for DecoderSession {
             });
         }
 
-        let token = inputs[0]
-            .view()
-            .data()
-            .as_i64()
-            .and_then(|s| s.first().copied())
-            .ok_or_else(|| {
-                RuntimeError::InferenceFailed("decoder prev_token must be i64 [1,1]".to_string())
-            })?;
-        if !(0..VOCAB as i64).contains(&token) {
-            return Err(RuntimeError::InferenceFailed(format!(
-                "decoder prev_token {token} out of range [0,{VOCAB})"
-            )));
-        }
-
-        let h_in = super::tensor::to_candle(&inputs[1], &self.device)?
-            .reshape(PRED_HIDDEN)
-            .map_err(backend_err)?;
-        let c_in = super::tensor::to_candle(&inputs[2], &self.device)?
-            .reshape(PRED_HIDDEN)
-            .map_err(backend_err)?;
+        let token = Self::token_id(&inputs[0])?;
+        let h_in = self.state(&inputs[1])?;
+        let c_in = self.state(&inputs[2])?;
 
         // Embedding lookup: row `token` of `embed` -> x [PRED_HIDDEN].
         let x = self
             .embed
-            .narrow(0, token as usize, 1)
-            .map_err(backend_err)?
+            .narrow(0, token, 1)
+            .map_err(RuntimeError::inference)?
             .reshape(PRED_HIDDEN)
-            .map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
 
-        let (h_new, c_new) = self.lstm_step(&x, &h_in, &c_in)?;
+        let (h_new, c_new) = self
+            .lstm_step(&x, &h_in, &c_in)
+            .map_err(RuntimeError::inference)?;
 
-        // dec == h_new (ONNX decoder returns the LSTM output as `dec`).
-        let dec = to_runtime_vec(&h_new)?;
+        // The two outputs own independent buffers but share one device readback.
         let new_h = to_runtime_vec(&h_new)?;
         let new_c = to_runtime_vec(&c_new)?;
-
-        Ok(vec![
-            runtime_tensor_3d(dec)?,
-            runtime_tensor_3d(new_h)?,
-            runtime_tensor_3d(new_c)?,
-        ])
+        let new_h = runtime_tensor_3d(new_h)?;
+        Ok(vec![new_h.clone(), new_h, runtime_tensor_3d(new_c)?])
     }
 }
 
@@ -242,17 +221,30 @@ pub struct JoinerSession {
 
 impl JoinerSession {
     pub(crate) fn load(vb: VarBuilder, device: Device) -> Result<Self, RuntimeError> {
-        let enc_proj =
-            candle_nn::linear(ENC_DIM, PRED_HIDDEN, vb.pp("enc_proj")).map_err(backend_err)?;
-        let dec_proj =
-            candle_nn::linear(PRED_HIDDEN, PRED_HIDDEN, vb.pp("dec_proj")).map_err(backend_err)?;
-        let out = candle_nn::linear(PRED_HIDDEN, VOCAB, vb.pp("out")).map_err(backend_err)?;
+        let enc_proj = candle_nn::linear(ENC_DIM, PRED_HIDDEN, vb.pp("enc_proj"))
+            .map_err(RuntimeError::inference)?;
+        let dec_proj = candle_nn::linear(PRED_HIDDEN, PRED_HIDDEN, vb.pp("dec_proj"))
+            .map_err(RuntimeError::inference)?;
+        let out =
+            candle_nn::linear(PRED_HIDDEN, VOCAB, vb.pp("out")).map_err(RuntimeError::inference)?;
         Ok(Self {
             enc_proj,
             dec_proj,
             out,
             device,
         })
+    }
+
+    fn log_probs(
+        &self,
+        enc: &CandleTensor,
+        dec: &CandleTensor,
+    ) -> candle_core::Result<CandleTensor> {
+        let e = self.enc_proj.forward(enc)?;
+        let d = self.dec_proj.forward(dec)?;
+        let joint = e.add(&d)?.relu()?;
+        let logits = self.out.forward(&joint)?;
+        candle_nn::ops::log_softmax(&logits, 1)
     }
 }
 
@@ -271,21 +263,14 @@ impl RuntimeSession for JoinerSession {
         // candle's Linear can matmul against the [out,in] weight).
         let enc = super::tensor::to_candle(&inputs[0], &self.device)?
             .reshape((1, ENC_DIM))
-            .map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
         let dec = super::tensor::to_candle(&inputs[1], &self.device)?
             .reshape((1, PRED_HIDDEN))
-            .map_err(backend_err)?;
+            .map_err(RuntimeError::inference)?;
 
-        let e = self.enc_proj.forward(&enc).map_err(backend_err)?; // [1,320]
-        let d = self.dec_proj.forward(&dec).map_err(backend_err)?; // [1,320]
-        let j = e
-            .add(&d)
-            .map_err(backend_err)?
-            .relu()
-            .map_err(backend_err)?; // [1,320]
-        let logits = self.out.forward(&j).map_err(backend_err)?; // [1,34]
-        let log_probs = candle_nn::ops::log_softmax(&logits, 1).map_err(backend_err)?; // [1,34]
-
+        let log_probs = self
+            .log_probs(&enc, &dec)
+            .map_err(RuntimeError::inference)?;
         let data = to_runtime_vec(&log_probs)?;
         Ok(vec![Tensor::new(
             Shape::new(vec![1, 1, 1, VOCAB]),
@@ -294,14 +279,12 @@ impl RuntimeSession for JoinerSession {
     }
 }
 
-/// Flatten a 1-D candle tensor to an owned `Vec<f32>`.
+/// Flatten a candle tensor to an owned `Vec<f32>`.
 fn to_runtime_vec(t: &CandleTensor) -> Result<Vec<f32>, RuntimeError> {
     t.to_dtype(DType::F32)
-        .map_err(backend_err)?
-        .flatten_all()
-        .map_err(backend_err)?
-        .to_vec1::<f32>()
-        .map_err(backend_err)
+        .and_then(|t| t.flatten_all())
+        .and_then(|flat| flat.to_vec1::<f32>())
+        .map_err(RuntimeError::inference)
 }
 
 /// Wrap a `[PRED_HIDDEN]` vector as a runtime tensor with the ONNX decoder

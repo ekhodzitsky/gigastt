@@ -2,12 +2,12 @@
 
 use std::{ops::Range, sync::atomic::AtomicBool};
 
-use super::{V4Engine, V4Pcm, decode, inference_error};
+use super::{V4Engine, V4Pcm, V4Transcription, decode, inference_error};
 use crate::{
     error::GigasttError,
     inference::v4::vad::{GigaamVad, GigaamVadSegment, MAX_SEGMENT_SAMPLES, RATE},
     model::TranscriptStyle,
-    transcript::{TranscribeResult, aggregate_confidence},
+    transcript::{TranscribeResult, WordInfo, aggregate_confidence},
 };
 
 /// Full-source transcript and the explicit GigaAM VAD plan used by the engine.
@@ -34,34 +34,24 @@ impl V4Engine {
     ) -> Result<V4VadTranscription, GigasttError> {
         let _slot = self.acquire(cancel)?;
         let segments = vad.segments(samples, cancel)?;
-        let transcript = self.transcribe_vad_in_slot(
-            samples,
-            segments.iter().copied().map(GigaamVadSegment::samples),
-            style,
-            cancel,
-        )?;
+        let ranges = segments.iter().copied().map(GigaamVadSegment::samples);
+        let transcript = assemble(samples, ranges, cancel, |pcm| {
+            self.transcribe_in_slot(V4Pcm::full(pcm), style, cancel)
+                .map(segment_result)
+        })?;
         Ok(V4VadTranscription {
             transcript,
             segments,
         })
     }
+}
 
-    fn transcribe_vad_in_slot(
-        &self,
-        samples: &[f32],
-        ranges: impl IntoIterator<Item = Range<usize>>,
-        style: TranscriptStyle,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<TranscribeResult, GigasttError> {
-        assemble(samples, ranges, cancel, |pcm| {
-            let r = self.transcribe_in_slot(V4Pcm::full(pcm), style, cancel)?;
-            Ok(TranscribeResult {
-                text: r.text,
-                words: r.words,
-                duration_s: r.duration_s,
-                confidence: r.confidence,
-            })
-        })
+fn segment_result(r: V4Transcription) -> TranscribeResult {
+    TranscribeResult {
+        text: r.text,
+        words: r.words,
+        duration_s: r.duration_s,
+        confidence: r.confidence,
     }
 }
 
@@ -77,18 +67,7 @@ fn assemble(
 ) -> Result<TranscribeResult, GigasttError> {
     decode::check_cancel(cancel)?;
     let ranges: Vec<_> = ranges.into_iter().collect();
-    let mut previous = 0;
-    for r in &ranges {
-        if r.start < previous
-            || r.end > samples.len()
-            || r.end <= r.start
-            || !(320..=MAX_SEGMENT_SAMPLES).contains(&r.len())
-        {
-            return Err(invalid("GigaAM VAD produced an invalid ASR partition"));
-        }
-        previous = r.end;
-    }
-
+    validate_ranges(&ranges, samples.len())?;
     let mut text = String::new();
     let mut words = Vec::new();
     for r in ranges {
@@ -103,43 +82,9 @@ fn assemble(
                 "GigaAM VAD segment duration does not match its source slice",
             ));
         }
-        if !part.text.trim().is_empty() {
-            if !text.is_empty()
-                && !text.ends_with(char::is_whitespace)
-                && !part.text.starts_with(char::is_whitespace)
-            {
-                text.push(' ');
-            }
-            text.push_str(&part.text);
-        }
+        append_text(&mut text, &part.text);
         for mut word in part.words {
-            if !word.start.is_finite()
-                || !word.end.is_finite()
-                || !(0.0..=length).contains(&word.start)
-                || !(word.start..=length).contains(&word.end)
-            {
-                return Err(invalid(
-                    "v4 word timestamps do not fit the GigaAM VAD segment",
-                ));
-            }
-            // Map an exact local EOF to the exact physical source boundary.
-            // This avoids a second rounding of the same endpoint, without
-            // accepting or clipping an out-of-range local timestamp.
-            word.start = if word.start == length {
-                end
-            } else {
-                start + word.start
-            };
-            word.end = if word.end == length {
-                end
-            } else {
-                start + word.end
-            };
-            if !(start..=end).contains(&word.start) || !(word.start..=end).contains(&word.end) {
-                return Err(invalid(
-                    "offset v4 word timestamps are outside the source segment",
-                ));
-            }
+            offset_word(&mut word, start, end, length)?;
             words.push(word);
         }
     }
@@ -152,7 +97,58 @@ fn assemble(
     })
 }
 
+fn validate_ranges(ranges: &[Range<usize>], samples: usize) -> Result<(), GigasttError> {
+    let mut previous = 0;
+    for r in ranges {
+        if r.start < previous
+            || r.end > samples
+            || r.end <= r.start
+            || !(crate::inference::N_FFT..=MAX_SEGMENT_SAMPLES).contains(&r.len())
+        {
+            return Err(invalid("GigaAM VAD produced an invalid ASR partition"));
+        }
+        previous = r.end;
+    }
+    Ok(())
+}
+
+fn append_text(text: &mut String, part: &str) {
+    if part.trim().is_empty() {
+        return;
+    }
+    if !text.is_empty()
+        && !text.ends_with(char::is_whitespace)
+        && !part.starts_with(char::is_whitespace)
+    {
+        text.push(' ');
+    }
+    text.push_str(part);
+}
+
+fn offset_word(word: &mut WordInfo, start: f64, end: f64, length: f64) -> Result<(), GigasttError> {
+    if !word.start.is_finite()
+        || !word.end.is_finite()
+        || !(0.0..=length).contains(&word.start)
+        || !(word.start..=length).contains(&word.end)
+    {
+        return Err(invalid(
+            "v4 word timestamps do not fit the GigaAM VAD segment",
+        ));
+    }
+    // Preserve exact physical EOF without rounding the source boundary twice.
+    let offset = |time| if time == length { end } else { start + time };
+    word.start = offset(word.start);
+    word.end = offset(word.end);
+    if !(start..=end).contains(&word.start) || !(word.start..=end).contains(&word.end) {
+        return Err(invalid(
+            "offset v4 word timestamps are outside the source segment",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(all(test, feature = "file-decode", not(miri)))]
+#[path = "vad_file/tests/oracle.rs"]
 mod oracle;
 #[cfg(test)]
 mod tests;

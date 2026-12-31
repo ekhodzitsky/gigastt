@@ -23,108 +23,28 @@ pub const MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES: &[&[usize]] = &[
 ];
 
 /// Physical runtime cache shapes, in the pinned upstream manifest order.
-pub const MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES: &[&[usize]] = &[
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 16, 1280],
-    &[1, 1280, 1],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 32, 1024],
-    &[1, 1024, 2],
-];
+pub const MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES: &[&[usize]] = &layer_cache_shapes();
+
+// Each of the 25 layers stores three attention caches and a convolution cache.
+// Only the middle 12 layers use the 1280-channel, shorter-context geometry.
+const fn layer_cache_shapes() -> [&'static [usize]; 100] {
+    let mut shapes: [&[usize]; 100] = [&[]; 100];
+    let mut layer = 0;
+    while layer < 25 {
+        let (attention, convolution) = if layer >= 7 && layer < 19 {
+            (&[1, 16, 1280], &[1, 1280, 1])
+        } else {
+            (&[1, 32, 1024], &[1, 1024, 2])
+        };
+        let offset = 4 * layer;
+        shapes[offset] = attention;
+        shapes[offset + 1] = attention;
+        shapes[offset + 2] = attention;
+        shapes[offset + 3] = convolution;
+        layer += 1;
+    }
+    shapes
+}
 
 pub(super) const FRONTEND_INPUTS: &[StreamingTensorSpec] = &[
     tensor!("features", F32, &[1, 64, -1]),
@@ -372,18 +292,13 @@ pub(super) const DECODER_OUTPUTS: &[StreamingTensorSpec] = &[
     tensor!("co", F32, &[1, -1, 320]),
 ];
 
-pub(super) const RAW_JOINT_INPUTS: &[StreamingTensorSpec] = &[
+pub(super) const JOINT_INPUTS: &[StreamingTensorSpec] = &[
     tensor!("enc", F32, &[-1, 1024, -1]),
     tensor!("dec", F32, &[-1, 320, 1]),
 ];
 
 pub(super) const RAW_JOINT_OUTPUTS: &[StreamingTensorSpec] =
     &[tensor!("joint", F32, &[-1, -1, 1, 2027])];
-
-pub(super) const E2E_JOINT_INPUTS: &[StreamingTensorSpec] = &[
-    tensor!("enc", F32, &[-1, 1024, -1]),
-    tensor!("dec", F32, &[-1, 320, 1]),
-];
 
 pub(super) const E2E_JOINT_OUTPUTS: &[StreamingTensorSpec] =
     &[tensor!("joint", F32, &[-1, -1, 1, 4027])];

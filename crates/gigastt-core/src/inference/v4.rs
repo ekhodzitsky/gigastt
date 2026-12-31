@@ -6,6 +6,7 @@
 use anyhow::{Context, Result, ensure};
 use sentencepiece_rs::{ModelType, PieceType, SentencePieceProcessor};
 
+use super::{ENCODER_SUBSAMPLING as SUBSAMPLING, HOP_LENGTH, N_FFT};
 use crate::model::{
     QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, QualifiedV4Pack,
     TranscriptStyle, multilingual_v2_abi,
@@ -44,11 +45,20 @@ mod vad;
 #[cfg(v4_inference)]
 pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
 
-const WINDOW_SAMPLES: usize = 320;
-const HOP_SAMPLES: usize = 160;
-const SUBSAMPLING: usize = 4;
-const SAMPLE_RATE: f64 = 16_000.0;
+const SAMPLE_RATE: usize = 16_000;
+#[cfg(v4_inference)]
+const FULL_CONTEXT_SECONDS: f64 = 30.0;
+#[cfg(v4_inference)]
+const FULL_CONTEXT_SAMPLES: usize = (FULL_CONTEXT_SECONDS * SAMPLE_RATE as f64) as usize;
 const PIECES: usize = 1024;
+
+fn complete_mel_frames(samples: usize) -> usize {
+    if samples < N_FFT {
+        0
+    } else {
+        (samples - N_FFT) / HOP_LENGTH + 1
+    }
+}
 
 /// Physical and valid geometry of a batch-one, center=false v4 input.
 ///
@@ -66,17 +76,13 @@ impl V4FrameGrid {
     /// valid mel sequence is not an executable utterance in this profile.
     pub fn new(physical_samples: usize, valid_samples: usize) -> Result<Self> {
         ensure!(
-            valid_samples >= WINDOW_SAMPLES && valid_samples <= physical_samples,
+            valid_samples >= N_FFT && valid_samples <= physical_samples,
             "v4 requires at least one complete valid 320-sample window"
         );
         Ok(Self {
             physical_samples,
             valid_samples,
         })
-    }
-
-    fn frame_count(samples: usize) -> usize {
-        (samples - WINDOW_SAMPLES) / HOP_SAMPLES + 1
     }
 
     /// Actual sample count, including any explicit padding supplied by the caller.
@@ -91,12 +97,12 @@ impl V4FrameGrid {
 
     /// Physical time dimension of the log-mel tensor.
     pub fn mel_frames(&self) -> usize {
-        Self::frame_count(self.physical_samples)
+        complete_mel_frames(self.physical_samples)
     }
 
     /// Valid mel length passed to the encoder.
     pub fn valid_mel_frames(&self) -> usize {
-        Self::frame_count(self.valid_samples)
+        complete_mel_frames(self.valid_samples)
     }
 
     /// Expected physical encoder time dimension after causal subsampling.
@@ -111,13 +117,13 @@ impl V4FrameGrid {
 
     /// Start sample of a physical center=false mel frame.
     pub fn mel_frame_start_sample(&self, frame: usize) -> Option<usize> {
-        (frame < self.mel_frames()).then(|| frame * HOP_SAMPLES)
+        (frame < self.mel_frames()).then(|| frame * HOP_LENGTH)
     }
 
     /// Author full-context timestamp step, using the valid utterance duration
     /// divided by the valid encoder length, not the nominal fixed 40 ms grid.
     pub fn frame_shift_seconds(&self) -> f64 {
-        self.valid_samples as f64 / SAMPLE_RATE / self.valid_encoder_frames() as f64
+        self.valid_samples as f64 / SAMPLE_RATE as f64 / self.valid_encoder_frames() as f64
     }
 
     /// Inclusive frame start and exclusive frame end relative to the utterance.
@@ -171,16 +177,7 @@ impl V4Tokenizer {
         pack: &QualifiedMultilingualV2Pack,
         style: TranscriptStyle,
     ) -> Result<Self> {
-        let user_defined = match style {
-            TranscriptStyle::Raw => 2,
-            TranscriptStyle::E2e => 29,
-        };
-        Self::from_profile(
-            style,
-            &pack.read_tokenizer_bytes(style)?,
-            multilingual_v2_abi(style).vocabulary_pieces,
-            user_defined,
-        )
+        Self::multilingual(style, &pack.read_tokenizer_bytes(style)?)
     }
 
     /// Independently pinned streaming tokenizer for the conditioned model.
@@ -188,15 +185,16 @@ impl V4Tokenizer {
         pack: &QualifiedMultilingualStreamingPack,
         style: TranscriptStyle,
     ) -> Result<Self> {
-        Self::from_profile(
-            style,
-            &pack.read_tokenizer_bytes(style)?,
-            multilingual_v2_abi(style).vocabulary_pieces,
-            match style {
-                TranscriptStyle::Raw => 2,
-                TranscriptStyle::E2e => 29,
-            },
-        )
+        Self::multilingual(style, &pack.read_tokenizer_bytes(style)?)
+    }
+
+    fn multilingual(style: TranscriptStyle, bytes: &[u8]) -> Result<Self> {
+        let user_defined = match style {
+            TranscriptStyle::Raw => 2,
+            TranscriptStyle::E2e => 29,
+        };
+        let pieces = multilingual_v2_abi(style).vocabulary_pieces;
+        Self::from_profile(style, bytes, pieces, user_defined)
     }
 
     fn from_profile(
@@ -219,19 +217,16 @@ impl V4Tokenizer {
                 && processor.pad_id().is_none(),
             "unexpected v4 special token IDs"
         );
+        let mut custom = 0;
+        let valid = model.pieces().iter().enumerate().all(|(id, piece)| {
+            if id == 0 {
+                return piece.kind == PieceType::Unknown;
+            }
+            custom += usize::from(piece.kind == PieceType::UserDefined);
+            matches!(piece.kind, PieceType::Normal | PieceType::UserDefined)
+        });
         ensure!(
-            model.pieces().iter().enumerate().all(|(id, piece)| {
-                if id == 0 {
-                    piece.kind == PieceType::Unknown
-                } else {
-                    matches!(piece.kind, PieceType::Normal | PieceType::UserDefined)
-                }
-            }) && model
-                .pieces()
-                .iter()
-                .filter(|p| p.kind == PieceType::UserDefined)
-                .count()
-                == user_defined,
+            valid && custom == user_defined,
             "unexpected control or byte pieces in v4 SentencePiece vocabulary"
         );
         Ok(Self {
@@ -324,11 +319,32 @@ fn group_words<'a>(
         .collect())
 }
 
+type WordSpan = (V4WordTiming, std::ops::Range<usize>);
+
+fn commit_word(
+    words: &mut Vec<WordSpan>,
+    current: &mut String,
+    span: &mut Option<(f64, f64, std::ops::Range<usize>)>,
+) {
+    let text = current.trim();
+    if let Some((start, end, indices)) = span.take()
+        && !text.is_empty()
+    {
+        let word = V4WordTiming {
+            text: text.to_owned(),
+            start,
+            end,
+        };
+        words.push((word, indices));
+    }
+    current.clear();
+}
+
 fn group_word_spans<'a>(
     pieces: impl Iterator<Item = &'a str>,
     frames: &[usize],
     grid: &V4FrameGrid,
-) -> Result<Vec<(V4WordTiming, std::ops::Range<usize>)>> {
+) -> Result<Vec<WordSpan>> {
     group_word_spans_at(pieces, frames, |frame| grid.frame_bounds(frame))
 }
 
@@ -336,41 +352,23 @@ fn group_word_spans_at<'a>(
     mut pieces: impl Iterator<Item = &'a str>,
     frames: &[usize],
     frame_bounds: impl Fn(usize) -> Option<(f64, f64)>,
-) -> Result<Vec<(V4WordTiming, std::ops::Range<usize>)>> {
+) -> Result<Vec<WordSpan>> {
     ensure!(
         frames.windows(2).all(|pair| pair[0] <= pair[1]),
         "nonmonotone v4 token frames"
     );
     let mut words = Vec::new();
     let mut current = String::new();
-    let mut span: Option<(f64, f64, std::ops::Range<usize>)> = None;
-    let commit = |words: &mut Vec<(V4WordTiming, std::ops::Range<usize>)>,
-                  current: &mut String,
-                  span: &mut Option<(f64, f64, std::ops::Range<usize>)>| {
-        let text = current.trim();
-        if let Some((start, end, indices)) = span.take()
-            && !text.is_empty()
-        {
-            words.push((
-                V4WordTiming {
-                    text: text.to_owned(),
-                    start,
-                    end,
-                },
-                indices,
-            ));
-        }
-        current.clear();
-    };
+    let mut span = None;
     for (index, &frame) in frames.iter().enumerate() {
         let piece = pieces.next().context("v4 token/frame count mismatch")?;
         let (start, end) =
             frame_bounds(frame).context("v4 token frame outside valid encoder length")?;
         let piece = if let Some(remainder) = piece.strip_prefix('▁') {
-            commit(&mut words, &mut current, &mut span);
+            commit_word(&mut words, &mut current, &mut span);
             remainder
         } else if piece == " " {
-            commit(&mut words, &mut current, &mut span);
+            commit_word(&mut words, &mut current, &mut span);
             continue;
         } else {
             piece
@@ -384,7 +382,7 @@ fn group_word_spans_at<'a>(
         }
     }
     ensure!(pieces.next().is_none(), "v4 token/frame count mismatch");
-    commit(&mut words, &mut current, &mut span);
+    commit_word(&mut words, &mut current, &mut span);
     Ok(words)
 }
 

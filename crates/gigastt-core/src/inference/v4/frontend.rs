@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
-use super::V4FrameGrid;
+use super::{FULL_CONTEXT_SAMPLES, V4FrameGrid};
+use crate::inference::{HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS};
 use crate::model::{
     PackAbi, QualifiedV4CtcPack, QualifiedV4CtcStreamingPack, QualifiedV4Pack,
     QualifiedV4StreamingPack,
@@ -13,11 +14,7 @@ mod fft320;
 #[cfg(v4_mkl_runtime)]
 mod mkl;
 
-const WINDOW: usize = 320;
-const HOP: usize = 160;
-const BINS: usize = 161;
-const MELS: usize = 64;
-const MAX_SAMPLES: usize = 480_000;
+const BINS: usize = WINDOW / 2 + 1;
 const COEFFICIENTS: &[u8; 42496] = include_bytes!("frontend/gigaam_v4_frontend.f32le");
 
 const BUFFER_GUARD: f32 = f32::from_bits(0x7fc0_a5a5);
@@ -68,7 +65,7 @@ fn log_energy(energy: f32) -> f32 {
 
 pub(super) fn validate_pcm(samples: &[f32], valid_samples: usize) -> Result<V4FrameGrid> {
     ensure!(
-        samples.len() <= MAX_SAMPLES,
+        samples.len() <= FULL_CONTEXT_SAMPLES,
         "v4 frontend supports at most 30 seconds per full-context buffer"
     );
     let grid = V4FrameGrid::new(samples.len(), valid_samples)?;
@@ -222,6 +219,11 @@ impl V4Frontend {
     /// separate valid prefix. No hidden resampling or padding occurs.
     pub fn compute_padded(&self, samples: &[f32], valid_samples: usize) -> Result<V4Features> {
         let grid = validate_pcm(samples, valid_samples)?;
+        self.compute_on_grid(samples, grid)
+    }
+
+    pub(super) fn compute_on_grid(&self, samples: &[f32], grid: V4FrameGrid) -> Result<V4Features> {
+        debug_assert_eq!(samples.len(), grid.physical_samples());
         let frames = grid.mel_frames();
         let (_input, spectrum) = self.transform(samples, frames)?;
         // This is the qualified Rust post-FFT arithmetic, independent of the

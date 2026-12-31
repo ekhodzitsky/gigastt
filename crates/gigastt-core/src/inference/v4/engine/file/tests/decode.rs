@@ -1,34 +1,49 @@
 use super::*;
 
+fn decode_both(
+    bytes: Bytes,
+    limit: Option<f64>,
+    cancel: Option<&AtomicBool>,
+) -> [Result<Vec<f32>, GigasttError>; 2] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audio.wav");
+    std::fs::write(&path, &bytes).unwrap();
+    [
+        decode_file(&path, limit, cancel),
+        decode_bytes(bytes, limit, cancel),
+    ]
+}
+
 #[test]
 fn test_v4_native_file_decode_exact_pcm_and_typed_budget() {
-    let samples = vec![0.25; 320];
-    let wav = audio::encode_wav_pcm16(&samples, 16_000);
-    let actual = decode_bytes(Bytes::from(wav.clone()), None, None).unwrap();
-    assert_eq!(actual, samples);
-    assert!(matches!(
-        decode_bytes(Bytes::from(wav), Some(0.01), None),
-        Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == 0.01
-    ));
+    let samples = [0.25; 320];
+    let wav = Bytes::from(audio::encode_wav_pcm16(&samples, 16_000));
+    for limit in [None, Some(0.02)] {
+        for result in decode_both(wav.clone(), limit, None) {
+            assert_eq!(result.unwrap(), samples);
+        }
+    }
     let over = audio::encode_wav_pcm16(&vec![0.0; 480_001], 16_000);
-    assert!(matches!(
-        decode_bytes(Bytes::from(over), None, None),
-        Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == 30.0
-    ));
-    assert!(matches!(
-        decode_bytes(Bytes::from_static(b"invalid audio"), None, None),
-        Err(GigasttError::InvalidAudio { .. })
-    ));
+    for (bytes, limit, expected) in [(wav, Some(0.01), 0.01), (Bytes::from(over), None, 30.0)] {
+        for result in decode_both(bytes, limit, None) {
+            assert!(matches!(
+                result,
+                Err(GigasttError::AudioTooLong { limit_secs, .. }) if limit_secs == expected
+            ));
+        }
+    }
 }
 
 #[test]
 fn test_v4_native_file_and_bytes_decode_match() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("audio.wav");
-    let wav = audio::encode_wav_pcm16(&[0.25; 320], 16_000);
-    std::fs::write(&path, &wav).unwrap();
-    assert_eq!(
-        decode_file(&path, None, None).unwrap(),
-        decode_bytes(Bytes::from(wav), None, None).unwrap()
-    );
+    let invalid = Bytes::from_static(b"invalid audio");
+    for result in decode_both(invalid.clone(), None, None) {
+        assert!(matches!(result, Err(GigasttError::InvalidAudio { .. })));
+    }
+    for result in decode_both(invalid.clone(), Some(0.0), None) {
+        assert!(matches!(result, Err(GigasttError::InvalidInput { .. })));
+    }
+    for result in decode_both(invalid, Some(0.0), Some(&AtomicBool::new(true))) {
+        assert!(matches!(result, Err(GigasttError::Cancelled)));
+    }
 }

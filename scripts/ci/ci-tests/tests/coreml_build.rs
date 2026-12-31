@@ -33,6 +33,7 @@ impl BuildScript {
 }
 
 const COREML: Option<&str> = Some("CARGO_FEATURE_COREML");
+const ANE: Option<&str> = Some("CARGO_FEATURE_ANE");
 const PORTABLE: Option<&str> = Some("CARGO_FEATURE_V4_PORTABLE");
 
 enum Xcode {
@@ -85,14 +86,16 @@ fn invoke(
 #[test]
 fn test_macos_coreml_links_selected_toolchain_runtime() {
     let script = BuildScript::compile();
-    let (result, directory) = invoke(&script, "macos", COREML, Xcode::Available);
-    assert_status(&result, 0, "macOS CoreML");
-    let output = String::from_utf8(result.stdout).unwrap();
-    has(
-        &output,
-        &format!("cargo:rustc-link-search=native={}\n", directory.display()),
-    );
-    has(&output, "cargo:rustc-link-lib=static=clang_rt.osx\n");
+    for feature in [COREML, ANE] {
+        let (result, directory) = invoke(&script, "macos", feature, Xcode::Available);
+        assert_status(&result, 0, "macOS CoreML or ANE");
+        let output = String::from_utf8(result.stdout).unwrap();
+        has(
+            &output,
+            &format!("cargo:rustc-link-search=native={}\n", directory.display()),
+        );
+        has(&output, "cargo:rustc-link-lib=static=clang_rt.osx\n");
+    }
 }
 
 #[test]
@@ -112,6 +115,8 @@ fn test_other_targets_and_cpu_only_do_not_require_xcode() {
     for (target, feature) in [
         ("linux", COREML),
         ("ios", COREML),
+        ("linux", ANE),
+        ("ios", ANE),
         ("linux", PORTABLE),
         ("ios", PORTABLE),
         ("macos", None),

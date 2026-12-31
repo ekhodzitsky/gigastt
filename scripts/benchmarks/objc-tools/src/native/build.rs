@@ -19,21 +19,21 @@ const PILOT_TEST: &str = "runtime::coreml::bridge::cached_load_pilot::test_cache
 
 #[derive(Clone, Copy)]
 pub enum BuildMode<'a> {
-    Gate,
+    Gate { flags: &'a str },
     Pilot { flags: &'a str },
 }
 
 impl BuildMode<'_> {
     fn test(self) -> &'static str {
         match self {
-            Self::Gate => GATE_TEST,
+            Self::Gate { .. } => GATE_TEST,
             Self::Pilot { .. } => PILOT_TEST,
         }
     }
 
     fn overlay(self) -> (&'static str, &'static str) {
         match self {
-            Self::Gate => (
+            Self::Gate { .. } => (
                 "objc_revision_probe.rs",
                 "\n#[cfg(test)]\n#[path = \"objc_revision_probe.rs\"]\nmod revision_probe;\n",
             ),
@@ -153,12 +153,13 @@ fn source_receipt(spec: &BuildSpec<'_>) -> Result<Value> {
 
 fn build_command(spec: &BuildSpec<'_>) -> Command {
     let mut command = Command::new("cargo");
-    let cwd = match spec.mode {
-        BuildMode::Gate => spec.root,
-        BuildMode::Pilot { .. } => spec.tree,
+    let (cwd, flags) = match spec.mode {
+        BuildMode::Gate { flags } => (spec.root, flags),
+        BuildMode::Pilot { flags } => (spec.tree, flags),
     };
     command
         .current_dir(cwd)
+        .env("CARGO_ENCODED_RUSTFLAGS", flags)
         .args(["test", "--manifest-path"])
         .arg(spec.tree.join("Cargo.toml"))
         .arg("--target-dir")
@@ -174,9 +175,6 @@ fn build_command(spec: &BuildSpec<'_>) -> Command {
             "--no-run",
             "--message-format=json",
         ]);
-    if let BuildMode::Pilot { flags } = spec.mode {
-        command.env("CARGO_ENCODED_RUSTFLAGS", flags);
-    }
     command
 }
 

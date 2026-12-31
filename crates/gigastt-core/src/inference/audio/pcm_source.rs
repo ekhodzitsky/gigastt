@@ -30,64 +30,40 @@ pub(crate) enum ChannelSelect {
     One(usize),
 }
 
-/// The decode engine behind [`PcmSource`]: a streaming symphonia loop, a
-/// WAVE-family ryf pull, or Opus via `opura`.
-enum Source {
-    /// Container decoded packet-by-packet, resampled to 16 kHz as it goes.
-    Streaming {
-        format: Box<dyn FormatReader>,
+/// Symphonia demuxes both native audio and the Opus fallback.
+struct PacketSource {
+    format: Box<dyn FormatReader>,
+    track_id: u32,
+    codec: PacketCodec,
+    // Budget in decoded source frames, before resampling or selecting a channel.
+    sample_rate: u32,
+    source_frames: usize,
+    max_samples: usize,
+    limit_secs: f64,
+    resampler: Box<ResampleTo16k>,
+}
+
+enum PacketCodec {
+    Native {
         decoder: Box<dyn AudioDecoder>,
-        track_id: u32,
-        /// Source (container) sample rate — the units the length budget counts.
-        sample_rate: u32,
-        /// Running SOURCE-rate frame count, tracked separately from the 16 kHz
-        /// accumulator because the length budget is expressed in source frames.
-        source_frames: usize,
-        /// Source-rate frame budget. `usize::MAX` when the caller imposed no
-        /// limit — the streaming path is O(one window), so length is unbounded
-        /// by default; the flat drain and the whole-buffer callers pass a finite
-        /// budget (see `max_samples_for_secs`).
-        max_samples: usize,
-        /// The seconds limit `max_samples` was derived from, echoed verbatim in
-        /// [`AudioTooLong`](crate::error::GigasttError::AudioTooLong) on a trip.
-        limit_secs: f64,
-        /// Boxed: it carries the heavyweight rubato FIR state, so keeping it
-        /// behind a pointer keeps the `Streaming` variant small.
-        resampler: Box<ResampleTo16k>,
-        /// Per-packet interleaved scratch, hoisted out of the decode loop.
         interleaved: Vec<f32>,
     },
-    /// OGG/Opus: symphonia demuxes it but ships no decoder, so packets go
-    /// through the `opura` fallback ([`OpusStream`]) and are mixed to mono
-    /// and resampled as they arrive — same shape as `Streaming`, different
-    /// decoder.
     Opus {
-        format: Box<dyn FormatReader>,
-        track_id: u32,
-        /// Boxed: it carries Opus decoder state.
         stream: Box<OpusStream>,
-        /// Running decoded frame count at the Opus decode rate (48 kHz), which
-        /// is what the budget below counts and what a trip reports.
-        decoded_48k: usize,
-        max_samples: usize,
-        limit_secs: f64,
-        resampler: Box<ResampleTo16k>,
-        /// Decoded mono samples not yet staged. The whole-buffer path fed the
-        /// resampler in exact `RESAMPLE_STAGING_FRAMES` chunks; holding the
-        /// remainder here reproduces that chunk sequence packet-by-packet, so
-        /// the flush boundaries — and with them the resampled output — do not
-        /// move. Bounded by one chunk plus one packet.
+        // Keep incomplete staging chunks across packets to preserve FIR cadence.
         pending: Vec<f32>,
     },
-    #[cfg(all(feature = "file-decode", not(feature = "legacy-webm-opus")))]
+}
+
+enum Source {
+    Packets(PacketSource),
+    #[cfg(not(feature = "legacy-webm-opus"))]
     Unlace {
         stream: Box<super::unlace::UnlaceSource>,
         resampler: Box<ResampleTo16k>,
         pending: Vec<f32>,
     },
-    /// WAVE family (PCM/IEEE, G.711, G.722, ADPCM, RF64/RIFX/Wave64) via ryf.
     Wave(Box<WaveSource>),
-    /// ADTS, LATM/LOAS, M4A and bounded fMP4 via syom.
     Aac(Box<super::aac::AacSource>),
 }
 
