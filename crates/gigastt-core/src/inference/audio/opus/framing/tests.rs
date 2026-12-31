@@ -13,14 +13,14 @@ fn split(packet: &[u8]) -> Result<Vec<Vec<u8>>> {
 
 #[test]
 fn test_samples_per_frame_covers_the_toc_table() {
-    // SILK 10/20/40/60 ms.
-    assert_eq!(opus_samples_per_frame(0b0000_0000), 480);
-    assert_eq!(opus_samples_per_frame(0b0001_1000), 2880);
-    // Hybrid 10 ms (config 12).
-    assert_eq!(opus_samples_per_frame(0b0110_0000), 480);
-    // CELT 2.5 ms (config 16) and CELT fullband 20 ms (config 31).
-    assert_eq!(opus_samples_per_frame(0b1000_0000), 120);
-    assert_eq!(opus_samples_per_frame(celt_toc(0)), 960);
+    let expected = [
+        480, 960, 1920, 2880, 480, 960, 1920, 2880, 480, 960, 1920, 2880, 480, 960, 480, 960, 120,
+        240, 480, 960, 120, 240, 480, 960, 120, 240, 480, 960, 120, 240, 480, 960,
+    ];
+    for (config, samples) in expected.into_iter().enumerate() {
+        let packet = [(config as u8) << 3];
+        assert_eq!(split_opus_packet(&packet).unwrap().frame_samples(), samples);
+    }
 }
 
 #[test]
@@ -166,4 +166,51 @@ fn test_split_code3_truncated_headers_are_rejected() {
 #[test]
 fn test_split_empty_packet_is_rejected() {
     assert!(split_opus_packet(&[]).is_err());
+}
+
+#[test]
+fn test_frame_size_limit_and_error_match_the_single_frame_decoder() {
+    let mut packet = vec![celt_toc(0); 1 + 1275];
+    assert_eq!(split_opus_packet(&packet).unwrap().frames()[0].len(), 1275);
+    packet.push(0);
+    let error = split_opus_packet(&packet).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Opus decode error: Opus framing: Opus frame exceeds 1275 bytes"
+    );
+}
+
+#[test]
+fn test_invalid_headers_preserve_diagnostics_before_duration_errors() {
+    let toc = celt_toc(3);
+    let cases: &[(&[u8], &str)] = &[
+        (&[], "Opus packet is empty"),
+        (&[celt_toc(2), 252], "Opus packet: truncated frame length"),
+        (
+            &[celt_toc(2), 9],
+            "Opus packet: code 2 first frame overruns packet",
+        ),
+        (&[toc, 0x41, 255], "Opus packet: truncated padding count"),
+        (&[toc, 0x41, 3], "Opus packet: padding overruns packet"),
+        (
+            &[toc, 0x41, 1],
+            "Opus packet: padding overlaps the frame data",
+        ),
+        (&[toc, 7], "Opus packet: 6720 samples exceeds 120 ms"),
+        (
+            &[toc, 7, 0],
+            "Opus packet: code 3 CBR payload of 1 does not divide into 7 frames",
+        ),
+        (&[toc, 0x87, 1], "Opus packet: truncated frame length"),
+        (
+            &[toc, 0x82, 3],
+            "Opus packet: code 3 frame lengths overrun packet",
+        ),
+    ];
+    for (packet, expected) in cases {
+        assert_eq!(
+            split_opus_packet(packet).unwrap_err().to_string(),
+            *expected
+        );
+    }
 }
