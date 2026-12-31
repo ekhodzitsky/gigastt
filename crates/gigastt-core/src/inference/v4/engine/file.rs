@@ -1,8 +1,8 @@
 //! Bounded native mono file decoding for explicit v4 requests.
 
+use super::super::session::check_cancel;
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
-    decode,
 };
 use crate::inference::v4::{
     FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, SAMPLE_RATE,
@@ -29,7 +29,7 @@ fn finish_decoded(
     limit: f64,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
-    decode::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
         return Err(GigasttError::AudioTooLong {
             observed_secs: pcm.len() as f64 / SAMPLE_RATE as f64,
@@ -72,7 +72,7 @@ impl Input<'_> {
         ceiling: f64,
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<f32>, GigasttError> {
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         let limit = effective_limit(max_audio_secs, ceiling)?;
         let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
         let abort = abort

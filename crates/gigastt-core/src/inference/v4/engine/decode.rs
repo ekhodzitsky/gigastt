@@ -1,10 +1,10 @@
 //! Exact batch-one author windowed greedy schedule for verified v4 RNNT.
 
 use anyhow::{Context, Result as AnyResult, anyhow, ensure};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 pub(in crate::inference::v4) use super::super::session::{
-    argmax_first, f32_output, f32_tensor, i64_tensor,
+    argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
 };
 use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
@@ -19,27 +19,6 @@ const BLANK: usize = V4_RNNT_SPLIT_ABI.blank_id;
 const CLASSES: usize = BLANK + 1;
 const WINDOW: usize = 8;
 const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
-
-pub(in crate::inference::v4) fn check_cancel(
-    cancel: Option<&AtomicBool>,
-) -> Result<(), GigasttError> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        Err(GigasttError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-pub(in crate::inference::v4) fn run_session(
-    session: &dyn RuntimeSession,
-    inputs: &[Tensor],
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<Tensor>, GigasttError> {
-    check_cancel(cancel)?;
-    let result = session.run(inputs);
-    check_cancel(cancel)?;
-    result.map_err(Into::into)
-}
 
 pub(in crate::inference::v4) struct Encoded {
     pub(in crate::inference::v4) data: Vec<f32>,

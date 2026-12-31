@@ -2,7 +2,8 @@
 
 use std::{ops::Range, sync::atomic::AtomicBool};
 
-use super::{V4Engine, V4Pcm, V4Transcription, decode, inference_error};
+use super::super::session::check_cancel;
+use super::{V4Engine, V4Pcm, V4Transcription, inference_error};
 use crate::{
     error::GigasttError,
     inference::v4::vad::{GigaamVad, GigaamVadSegment, MAX_SEGMENT_SAMPLES, RATE},
@@ -65,18 +66,18 @@ fn assemble(
     cancel: Option<&AtomicBool>,
     mut run: impl FnMut(&[f32]) -> Result<TranscribeResult, GigasttError>,
 ) -> Result<TranscribeResult, GigasttError> {
-    decode::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     let ranges: Vec<_> = ranges.into_iter().collect();
     validate_ranges(&ranges, samples.len())?;
     let mut text = String::new();
     let mut words = Vec::new();
     for r in ranges {
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         let start = r.start as f64 / RATE as f64;
         let end = r.end as f64 / RATE as f64;
         let length = r.len() as f64 / RATE as f64;
         let part = run(&samples[r])?;
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         if part.duration_s != length {
             return Err(invalid(
                 "GigaAM VAD segment duration does not match its source slice",
@@ -88,7 +89,7 @@ fn assemble(
             words.push(word);
         }
     }
-    decode::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     Ok(TranscribeResult {
         confidence: aggregate_confidence(&words),
         text,
