@@ -125,14 +125,21 @@ pub(super) struct Head {
     pub(super) joiner: Box<dyn RuntimeSession>,
 }
 impl Head {
-    fn load_file(pack: &QualifiedV4Pack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner, _) = ArtifactRole::for_style(style);
-        Ok(Self {
-            tokenizer: V4Tokenizer::from_pack(pack, style)?,
-            predictor: load_verified_cpu(pack.read_graph_bytes(predictor)?)?,
-            joiner: load_verified_cpu(pack.read_graph_bytes(joiner)?)?,
-        })
+    fn load_pair(
+        tokenizer: impl Fn(TranscriptStyle) -> AnyResult<V4Tokenizer>,
+        session: impl Fn(ArtifactRole) -> AnyResult<Box<dyn RuntimeSession>>,
+    ) -> AnyResult<[Self; 2]> {
+        let load = |style| -> AnyResult<Self> {
+            let (predictor, joiner, _) = ArtifactRole::for_style(style);
+            Ok(Self {
+                tokenizer: tokenizer(style)?,
+                predictor: session(predictor)?,
+                joiner: session(joiner)?,
+            })
+        };
+        Ok([load(TranscriptStyle::Raw)?, load(TranscriptStyle::E2e)?])
     }
+
     pub(super) fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> rnnt::Rnnt<'_> {
         rnnt::Rnnt {
             predict: self.predictor.as_ref(),
@@ -243,9 +250,10 @@ impl V4Engine {
     ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            let encoder = load_verified_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
-            let raw = Head::load_file(pack, TranscriptStyle::Raw)?;
-            let e2e = Head::load_file(pack, TranscriptStyle::E2e)?;
+            let session =
+                |role| -> AnyResult<_> { Ok(load_verified_cpu(pack.read_graph_bytes(role)?)?) };
+            let encoder = session(ArtifactRole::Encoder)?;
+            let [raw, e2e] = Head::load_pair(|style| V4Tokenizer::from_pack(pack, style), session)?;
             Ok(Self {
                 frontend,
                 encoder,

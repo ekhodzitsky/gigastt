@@ -56,20 +56,18 @@ impl MultilingualV2Engine {
     ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            let encoder = load_multilingual_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
-            let load_head = |style| -> AnyResult<Head> {
-                let (decoder, joint, _) = ArtifactRole::for_style(style);
-                Ok(Head {
-                    tokenizer: V4Tokenizer::from_multilingual_v2_pack(pack, style)?,
-                    predictor: load_multilingual_cpu(pack.read_graph_bytes(decoder)?)?,
-                    joiner: load_multilingual_cpu(pack.read_graph_bytes(joint)?)?,
-                })
-            };
+            let session =
+                |role| -> AnyResult<_> { Ok(load_multilingual_cpu(pack.read_graph_bytes(role)?)?) };
+            let encoder = session(ArtifactRole::Encoder)?;
+            let [raw, e2e] = Head::load_pair(
+                |style| V4Tokenizer::from_multilingual_v2_pack(pack, style),
+                session,
+            )?;
             Ok(Self {
                 frontend,
                 encoder,
-                raw: load_head(TranscriptStyle::Raw)?,
-                e2e: load_head(TranscriptStyle::E2e)?,
+                raw,
+                e2e,
                 request: Mutex::new(()),
                 pack_identity: pack.identity().to_owned(),
             })
