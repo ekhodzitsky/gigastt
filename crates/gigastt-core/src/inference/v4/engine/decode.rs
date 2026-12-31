@@ -1,8 +1,9 @@
 //! Exact batch-one author windowed greedy schedule for verified v4 RNNT.
 
-use anyhow::{Context, Result as AnyResult, anyhow, ensure};
+use anyhow::{Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::AtomicBool;
 
+pub(in crate::inference::v4) use super::super::encoder::Encoded;
 pub(in crate::inference::v4) use super::super::session::{
     argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
 };
@@ -10,7 +11,7 @@ use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
 use crate::inference::N_MELS;
 use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
-use crate::runtime::{RuntimeSession, Tensor, TensorData};
+use crate::runtime::{RuntimeSession, Tensor};
 
 pub(super) const CHANNELS: usize = 768;
 const MULTILINGUAL_CHANNELS: usize = 1024;
@@ -20,42 +21,7 @@ const CLASSES: usize = BLANK + 1;
 const WINDOW: usize = 8;
 const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
 
-pub(in crate::inference::v4) struct Encoded {
-    pub(in crate::inference::v4) data: Vec<f32>,
-    pub(in crate::inference::v4) physical: usize,
-    pub(in crate::inference::v4) valid: usize,
-    pub(in crate::inference::v4) channels: usize,
-}
 impl Encoded {
-    pub(super) fn from_profile_outputs(
-        outputs: Vec<Tensor>,
-        grid: &V4FrameGrid,
-        channels: usize,
-    ) -> AnyResult<Self> {
-        let [values, length]: [Tensor; 2] = outputs
-            .try_into()
-            .map_err(|_| anyhow!("expected two v4 encoder outputs"))?;
-        let physical = grid.encoder_frames();
-        let data = f32_output(values, &[1, channels, physical], "v4 encoder")?;
-        ensure!(
-            length.shape().dims() == [1],
-            "unexpected v4 encoded length shape"
-        );
-        let TensorData::I64(length) = length.into_data() else {
-            anyhow::bail!("unexpected v4 encoded length type");
-        };
-        let valid = usize::try_from(length[0]).context("negative v4 encoded length")?;
-        ensure!(
-            valid == grid.valid_encoder_frames() && 0 < valid && valid <= physical,
-            "v4 encoded valid length mismatch"
-        );
-        Ok(Self {
-            data,
-            physical,
-            valid,
-            channels,
-        })
-    }
     /// Streaming uses a valid-sliced block before gathering W8.
     pub(in crate::inference::v4) fn valid_prefix(mut self) -> Self {
         if self.physical != self.valid {

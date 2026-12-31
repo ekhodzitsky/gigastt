@@ -24,6 +24,8 @@ mod frontend;
 pub use frontend::{V4Features, V4Frontend};
 
 #[cfg(v4_ort)]
+mod encoder;
+#[cfg(v4_ort)]
 mod engine;
 #[cfg(v4_ort)]
 mod session;
