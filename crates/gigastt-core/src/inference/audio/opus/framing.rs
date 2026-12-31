@@ -61,6 +61,8 @@ fn diagnose(
     // Only the implicit last VBR frame can exceed 1275 bytes. Earlier frames
     // used to reach the decoder first. Preserve their errors and decoder state.
     if oversized && tail != 0 && count > 1 {
+        // The unchanged padding count leaves the final frame empty even when
+        // the shortened packet ends inside the original payload.
         let prefix = opura::Packet::parse(&packet[..packet.len() - tail])?;
         return decode_prefix(&prefix);
     }
