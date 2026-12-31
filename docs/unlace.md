@@ -33,7 +33,7 @@ timestamps.
 
 ## Supported strict route
 
-The adapter keeps the existing shared Opus packet splitter and Opura 0.2.14 decoder. It supports
+The adapter uses Opura 0.2.14 for packet parsing and frame decoding. It supports
 one enabled mono/stereo Opus audio track with mapping family zero and zero output
 gain. Other container formats and non-Opus WebM audio use the existing decoder.
 The existing generic demuxer identifies the selected Matroska audio codec
