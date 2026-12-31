@@ -21,7 +21,11 @@ pub const GIGAAM_VAD_MAX_INPUT_SECONDS: u64 = 120;
 #[cfg(v4_inference)]
 mod frontend;
 #[cfg(v4_inference)]
+mod pcm;
+#[cfg(v4_inference)]
 pub use frontend::{V4Features, V4Frontend};
+#[cfg(v4_inference)]
+pub use pcm::V4Pcm;
 
 #[cfg(v4_ort)]
 mod encoder;
@@ -37,7 +41,7 @@ mod vad;
 pub use {
     engine::{
         MultilingualV2Engine, V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription,
-        V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription, V4VadTranscription,
+        V4DualTranscription, V4Engine, V4Token, V4Transcription, V4VadTranscription,
     },
     stream::{
         MultilingualV2StreamingEngine, MultilingualV2StreamingSession,
