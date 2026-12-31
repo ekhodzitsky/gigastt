@@ -12,6 +12,8 @@ mod packaging;
 mod serve;
 mod transcribe_cmd;
 mod v4_cli;
+#[cfg(v4_inference)]
+mod v4_file;
 mod v4_pack;
 use serve::ServeArgs;
 use transcribe_cmd::{BatchOutputArgs, OfflineEngineArgs, OfflineModelArgs, RenderArgs};

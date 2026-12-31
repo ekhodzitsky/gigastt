@@ -1,5 +1,6 @@
 //! Native v4 model loading and command execution for supported v4 targets.
 use super::{ServerModels, V4Selection};
+use crate::v4_file::{v4_ctc_result, v4_result};
 use anyhow::{Result, ensure};
 use gigastt::{
     batch::TranscribeFn,
@@ -59,9 +60,7 @@ fn load_transcriber(
     if let Some(hint) = selection.multilingual_hint {
         let engine = MultilingualV2Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
         return Ok(Arc::new(move |path| {
-            Ok(server::v4_result(
-                engine.transcribe_file(&path, style, hint, None)?,
-            ))
+            Ok(v4_result(engine.transcribe_file(&path, style, hint, None)?))
         }));
     }
     load_single_head(selection, pack)
@@ -73,17 +72,13 @@ fn load_single_head(selection: V4Selection, pack: &Path) -> Result<TranscribeFn>
         PackHead::Rnnt => {
             let engine = V4Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
             Ok(Arc::new(move |path| {
-                Ok(server::v4_result(
-                    engine.transcribe_file(&path, style, None)?,
-                ))
+                Ok(v4_result(engine.transcribe_file(&path, style, None)?))
             }))
         }
         PackHead::Ctc => {
             let engine = V4CtcEngine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
             Ok(Arc::new(move |path| {
-                Ok(server::v4_ctc_result(
-                    engine.transcribe_file(&path, style, None)?,
-                ))
+                Ok(v4_ctc_result(engine.transcribe_file(&path, style, None)?))
             }))
         }
         _ => anyhow::bail!("unsupported v4 head"),
