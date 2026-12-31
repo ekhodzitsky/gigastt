@@ -35,6 +35,9 @@ impl Comparison<'_> {
     fn probes(&self, worktrees: &Worktrees, report: &mut Value) -> Result<[Probe; 2]> {
         let mut probes = Vec::new();
         let sources = worktrees.sources();
+        // The baseline may predate ANE compiler-rt discovery in gigastt-core.
+        // Use the selected toolchain archive for both release probes.
+        let environment = native::build_env(self.root)?;
         for (index, arm) in ROLES.into_iter().enumerate() {
             let spec = BuildSpec {
                 root: self.root,
@@ -44,7 +47,9 @@ impl Comparison<'_> {
                 arm,
                 revision: self.revisions[index],
                 harness: self.harness,
-                mode: BuildMode::Gate,
+                mode: BuildMode::Gate {
+                    flags: &environment.flags,
+                },
             };
             let probe = native::build_probe(&spec)?;
             report["builds"][arm] = probe.provenance.clone();
