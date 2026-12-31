@@ -20,6 +20,8 @@ pub const GIGAAM_VAD_MAX_INPUT_SECONDS: u64 = 120;
 
 #[cfg(v4_inference)]
 mod frontend;
+#[cfg(any(v4_ort, all(v4_inference, feature = "file-decode")))]
+mod input;
 #[cfg(v4_inference)]
 mod pcm;
 #[cfg(v4_inference)]

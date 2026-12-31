@@ -1,16 +1,9 @@
 //! Cancellable execution, tensor checks and score selection shared by the v4 graph sessions.
+pub(super) use super::input::check_cancel;
 use crate::error::GigasttError;
 use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
 use anyhow::{Result as AnyResult, ensure};
-use std::sync::atomic::{AtomicBool, Ordering};
-
-pub(super) fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), GigasttError> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        Err(GigasttError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
+use std::sync::atomic::AtomicBool;
 
 pub(super) fn run_session(
     session: &dyn RuntimeSession,

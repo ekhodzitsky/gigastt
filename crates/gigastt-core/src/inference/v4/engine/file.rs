@@ -1,48 +1,16 @@
 //! Bounded native mono file decoding for explicit v4 requests.
 
-use super::super::session::check_cancel;
+use super::super::input::{check_cancel, effective_limit, finish_decoded};
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
 };
-use crate::inference::v4::{
-    FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, SAMPLE_RATE,
-};
+use crate::inference::v4::{FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
 use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
-
-fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f64, GigasttError> {
-    match requested {
-        None => Ok(ceiling),
-        Some(limit) if limit.is_finite() && limit > 0.0 => Ok(limit.min(ceiling)),
-        Some(_) => Err(GigasttError::InvalidInput {
-            message: "v4 audio duration limit must be finite and positive".into(),
-        }),
-    }
-}
-
-fn finish_decoded(
-    pcm: Vec<f32>,
-    limit: f64,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    check_cancel(cancel)?;
-    if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
-        return Err(GigasttError::AudioTooLong {
-            observed_secs: pcm.len() as f64 / SAMPLE_RATE as f64,
-            limit_secs: limit,
-        });
-    }
-    if pcm.len() < crate::inference::N_FFT {
-        return Err(GigasttError::InvalidAudio {
-            reason: "v4 requires at least one complete 320-sample window".into(),
-        });
-    }
-    Ok(pcm)
-}
 
 pub(super) fn decode_file(
     path: &Path,
