@@ -9,7 +9,6 @@ use std::{ops::Range, path::Path};
 use super::{
     LanguageHint, V4Features, V4FrameGrid, V4Frontend, V4Pcm, V4Tokenizer,
     encoder::{Encoded, Encoder},
-    frontend::validate_pcm,
     session::check_cancel,
 };
 use crate::error::GigasttError;
@@ -317,10 +316,8 @@ fn native_features(
     cancel: Option<&AtomicBool>,
 ) -> Result<V4Features, GigasttError> {
     check_cancel(cancel)?;
-    let grid = validate_pcm(input.samples, input.valid_samples).map_err(|e| {
-        GigasttError::InvalidAudio {
-            reason: format!("{e:#}"),
-        }
+    let grid = input.grid().map_err(|e| GigasttError::InvalidAudio {
+        reason: format!("{e:#}"),
     })?;
     let result = frontend.compute_on_grid(input.samples, grid);
     check_cancel(cancel)?;
