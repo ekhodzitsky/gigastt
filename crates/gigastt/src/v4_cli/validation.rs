@@ -98,7 +98,9 @@ fn validate_runtime(command: &str, args: &ArgMatches, directory: bool) -> Result
 }
 
 fn validate_directory(args: &ArgMatches) -> Result<()> {
-    let family = args.get_one::<String>("model_family").map(String::as_str);
+    let family = args
+        .get_one::<String>("model_family")
+        .map_or("", String::as_str);
     let head = args.get_one::<String>("model_head").map(String::as_str);
     ensure!(
         Model::select(family, head, None).is_some(),

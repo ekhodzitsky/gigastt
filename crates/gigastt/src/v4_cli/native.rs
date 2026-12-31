@@ -7,6 +7,7 @@ use gigastt_core::{
     model::{QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext},
 };
 use std::path::Path;
+use tokio::task::spawn_blocking;
 
 pub(crate) async fn serve(
     selection: V4Selection,
@@ -18,28 +19,28 @@ pub(crate) async fn serve(
         "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
     );
     let style = selection.style;
-    if let Model::Multilingual(hint) = selection.model {
-        let (engine, streaming) = tokio::task::spawn_blocking(move || {
-            models.load_multilingual(selection.mkl_dir.as_deref(), hint)
-        })
-        .await??;
-        server::run_multilingual_v2_files_with_streaming(
-            engine, style, hint, config, streaming, None,
-        )
-        .await
-    } else if selection.model == Model::Ctc {
-        let (engine, streaming) =
-            tokio::task::spawn_blocking(move || models.load_ctc(selection.mkl_dir.as_deref()))
-                .await??;
-        server::run_v4_ctc_files_with_streaming(engine, style, config, streaming, None).await
-    } else {
-        let (engine, streaming, vad) =
-            tokio::task::spawn_blocking(move || models.load_rnnt(selection.mkl_dir.as_deref()))
-                .await??;
-        if let Some(vad) = vad {
-            server::run_v4_files_with_gigaam_vad(engine, vad, config, streaming, None).await
-        } else {
-            server::run_v4_files_with_streaming(engine, style, config, streaming, None).await
+    match selection.model {
+        Model::Multilingual(hint) => {
+            let load = move || models.load_multilingual(selection.mkl_dir.as_deref(), hint);
+            let (engine, stream) = spawn_blocking(load).await??;
+            server::run_multilingual_v2_files_with_streaming(
+                engine, style, hint, config, stream, None,
+            )
+            .await
+        }
+        Model::Ctc => {
+            let load = move || models.load_ctc(selection.mkl_dir.as_deref());
+            let (engine, stream) = spawn_blocking(load).await??;
+            server::run_v4_ctc_files_with_streaming(engine, style, config, stream, None).await
+        }
+        Model::Rnnt => {
+            let load = move || models.load_rnnt(selection.mkl_dir.as_deref());
+            let (engine, stream, vad) = spawn_blocking(load).await??;
+            if let Some(vad) = vad {
+                server::run_v4_files_with_gigaam_vad(engine, vad, config, stream, None).await
+            } else {
+                server::run_v4_files_with_streaming(engine, style, config, stream, None).await
+            }
         }
     }
 }

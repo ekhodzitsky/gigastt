@@ -74,12 +74,8 @@ enum Model {
 }
 
 impl Model {
-    fn select(
-        family: Option<&str>,
-        head: Option<&str>,
-        hint: Option<LanguageHint>,
-    ) -> Option<Self> {
-        match (family?, head) {
+    fn select(family: &str, head: Option<&str>, hint: Option<LanguageHint>) -> Option<Self> {
+        match (family, head) {
             ("gigaam_v4", Some("rnnt")) => Some(Self::Rnnt),
             ("gigaam_v4", Some("ctc")) => Some(Self::Ctc),
             ("gigaam_multilingual_v2", None | Some("rnnt")) => {
@@ -104,12 +100,12 @@ impl V4Selection {
 
 impl FamilyArgs {
     pub(crate) fn resolve(&self) -> Result<Option<V4Selection>> {
-        let family = self.model_family.as_deref();
+        let family = self.model_family.as_deref().unwrap_or_default();
         ensure!(
-            family == Some("gigaam_multilingual_v2") || self.language_hint.is_none(),
+            family == "gigaam_multilingual_v2" || self.language_hint.is_none(),
             "--language-hint requires --model-family gigaam_multilingual_v2"
         );
-        if !matches!(family, Some("gigaam_v4" | "gigaam_multilingual_v2")) {
+        if !matches!(family, "gigaam_v4" | "gigaam_multilingual_v2") {
             ensure!(
                 self.model_head.is_none()
                     && self.transcript_style.is_none()
