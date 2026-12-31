@@ -14,7 +14,7 @@ use crate::model::{ArtifactRole, QualifiedV4Pack, TranscriptStyle};
 use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
 use crate::transcript::{WordInfo, aggregate_confidence};
 
-mod ctc;
+pub(super) mod ctc;
 mod words;
 pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
 pub(super) mod decode;

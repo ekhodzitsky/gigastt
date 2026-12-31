@@ -1,4 +1,5 @@
 //! Decode each shared acoustic block with the selected RNNT or CTC head.
+use super::super::engine::ctc::collapse_frame;
 use super::*;
 
 pub(super) struct Head {
@@ -77,23 +78,16 @@ impl CtcState {
             classes > 1 && scores.len().is_multiple_of(classes),
             "invalid CTC logit geometry"
         );
-        let blank = classes - 1;
         for (local, row) in scores.chunks_exact(classes).enumerate() {
             let id = decode::argmax_first(row);
             #[cfg(test)]
             delta.ctc_labels.push(id);
-            if id != blank && self.previous != Some(id) {
-                ensure!(
-                    row[id] <= 0.0 && row[id].is_finite(),
-                    "invalid CTC selected log probability"
-                );
-                delta.tokens.push(V4Token {
-                    id,
-                    frame: self.frame_offset + local,
-                    confidence: f64::from(row[id]).exp(),
-                });
+            let frame = self.frame_offset + local;
+            if let Some(token) = collapse_frame(row, id, &mut self.previous, frame)
+                .map_err(|_| anyhow::anyhow!("invalid CTC selected log probability"))?
+            {
+                delta.tokens.push(token);
             }
-            self.previous = Some(id);
         }
         self.frame_offset += scores.len() / classes;
         Ok(())
