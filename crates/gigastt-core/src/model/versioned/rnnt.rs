@@ -93,15 +93,11 @@ impl VersionedPackDescriptor {
             "unsupported model pack schema version"
         );
         ensure!(
-            self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Rnnt
-                && self.abi == PackAbi::V4RnntSplitV1,
+            (self.family, self.head) == V4_RNNT && self.abi == PackAbi::V4RnntSplitV1,
             "unsupported model pack family/head/ABI"
         );
         ensure!(
-            self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
+            self.mode == PackMode::FullContext && cpu_fp32(self.precision, &self.provider),
             "only the explicit CPU FP32 full-context v4 split profile is qualified"
         );
         ensure!(

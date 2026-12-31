@@ -121,12 +121,10 @@ impl CtcPackDescriptor {
     fn validate_profile(&self) -> Result<()> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Ctc
+                && (self.family, self.head) == super::V4_CTC
                 && self.abi == CtcPackAbi::V4CtcSplitV1
                 && self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
+                && super::cpu_fp32(self.precision, &self.provider),
             "unsupported v4 CTC pack profile; require CPU FP32 full context",
         );
         ensure!(

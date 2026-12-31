@@ -162,11 +162,9 @@ impl MultilingualV2PackDescriptor {
     fn validate(&self) -> Result<BTreeSet<String>> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamMultilingualV2
-                && self.head == PackHead::Rnnt
+                && (self.family, self.head) == MULTILINGUAL_V2
                 && self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu"
+                && cpu_fp32(self.precision, &self.provider)
                 && self.abi == ABI,
             "unsupported Multilingual-v2 pack profile; require explicit full-context RNNT FP32 CPU"
         );

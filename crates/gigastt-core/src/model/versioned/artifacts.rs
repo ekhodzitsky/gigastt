@@ -1,6 +1,15 @@
 //! Common checks and canonical identity encoding for versioned artifacts.
 use super::*;
 
+pub(super) const V4_RNNT: (PackFamily, PackHead) = (PackFamily::GigaamV4, PackHead::Rnnt);
+pub(super) const V4_CTC: (PackFamily, PackHead) = (PackFamily::GigaamV4, PackHead::Ctc);
+pub(super) const MULTILINGUAL_V2: (PackFamily, PackHead) =
+    (PackFamily::GigaamMultilingualV2, PackHead::Rnnt);
+
+pub(super) fn cpu_fp32(precision: ModelPrecision, provider: &str) -> bool {
+    precision == ModelPrecision::Fp32 && provider == "cpu"
+}
+
 pub(super) fn both_styles(styles: &[TranscriptStyle]) -> bool {
     styles.len() == 2
         && styles.contains(&TranscriptStyle::Raw)
