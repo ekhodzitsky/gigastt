@@ -125,14 +125,8 @@ pub(super) struct Head {
     pub(super) joiner: Box<dyn RuntimeSession>,
 }
 impl Head {
-    fn file_roles(style: TranscriptStyle) -> (ArtifactRole, ArtifactRole) {
-        match style {
-            TranscriptStyle::Raw => (ArtifactRole::RawDecoder, ArtifactRole::RawJoint),
-            TranscriptStyle::E2e => (ArtifactRole::E2eDecoder, ArtifactRole::E2eJoint),
-        }
-    }
     fn load_file(pack: &QualifiedV4Pack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner) = Self::file_roles(style);
+        let (predictor, joiner, _) = ArtifactRole::for_style(style);
         Ok(Self {
             tokenizer: V4Tokenizer::from_pack(pack, style)?,
             predictor: load_verified_cpu(pack.read_graph_bytes(predictor)?)?,

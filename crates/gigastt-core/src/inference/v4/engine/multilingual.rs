@@ -58,7 +58,7 @@ impl MultilingualV2Engine {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let encoder = load_multilingual_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
             let load_head = |style| -> AnyResult<Head> {
-                let (decoder, joint) = Head::file_roles(style);
+                let (decoder, joint, _) = ArtifactRole::for_style(style);
                 Ok(Head {
                     tokenizer: V4Tokenizer::from_multilingual_v2_pack(pack, style)?,
                     predictor: load_multilingual_cpu(pack.read_graph_bytes(decoder)?)?,
