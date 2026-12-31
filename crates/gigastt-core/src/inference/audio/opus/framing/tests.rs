@@ -1,5 +1,9 @@
 use super::*;
 
+fn split_opus_packet(packet: &[u8]) -> Result<opura::Packet<'_>> {
+    parse(packet, |_| Ok(()))
+}
+
 /// TOC config 31 (CELT fullband, 20 ms frames) with the requested frame
 /// code — the configuration Chromium's `MediaRecorder` emits.
 fn celt_toc(code: u8) -> u8 {
@@ -212,5 +216,26 @@ fn test_invalid_headers_preserve_diagnostics_before_duration_errors() {
             split_opus_packet(packet).unwrap_err().to_string(),
             *expected
         );
+    }
+}
+
+#[test]
+fn test_oversized_vbr_tail_preserves_earlier_decode_failure() {
+    use super::super::{ChannelSelect, OpusStream};
+    let decode_error = |packet: &[u8]| {
+        let mut stream = OpusStream::new(2, ChannelSelect::Mono).unwrap();
+        let mut pcm = vec![1.0];
+        let error = stream.decode_packet(packet, &mut pcm).unwrap_err();
+        assert_eq!(pcm, [1.0]);
+        error.to_string()
+    };
+    let mut first = vec![255; 1276];
+    first[0] = 12;
+    let expected = decode_error(&first);
+    assert!(expected.contains("Opus SILK"));
+    for mut packet in [vec![14, 255, 255], vec![15, 0xc2, 2, 255, 255]] {
+        packet.extend_from_slice(&first[1..]);
+        packet.extend([0; 1278]);
+        assert_eq!(decode_error(&packet), expected);
     }
 }

@@ -7,13 +7,14 @@ use super::OPUS_MAX_PACKET_SAMPLES;
 /// Maximum frames in one Opus packet: 120 ms of 2.5 ms frames (RFC 6716 §3.2.5).
 const OPUS_MAX_FRAMES: usize = 48;
 
-pub(super) fn split_opus_packet(packet: &[u8]) -> Result<opura::Packet<'_>> {
+pub(super) fn parse(
+    packet: &[u8],
+    decode_prefix: impl FnOnce(&opura::Packet<'_>) -> Result<()>,
+) -> Result<opura::Packet<'_>> {
     match opura::Packet::parse(packet) {
         Ok(parsed) => Ok(parsed),
         Err(error) => {
-            if error != opura::PacketError::FrameTooLarge {
-                diagnose(packet)?;
-            }
+            diagnose(packet, error, decode_prefix)?;
             anyhow::bail!(
                 "Opus decode error: {}",
                 opura::decoder::DecoderError::Framing(error)
@@ -36,17 +37,33 @@ fn take_length(data: &mut &[u8]) -> Result<usize> {
 
 // The exported InvalidAudio reason distinguishes errors that Opura groups together.
 #[cold]
-fn diagnose(packet: &[u8]) -> Result<()> {
+fn diagnose(
+    packet: &[u8],
+    error: opura::PacketError,
+    decode_prefix: impl FnOnce(&opura::Packet<'_>) -> Result<()>,
+) -> Result<()> {
     let (&toc, mut payload) = packet.split_first().context("Opus packet is empty")?;
-    let count = match toc & 3 {
+    let oversized = error == opura::PacketError::FrameTooLarge;
+    let (count, tail) = match toc & 3 {
+        1 if oversized => return Ok(()),
         1 => anyhow::bail!("Opus packet: code 1 payload is not evenly divisible"),
         2 => {
-            take_length(&mut payload)?;
-            anyhow::bail!("Opus packet: code 2 first frame overruns packet");
+            let first = take_length(&mut payload)?;
+            let tail = payload
+                .len()
+                .checked_sub(first)
+                .context("Opus packet: code 2 first frame overruns packet")?;
+            (2, tail)
         }
         3 => check_code3_header(payload)?,
         _ => return Ok(()),
     };
+    // Only the implicit last VBR frame can exceed 1275 bytes. Earlier frames
+    // used to reach the decoder first. Preserve their errors and decoder state.
+    if oversized && tail != 0 && count > 1 {
+        let prefix = opura::Packet::parse(&packet[..packet.len() - tail])?;
+        return decode_prefix(&prefix);
+    }
     // A TOC-only packet gives the duration of a single frame, including DTX.
     let samples = usize::from(opura::Packet::parse(&[toc & 0xfc])?.frame_samples()) * count;
     anyhow::ensure!(
@@ -56,7 +73,7 @@ fn diagnose(packet: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn check_code3_header(payload: &[u8]) -> Result<usize> {
+fn check_code3_header(payload: &[u8]) -> Result<(usize, usize)> {
     let (&flags, mut body) = payload
         .split_first()
         .context("Opus packet: code 3 is missing its frame count")?;
@@ -72,10 +89,11 @@ fn check_code3_header(payload: &[u8]) -> Result<usize> {
         for _ in 1..count {
             claimed += take_length(&mut body)?;
         }
-        anyhow::ensure!(
-            claimed <= body.len(),
-            "Opus packet: code 3 frame lengths overrun packet"
-        );
+        let tail = body
+            .len()
+            .checked_sub(claimed)
+            .context("Opus packet: code 3 frame lengths overrun packet")?;
+        return Ok((count, tail));
     } else {
         let remaining = body.len();
         if !remaining.is_multiple_of(count) {
@@ -84,7 +102,7 @@ fn check_code3_header(payload: &[u8]) -> Result<usize> {
             );
         }
     }
-    Ok(count)
+    Ok((count, 0))
 }
 
 fn unpadded_body(payload: &[u8]) -> Result<&[u8]> {

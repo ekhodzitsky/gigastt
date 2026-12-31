@@ -89,16 +89,33 @@ impl OpusStream {
     /// Return the declared frame count alongside the PCM so strict WebM
     /// validation can compare the two without parsing the packet again.
     pub(super) fn decode_interleaved_packet(&mut self, data: &[u8]) -> Result<(usize, &[f32])> {
-        let framing = split_opus_packet(data)?;
+        let framing = framing::parse(data, |prefix| {
+            let frames = prefix.frames();
+            self.decode_frames(data[0], prefix, &frames[..frames.len() - 1])?;
+            Ok(())
+        })?;
+        let decoded = self.decode_frames(data[0], &framing, framing.frames())?;
+        Ok((
+            usize::from(framing.duration_samples()),
+            &self.pcm[..decoded],
+        ))
+    }
+
+    fn decode_frames(
+        &mut self,
+        toc: u8,
+        framing: &opura::Packet<'_>,
+        frames: &[&[u8]],
+    ) -> Result<usize> {
         let frame_size = usize::from(framing.frame_samples());
         let samples = usize::from(framing.duration_samples());
         self.pcm.resize(samples * self.channels, 0.0);
         let mut decoded = 0;
-        for frame in framing.frames() {
+        for frame in frames {
             self.frame.clear();
             self.frame.reserve(frame.len() + 1);
             // Preserve the configuration, changing only the TOC to single-frame code 0.
-            self.frame.push(data[0] & 0xFC);
+            self.frame.push(toc & 0xFC);
             self.frame.extend_from_slice(frame);
             let written = self
                 .decoder
@@ -106,7 +123,7 @@ impl OpusStream {
                 .map_err(|e| anyhow::anyhow!("Opus decode error: {e}"))?;
             decoded += written.min(frame_size) * self.channels;
         }
-        Ok((samples, &self.pcm[..decoded]))
+        Ok(decoded)
     }
 
     /// Append the mono mix or a selected channel and report the decoded frame count.
@@ -209,4 +226,3 @@ fn append_planes(planes: &mut [Vec<f32>], pcm: &[f32]) {
 }
 
 mod framing;
-use framing::split_opus_packet;
