@@ -1,7 +1,7 @@
 //! Explicit qualified cached v4 streaming pack; full-context and legacy loaders
 //! do not admit this separate ABI.
 
-#[cfg(any(test, v4_inference))]
+#[cfg(any(test, v4_ort))]
 use super::read_artifact_bytes;
 use super::{
     CHECKPOINT_SHA256, MAX_DESCRIPTOR_BYTES, MODEL_REPOSITORY, MODEL_REVISION, PackArtifact,
@@ -308,14 +308,14 @@ impl QualifiedV4StreamingPack {
     pub fn identity(&self) -> &str {
         &self.identity
     }
-    #[cfg(any(test, v4_inference))]
+    #[cfg(any(test, v4_ort))]
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
         self.read_verified_bytes(match style {
             TranscriptStyle::Raw => StreamingArtifactRole::RawTokenizer,
             TranscriptStyle::E2e => StreamingArtifactRole::E2eTokenizer,
         })
     }
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: StreamingArtifactRole,
@@ -329,7 +329,7 @@ impl QualifiedV4StreamingPack {
             bytes: self.read_verified_bytes(role)?,
         })
     }
-    #[cfg(any(test, v4_inference))]
+    #[cfg(any(test, v4_ort))]
     fn read_verified_bytes(&self, role: StreamingArtifactRole) -> Result<Vec<u8>> {
         let artifact = self
             .descriptor
@@ -344,12 +344,12 @@ impl QualifiedV4StreamingPack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedV4StreamingGraph {
     role: StreamingArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4StreamingGraph {
     pub(crate) fn role(&self) -> StreamingArtifactRole {
         self.role

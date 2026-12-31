@@ -221,7 +221,7 @@ impl PackSelection {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4Graph {
     pub(crate) fn role(&self) -> ArtifactRole {
         self.role
@@ -252,7 +252,7 @@ impl QualifiedV4Pack {
         self.read_verified_artifact_bytes(role)
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(&self, role: ArtifactRole) -> Result<VerifiedV4Graph> {
         ensure!(
             !matches!(
