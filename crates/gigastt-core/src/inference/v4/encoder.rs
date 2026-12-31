@@ -1,7 +1,13 @@
 //! Acoustic output shared by full-context and streaming v4 decoders.
-use super::{V4FrameGrid, session::f32_output};
-use crate::runtime::{Tensor, TensorData};
+use super::{
+    LanguageHint, V4FrameGrid,
+    engine::inference_error,
+    session::{f32_output, f32_tensor, i64_tensor, run_session},
+};
+use crate::runtime::{RuntimeSession, Tensor, TensorData};
+use crate::{error::GigasttError, inference::N_MELS};
 use anyhow::{Context, Result as AnyResult, anyhow, ensure};
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct Encoded {
     pub(super) data: Vec<f32>,
@@ -38,5 +44,42 @@ impl Encoded {
             valid,
             channels,
         })
+    }
+}
+
+pub(super) const CHANNELS: usize = 768;
+pub(super) const MULTILINGUAL_CHANNELS: usize = 1024;
+
+pub(super) enum Encoder<'a> {
+    Bilingual(&'a dyn RuntimeSession),
+    Multilingual(&'a dyn RuntimeSession, LanguageHint),
+}
+
+impl Encoder<'_> {
+    pub(super) fn run(
+        self,
+        values: Vec<f32>,
+        grid: &V4FrameGrid,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Encoded, GigasttError> {
+        let mel = grid.mel_frames();
+        if values.len() != N_MELS * mel || values.iter().any(|x| !x.is_finite()) {
+            return Err(inference_error(anyhow!("invalid v4 mel tensor")));
+        }
+        let length =
+            i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
+        let mel = f32_tensor(&[1, N_MELS, mel], values)?;
+        let length = i64_tensor(&[1], vec![length])?;
+        let (outputs, channels) = match self {
+            Self::Bilingual(session) => (run_session(session, &[mel, length], cancel)?, CHANNELS),
+            Self::Multilingual(session, language) => {
+                let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
+                (
+                    run_session(session, &[mel, length, vector], cancel)?,
+                    MULTILINGUAL_CHANNELS,
+                )
+            }
+        };
+        Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
     }
 }

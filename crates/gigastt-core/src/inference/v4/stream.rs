@@ -27,6 +27,7 @@ use std::sync::{
 
 use super::{
     LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
+    encoder::{CHANNELS, MULTILINGUAL_CHANNELS},
     engine::{
         acquire_request_slot,
         decode::{self, Encoded, GreedyState, f32_output, f32_tensor, i64_tensor, run_session},
@@ -55,8 +56,6 @@ use crate::{
     },
     transcript::{ConfidenceAccumulator, WordInfo},
 };
-
-const CHANNELS: usize = 768;
 
 /// Native streaming accepts at most one second of canonical PCM per call.
 pub const V4_STREAM_MAX_PACKET_SAMPLES: usize = SAMPLE_RATE;

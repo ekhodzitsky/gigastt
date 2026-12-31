@@ -17,7 +17,7 @@ impl StreamProfile {
     pub(super) const fn channels(self) -> usize {
         match self {
             Self::V4 | Self::Ctc => CHANNELS,
-            Self::Multilingual => 1024,
+            Self::Multilingual => MULTILINGUAL_CHANNELS,
         }
     }
     pub(super) const fn front(self) -> &'static [&'static [usize]] {

@@ -3,18 +3,15 @@
 use anyhow::{Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::AtomicBool;
 
-pub(in crate::inference::v4) use super::super::encoder::Encoded;
+pub(in crate::inference::v4) use super::super::encoder::{CHANNELS, Encoded, Encoder};
 pub(in crate::inference::v4) use super::super::session::{
     argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
 };
-use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
+use super::{V4Token, inference_error};
 use crate::error::GigasttError;
-use crate::inference::N_MELS;
 use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
 use crate::runtime::{RuntimeSession, Tensor};
 
-pub(super) const CHANNELS: usize = 768;
-const MULTILINGUAL_CHANNELS: usize = 1024;
 const HIDDEN: usize = 320;
 const BLANK: usize = V4_RNNT_SPLIT_ABI.blank_id;
 const CLASSES: usize = BLANK + 1;
@@ -44,40 +41,6 @@ impl Encoded {
             }
         }
         f32_tensor(&[1, self.channels, WINDOW], values)
-    }
-}
-
-pub(super) enum Encoder<'a> {
-    Bilingual(&'a dyn RuntimeSession),
-    Multilingual(&'a dyn RuntimeSession, LanguageHint),
-}
-
-impl Encoder<'_> {
-    pub(super) fn run(
-        self,
-        values: Vec<f32>,
-        grid: &V4FrameGrid,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Encoded, GigasttError> {
-        let mel = grid.mel_frames();
-        if values.len() != N_MELS * mel || values.iter().any(|x| !x.is_finite()) {
-            return Err(inference_error(anyhow!("invalid v4 mel tensor")));
-        }
-        let length =
-            i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
-        let mel = f32_tensor(&[1, N_MELS, mel], values)?;
-        let length = i64_tensor(&[1], vec![length])?;
-        let (outputs, channels) = match self {
-            Self::Bilingual(session) => (run_session(session, &[mel, length], cancel)?, CHANNELS),
-            Self::Multilingual(session, language) => {
-                let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
-                (
-                    run_session(session, &[mel, length, vector], cancel)?,
-                    MULTILINGUAL_CHANNELS,
-                )
-            }
-        };
-        Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
     }
 }
 
