@@ -58,7 +58,8 @@ impl MultilingualV2Engine {
         let load = || -> AnyResult<Self> {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let encoder = load_multilingual_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
-            let load_head = |style, decoder, joint| -> AnyResult<Head> {
+            let load_head = |style| -> AnyResult<Head> {
+                let (decoder, joint) = Head::file_roles(style);
                 Ok(Head {
                     tokenizer: V4Tokenizer::from_multilingual_v2_pack(pack, style)?,
                     predictor: load_multilingual_cpu(pack.read_graph_bytes(decoder)?)?,
@@ -68,16 +69,8 @@ impl MultilingualV2Engine {
             Ok(Self {
                 frontend,
                 encoder,
-                raw: load_head(
-                    TranscriptStyle::Raw,
-                    ArtifactRole::RawDecoder,
-                    ArtifactRole::RawJoint,
-                )?,
-                e2e: load_head(
-                    TranscriptStyle::E2e,
-                    ArtifactRole::E2eDecoder,
-                    ArtifactRole::E2eJoint,
-                )?,
+                raw: load_head(TranscriptStyle::Raw)?,
+                e2e: load_head(TranscriptStyle::E2e)?,
                 request: Mutex::new(()),
                 pack_identity: pack.identity().to_owned(),
             })

@@ -2,11 +2,6 @@
 use super::super::{engine::ctc::collapse_frame, session::argmax_first};
 use super::*;
 
-pub(super) struct Head {
-    pub(super) tokenizer: V4Tokenizer,
-    pub(super) predictor: Box<dyn RuntimeSession>,
-    pub(super) joiner: Box<dyn RuntimeSession>,
-}
 impl Head {
     fn roles(style: TranscriptStyle) -> (Role, Role) {
         match style {
@@ -193,12 +188,7 @@ impl HeadState {
                     StreamProfile::Multilingual => Some(style),
                     StreamProfile::Ctc => return Err(mismatch()),
                 };
-                let rnnt = decode::Rnnt {
-                    predict: head.predictor.as_ref(),
-                    join: head.joiner.as_ref(),
-                    multilingual,
-                };
-                let trajectory = rnnt.block(encoded, state, cancel)?;
+                let trajectory = head.rnnt(multilingual).block(encoded, state, cancel)?;
                 Ok(V4StreamingDelta {
                     tokens: trajectory.tokens,
                     #[cfg(test)]

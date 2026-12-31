@@ -57,7 +57,7 @@ fn saved_head(
     let s = &meta[name]["state"];
     let load = |suffix| saved_values(meta, path, &format!("{name}_state_{suffix}"));
     let prediction = if s["prediction_some"] == true {
-        Some(decode::Prediction {
+        Some(Prediction {
             values: load("prediction")?,
             h: load("next_h")?,
             c: load("next_c")?,

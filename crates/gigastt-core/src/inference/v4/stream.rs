@@ -11,6 +11,10 @@ use acoustic::AcousticCache;
 #[cfg(test)]
 mod trace_tests;
 #[cfg(all(test, not(miri)))]
+use super::engine::decode::Prediction;
+#[cfg(test)]
+use super::engine::decode::Trace;
+#[cfg(all(test, not(miri)))]
 use acoustic::{acoustic_outputs, scalar, take_mel};
 use decoder::*;
 use packet::{Packet, State, StreamProfile};
@@ -28,11 +32,7 @@ use std::sync::{
 use super::{
     LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
     encoder::{CHANNELS, Encoded, MULTILINGUAL_CHANNELS},
-    engine::{
-        acquire_request_slot,
-        decode::{self, GreedyState},
-        inference_error, model_error,
-    },
+    engine::{Head, acquire_request_slot, decode::GreedyState, inference_error, model_error},
     group_word_spans_at,
     session::{check_cancel, f32_output, f32_tensor, i64_tensor, run_session},
 };
@@ -105,7 +105,7 @@ pub struct V4StreamingDelta {
     /// lexical word is not yet publishable. These tokens are never replayed.
     pub tokens: Vec<V4Token>,
     #[cfg(test)]
-    trace: decode::Trace,
+    trace: Trace,
     #[cfg(test)]
     ctc_log_probs: Vec<f32>,
     #[cfg(test)]
@@ -118,7 +118,7 @@ impl V4StreamingDelta {
             words: Vec::new(),
             tokens: Vec::new(),
             #[cfg(test)]
-            trace: decode::Trace::default(),
+            trace: Trace::default(),
             #[cfg(test)]
             ctc_log_probs: Vec::new(),
             #[cfg(test)]

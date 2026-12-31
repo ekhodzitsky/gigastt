@@ -118,27 +118,27 @@ pub struct V4DualTranscription {
     features: Vec<f32>,
 }
 
-struct Head {
-    tokenizer: V4Tokenizer,
-    predictor: Box<dyn RuntimeSession>,
-    joiner: Box<dyn RuntimeSession>,
+pub(super) struct Head {
+    pub(super) tokenizer: V4Tokenizer,
+    pub(super) predictor: Box<dyn RuntimeSession>,
+    pub(super) joiner: Box<dyn RuntimeSession>,
 }
 impl Head {
-    fn load(pack: &QualifiedV4Pack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner) = match style {
+    fn file_roles(style: TranscriptStyle) -> (ArtifactRole, ArtifactRole) {
+        match style {
             TranscriptStyle::Raw => (ArtifactRole::RawDecoder, ArtifactRole::RawJoint),
             TranscriptStyle::E2e => (ArtifactRole::E2eDecoder, ArtifactRole::E2eJoint),
-        };
-        let tokenizer = V4Tokenizer::from_pack(pack, style)?;
-        let predictor = load_verified_cpu(pack.read_graph_bytes(predictor)?)?;
-        let joiner = load_verified_cpu(pack.read_graph_bytes(joiner)?)?;
+        }
+    }
+    fn load_file(pack: &QualifiedV4Pack, style: TranscriptStyle) -> AnyResult<Self> {
+        let (predictor, joiner) = Self::file_roles(style);
         Ok(Self {
-            tokenizer,
-            predictor,
-            joiner,
+            tokenizer: V4Tokenizer::from_pack(pack, style)?,
+            predictor: load_verified_cpu(pack.read_graph_bytes(predictor)?)?,
+            joiner: load_verified_cpu(pack.read_graph_bytes(joiner)?)?,
         })
     }
-    fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> decode::Rnnt<'_> {
+    pub(super) fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> decode::Rnnt<'_> {
         decode::Rnnt {
             predict: self.predictor.as_ref(),
             join: self.joiner.as_ref(),
@@ -249,8 +249,8 @@ impl V4Engine {
         let load = || -> AnyResult<Self> {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
             let encoder = load_verified_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
-            let raw = Head::load(pack, TranscriptStyle::Raw)?;
-            let e2e = Head::load(pack, TranscriptStyle::E2e)?;
+            let raw = Head::load_file(pack, TranscriptStyle::Raw)?;
+            let e2e = Head::load_file(pack, TranscriptStyle::E2e)?;
             Ok(Self {
                 frontend,
                 encoder,
