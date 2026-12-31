@@ -1,5 +1,5 @@
 //! Start both listeners atomically and drain native work on shutdown.
-use super::{FileProfile, FileRunner, FileState, router, style_name};
+use super::{FileProfile, FileRunner, FileState, router};
 use crate::server::{
     RuntimeLimits, ServerConfig,
     http::state::JobServerState,
@@ -105,7 +105,7 @@ impl FileProfile {
         let metrics_server = metrics.map(|m| m.start(state.runner.shutdown.clone()));
         tracing::info!(
             "gigastt v4 server listening on http://{addr}, file style {}, native WebSocket {}",
-            style_name(state.runner.style),
+            state.runner.style.as_str(),
             state.native_ws.is_some()
         );
         let stop = state.clone();

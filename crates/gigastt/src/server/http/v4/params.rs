@@ -1,6 +1,6 @@
 //! Parse file requests and reject options incompatible with the loaded profile.
 
-use super::{FileFamily, style_name};
+use super::{FileFamily, FileRunner};
 use crate::server::{
     RuntimeLimits,
     http::{
@@ -37,6 +37,14 @@ pub(super) struct FileParams {
     pub(super) unknown: bool,
 }
 
+impl FileRunner {
+    pub(super) fn file_options(&self, uri: &Uri) -> Result<(ExportParams, LanguageHint), ApiError> {
+        let params = FileParams::parse(uri)?;
+        let hint = validate_params(&params, self.style, self.family)?;
+        Ok((params.export, hint))
+    }
+}
+
 impl FileParams {
     pub(super) fn parse(uri: &Uri) -> Result<Self, ApiError> {
         let error = |_| {
@@ -69,7 +77,7 @@ impl FileParams {
             || requested
                 .transcript_style
                 .as_deref()
-                .is_some_and(|x| x != style_name(style))
+                .is_some_and(|x| x != style.as_str())
             || requested
                 .model_precision
                 .as_deref()

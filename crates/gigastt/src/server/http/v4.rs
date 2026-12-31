@@ -123,9 +123,6 @@ impl FileFamily {
         format!("{family}-{}-{}-fp32", self.head().as_str(), style.as_str())
     }
 }
-fn style_name(style: TranscriptStyle) -> &'static str {
-    style.as_str()
-}
 
 /// The loaded decoder and the model capabilities advertised to clients.
 struct FileProfile {
