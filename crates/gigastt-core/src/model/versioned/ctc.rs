@@ -248,6 +248,14 @@ impl QualifiedV4CtcPack {
     }
 
     #[cfg(v4_ort)]
+    pub(crate) fn read_head(&self, style: TranscriptStyle) -> Result<VerifiedV4CtcGraph> {
+        self.read_graph(match style {
+            TranscriptStyle::Raw => CtcArtifactRole::RawCtc,
+            TranscriptStyle::E2e => CtcArtifactRole::E2eCtc,
+        })
+    }
+
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph(&self, role: CtcArtifactRole) -> Result<VerifiedV4CtcGraph> {
         ensure!(
             role != CtcArtifactRole::Config,

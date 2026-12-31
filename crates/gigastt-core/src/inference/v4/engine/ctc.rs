@@ -59,13 +59,9 @@ struct CtcHead {
 
 impl CtcHead {
     fn load(pack: &QualifiedV4CtcPack, style: TranscriptStyle) -> AnyResult<Self> {
-        let role = match style {
-            TranscriptStyle::Raw => CtcArtifactRole::RawCtc,
-            TranscriptStyle::E2e => CtcArtifactRole::E2eCtc,
-        };
         Ok(Self {
             vocabulary: pack.vocabulary(style)?,
-            session: load_verified_ctc_cpu(pack.read_graph(role)?)?,
+            session: load_verified_ctc_cpu(pack.read_head(style)?)?,
             style,
         })
     }

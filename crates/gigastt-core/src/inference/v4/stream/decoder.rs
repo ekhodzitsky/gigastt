@@ -33,17 +33,13 @@ impl CtcHead {
         pack: &QualifiedV4CtcStreamingPack,
         style: TranscriptStyle,
     ) -> AnyResult<Self> {
-        let role = match style {
-            TranscriptStyle::Raw => CtcRole::RawCtc,
-            TranscriptStyle::E2e => CtcRole::E2eCtc,
-        };
         Ok(Self {
             vocabulary: pack
                 .vocabulary(style)?
                 .into_iter()
                 .map(|c| c.to_string())
                 .collect(),
-            scorer: load_verified_ctc_streaming_cpu(pack.read_graph(role)?)?,
+            scorer: load_verified_ctc_streaming_cpu(pack.read_head(style)?)?,
         })
     }
 }

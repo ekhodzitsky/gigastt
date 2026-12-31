@@ -263,6 +263,14 @@ impl QualifiedV4CtcStreamingPack {
         Ok(pieces)
     }
     #[cfg(v4_ort)]
+    pub(crate) fn read_head(&self, style: TranscriptStyle) -> Result<VerifiedV4CtcStreamingGraph> {
+        self.read_graph(match style {
+            TranscriptStyle::Raw => CtcStreamingArtifactRole::RawCtc,
+            TranscriptStyle::E2e => CtcStreamingArtifactRole::E2eCtc,
+        })
+    }
+
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph(
         &self,
         role: CtcStreamingArtifactRole,
