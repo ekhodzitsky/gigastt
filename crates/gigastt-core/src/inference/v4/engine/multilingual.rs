@@ -1,12 +1,11 @@
 //! Explicit, independently qualified Multilingual-v2 FP32 full-context engine.
 
 use super::{
-    AnyResult, AtomicBool, Encoder, Head, Mutex, Path, RuntimeSession, V4DualTranscription,
-    V4Frontend, V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot, check_cancel,
-    model_error, native_features,
+    AnyResult, AtomicBool, Encoder, Head, LanguageHint, Mutex, Path, RuntimeSession,
+    V4DualTranscription, V4Frontend, V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot,
+    check_cancel, model_error, native_features,
 };
 use crate::error::GigasttError;
-use crate::inference::v4::LanguageHint;
 use crate::model::{ArtifactRole, QualifiedMultilingualV2Pack, TranscriptStyle};
 use crate::runtime::load_multilingual_cpu;
 
