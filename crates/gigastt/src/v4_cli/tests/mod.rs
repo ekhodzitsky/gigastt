@@ -47,8 +47,8 @@ crate::test_env::isolated_env_test!(test_versioned_profiles_allow_unambiguous_de
     },
 );
 
-fn file_profile<'a>(family: &'a str, head: &'a str) -> impl Iterator<Item = &'a str> {
-    let args = [
+fn profile_args<'a>(family: &'a str, head: &'a str) -> [&'a str; 10] {
+    [
         "--model-family",
         family,
         "--model-head",
@@ -59,10 +59,13 @@ fn file_profile<'a>(family: &'a str, head: &'a str) -> impl Iterator<Item = &'a 
         "raw",
         "--v4-mkl-runtime-dir",
         "/tmp/mkl",
-    ];
+    ]
+}
+
+fn file_profile<'a>(family: &'a str, head: &'a str) -> impl Iterator<Item = &'a str> {
     ["gigastt", "transcribe", "audio.wav"]
         .into_iter()
-        .chain(args)
+        .chain(profile_args(family, head))
 }
 
 #[test]
@@ -213,23 +216,11 @@ fn test_v4_command_rejects_conflicting_legacy_options() {
 #[test]
 fn test_v4_rejects_multiple_request_slots() {
     use clap::CommandFactory;
+    let args = ["gigastt", "serve"]
+        .into_iter()
+        .chain(profile_args("gigaam_v4", "rnnt"));
     let m = crate::Cli::command()
-        .try_get_matches_from([
-            "gigastt",
-            "serve",
-            "--model-family",
-            "gigaam_v4",
-            "--model-head",
-            "rnnt",
-            "--model-precision",
-            "fp32",
-            "--transcript-style",
-            "raw",
-            "--v4-mkl-runtime-dir",
-            "/tmp/mkl",
-            "--pool-size",
-            "2",
-        ])
+        .try_get_matches_from(args.chain(["--pool-size", "2"]))
         .unwrap();
     assert!(
         super::validate_command(&m)
