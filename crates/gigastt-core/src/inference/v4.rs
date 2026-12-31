@@ -26,6 +26,8 @@ pub use frontend::{V4Features, V4Frontend};
 #[cfg(v4_ort)]
 mod engine;
 #[cfg(v4_ort)]
+mod session;
+#[cfg(v4_ort)]
 mod stream;
 #[cfg(v4_ort)]
 mod vad;

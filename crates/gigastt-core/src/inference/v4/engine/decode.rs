@@ -3,11 +3,14 @@
 use anyhow::{Context, Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(in crate::inference::v4) use super::super::session::{
+    argmax_first, f32_output, f32_tensor, i64_tensor,
+};
 use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
 use crate::error::GigasttError;
 use crate::inference::N_MELS;
 use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
-use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
+use crate::runtime::{RuntimeSession, Tensor, TensorData};
 
 pub(super) const CHANNELS: usize = 768;
 const MULTILINGUAL_CHANNELS: usize = 1024;
@@ -36,33 +39,6 @@ pub(in crate::inference::v4) fn run_session(
     let result = session.run(inputs);
     check_cancel(cancel)?;
     result.map_err(Into::into)
-}
-
-pub(in crate::inference::v4) fn f32_tensor(
-    shape: &[usize],
-    data: Vec<f32>,
-) -> Result<Tensor, GigasttError> {
-    let shape = Shape::new(shape.to_vec());
-    Ok(Tensor::new(shape, TensorData::F32(data))?)
-}
-pub(in crate::inference::v4) fn i64_tensor(
-    shape: &[usize],
-    data: Vec<i64>,
-) -> Result<Tensor, GigasttError> {
-    let shape = Shape::new(shape.to_vec());
-    Ok(Tensor::new(shape, TensorData::I64(data))?)
-}
-pub(in crate::inference::v4) fn f32_output(
-    tensor: Tensor,
-    shape: &[usize],
-    label: &str,
-) -> AnyResult<Vec<f32>> {
-    ensure!(tensor.shape().dims() == shape, "unexpected {label} shape");
-    let TensorData::F32(data) = tensor.into_data() else {
-        anyhow::bail!("unexpected {label} element type");
-    };
-    ensure!(data.iter().all(|v| v.is_finite()), "non-finite {label}");
-    Ok(data)
 }
 
 pub(in crate::inference::v4) struct Encoded {
@@ -198,18 +174,6 @@ fn predictor(
         h: f32_output(h, &[1, 1, HIDDEN], "v4 predictor hidden state").map_err(inference_error)?,
         c: f32_output(c, &[1, 1, HIDDEN], "v4 predictor cell state").map_err(inference_error)?,
     })
-}
-
-pub(in crate::inference::v4) fn argmax_first(row: &[f32]) -> usize {
-    // Only validated, finite, nonempty log-softmax rows reach here. Strict
-    // comparison retains the first index on an equal score (author argmax).
-    let mut best = 0;
-    for (index, &value) in row.iter().enumerate().skip(1) {
-        if value > row[best] {
-            best = index;
-        }
-    }
-    best
 }
 
 /// The prediction cache is deliberately carried across blank-only blocks.
