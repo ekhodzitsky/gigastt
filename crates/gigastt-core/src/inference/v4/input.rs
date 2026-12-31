@@ -55,7 +55,11 @@ impl Input<'_> {
         self.decode(limit, super::FULL_CONTEXT_SECONDS, cancel)
     }
 
-    pub(super) fn decode(
+    pub(super) fn vad(self, limit: Option<f64>, cancel: Option<&AtomicBool>) -> PcmResult {
+        self.decode(limit, super::GIGAAM_VAD_MAX_INPUT_SECONDS as f64, cancel)
+    }
+
+    fn decode(
         self,
         max_audio_secs: Option<f64>,
         ceiling: f64,

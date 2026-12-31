@@ -4,7 +4,7 @@ use super::super::input::Input;
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
 };
-use crate::inference::v4::{GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
+use crate::inference::v4::GigaamVad;
 use crate::{error::GigasttError, model::TranscriptStyle};
 use bytes::Bytes;
 use std::{path::Path, sync::atomic::AtomicBool};
@@ -44,7 +44,7 @@ impl V4Engine {
         vad: &GigaamVad,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        let pcm = Input::Path(path).decode(None, GIGAAM_VAD_MAX_INPUT_SECONDS as f64, cancel)?;
+        let pcm = Input::Path(path).vad(None, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
     }
 
@@ -85,11 +85,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        let pcm = Input::Bytes(bytes).decode(
-            max_audio_secs,
-            GIGAAM_VAD_MAX_INPUT_SECONDS as f64,
-            cancel,
-        )?;
+        let pcm = Input::Bytes(bytes).vad(max_audio_secs, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, TranscriptStyle::Raw, vad, cancel)
     }
 }

@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::inference::v4::{
-    GIGAAM_VAD_MAX_INPUT_SAMPLES,
     input::Input,
     vad::oracle::{local_env, local_json, local_pcm, write_json},
 };
@@ -149,8 +148,7 @@ fn load_case(id: &'static str, row: &Value, fixture: &[Value], results: &[Value]
     );
     let pcm = local_pcm(&source["pcm"])?;
     let wav = Path::new(source["wav"]["path"].as_str().context("missing WAVE")?);
-    let limit = GIGAAM_VAD_MAX_INPUT_SAMPLES as f64 / RATE as f64;
-    let decoded = Input::Path(wav).decode(None, limit, None)?;
+    let decoded = Input::Path(wav).vad(None, None)?;
     ensure!(
         pcm.iter()
             .map(|x| x.to_bits())
