@@ -1,5 +1,5 @@
 //! Validate explicit profiles before loading engines or touching the filesystem.
-use super::V4Selection;
+use super::{Model, V4Selection};
 use anyhow::{Result, ensure};
 use clap::{ArgMatches, parser::ValueSource};
 use gigastt_core::inference::v4::GIGAAM_VAD_MAX_INPUT_SECONDS;
@@ -101,11 +101,7 @@ fn validate_directory(args: &ArgMatches) -> Result<()> {
     let family = args.get_one::<String>("model_family").map(String::as_str);
     let head = args.get_one::<String>("model_head").map(String::as_str);
     ensure!(
-        matches!(
-            (family, head),
-            (Some("gigaam_v4"), Some("rnnt" | "ctc"))
-                | (Some("gigaam_multilingual_v2"), None | Some("rnnt"))
-        ),
+        Model::select(family, head, None).is_some(),
         "v4 directory transcription supports explicit GigaAM v4 RNNT/CTC or Multilingual-v2 RNNT"
     );
     ensure!(
