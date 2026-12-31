@@ -27,13 +27,14 @@ use std::sync::{
 
 use super::{
     LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
-    encoder::{CHANNELS, MULTILINGUAL_CHANNELS},
+    encoder::{CHANNELS, Encoded, MULTILINGUAL_CHANNELS},
     engine::{
         acquire_request_slot,
-        decode::{self, Encoded, GreedyState, f32_output, f32_tensor, i64_tensor, run_session},
+        decode::{self, GreedyState},
         inference_error, model_error,
     },
     group_word_spans_at,
+    session::{check_cancel, f32_output, f32_tensor, i64_tensor, run_session},
 };
 use crate::{
     error::GigasttError,
@@ -266,7 +267,7 @@ impl V4StreamingSession {
         if state.finished {
             return Ok(state.empty_packet());
         }
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         let samples = state.samples_after(pcm)?;
         let slot = acquire_request_slot(&self.engine.request, cancel)?;
         let packet = Packet {

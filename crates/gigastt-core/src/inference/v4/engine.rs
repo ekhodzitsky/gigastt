@@ -7,7 +7,10 @@ use std::time::Duration;
 use std::{ops::Range, path::Path};
 
 use super::{
-    LanguageHint, V4Features, V4FrameGrid, V4Frontend, V4Tokenizer, frontend::validate_pcm,
+    LanguageHint, V4Features, V4FrameGrid, V4Frontend, V4Tokenizer,
+    encoder::{Encoded, Encoder},
+    frontend::validate_pcm,
+    session::check_cancel,
 };
 use crate::error::GigasttError;
 use crate::model::{ArtifactRole, QualifiedV4Pack, TranscriptStyle};
@@ -144,7 +147,7 @@ impl Head {
     }
     fn decode(
         &self,
-        encoded: &decode::Encoded,
+        encoded: &Encoded,
         grid: V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
@@ -153,7 +156,7 @@ impl Head {
     }
     fn decode_multilingual(
         &self,
-        encoded: &decode::Encoded,
+        encoded: &Encoded,
         grid: V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
@@ -178,7 +181,7 @@ impl Head {
         let (words, _word_spans) =
             words::rnnt_words(&pieces, &trajectory.tokens, &grid).map_err(inference_error)?;
         let confidence = aggregate_confidence(&words);
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         Ok(V4Transcription {
             style: self.tokenizer.style(),
             text,
@@ -276,11 +279,10 @@ impl V4Engine {
     ) -> Result<V4DualTranscription, GigasttError> {
         #[cfg(test)]
         let features = values.clone();
-        let encoded =
-            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
+        let encoded = Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
         let raw = self.raw.decode(&encoded, grid, cancel)?;
         let e2e = self.e2e.decode(&encoded, grid, cancel)?;
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         Ok(V4DualTranscription {
             raw,
             e2e,
@@ -311,8 +313,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
         let V4Features { values, grid, .. } = native_features(&self.frontend, input, cancel)?;
-        let encoded =
-            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
+        let encoded = Encoder::Bilingual(self.encoder.as_ref()).run(values, &grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
             TranscriptStyle::E2e => &self.e2e,
@@ -337,14 +338,14 @@ fn native_features(
     input: V4Pcm<'_>,
     cancel: Option<&AtomicBool>,
 ) -> Result<V4Features, GigasttError> {
-    decode::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     let grid = validate_pcm(input.samples, input.valid_samples).map_err(|e| {
         GigasttError::InvalidAudio {
             reason: format!("{e:#}"),
         }
     })?;
     let result = frontend.compute_on_grid(input.samples, grid);
-    decode::check_cancel(cancel)?;
+    check_cancel(cancel)?;
     result.map_err(inference_error)
 }
 
@@ -353,9 +354,9 @@ pub(super) fn acquire_request_slot<'a>(
     cancel: Option<&AtomicBool>,
 ) -> Result<MutexGuard<'a, ()>, GigasttError> {
     loop {
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         if let Some(guard) = request.try_lock_for(Duration::from_millis(10)) {
-            decode::check_cancel(cancel)?;
+            check_cancel(cancel)?;
             return Ok(guard);
         }
     }

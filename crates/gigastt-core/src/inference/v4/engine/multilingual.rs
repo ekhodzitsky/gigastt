@@ -1,9 +1,9 @@
 //! Explicit, independently qualified Multilingual-v2 FP32 full-context engine.
 
 use super::{
-    AnyResult, AtomicBool, Head, Mutex, Path, RuntimeSession, V4DualTranscription, V4Frontend,
-    V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot, decode, model_error,
-    native_features,
+    AnyResult, AtomicBool, Encoder, Head, Mutex, Path, RuntimeSession, V4DualTranscription,
+    V4Frontend, V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot, check_cancel,
+    model_error, native_features,
 };
 use crate::error::GigasttError;
 use crate::inference::v4::LanguageHint;
@@ -106,7 +106,7 @@ impl MultilingualV2Engine {
     ) -> Result<V4Transcription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
         let features = native_features(&self.frontend, input, cancel)?;
-        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoder = Encoder::Multilingual(self.encoder.as_ref(), language);
         let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
@@ -126,7 +126,7 @@ impl MultilingualV2Engine {
         let features = native_features(&self.frontend, input, cancel)?;
         #[cfg(test)]
         let feature_values = features.values.clone();
-        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoder = Encoder::Multilingual(self.encoder.as_ref(), language);
         let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let raw = self
             .raw
@@ -134,7 +134,7 @@ impl MultilingualV2Engine {
         let e2e = self
             .e2e
             .decode_multilingual(&encoded, features.grid, cancel)?;
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         Ok(V4DualTranscription {
             raw,
             e2e,

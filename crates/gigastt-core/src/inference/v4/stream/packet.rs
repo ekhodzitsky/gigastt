@@ -130,7 +130,7 @@ impl State {
         };
         let e2e = advance(&mut self.e2e, &engine.e2e, TranscriptStyle::E2e)?;
         let raw = advance(&mut self.raw, &engine.raw, TranscriptStyle::Raw)?;
-        decode::check_cancel(packet.cancel)?;
+        check_cancel(packet.cancel)?;
         self.samples = packet.samples;
         self.finished = packet.final_packet;
         Ok(V4StreamingPacket {
