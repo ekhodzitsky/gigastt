@@ -200,8 +200,8 @@ fn make_word(text: String, tokens: &[V4Token], grid: &V4FrameGrid) -> AnyResult<
     let (start, end) = super::words::speech_bounds(frames, grid)
         .or_else(|| super::words::speech_bounds(tokens.iter().map(|t| t.frame), grid))
         .context("invalid v4 CTC word bounds")?;
-    let mean = tokens.iter().map(|t| t.confidence).sum::<f64>() / tokens.len() as f64;
-    Ok(WordInfo::new(text, start, end, mean as f32, None))
+    let confidence = super::word_confidence(tokens);
+    Ok(WordInfo::new(text, start, end, confidence, None))
 }
 
 /// Explicit local GigaAM v4 CTC CPU FP32 engine, not a legacy model variant.

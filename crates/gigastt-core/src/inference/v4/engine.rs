@@ -20,6 +20,7 @@ use crate::transcript::{WordInfo, aggregate_confidence};
 pub(super) mod ctc;
 mod words;
 pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
+pub(super) use words::word_confidence;
 pub(super) mod rnnt;
 mod vad_file;
 pub use vad_file::V4VadTranscription;

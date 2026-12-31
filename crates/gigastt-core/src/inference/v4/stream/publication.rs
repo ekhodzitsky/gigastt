@@ -1,4 +1,5 @@
 //! Append completed words while preserving the original evidence intervals.
+use super::super::engine::word_confidence;
 use super::*;
 
 impl StreamHead {
@@ -95,8 +96,7 @@ impl HeadState {
         for (word, span) in groups.into_iter().skip(self.published_words) {
             let end =
                 final_samples.map_or(word.end, |n| word.end.min(n as f64 / SAMPLE_RATE as f64));
-            let sum: f64 = tokens[span.clone()].iter().map(|t| t.confidence).sum();
-            let confidence = (sum / span.len() as f64) as f32;
+            let confidence = word_confidence(&tokens[span.clone()]);
             let mut start = word.start;
             if let Some(evidence) = &mut self.evidence_confidence {
                 evidence.add(confidence, start, end);
