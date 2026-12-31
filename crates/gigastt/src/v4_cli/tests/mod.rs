@@ -3,6 +3,8 @@ use super::PackHead;
 use clap::Parser;
 
 mod directory;
+#[cfg(feature = "v4-portable")]
+mod recognition;
 mod vad;
 
 crate::test_env::isolated_env_test!(test_versioned_profiles_allow_unambiguous_defaults,
@@ -138,25 +140,15 @@ fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {
 
 #[test]
 fn test_v4_requires_explicit_full_profile_and_rejects_conflicts() {
-    let cli = crate::Cli::try_parse_from([
-        "gigastt",
-        "transcribe",
-        "audio.wav",
-        "--model-family",
-        "gigaam_v4",
-    ])
-    .unwrap();
-    assert!(cli.family.resolve().is_err());
-    let cli = crate::Cli::try_parse_from([
-        "gigastt",
-        "transcribe",
-        "audio.wav",
-        "--model-precision",
-        "fp32",
-    ])
-    .unwrap();
-    assert!(cli.family.resolve().is_err());
-    let cli = crate::Cli::try_parse_from(["gigastt", "transcribe", "audio.wav"]).unwrap();
+    let args = ["gigastt", "transcribe", "audio.wav"];
+    for option in [
+        ["--model-family", "gigaam_v4"],
+        ["--model-precision", "fp32"],
+    ] {
+        let cli = crate::Cli::try_parse_from(args.into_iter().chain(option)).unwrap();
+        assert!(cli.family.resolve().is_err(), "{option:?}");
+    }
+    let cli = crate::Cli::try_parse_from(args).unwrap();
     assert!(cli.family.resolve().unwrap().is_none());
 }
 
