@@ -73,7 +73,7 @@ impl RuntimeSession for ProbeHead {
             self.cancel.store(true, Ordering::Relaxed);
         }
         Ok(vec![
-            decode::f32_tensor(&[1, 2, self.classes], vec![-4.0; 2 * self.classes]).unwrap(),
+            session::f32_tensor(&[1, 2, self.classes], vec![-4.0; 2 * self.classes]).unwrap(),
         ])
     }
 }
@@ -84,7 +84,7 @@ fn test_ctc_rejects_wrong_head_output_and_honors_cancellation() {
         Arc,
         atomic::{AtomicUsize, Ordering},
     };
-    let input = decode::f32_tensor(&[1, 768, 2], vec![0.0; 1536]).unwrap();
+    let input = session::f32_tensor(&[1, 768, 2], vec![0.0; 1536]).unwrap();
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let flag = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));

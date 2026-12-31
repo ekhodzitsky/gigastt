@@ -45,6 +45,19 @@ impl Encoded {
             channels,
         })
     }
+
+    /// Drop padded frames per channel before either streaming decoder runs.
+    pub(super) fn valid_prefix(mut self) -> Self {
+        if self.physical != self.valid {
+            self.data = self
+                .data
+                .chunks_exact(self.physical)
+                .flat_map(|channel| channel[..self.valid].iter().copied())
+                .collect();
+            self.physical = self.valid;
+        }
+        self
+    }
 }
 
 pub(super) const CHANNELS: usize = 768;

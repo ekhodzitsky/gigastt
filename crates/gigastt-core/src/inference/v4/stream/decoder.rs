@@ -1,5 +1,5 @@
 //! Decode each shared acoustic block with the selected RNNT or CTC head.
-use super::super::engine::ctc::collapse_frame;
+use super::super::{engine::ctc::collapse_frame, session::argmax_first};
 use super::*;
 
 pub(super) struct Head {
@@ -79,7 +79,7 @@ impl CtcState {
             "invalid CTC logit geometry"
         );
         for (local, row) in scores.chunks_exact(classes).enumerate() {
-            let id = decode::argmax_first(row);
+            let id = argmax_first(row);
             #[cfg(test)]
             delta.ctc_labels.push(id);
             let frame = self.frame_offset + local;

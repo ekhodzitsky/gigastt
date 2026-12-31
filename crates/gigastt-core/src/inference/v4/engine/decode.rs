@@ -3,7 +3,7 @@
 use anyhow::{Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::AtomicBool;
 
-pub(in crate::inference::v4) use super::super::encoder::{CHANNELS, Encoded, Encoder};
+pub(in crate::inference::v4) use super::super::encoder::{Encoded, Encoder};
 pub(in crate::inference::v4) use super::super::session::{
     argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
 };
@@ -19,18 +19,6 @@ const WINDOW: usize = 8;
 const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
 
 impl Encoded {
-    /// Streaming uses a valid-sliced block before gathering W8.
-    pub(in crate::inference::v4) fn valid_prefix(mut self) -> Self {
-        if self.physical != self.valid {
-            self.data = self
-                .data
-                .chunks_exact(self.physical)
-                .flat_map(|channel| channel[..self.valid].iter().copied())
-                .collect();
-            self.physical = self.valid;
-        }
-        self
-    }
     fn window(&self, pos: usize) -> Result<Tensor, GigasttError> {
         // Gather through the physical tail, including padding. Only the
         // valid prefix participates in token selection.

@@ -1,11 +1,9 @@
 //! Full-context CTC with literal characters and scores from actual log-probabilities.
 
-use super::{
-    V4FrameGrid, V4Pcm, V4Token, acquire_request_slot, decode, inference_error, model_error,
-};
+use super::{V4FrameGrid, V4Pcm, V4Token, acquire_request_slot, inference_error, model_error};
 use crate::{
     error::GigasttError,
-    inference::v4::V4Frontend,
+    inference::v4::{V4Frontend, encoder::Encoder, session},
     model::{CtcArtifactRole, QualifiedV4CtcPack, TranscriptStyle},
     runtime::{RuntimeSession, Tensor, ort::v4::load_verified_ctc_cpu},
     transcript::{WordInfo, aggregate_confidence},
@@ -79,11 +77,11 @@ impl CtcHead {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
         let outputs =
-            decode::run_session(self.session.as_ref(), std::slice::from_ref(encoded), cancel)?;
+            session::run_session(self.session.as_ref(), std::slice::from_ref(encoded), cancel)?;
         let [values]: [Tensor; 1] = outputs
             .try_into()
             .map_err(|_| inference_error(anyhow::anyhow!("expected one v4 CTC score tensor")))?;
-        let log_probs = decode::f32_output(
+        let log_probs = session::f32_output(
             values,
             &[1, grid.encoder_frames(), self.vocabulary.len() + 1],
             "v4 CTC log probabilities",
@@ -91,7 +89,7 @@ impl CtcHead {
         .map_err(inference_error)?;
         let result =
             interpret(&log_probs, &self.vocabulary, self.style, grid).map_err(inference_error)?;
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         Ok(result)
     }
 }
@@ -162,7 +160,7 @@ impl V4CtcTranscription {
             .chunks_exact(vocab.len() + 1)
             .take(self.grid.valid_encoder_frames());
         for (frame, row) in rows.enumerate() {
-            let id = decode::argmax_first(row);
+            let id = session::argmax_first(row);
             #[cfg(test)]
             self.labels.push(id);
             let Some(token) = collapse_frame(row, id, &mut previous, frame)
@@ -272,9 +270,8 @@ impl V4CtcEngine {
         grid: &V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<Tensor, GigasttError> {
-        let encoded =
-            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
-        decode::f32_tensor(&[1, decode::CHANNELS, encoded.physical], encoded.data)
+        let encoded = Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
+        session::f32_tensor(&[1, encoded.channels, encoded.physical], encoded.data)
     }
 
     /// Recognize the explicit style on 16 kHz PCM. A cancellation is checked
@@ -309,7 +306,7 @@ impl V4CtcEngine {
         let encoded = self.encode(features.values, &features.grid, cancel)?;
         let raw = self.raw.decode(&encoded, features.grid, cancel)?;
         let e2e = self.e2e.decode(&encoded, features.grid, cancel)?;
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         Ok(V4CtcDualTranscription {
             raw,
             e2e,
