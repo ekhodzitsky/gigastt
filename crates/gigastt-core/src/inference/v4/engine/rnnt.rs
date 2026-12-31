@@ -3,8 +3,8 @@
 use anyhow::{Result as AnyResult, anyhow, ensure};
 use std::sync::atomic::AtomicBool;
 
-pub(in crate::inference::v4) use super::super::encoder::{Encoded, Encoder};
-pub(in crate::inference::v4) use super::super::session::{
+use super::super::encoder::Encoded;
+use super::super::session::{
     argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
 };
 use super::{V4Token, inference_error};

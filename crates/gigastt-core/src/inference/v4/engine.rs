@@ -20,7 +20,7 @@ use crate::transcript::{WordInfo, aggregate_confidence};
 pub(super) mod ctc;
 mod words;
 pub use ctc::{V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription};
-pub(super) mod decode;
+pub(super) mod rnnt;
 mod vad_file;
 pub use vad_file::V4VadTranscription;
 mod multilingual;
@@ -98,7 +98,7 @@ pub struct V4Transcription {
     /// Duration-weighted confidence, absent when no word groups are emitted.
     pub confidence: Option<f32>,
     #[cfg(test)]
-    trace: decode::Trace,
+    trace: rnnt::Trace,
     #[cfg(test)]
     word_spans: Vec<Range<usize>>,
     #[cfg(all(test, not(miri)))]
@@ -138,8 +138,8 @@ impl Head {
             joiner: load_verified_cpu(pack.read_graph_bytes(joiner)?)?,
         })
     }
-    pub(super) fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> decode::Rnnt<'_> {
-        decode::Rnnt {
+    pub(super) fn rnnt(&self, multilingual: Option<TranscriptStyle>) -> rnnt::Rnnt<'_> {
+        rnnt::Rnnt {
             predict: self.predictor.as_ref(),
             join: self.joiner.as_ref(),
             multilingual,
@@ -167,7 +167,7 @@ impl Head {
     }
     fn finish(
         &self,
-        trajectory: decode::Trajectory,
+        trajectory: rnnt::Trajectory,
         grid: V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {

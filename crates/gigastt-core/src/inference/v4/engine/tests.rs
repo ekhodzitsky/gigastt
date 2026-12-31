@@ -9,8 +9,8 @@ fn rnnt<'a>(
     predict: &'a dyn RuntimeSession,
     join: &'a dyn RuntimeSession,
     multilingual: Option<TranscriptStyle>,
-) -> decode::Rnnt<'a> {
-    decode::Rnnt {
+) -> rnnt::Rnnt<'a> {
+    rnnt::Rnnt {
         predict,
         join,
         multilingual,
@@ -57,7 +57,7 @@ fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let hint = "ru-en".parse::<LanguageHint>().unwrap();
     let encoder = multilingual_encoder(hint);
-    let encoder = decode::Encoder::Multilingual(&encoder, hint);
+    let encoder = Encoder::Multilingual(&encoder, hint);
     let encoded = encoder.run(vec![0.; 64 * 5], &grid, None).unwrap();
     for (style, classes) in [(TranscriptStyle::Raw, 2027), (TranscriptStyle::E2e, 4027)] {
         let blank = classes - 1;
@@ -248,7 +248,7 @@ fn test_v4_cancelled_slot_and_encoder_do_not_call_native() {
         panic!("cancelled encoder must not run")
     });
     assert!(matches!(
-        decode::Encoder::Bilingual(&encoder).run(vec![0.; 64], &grid, Some(&flag)),
+        Encoder::Bilingual(&encoder).run(vec![0.; 64], &grid, Some(&flag)),
         Err(GigasttError::Cancelled)
     ));
     flag.store(false, Ordering::Relaxed);
@@ -289,7 +289,7 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
         scores[7] = 0.1;
         Ok(vec![f32s(&[1, 8, 1, 1025], scores)])
     });
-    let mut state = decode::GreedyState::new(1024);
+    let mut state = rnnt::GreedyState::new(1024);
     let result = rnnt(&correct, &invalid_score, None).block(&encoded, &mut state, None);
     assert!(matches!(result, Err(GigasttError::Inference { .. })));
     assert_eq!(state.frame_offset, 0);
@@ -315,7 +315,7 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
         }
         Ok(vec![logits(labels)])
     });
-    let mut state = decode::GreedyState::new(1024);
+    let mut state = rnnt::GreedyState::new(1024);
     let head = rnnt(&predict, &join, None);
     let first = head.block(&encoded, &mut state, None).unwrap();
     assert!(first.tokens.is_empty());

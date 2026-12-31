@@ -11,9 +11,9 @@ use acoustic::AcousticCache;
 #[cfg(test)]
 mod trace_tests;
 #[cfg(all(test, not(miri)))]
-use super::engine::decode::Prediction;
+use super::engine::rnnt::Prediction;
 #[cfg(test)]
-use super::engine::decode::Trace;
+use super::engine::rnnt::Trace;
 #[cfg(all(test, not(miri)))]
 use acoustic::{acoustic_outputs, scalar, take_mel};
 use decoder::*;
@@ -32,7 +32,7 @@ use std::sync::{
 use super::{
     LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
     encoder::{CHANNELS, Encoded, MULTILINGUAL_CHANNELS},
-    engine::{Head, acquire_request_slot, decode::GreedyState, inference_error, model_error},
+    engine::{Head, acquire_request_slot, inference_error, model_error, rnnt::GreedyState},
     group_word_spans_at,
     session::{check_cancel, f32_output, f32_tensor, i64_tensor, run_session},
 };
