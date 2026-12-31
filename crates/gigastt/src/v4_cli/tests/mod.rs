@@ -45,38 +45,36 @@ crate::test_env::isolated_env_test!(test_versioned_profiles_allow_unambiguous_de
     },
 );
 
+fn file_profile<'a>(family: &'a str, head: &'a str) -> impl Iterator<Item = &'a str> {
+    let args = [
+        "--model-family",
+        family,
+        "--model-head",
+        head,
+        "--model-precision",
+        "fp32",
+        "--transcript-style",
+        "raw",
+        "--v4-mkl-runtime-dir",
+        "/tmp/mkl",
+    ];
+    ["gigastt", "transcribe", "audio.wav"]
+        .into_iter()
+        .chain(args)
+}
+
 #[test]
 fn test_ctc_requires_explicit_selection_and_preserves_rnnt() {
     for (name, expected) in [("ctc", PackHead::Ctc), ("rnnt", PackHead::Rnnt)] {
-        let cli = crate::Cli::try_parse_from([
-            "gigastt",
-            "transcribe",
-            "audio.wav",
-            "--model-family",
-            "gigaam_v4",
-            "--model-head",
-            name,
-            "--model-precision",
-            "fp32",
-            "--transcript-style",
-            "raw",
-            "--v4-mkl-runtime-dir",
-            "/tmp/mkl",
-        ])
-        .unwrap();
+        let cli = crate::Cli::try_parse_from(file_profile("gigaam_v4", name)).unwrap();
         assert_eq!(cli.family.resolve().unwrap().unwrap().head, expected);
     }
 }
 
 #[test]
 fn test_multilingual_ctc_is_not_an_available_profile() {
-    let cli = crate::Cli::try_parse_from(
-        "gigastt transcribe audio.wav --model-family gigaam_multilingual_v2 \
-         --model-head ctc --model-precision fp32 --transcript-style raw \
-         --v4-mkl-runtime-dir /tmp/mkl --language-hint ru-en"
-            .split_whitespace(),
-    )
-    .unwrap();
+    let args = file_profile("gigaam_multilingual_v2", "ctc").chain(["--language-hint", "ru-en"]);
+    let cli = crate::Cli::try_parse_from(args).unwrap();
     assert!(cli.family.resolve().is_err());
 }
 
@@ -124,24 +122,8 @@ crate::test_env::isolated_env_test!(test_multilingual_file_profile_admits_explic
 #[test]
 fn test_multilingual_cli_requires_explicit_profile_for_language_hint() {
     let parse = |family| {
-        crate::Cli::try_parse_from([
-            "gigastt",
-            "transcribe",
-            "audio.wav",
-            "--model-family",
-            family,
-            "--model-head",
-            "rnnt",
-            "--model-precision",
-            "fp32",
-            "--transcript-style",
-            "raw",
-            "--v4-mkl-runtime-dir",
-            "/tmp/mkl",
-            "--language-hint",
-            "ru-en",
-        ])
-        .expect("valid options")
+        let args = file_profile(family, "rnnt").chain(["--language-hint", "ru-en"]);
+        crate::Cli::try_parse_from(args).expect("valid options")
     };
     let configured = parse("gigaam_multilingual_v2");
     let selected = configured.family.resolve().unwrap().unwrap();
@@ -229,22 +211,7 @@ fn test_v4_command_rejects_conflicting_legacy_options() {
         vec!["--encoder-intra-threads", "2"],
         vec!["--stereo-speakers"],
     ] {
-        let mut argv = vec![
-            "gigastt",
-            "transcribe",
-            "audio.wav",
-            "--model-family",
-            "gigaam_v4",
-            "--model-head",
-            "rnnt",
-            "--model-precision",
-            "fp32",
-            "--transcript-style",
-            "raw",
-            "--v4-mkl-runtime-dir",
-            "/tmp/mkl",
-        ];
-        argv.extend(extra);
+        let argv = file_profile("gigaam_v4", "rnnt").chain(extra);
         let m = crate::Cli::command().try_get_matches_from(argv).unwrap();
         let err = super::validate_command(&m).unwrap_err().to_string();
         assert!(!err.contains("GNU Linux"), "{err}");
@@ -284,21 +251,7 @@ fn test_v4_rejects_multiple_request_slots() {
 fn test_v4_explicit_raw_profile_requires_supported_build() {
     use clap::CommandFactory;
     let m = crate::Cli::command()
-        .try_get_matches_from([
-            "gigastt",
-            "transcribe",
-            "audio.wav",
-            "--model-family",
-            "gigaam_v4",
-            "--model-head",
-            "rnnt",
-            "--model-precision",
-            "fp32",
-            "--transcript-style",
-            "raw",
-            "--v4-mkl-runtime-dir",
-            "/tmp/mkl",
-        ])
+        .try_get_matches_from(file_profile("gigaam_v4", "rnnt"))
         .unwrap();
     let result = super::validate_command(&m);
     assert_eq!(result.is_ok(), cfg!(v4_inference));
