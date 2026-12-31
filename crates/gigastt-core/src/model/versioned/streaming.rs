@@ -221,15 +221,12 @@ impl StreamingPackDescriptor {
     fn validate_profile(&self) -> Result<()> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Rnnt
+                && (self.family, self.head) == super::V4_RNNT
                 && self.abi == StreamingPackAbi::V4RnntStreamingSplitV1,
             "unsupported streaming pack family/head/ABI/schema"
         );
         ensure!(
-            self.mode == PackMode::Streaming
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
+            self.mode == PackMode::Streaming && super::cpu_fp32(self.precision, &self.provider),
             "only the explicit CPU FP32 v4 cached streaming profile is qualified"
         );
         ensure!(
