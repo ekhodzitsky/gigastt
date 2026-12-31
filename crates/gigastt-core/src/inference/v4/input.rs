@@ -2,7 +2,7 @@
 use crate::error::GigasttError;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "file-decode")]
-use {super::SAMPLE_RATE, crate::inference::audio};
+use {super::SAMPLE_RATE, crate::inference::audio, bytes::Bytes, std::path::Path};
 
 pub(super) fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), GigasttError> {
     if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
@@ -42,4 +42,38 @@ pub(super) fn finish_decoded(
         });
     }
     Ok(pcm)
+}
+
+#[cfg(feature = "file-decode")]
+pub(super) enum Input<'a> {
+    Path(&'a Path),
+    Bytes(Bytes),
+}
+
+#[cfg(feature = "file-decode")]
+impl Input<'_> {
+    pub(super) fn decode(
+        self,
+        max_audio_secs: Option<f64>,
+        ceiling: f64,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Vec<f32>, GigasttError> {
+        check_cancel(cancel)?;
+        let limit = effective_limit(max_audio_secs, ceiling)?;
+        let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
+        let abort = abort
+            .as_ref()
+            .map(|check| check as &(dyn Fn() -> bool + Sync));
+        let pcm = match self {
+            Self::Path(path) => {
+                let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
+                    message: "audio path must be valid UTF-8".into(),
+                })?;
+                audio::decode_audio_file_with_abort(path, Some(limit), abort)
+            }
+            Self::Bytes(bytes) => audio::decode_audio_bytes_with_abort(bytes, Some(limit), abort),
+        }
+        .map_err(audio::decode_error)?;
+        finish_decoded(pcm, limit, cancel)
+    }
 }

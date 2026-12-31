@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::inference::v4::{
     GIGAAM_VAD_MAX_INPUT_SAMPLES,
-    engine::file::Input,
+    input::Input,
     vad::oracle::{local_env, local_json, local_pcm, write_json},
 };
 

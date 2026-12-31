@@ -1,16 +1,17 @@
-//! Bounded native mono file decoding for explicit v4 requests.
+//! File recognition with the selected full-context model.
 
-use super::super::input::{check_cancel, effective_limit, finish_decoded};
+use super::super::input::Input;
+#[cfg(test)]
+use super::super::input::{effective_limit, finish_decoded};
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
 };
+#[cfg(test)]
+use crate::inference::audio;
 use crate::inference::v4::{FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad};
-use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
+use crate::{error::GigasttError, model::TranscriptStyle};
 use bytes::Bytes;
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{path::Path, sync::atomic::AtomicBool};
 
 pub(super) fn decode_file(
     path: &Path,
@@ -26,38 +27,6 @@ pub(super) fn decode_bytes(
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<f32>, GigasttError> {
     Input::Bytes(bytes).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
-}
-
-pub(super) enum Input<'a> {
-    Path(&'a Path),
-    Bytes(Bytes),
-}
-
-impl Input<'_> {
-    pub(super) fn decode(
-        self,
-        max_audio_secs: Option<f64>,
-        ceiling: f64,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<f32>, GigasttError> {
-        check_cancel(cancel)?;
-        let limit = effective_limit(max_audio_secs, ceiling)?;
-        let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
-        let abort = abort
-            .as_ref()
-            .map(|check| check as &(dyn Fn() -> bool + Sync));
-        let pcm = match self {
-            Self::Path(path) => {
-                let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
-                    message: "audio path must be valid UTF-8".into(),
-                })?;
-                audio::decode_audio_file_with_abort(path, Some(limit), abort)
-            }
-            Self::Bytes(bytes) => audio::decode_audio_bytes_with_abort(bytes, Some(limit), abort),
-        }
-        .map_err(audio::decode_error)?;
-        finish_decoded(pcm, limit, cancel)
-    }
 }
 
 impl V4Engine {
