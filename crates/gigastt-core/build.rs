@@ -1,27 +1,24 @@
 use std::{env, error::Error, io, path::PathBuf, process::Command};
 
-fn configure_v4() {
-    println!("cargo:rustc-check-cfg=cfg(v4_inference)");
-    println!("cargo:rustc-check-cfg=cfg(v4_mkl_runtime)");
-    let mkl = env::var_os("CARGO_FEATURE_V4_MKL").is_some()
-        && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
-        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
-        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
-    if mkl {
-        println!("cargo:rustc-cfg=v4_mkl_runtime");
-    }
-    if mkl || env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some() {
-        println!("cargo:rustc-cfg=v4_inference");
-    }
-}
-
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
-    configure_v4();
+    println!("cargo:rustc-check-cfg=cfg(v4_inference, v4_ort, v4_mkl_runtime)");
+    let mkl_target = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
+        && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
+    let v4_ort = env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some()
+        || (mkl_target && env::var_os("CARGO_FEATURE_V4_MKL").is_some());
+    if v4_ort {
+        println!("cargo:rustc-cfg=v4_inference");
+        println!("cargo:rustc-cfg=v4_ort");
+        if mkl_target {
+            println!("cargo:rustc-cfg=v4_mkl_runtime");
+        }
+    }
     let is_macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let needs_compiler_rt = env::var_os("CARGO_FEATURE_COREML").is_some()
         || env::var_os("CARGO_FEATURE_ANE").is_some()
-        || env::var_os("CARGO_FEATURE_V4_PORTABLE").is_some();
+        || v4_ort;
     if !is_macos || !needs_compiler_rt {
         return Ok(());
     }
