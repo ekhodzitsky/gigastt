@@ -3,8 +3,6 @@ use super::cache::{
     current_source_key, meta_matches, populate_cache,
 };
 use super::*;
-use objc2::rc::Retained;
-use objc2_core_ml::MLModel;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -229,7 +227,7 @@ fn assert_reference(out: &[f32], out_shape: &[usize], ref_out: &[f32], ref_out_s
     assert!(cos > 0.999, "cosine {cos:.6} <= 0.999 vs Python reference");
 }
 
-fn measure_predictions(model: &MLModel, mel: &[f32], in_shape: &[usize]) {
+fn measure_predictions(model: &SharedModel, mel: &[f32], in_shape: &[usize]) {
     // RTFx: warm 4x, then time ~12 predicts. audio_secs = N/100 (mel hop 10ms).
     for _ in 0..4 {
         let _ = predict_f32(model, mel, in_shape).expect("warm predict");
@@ -288,7 +286,7 @@ fn cold_package(root: &Path, real_pkg: &Path) -> PathBuf {
     pkg
 }
 
-fn timed_load(pkg: &Path) -> (Retained<MLModel>, f64) {
+fn timed_load(pkg: &Path) -> (SharedModel, f64) {
     let start = Instant::now();
     let model = compile_and_load(pkg, true).expect("compile_and_load");
     (model, start.elapsed().as_secs_f64() * 1000.0)
