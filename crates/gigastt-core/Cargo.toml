@@ -116,7 +116,7 @@ gigastt-quantize = { version = "2.24.0", path = "../gigastt-quantize", optional 
 # VAD, fbank and clustering only in production: speaker inference uses our CPU
 # runtime. Keep backend-tract for the public legacy SpeakerEncoder type alias;
 # removing that dependency surface needs a major release. Never use it in Engine.
-polyvoice = { version = "1.0.0", default-features = false, features = ["backend-tract"], optional = true }
+polyvoice = { version = "1.2.0", default-features = false, features = ["backend-tract"], optional = true }
 parking_lot = "0.12"
 libc = "0.2"
 tar = { version = "0.4", optional = true }

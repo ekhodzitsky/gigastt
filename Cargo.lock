@@ -2880,16 +2880,14 @@ dependencies = [
 
 [[package]]
 name = "polyvoice"
-version = "1.0.0"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d228fa3c7373fb4b4b53703beae3364eda37173cc74c62e7ad3aa9be21a53c5"
+checksum = "7563f7d49e5654df1c8ff7799e1c6a47bb6907a48b5abc87d743cfb678054ee1"
 dependencies = [
  "anyhow",
- "ndarray",
  "realfft",
  "ryf",
  "serde",
- "serde_json",
  "thiserror 2.0.21",
  "tracing",
  "tract-onnx",
