@@ -57,7 +57,7 @@ FROM base AS gigastt-builder
 
 COPY Cargo.toml Cargo.lock /workspace/
 COPY crates/ /workspace/crates/
-RUN cargo build --release -p gigastt --locked
+RUN cargo build --release -p gigastt --locked --no-default-features --features production
 
 # =============================================================================
 # Final runtime image

@@ -3,6 +3,8 @@
 use super::*;
 
 const DOCKERFILES: [&str; 2] = ["Dockerfile", "Dockerfile.cuda"];
+const BUILD: &str =
+    "cargo build --release -p gigastt --locked --no-default-features --features production";
 
 fn docker_source(file: &str) -> String {
     fs::read_to_string(repository_root().join("packaging/docker").join(file))
@@ -14,13 +16,11 @@ fn prepare_cache(file: &str, directory: &Path) {
     for line in docker_source(file).lines() {
         if let Some(instruction) = line.strip_prefix("COPY ") {
             copy_cache_files(instruction, directory);
-        } else if line.starts_with("RUN ") && line.contains("cargo build --release") {
-            let preparation = line[4..]
-                .split("cargo build --release")
-                .next()
-                .unwrap()
-                .trim_end();
+        } else if let Some((preparation, _)) =
+            line.strip_prefix("RUN ").and_then(|s| s.split_once(BUILD))
+        {
             let preparation = preparation
+                .trim_end()
                 .strip_suffix("&&")
                 .expect("expected dependency-cache stub preparation");
             let result = Command::new("sh")
@@ -59,14 +59,8 @@ fn copy_cache_files(instruction: &str, directory: &Path) {
 
 fn metadata(directory: &Path) -> Output {
     Command::new("cargo")
-        .args([
-            "metadata",
-            "--no-deps",
-            "--locked",
-            "--offline",
-            "--format-version",
-            "1",
-        ])
+        .args(["metadata", "--no-deps", "--locked", "--offline"])
+        .arg("--format-version=1")
         .current_dir(directory)
         .output()
         .unwrap()
@@ -158,6 +152,11 @@ fn explicit_target_exists(
 #[test]
 fn test_cpu_and_cuda_cache_manifests_parse() {
     for file in DOCKERFILES {
+        let source = docker_source(file);
+        let variant = if file.ends_with(".cuda") { ",cuda" } else { "" };
+        let builds = if variant.is_empty() { 3 } else { 2 };
+        assert_eq!(source.matches("cargo build --release").count(), builds);
+        assert_eq!(source.matches(&format!("{BUILD}{variant} &&")).count(), 2);
         let temp = tempfile::tempdir().unwrap();
         prepare_cache(file, temp.path());
         let result = metadata(temp.path());
@@ -259,7 +258,7 @@ fn test_v4_cpu_target_is_explicit_and_offline() {
             .iter()
             .any(|line| line.contains("dpkg --print-architecture")
                 && line.contains("amd64")
-                && line.contains("cargo build --release -p gigastt --locked --features v4-mkl"))
+                && line.contains(&format!("{BUILD},v4-mkl &&")))
     );
     let runtime = &stages["v4-cpu"];
     assert_v4_runtime(runtime);
