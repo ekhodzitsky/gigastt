@@ -22,21 +22,28 @@ pub fn predict_f32(
     mel: &[f32],
     shape: &[usize],
 ) -> Result<Prediction, RuntimeError> {
-    let expected_len: usize = shape.iter().product();
+    predict_input(model, input_array(mel, shape)?)
+}
+
+#[allow(
+    deprecated,
+    reason = "The newly allocated array is exclusively owned until initialized"
+)]
+fn input_array(mel: &[f32], shape: &[usize]) -> Result<Retained<MLMultiArray>, RuntimeError> {
+    let expected_len = shape
+        .iter()
+        .try_fold(1usize, |n, &dim| n.checked_mul(dim))
+        .ok_or_else(|| RuntimeError::InferenceFailed("input shape overflow".into()))?;
     if mel.len() != expected_len {
         return Err(RuntimeError::DataLengthMismatch {
             expected: expected_len,
             got: mel.len(),
         });
     }
-
     // Build the NSArray<NSNumber> shape for the MLMultiArray.
     let dims: Vec<Retained<NSNumber>> = shape.iter().map(|&d| NSNumber::new_usize(d)).collect();
     let ns_shape: Retained<NSArray<NSNumber>> = NSArray::from_retained_slice(&dims);
-
-    // SAFETY: `initWithShape_dataType_error` consumes a freshly allocated
-    // MLMultiArray (via `MLMultiArray::alloc()`), takes the shape by reference,
-    // and returns an owned, zero-initialized Float16 array or an NSError.
+    // SAFETY: the initializer consumes a fresh allocation and borrows ns_shape.
     let input = unsafe {
         MLMultiArray::initWithShape_dataType_error(
             MLMultiArray::alloc(),
@@ -50,22 +57,15 @@ pub fn predict_f32(
             ns_error_message(&err)
         ))
     })?;
-    fill_input(&input, mel, shape);
-    predict_input(model, input)
-}
-
-#[allow(
-    deprecated,
-    reason = "the local fixed-shape array stays exclusively owned during this write"
-)]
-fn fill_input(input: &MLMultiArray, mel: &[f32], shape: &[usize]) {
-    let in_strides = strides_of(input);
-    // SAFETY: `dataPointer` returns the backing store of the array we just
-    // created and exclusively own; no other reference reads/writes it while
-    // this slice is live. We write exactly `mel.len()` f16 values, each at an
-    // in-bounds element offset computed from the array's own strides.
-    let base = unsafe { input.dataPointer() }.as_ptr() as *mut f16;
-    write_strided(base, mel, shape, &in_strides);
+    let strides = strides_of(&input);
+    // SAFETY: Core ML returns uninitialized Float16 storage. The newly allocated
+    // array stays exclusively owned here until every logical element is written.
+    let base = unsafe { input.dataPointer() }.as_ptr().cast::<f16>();
+    write_strided(mel, shape, &strides, |off, value| {
+        // SAFETY: offsets use this array's shape and strides. Never read old contents.
+        unsafe { base.add(off).write(value) };
+    });
+    Ok(input)
 }
 
 fn predict_input(
@@ -101,7 +101,7 @@ fn predict_input(
     // Erase the concrete provider to the MLFeatureProvider protocol object that
     // `predictionFromFeatures_error` expects (safe reference cast).
     let provider_obj: &ProtocolObject<dyn MLFeatureProvider> = ProtocolObject::from_ref(&*provider);
-    // Keep the guard until the model-owned output has been copied into Rust.
+    // Serialize only this instance, through the copy out of model-owned storage.
     let guard = model.0.lock();
     predict_output(&guard.0, provider_obj)
 }
@@ -152,12 +152,15 @@ fn read_output(out_arr: &MLMultiArray) -> Result<Prediction, RuntimeError> {
     // computed from the array's own shape+strides, and the array outlives the read.
     let raw = unsafe { out_arr.dataPointer() }.as_ptr();
     let data = match out_dtype {
-        MLMultiArrayDataType::Float16 => {
-            read_strided_f16(raw as *const f16, &out_shape, &out_strides)
-        }
-        MLMultiArrayDataType::Float32 => {
-            read_strided_f32(raw as *const f32, &out_shape, &out_strides)
-        }
+        // SAFETY: read only initialized elements of the reported scalar type.
+        // No slice covers the potentially uninitialized padding between rows.
+        MLMultiArrayDataType::Float16 => read_strided(&out_shape, &out_strides, |off| unsafe {
+            *raw.cast::<f16>().add(off)
+        }),
+        // SAFETY: Float32 offsets refer to initialized elements of this retained array.
+        MLMultiArrayDataType::Float32 => read_strided(&out_shape, &out_strides, |off| unsafe {
+            *raw.cast::<f32>().add(off)
+        }),
         other => {
             return Err(RuntimeError::InferenceFailed(format!(
                 "unsupported output dataType {other:?}"
@@ -191,31 +194,25 @@ fn nsarray_usize(ns: &NSArray<NSNumber>) -> Vec<usize> {
         .collect()
 }
 
-/// Write `data` (logical row-major over `shape`) into a strided f16 buffer.
-///
-/// SAFETY contract: `base` points at a writable f16 buffer large enough that
-/// every `sum(idx[d] * strides[d])` offset is in bounds (true for an
-/// MLMultiArray of `shape` with `strides`). Caller holds exclusive access.
-fn write_strided(base: *mut f16, data: &[f32], shape: &[usize], strides: &[usize]) {
+// Array owners supply the element access. Layout helpers never accept raw pointers.
+fn write_strided(
+    data: &[f32],
+    shape: &[usize],
+    strides: &[usize],
+    mut write: impl FnMut(usize, f16),
+) {
     for (&v, off) in data.iter().zip(strided_offsets(shape, strides)) {
-        // SAFETY: `off` is in bounds per the contract above; exclusive access.
-        unsafe { *base.add(off) = f16::from_f32(v) };
+        write(off, f16::from_f32(v));
     }
 }
 
-/// Read strided f16 elements in logical row-major order.
-fn read_strided_f16(base: *const f16, shape: &[usize], strides: &[usize]) -> Vec<f32> {
-    // SAFETY: the output array owns all offsets given by its shape and strides.
+fn read_strided<T: Into<f32>>(
+    shape: &[usize],
+    strides: &[usize],
+    read: impl Fn(usize) -> T,
+) -> Vec<f32> {
     strided_offsets(shape, strides)
-        .map(|off| unsafe { (*base.add(off)).to_f32() })
-        .collect()
-}
-
-/// Read strided f32 elements in logical row-major order.
-fn read_strided_f32(base: *const f32, shape: &[usize], strides: &[usize]) -> Vec<f32> {
-    // SAFETY: the output array owns all offsets given by its shape and strides.
-    strided_offsets(shape, strides)
-        .map(|off| unsafe { *base.add(off) })
+        .map(|off| read(off).into())
         .collect()
 }
 

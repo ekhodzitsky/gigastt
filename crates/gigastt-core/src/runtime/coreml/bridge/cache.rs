@@ -316,7 +316,7 @@ fn publish_model(staging: &Path, destination: &Path, trash: &Path) -> std::io::R
 
 // Leftovers are harmless and the next sweep retries cleanup.
 fn discard(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
+    drop(std::fs::remove_dir_all(path));
 }
 
 /// Best-effort removal of leftover `.staging.*` / `.trash.*` dirs in `cache_dir`
