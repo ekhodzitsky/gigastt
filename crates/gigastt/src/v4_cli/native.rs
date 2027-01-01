@@ -6,36 +6,24 @@ use gigastt::{
     server::{self, NativeV4Streaming, ServerConfig},
 };
 use gigastt_core::{
-    export::ExportFormat,
+    inference::TranscribeResult,
     inference::v4::{GigaamVad, LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine},
     model::{
         PackHead, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext,
     },
 };
-use std::{
-    path::{Path, PathBuf},
-    str::FromStr,
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-pub(crate) async fn transcribe(selection: V4Selection, args: crate::TranscribeArgs) -> Result<()> {
-    let format = ExportFormat::from_str(&args.format).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let result = tokio::task::spawn_blocking(move || {
-        let run = load_transcriber(
-            selection,
-            Path::new(&args.model.model_dir),
-            args.v4_gigaam_vad_model.as_deref(),
-        )?;
+pub(crate) async fn transcribe(
+    selection: V4Selection,
+    args: crate::TranscribeArgs,
+) -> Result<TranscribeResult> {
+    tokio::task::spawn_blocking(move || {
+        let run = load_transcriber(selection, args.model.model_dir, args.v4_gigaam_vad_model)?;
         run(args.file.into())
     })
-    .await??;
-    let rendered = format.render(&result, &args.render.options());
-    if let Some(path) = args.output {
-        std::fs::write(path, rendered)?;
-    } else {
-        println!("{rendered}");
-    }
-    Ok(())
+    .await?
 }
 
 /// Load one qualified full-context engine for serial offline directory transcription.
@@ -44,23 +32,18 @@ pub(crate) async fn batch_transcribe_fn(
     model_dir: String,
     gigaam_vad_model: Option<PathBuf>,
 ) -> Result<TranscribeFn> {
-    tokio::task::spawn_blocking(move || {
-        load_transcriber(
-            selection,
-            Path::new(&model_dir),
-            gigaam_vad_model.as_deref(),
-        )
-    })
-    .await?
+    tokio::task::spawn_blocking(move || load_transcriber(selection, model_dir, gigaam_vad_model))
+        .await?
 }
 
 fn load_transcriber(
     selection: V4Selection,
-    pack: &Path,
-    vad_path: Option<&Path>,
+    model_dir: String,
+    vad_path: Option<PathBuf>,
 ) -> Result<TranscribeFn> {
+    let pack = Path::new(&model_dir);
     let style = selection.style;
-    if let Some(vad_path) = vad_path {
+    if let Some(vad_path) = vad_path.as_deref() {
         ensure!(
             selection.supports_gigaam_vad(),
             "GigaAM VAD requires explicit raw v4 RNNT"
