@@ -92,35 +92,12 @@ impl<T: Send> Pool<T> {
     /// [`close`](Self::close) before an item became available.
     #[cfg(feature = "async-pool")]
     pub async fn checkout(&self) -> Result<PoolGuard<T>, PoolError> {
-        // Fast path
-        {
-            let mut items = self.inner.items.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            if let Some(item) = items.pop_front() {
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
+        if let Some(guard) = self.try_checkout()? {
+            return Ok(guard);
         }
-
-        // Slow path: register as an async waiter
         let (tx, rx) = tokio::sync::oneshot::channel();
-        {
-            let mut waiters = self.inner.waiters.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            // Re-check items under the waiters lock to prevent the lost-wakeup
-            // race: between releasing items.lock() and acquiring waiters.lock(),
-            // another thread may have checked in an item and pushed it back to
-            // items because there were no waiters yet.
-            let mut items = self.inner.items.lock();
-            if let Some(item) = items.pop_front() {
-                drop(items);
-                drop(waiters);
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
-            waiters.push_back(Waiter::Async(tx));
+        if let Some(guard) = self.register(Waiter::Async(tx))? {
+            return Ok(guard);
         }
 
         match rx.await {
@@ -131,32 +108,12 @@ impl<T: Send> Pool<T> {
 
     /// Synchronous (blocking) checkout. Used by FFI and other synchronous callers.
     pub fn checkout_blocking(&self) -> Result<PoolGuard<T>, PoolError> {
-        // Fast path
-        {
-            let mut items = self.inner.items.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            if let Some(item) = items.pop_front() {
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
+        if let Some(guard) = self.try_checkout()? {
+            return Ok(guard);
         }
-
-        // Slow path: register as a blocking waiter
         let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let mut waiters = self.inner.waiters.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            // Same lost-wakeup guard as the async variant.
-            let mut items = self.inner.items.lock();
-            if let Some(item) = items.pop_front() {
-                drop(items);
-                drop(waiters);
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
-            waiters.push_back(Waiter::Blocking(tx));
+        if let Some(guard) = self.register(Waiter::Blocking(tx))? {
+            return Ok(guard);
         }
 
         match rx.recv() {
@@ -202,8 +159,23 @@ impl<T: Send> Pool<T> {
     /// Returns [`PoolError::Closed`] when the pool has been shut down, matching
     /// [`checkout`](Self::checkout) / [`checkout_blocking`](Self::checkout_blocking).
     pub fn try_checkout(&self) -> Result<Option<PoolGuard<T>>, PoolError> {
-        let mut out = self.try_checkout_n(1)?;
-        Ok(out.pop())
+        let mut items = self.inner.items.lock();
+        if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PoolError::Closed);
+        }
+        Ok(items
+            .pop_front()
+            .map(|item| PoolGuard::new(self.inner.clone(), item)))
+    }
+
+    fn register(&self, waiter: Waiter<T>) -> Result<Option<PoolGuard<T>>, PoolError> {
+        let mut waiters = self.inner.waiters.lock();
+        // An item may have returned while we were creating the channel.
+        let guard = self.try_checkout()?;
+        if guard.is_none() {
+            waiters.push_back(waiter);
+        }
+        Ok(guard)
     }
 
     /// Non-blocking: take up to `n` items in one lock. Stops at the first miss
