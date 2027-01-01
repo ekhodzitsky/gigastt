@@ -4,7 +4,7 @@ use super::*;
 pub(super) mod external;
 #[cfg(test)]
 use external::parse_external_index;
-#[cfg(any(test, v4_inference))]
+#[cfg(any(test, v4_ort))]
 use external::read_checked;
 use external::{FilePin, checked_bytes, read_index, read_manifest, verify_file};
 
@@ -304,7 +304,7 @@ impl QualifiedMultilingualV2Pack {
         })
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: ArtifactRole,
@@ -336,17 +336,17 @@ impl QualifiedMultilingualV2Pack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 type ExternalInitializers = Vec<(String, std::sync::Arc<[u8]>)>;
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedMultilingualV2Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,
     external: ExternalInitializers,
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedMultilingualV2Graph {
     pub(crate) fn into_parts(self) -> (ArtifactRole, Vec<u8>, ExternalInitializers) {
         (self.role, self.bytes, self.external)

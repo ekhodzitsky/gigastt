@@ -1,6 +1,6 @@
 //! Independently pinned, language-conditioned Multilingual-v2 streaming pack.
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 use super::multilingual::external::read_checked;
 use super::multilingual::external::{
     FilePin, checked_bytes, read_index, read_manifest, verify_file,
@@ -291,7 +291,7 @@ impl QualifiedMultilingualStreamingPack {
             TranscriptStyle::E2e => Role::E2eTokenizer,
         })
     }
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: Role,
@@ -317,15 +317,15 @@ impl QualifiedMultilingualStreamingPack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 type ExternalBuffers = Vec<(String, std::sync::Arc<[u8]>)>;
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedMultilingualStreamingGraph {
     role: Role,
     bytes: Vec<u8>,
     external: ExternalBuffers,
 }
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedMultilingualStreamingGraph {
     pub(crate) fn into_parts(self) -> (Role, Vec<u8>, ExternalBuffers) {
         (self.role, self.bytes, self.external)

@@ -249,7 +249,7 @@ impl QualifiedV4CtcPack {
         read_artifact_bytes(&self.dir.join(&a.file), a)
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph(&self, role: CtcArtifactRole) -> Result<VerifiedV4CtcGraph> {
         ensure!(
             role != CtcArtifactRole::Config,
@@ -262,13 +262,13 @@ impl QualifiedV4CtcPack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedV4CtcGraph {
     role: CtcArtifactRole,
     bytes: Vec<u8>,
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4CtcGraph {
     pub(crate) fn role(&self) -> CtcArtifactRole {
         self.role
