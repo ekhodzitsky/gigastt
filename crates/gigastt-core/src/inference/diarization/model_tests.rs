@@ -13,22 +13,20 @@ struct CpuOracle(Mutex<Session>);
 
 impl CpuOracle {
     fn new(model: &Path, intra_threads: usize) -> Self {
-        Self(Mutex::new(
-            Session::builder(&crate::runtime::ort::factory::shared_environment().unwrap())
-                .unwrap()
-                .with_execution_providers([ort::ep::CPU::default().build()])
-                .unwrap()
-                .with_optimization_level(GraphOptimizationLevel::Level3)
-                .unwrap()
-                .with_intra_threads(intra_threads)
-                .unwrap()
-                .with_inter_threads(1)
-                .unwrap()
-                .with_intra_op_spinning(false)
-                .unwrap()
-                .commit_from_file(model)
-                .unwrap(),
-        ))
+        Self(Mutex::new(Self::session(model, intra_threads).unwrap()))
+    }
+
+    fn session(model: &Path, intra_threads: usize) -> ort::Result<Session> {
+        let env = crate::runtime::ort::factory::shared_environment().unwrap();
+        Session::builder(&env)?
+            // Registering the CPU allocator alone still lets ORT run nodes on CoreML.
+            .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)?
+            .with_execution_providers([ort::ep::CPU::default().build()])?
+            .with_optimization_level(GraphOptimizationLevel::Level3)?
+            .with_intra_threads(intra_threads)?
+            .with_inter_threads(1)?
+            .with_intra_op_spinning(false)?
+            .commit_from_file(model)
     }
 }
 
