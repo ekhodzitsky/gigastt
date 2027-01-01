@@ -1,5 +1,4 @@
-//! Coverage proof for the reviewed canonical feature inventory and the two
-//! inert Cargo alias feature labels.
+//! Prove that only the two inert Cargo aliases differ from the full inventory.
 
 mod inventory;
 mod source;
@@ -16,38 +15,21 @@ pub const CORE: &str = "crates/gigastt-core/Cargo.toml";
 pub const SERVER: &str = "crates/gigastt/Cargo.toml";
 pub const ALIASES: [&str; 2] = ["unlace", "extended-aac"];
 
-pub const ORIGINAL: &[&str] = &[
-    "cargo",
-    "hack",
-    "check",
-    "--feature-powerset",
-    "--workspace",
-    "--exclude-features",
-    "coreml,cuda,nnapi,ane",
-    "--locked",
-];
-/// Reviewed canonical matrix: platform providers and features with dedicated
-/// coverage are excluded from the enumerated combinations.
-pub const CANONICAL: &[&str] = &[
-    "cargo",
-    "hack",
-    "check",
-    "--feature-powerset",
-    "--workspace",
-    "--exclude-features",
-    "coreml,cuda,nnapi,ane,candle,__internals,ort-load-dynamic",
-    "--locked",
-];
-pub const REDUCED: &[&str] = &[
-    "cargo",
-    "hack",
-    "check",
-    "--feature-powerset",
-    "--workspace",
-    "--exclude-features",
-    "coreml,cuda,nnapi,ane,candle,__internals,ort-load-dynamic,unlace,extended-aac",
-    "--locked",
-];
+const fn matrix(exclude: &str) -> [&str; 8] {
+    [
+        "cargo",
+        "hack",
+        "check",
+        "--feature-powerset",
+        "--workspace",
+        "--exclude-features",
+        exclude,
+        "--locked",
+    ]
+}
+
+pub const ORIGINAL: &[&str] = &matrix("coreml,cuda,nnapi,ane");
+pub const REDUCED: &[&str] = &matrix("coreml,cuda,nnapi,ane,unlace,extended-aac");
 
 pub const WITNESSES: [(&str, &str, &str); 5] = [
     (CORE, "unlace", "file-decode"),
@@ -65,9 +47,7 @@ pub const WITNESSES: [(&str, &str, &str); 5] = [
     ),
 ];
 
-/// Feature axes excluded from the canonical powerset are checked explicitly,
-/// once, in their documented minimal configurations. Each command already
-/// belongs to the original full inventory.
+/// Keep explicit minimal checks alongside their full feature combinations.
 pub const FEATURE_CHECKS: [(&str, &str); 4] = [
     (CORE, "candle"),
     (CORE, "__internals"),
@@ -92,8 +72,7 @@ fn check_command(manifest: &str, features: &str) -> Vec<String> {
     .collect()
 }
 
-/// Independently cover each of the old aliases and every dedicated feature
-/// axis removed from the canonical inventory.
+/// Compile alias labels and dedicated minimal profiles explicitly.
 pub fn witness_commands() -> Vec<Vec<String>> {
     WITNESSES
         .iter()
@@ -122,28 +101,18 @@ fn announce(message: &str) -> Result<()> {
     Ok(())
 }
 
-/// Return original and reduced native inventories only after establishing
-/// canonical coverage and alias equivalence.
+/// Every original feature combination must have an equivalent representative.
 pub fn prove() -> Result<(Vec<String>, Vec<String>)> {
     announce(crate::output(&["cargo", "hack", "--version"])?.trim())?;
     let features = inspect_workspace()?;
     let (full, full_keys) = inventory::inventory(ORIGINAL, &features)?;
-    let (canonical, canonical_keys) = inventory::inventory(CANONICAL, &features)?;
     let (reduced, reduced_keys) = inventory::inventory(REDUCED, &features)?;
-    ensure!(
-        canonical_keys.is_subset(&full_keys),
-        "canonical inventory escapes the original matrix"
-    );
-    compare_coverage(&canonical_keys, &reduced_keys)?;
+    compare_coverage(&full_keys, &reduced_keys)?;
     ensure!(
         reduced.len() == reduced_keys.len(),
         "duplicate reduced effective class"
     );
-    for (name, raw) in [
-        ("original", &full),
-        ("canonical", &canonical),
-        ("reduced", &reduced),
-    ] {
+    for (name, raw) in [("original", &full), ("reduced", &reduced)] {
         announce(&format!(
             "{name} inventory SHA-256: {}",
             crate::digest(raw.join("\n").as_bytes())
@@ -156,11 +125,10 @@ pub fn prove() -> Result<(Vec<String>, Vec<String>)> {
         );
     }
     announce(&format!(
-        "Verified native coverage: {} original, {} canonical and {} reduced commands; {} effective classes",
+        "Verified native coverage: {} original and {} reduced commands; {} effective classes",
         full.len(),
-        canonical.len(),
         reduced.len(),
-        canonical_keys.len()
+        full_keys.len()
     ))?;
     Ok((full, reduced))
 }
