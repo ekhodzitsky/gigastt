@@ -65,7 +65,7 @@ struct PoolInner<T> {
 
 enum Waiter<T> {
     #[cfg(feature = "async-pool")]
-    Async(tokio::sync::oneshot::Sender<T>),
+    Async(tokio::sync::oneshot::Sender<PoolGuard<T>>),
     Blocking(std::sync::mpsc::Sender<T>),
 }
 
@@ -100,10 +100,7 @@ impl<T: Send> Pool<T> {
             return Ok(guard);
         }
 
-        match rx.await {
-            Ok(item) => Ok(PoolGuard::new(self.inner.clone(), item)),
-            Err(_) => Err(PoolError::Closed),
-        }
+        rx.await.map_err(|_| PoolError::Closed)
     }
 
     /// Synchronous (blocking) checkout. Used by FFI and other synchronous callers.
@@ -204,7 +201,7 @@ impl<T: Send> Pool<T> {
 }
 
 impl<T> PoolInner<T> {
-    fn checkin(&self, mut item: T) {
+    fn checkin(self: &std::sync::Arc<Self>, mut item: T) {
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
@@ -220,8 +217,10 @@ impl<T> PoolInner<T> {
                 match waiter {
                     #[cfg(feature = "async-pool")]
                     Waiter::Async(tx) => {
-                        if let Err(returned_item) = tx.send(item) {
-                            item = returned_item;
+                        // Cancellation after send drops the guard in the channel.
+                        if let Err(mut guard) = tx.send(PoolGuard::new(self.clone(), item)) {
+                            // Recover iteratively even for a long queue of dead receivers.
+                            item = guard.item.take().unwrap_or_else(|| unreachable!());
                             continue;
                         }
                     }
