@@ -150,16 +150,15 @@ smoke or all Docker builds. These expensive checks are opt-in with `full=true`.
 The ANE bridge comparison below runs in ordinary manual CI when its code or
 Objective-C dependencies change.
 
-The Feature Powerset job keeps a reviewed canonical inventory as its
-coverage contract. Platform providers and the `candle`, `__internals` and
-`ort-load-dynamic` axes are excluded from the enumerated combinations:
-dedicated jobs or explicit minimal checks cover them. A narrow alias proof
-may remove redundant requests for the reviewed `unlace` and `extended-aac`
-labels, not the real `file-decode` or `legacy-webm-opus` features. The job
-compares effective classes and dependency-tree witnesses, checks alias
-declarations and source observers, and compiles alias and dedicated
-witnesses explicitly. A failed proof runs the original full matrix;
-compilation failures remain fatal; it is not a general equivalence analyzer.
+Feature Powerset starts with the full Cargo Hack inventory except for the
+platform providers `coreml`, `cuda`, `nnapi` and `ane`. It retains combinations
+of `candle`, `__internals`, `ort-load-dynamic`, `v4-mkl` and `v4-portable`.
+Only the inert labels `unlace` and `extended-aac` may be omitted. The proof
+requires exactly the same effective feature sets for each package before
+and after deduplication. It checks feature edges, dependency trees and
+source observers, including tracked files referenced by reviewed test
+includes. A failed proof runs the full inventory. Compiler failures remain
+fatal.
 
 The compiler checks run as three independent native Cargo Hack partitions.
 Each checks the selected native inventory before compiling and records the

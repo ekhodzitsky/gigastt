@@ -6,7 +6,7 @@ mod workspace;
 
 pub use inventory::{closure, compare_coverage, parse_command, tree_command, tree_rows};
 pub use source::check_source;
-pub use workspace::{Features, Manifests, inspect_workspace, workspace_manifests};
+pub use workspace::{Features, Manifests, check_tracked, inspect_workspace, workspace_manifests};
 
 use anyhow::{Result, ensure};
 use std::io::{self, Write};

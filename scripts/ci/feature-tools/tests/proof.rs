@@ -140,26 +140,14 @@ fn test_tree_handles_color_and_duplicate_marker() {
 
 #[test]
 fn test_failed_proof_runs_full_matrix_only() {
-    let mut calls = Vec::new();
+    let mut calls = 0;
     proof::run_complete_with(Err(anyhow::anyhow!("changed")), |command| {
-        calls.push(
-            command
-                .iter()
-                .map(|arg| (*arg).to_owned())
-                .collect::<Vec<_>>(),
-        );
+        assert_eq!(command, proof::ORIGINAL);
+        calls += 1;
         Ok(())
     })
     .unwrap();
-    assert_eq!(
-        calls,
-        vec![
-            proof::ORIGINAL
-                .iter()
-                .map(|arg| (*arg).to_owned())
-                .collect::<Vec<_>>()
-        ]
-    );
+    assert_eq!(calls, 1);
 }
 
 #[test]
@@ -171,4 +159,26 @@ fn test_compile_failure_propagates() {
     });
     assert!(result.is_err());
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn test_only_inert_aliases_leave_the_matrix() {
+    let excluded = |cmd: &[&str]| cmd[6].split(',').map(String::from).collect::<BTreeSet<_>>();
+    let mut full = excluded(proof::ORIGINAL);
+    full.extend(proof::ALIASES.map(String::from));
+    assert_eq!(excluded(proof::REDUCED), full);
+}
+
+#[test]
+fn test_only_reviewed_tracked_includes_pass() {
+    let parent = "crates/gigastt-core/src/inference/diarization/model_tests.rs";
+    let child = "crates/gigastt-core/src/inference/diarization/tests/model.rs";
+    let include = r#"include!("tests/model.rs");"#;
+    let files = selected(child);
+    let check = |text: &str| proof::check_tracked(parent, text.to_owned(), &files);
+    assert!(check(include).is_ok());
+    assert!(proof::check_tracked(parent, include.into(), &BTreeSet::new()).is_err());
+    assert!(check(r#"include!("other.rs");"#).is_err());
+    assert!(check(&format!("{include} std::env::vars_os()")).is_err());
+    assert!(proof::check_tracked(child, include.into(), &files).is_err());
 }
