@@ -37,7 +37,7 @@ fn bare_state(
         endpoint_silence: crate::inference::EndpointSilence::default(),
         agreed_prefix: 0,
         cap_streak: 0,
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         diarization_state: None,
     }
 }

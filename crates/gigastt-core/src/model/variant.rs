@@ -371,9 +371,9 @@ const E2E_RNNT_CHECKSUMS: &RnntChecksums = &RnntChecksums {
 /// Shared by both multilingual CTC heads, verified on 2026-07-17.
 const ML_VOCAB_SHA256: &str = "4d130287892e1099fedfb3f93c4b4cf8a263151158801680b28977d1be4133f4";
 
-#[cfg(all(feature = "net", feature = "diarization"))]
+#[cfg(all(feature = "net", feature = "diarization-runtime"))]
 pub(super) const SPEAKER_HF_REPO: &str = "onnx-community/wespeaker-voxceleb-resnet34-LM";
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub const SPEAKER_MODEL_FILE: &str = "wespeaker_resnet34.onnx";
 
 /// SHA-256 of the upstream speaker-diarization model (`onnx/model.onnx` at
@@ -381,6 +381,6 @@ pub const SPEAKER_MODEL_FILE: &str = "wespeaker_resnet34.onnx";
 /// Verified against the canonical HuggingFace copy on 2026-04-20; if the
 /// upstream model is ever rotated, update this constant alongside the
 /// SPEAKER_MODEL_FILE bump.
-#[cfg(all(feature = "diarization", any(feature = "net", test)))]
+#[cfg(all(feature = "diarization-runtime", any(feature = "net", test)))]
 pub(super) const SPEAKER_MODEL_SHA256: &str =
     "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb";

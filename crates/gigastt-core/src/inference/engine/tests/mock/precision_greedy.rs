@@ -98,7 +98,7 @@ fn precision_engine(int8: bool) -> (Engine, tempfile::TempDir) {
         int8,
         ane_encoder: false,
         execution_provider: "cpu",
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         speaker_encoder: None,
     });
     (engine, tmp)

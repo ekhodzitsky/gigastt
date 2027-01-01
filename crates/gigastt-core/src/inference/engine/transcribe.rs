@@ -160,7 +160,7 @@ impl Engine {
         Ok(result)
     }
 
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     fn label_speakers(
         &self,
         samples: &[f32],
@@ -197,7 +197,7 @@ impl Engine {
         Ok(outcome)
     }
 
-    #[cfg(not(feature = "diarization"))]
+    #[cfg(not(feature = "diarization-runtime"))]
     fn label_speakers(
         &self,
         _: &[f32],

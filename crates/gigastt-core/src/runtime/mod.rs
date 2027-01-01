@@ -29,7 +29,7 @@ pub fn ane_factory() -> Box<dyn RuntimeFactory> {
 pub use error::RuntimeError;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use factory::{Runtime, RuntimeFactory};
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub(crate) use ort::factory::speaker_runtime;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use ort::factory::{cpu_factory, production_factory};

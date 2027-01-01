@@ -8,9 +8,7 @@ mod ctc;
 #[cfg(feature = "__internals")]
 pub use ctc::profile as ctc_profile;
 mod decode;
-/// Speaker diarization (polyvoice). Feature-gated; see module docs for why the
-/// deprecated polyvoice embedder surface is contained here rather than migrated.
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 mod diarization;
 mod engine;
 mod features;
@@ -42,14 +40,12 @@ compile_error!("Features `coreml` and `cuda` are mutually exclusive. Choose one.
 pub use crate::transcript::{
     EndpointReason, TranscribeResult, TranscriptSegment, WordInfo, now_timestamp,
 };
+#[cfg(feature = "diarization-runtime")]
+pub use diarization::{SharedExtractor, SpeakerEncoder, StreamingDiarizationState};
 pub use engine::Engine;
 #[cfg(any(test, feature = "__internals"))]
 pub(crate) use engine::LoadOptions;
 pub use pool::{OwnedReservation, Pool, PoolError, PoolGuard, SessionPool, SessionTriplet};
-// Diarization adapter/types: all `#[allow(deprecated)]` polyvoice usage lives in
-// `diarization` — see that module's docs for the migration blocker.
-#[cfg(feature = "diarization")]
-pub use diarization::{SharedExtractor, SpeakerEncoder, StreamingDiarizationState};
 pub use state::{
     CommitPolicy, DecoderState, EndpointMode, EndpointSilence, FeatureExtractor, StreamingState,
     TranscriptAssembler, TranscriptSnapshot,

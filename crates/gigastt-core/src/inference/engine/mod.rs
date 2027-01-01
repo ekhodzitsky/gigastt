@@ -41,7 +41,7 @@ use super::windows::{
 };
 use super::{ENCODER_SUBSAMPLING, HOP_LENGTH, N_FFT, N_MELS, SECONDS_PER_FRAME, now_timestamp};
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use super::diarization::{self, LazySpeakerEncoder};
 
 type PartialSink<'a> = &'a dyn Fn(WordUpdate);
@@ -220,7 +220,7 @@ pub struct Engine {
     /// opened on the first diarization request so unused speaker files do not
     /// inflate ready RSS (~+39 MiB when loaded). Shared across sessions via
     /// the `Arc` inside the loaded encoder.
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     speaker_encoder: Option<LazySpeakerEncoder>,
 }
 

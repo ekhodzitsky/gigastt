@@ -229,7 +229,7 @@ pub fn cpu_factory() -> Box<dyn RuntimeFactory> {
 
 /// Speaker pools need threaded CPU inference without idle workers competing
 /// with another slot or the recognition encoder between embedding calls.
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub(crate) fn speaker_runtime(intra_threads: usize) -> Result<Box<dyn Runtime>, RuntimeError> {
     let environment = shared_environment()?;
     Ok(Box::new(

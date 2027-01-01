@@ -196,7 +196,7 @@ fn test_sha256_file_matches_in_memory_hash() {
 /// `SPEAKER_MODEL_SHA256` is a 64-char lowercase hex digest
 /// matching the SHA-256 of the upstream `onnx/model.onnx` blob
 /// (no accidental truncation / placeholder at compile time).
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 fn test_speaker_model_sha256_shape() {
     assert_checksum("speaker model", SPEAKER_MODEL_SHA256);
@@ -205,7 +205,7 @@ fn test_speaker_model_sha256_shape() {
 /// Mismatching bytes against `SPEAKER_MODEL_SHA256` must delete
 /// the partial and refuse to promote it — exercises the full
 /// speaker-model finalize contract without touching the network.
-#[cfg(all(feature = "net", feature = "diarization"))]
+#[cfg(all(feature = "net", feature = "diarization-runtime"))]
 #[test]
 fn test_speaker_model_rejects_sha256_mismatch() {
     assert_rejected(
@@ -219,7 +219,7 @@ fn test_speaker_model_rejects_sha256_mismatch() {
 /// finalize path promotes them atomically. Network-free: we forge a
 /// "matching" partial by precomputing the hash of an arbitrary payload
 /// and passing it as the expected value.
-#[cfg(all(feature = "net", feature = "diarization"))]
+#[cfg(all(feature = "net", feature = "diarization-runtime"))]
 #[test]
 fn test_speaker_model_partial_promoted_on_match() {
     let payload = b"wespeaker-surrogate";

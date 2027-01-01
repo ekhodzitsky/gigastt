@@ -20,12 +20,12 @@ pub(crate) struct WindowDecodeOutcome {
 }
 impl Engine {
     /// Whether a speaker model was found at boot. Its session loads on first use.
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     pub fn has_speaker_encoder(&self) -> bool {
         self.speaker_encoder.is_some()
     }
 
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     fn stream_diarization(&self, enabled: bool) -> Option<diarization::StreamingDiarizationState> {
         if !enabled {
             return None;
@@ -46,9 +46,9 @@ impl Engine {
     /// the feature or speaker model, a warning is logged and the session
     /// proceeds without speaker labels.
     pub fn create_state(&self, diarization_enabled: bool) -> StreamingState {
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         let diarization_state = self.stream_diarization(diarization_enabled);
-        #[cfg(not(feature = "diarization"))]
+        #[cfg(not(feature = "diarization-runtime"))]
         if diarization_enabled {
             tracing::warn!(
                 "diarization_enabled=true ignored: build lacks the `diarization` feature"
@@ -81,7 +81,7 @@ impl Engine {
             endpoint_silence: self.endpoint_silence,
             agreed_prefix: 0,
             cap_streak: 0,
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             diarization_state,
         }
     }
@@ -93,7 +93,7 @@ impl Engine {
     // Diarization and VAD both see every chunk, even between decoder strides.
     // A VAD error leaves the cap as the backstop until detection recovers.
     fn append_chunk(&self, state: &mut StreamingState, samples: &[f32]) -> bool {
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         if let Some(dia) = state.diarization_state.as_mut() {
             diarization::feed_chunk(dia, samples);
         }

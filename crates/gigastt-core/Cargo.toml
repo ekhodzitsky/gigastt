@@ -49,7 +49,8 @@ default = ["diarization", "net", "async-pool", "file-decode", "quantize"]
 coreml = ["ort/coreml"]
 cuda = ["ort/cuda"]
 nnapi = ["ort/nnapi"]
-diarization = ["dep:polyvoice"]
+diarization = ["diarization-runtime", "polyvoice/backend-tract"]
+diarization-runtime = ["dep:polyvoice"]
 # Lean-build axes (all on by default; turn off for embedded targets that
 # side-load models and feed raw PCM).
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
@@ -113,10 +114,8 @@ opura = { version = "=0.2.14", optional = true }
 unlace = { version = "=0.2.5", optional = true }
 bytes = "1"
 gigastt-quantize = { version = "2.24.0", path = "../gigastt-quantize", optional = true }
-# VAD, fbank and clustering only in production: speaker inference uses our CPU
-# runtime. Keep backend-tract for the public legacy SpeakerEncoder type alias;
-# removing that dependency surface needs a major release. Never use it in Engine.
-polyvoice = { version = "1.2.0", default-features = false, features = ["backend-tract"], optional = true }
+# Engine uses our CPU runtime. Only the historical file constructor needs Tract.
+polyvoice = { version = "1.2.0", default-features = false, features = ["infer"], optional = true }
 parking_lot = "0.12"
 libc = "0.2"
 tar = { version = "0.4", optional = true }

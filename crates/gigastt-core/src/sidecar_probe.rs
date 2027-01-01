@@ -49,7 +49,8 @@ impl Drop for Probe {
     }
 }
 
-#[cfg(all(feature = "file-decode", feature = "diarization", target_os = "linux"))]
+#[cfg(all(feature = "file-decode", target_os = "linux"))]
+#[cfg(feature = "diarization-runtime")]
 mod experiment;
 
 #[test]

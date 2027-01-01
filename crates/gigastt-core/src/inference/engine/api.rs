@@ -130,7 +130,7 @@ impl Engine {
     /// encoder is loaded. Diarization is **opt-in per request** (`?diarization=true`
     /// on the REST surface): the non-diarized transcribe methods never label
     /// speakers, so a plain transcript — and the `channels=split` dual-mono
-    /// fallback — carries no speaker labels. Without the `diarization` feature or a
+    /// fallback — carries no speaker labels. Without the `diarization-runtime` feature or a
     /// loaded speaker encoder this is byte-for-byte the non-diarized method.
     #[cfg(feature = "file-decode")]
     pub fn transcribe_bytes_shared_with_overrides_diarized(

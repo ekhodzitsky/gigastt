@@ -260,7 +260,7 @@ impl SessionLoader<'_> {
             tokenizer.vocab_size()
         );
         // Probe only. The first diarization request opens the speaker session.
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         let speaker_encoder = diarization::probe_speaker_encoder(self.dir);
         // Only actual ANE sessions use the fixed-shape 30s chunk window.
         let ane_encoder = triplets.first().is_some_and(|t| t.encoder.is_ane_encoder());
@@ -273,7 +273,7 @@ impl SessionLoader<'_> {
             int8: self.options.execution_provider != "candle" && self.files.using_int8,
             ane_encoder,
             execution_provider,
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             speaker_encoder,
         });
         #[cfg(feature = "coreml")]

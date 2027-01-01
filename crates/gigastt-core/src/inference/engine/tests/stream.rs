@@ -1,9 +1,9 @@
 use super::*;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use crate::inference::diarization::SPEAKER_EMBEDDING_DIM;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use polyvoice::Embedder;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use std::path::Path;
 
 #[test]
@@ -27,7 +27,7 @@ fn test_create_state_initial_fields() {
 #[test]
 #[ignore = "requires model"]
 fn test_create_state_diarization_flag_ignored_without_feature() {
-    // Without the `diarization` feature the flag is silently ignored and a
+    // Without the `diarization-runtime` feature the flag is silently ignored and a
     // perfectly usable state still comes back.
     let engine = Engine::load_with_pool_size(&crate::model::default_model_dir(), 1)
         .expect("engine should load");
@@ -36,7 +36,7 @@ fn test_create_state_diarization_flag_ignored_without_feature() {
 }
 
 // Missing speaker models must return an error without panicking.
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 fn test_load_speaker_encoder_missing_model_errors() {
     let missing = Path::new("/nonexistent/gigastt-test/wespeaker_resnet34.onnx");
@@ -47,7 +47,7 @@ fn test_load_speaker_encoder_missing_model_errors() {
     );
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 #[ignore = "requires the WeSpeaker diarization model"]
 fn test_speaker_encoder_accepts_waveform_audio() {

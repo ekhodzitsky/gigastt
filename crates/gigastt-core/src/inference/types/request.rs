@@ -63,7 +63,7 @@ pub struct TranscribeRequest<'a> {
     pub hotwords: Option<&'a HotwordOverride>,
     /// When `true` and the source is mono samples/bytes/path, run offline
     /// speaker diarization after decode (no-op without a loaded speaker
-    /// encoder / `diarization` feature). Ignored for
+    /// encoder / `diarization-runtime` feature). Ignored for
     /// [`TranscribeSource::Channels`].
     pub diarization: bool,
     /// Optional cooperative-cancellation flag. When set and flipped to `true`
