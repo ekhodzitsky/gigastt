@@ -3,18 +3,11 @@ use super::*;
 #[test]
 fn test_multilingual_hint_normalizes_and_preserves_alias_weight() {
     let parse = |tag: &str| tag.parse::<LanguageHint>().unwrap().as_vector();
-    let check = |tag, expected: [f32; 32]| {
-        assert_eq!(
-            parse(tag).map(f32::to_bits),
-            expected.map(f32::to_bits),
-            "{tag}"
-        );
-    };
+    let bits = |tag| parse(tag).map(f32::to_bits);
     assert_eq!(LanguageHint::default().as_vector(), parse(" Auto "));
     for (i, name) in LanguageHint::TAGS.iter().enumerate() {
-        let mut expected = [0.0_f32; 32];
-        expected[i] = 1.0;
-        check(name, expected);
+        let expected = std::array::from_fn(|j| f32::from(i == j).to_bits());
+        assert_eq!(bits(name), expected, "{name}");
     }
     assert_eq!(parse("KZ"), parse("kk"));
     assert_eq!(parse(" RU-RU-en "), parse("ru-en"));
@@ -27,7 +20,7 @@ fn test_multilingual_hint_normalizes_and_preserves_alias_weight() {
     ] {
         let mut expected = [0.0_f32; 32];
         expected[..4].copy_from_slice(&slots);
-        check(tag, expected);
+        assert_eq!(bits(tag), expected.map(f32::to_bits), "{tag}");
     }
 }
 
