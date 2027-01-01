@@ -10,7 +10,7 @@ pub const BUILD_SCRIPTS: [(&str, &str); 5] = [
     ),
     (
         "crates/gigastt-core/build.rs",
-        "daf164e080e0732acdafc79b5df4ca010bb8dde6554a0728fc5064dccbbd2056",
+        "2d957149ead89837f591e0c41acc659a01319533344101788fb679472bf3108d",
     ),
     (
         "crates/gigastt-ffi/build.rs",
@@ -63,17 +63,11 @@ fn reject_tool_reference(source: &[u8], path: &str) -> Result<()> {
 
 /// Preserve all reviewed build-script hashes and observer checks from the original proof.
 pub fn check_source(path: &str, source: &[u8]) -> Result<()> {
-    if let Some((_, expected)) = BUILD_SCRIPTS.iter().find(|(name, _)| *name == path) {
+    let mut reviewed = BUILD_SCRIPTS.iter().chain(&REVIEWED_OBSERVERS);
+    if let Some((_, expected)) = reviewed.find(|(name, _)| *name == path) {
         ensure!(
             crate::digest(source) == *expected,
-            "reviewed build script changed: {path}"
-        );
-        return Ok(());
-    }
-    if let Some((_, expected)) = REVIEWED_OBSERVERS.iter().find(|(name, _)| *name == path) {
-        ensure!(
-            crate::digest(source) == *expected,
-            "reviewed observer changed: {path}"
+            "reviewed source changed: {path}"
         );
         return Ok(());
     }

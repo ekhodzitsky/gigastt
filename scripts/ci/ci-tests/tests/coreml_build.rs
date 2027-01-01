@@ -32,11 +32,13 @@ enum Xcode {
     ToolError,
 }
 
-fn invoke(script: &Path, target: &str, feature: Option<&str>, xcode: Xcode) -> (Output, PathBuf) {
-    let fixture = tempfile::Builder::new()
-        .prefix("coreml build ")
-        .tempdir()
-        .unwrap();
+fn invoke(
+    script: &Path,
+    target: (&str, &str),
+    feature: Option<&str>,
+    xcode: Xcode,
+) -> (Output, PathBuf) {
+    let fixture = TempDir::with_prefix("coreml build ").unwrap();
     let root = fixture.path();
     let resource = root.join("Xcode Toolchain/lib/clang/19");
     let directory = resource.join("lib/darwin");
@@ -53,46 +55,50 @@ fn invoke(script: &Path, target: &str, feature: Option<&str>, xcode: Xcode) -> (
             if fails { 42 } else { 0 },
         ),
     );
-    let mut command = Command::new(script);
-    command
+    let result = Command::new(script)
         .env_clear()
         .env("PATH", mock_path(root))
-        .env("CARGO_CFG_TARGET_OS", target);
-    if let Some(feature) = feature {
-        command.env(feature, "1");
-    }
-    (command.output().unwrap(), directory)
+        .env("CARGO_CFG_TARGET_OS", target.0)
+        .env("CARGO_CFG_TARGET_ARCH", target.1)
+        .envs(feature.map(|name| (name, "1")))
+        .output()
+        .unwrap();
+    (result, directory)
 }
 
 #[test]
-fn test_macos_coreml_links_selected_toolchain_runtime() {
+fn test_macos_static_ort_links_selected_toolchain_runtime() {
     let (_dir, script) = compile("gigastt-core");
-    for feature in [COREML, ANE, Some(PORTABLE)] {
-        let (result, directory) = invoke(&script, "macos", feature, Xcode::Available);
+    for (arch, feature) in [
+        ("x86_64", COREML),
+        ("x86_64", ANE),
+        ("x86_64", Some(PORTABLE)),
+        ("aarch64", None),
+    ] {
+        let (result, directory) = invoke(&script, ("macos", arch), feature, Xcode::Available);
         assert_status(&result, 0, "macOS compiler runtime");
         let output = String::from_utf8(result.stdout).unwrap();
-        has(
-            &output,
-            &format!("cargo:rustc-link-search=native={}\n", directory.display()),
-        );
+        let search = format!("cargo:rustc-link-search=native={}\n", directory.display());
+        has(&output, &search);
         has(&output, "cargo:rustc-link-lib=static=clang_rt.osx\n");
     }
 }
 
 #[test]
-fn test_other_targets_and_cpu_only_do_not_require_xcode() {
+fn test_other_targets_and_dynamic_cpu_do_not_require_xcode() {
     let (_dir, script) = compile("gigastt-core");
-    for (target, feature) in [
-        ("linux", COREML),
-        ("ios", COREML),
-        ("linux", ANE),
-        ("ios", ANE),
-        ("linux", Some(PORTABLE)),
-        ("ios", Some(PORTABLE)),
-        ("macos", None),
+    for (os, arch, feature) in [
+        ("linux", "aarch64", COREML),
+        ("ios", "aarch64", COREML),
+        ("linux", "aarch64", ANE),
+        ("ios", "aarch64", ANE),
+        ("linux", "aarch64", Some(PORTABLE)),
+        ("ios", "aarch64", Some(PORTABLE)),
+        ("macos", "x86_64", None),
+        ("macos", "aarch64", Some("CARGO_FEATURE_ORT_LOAD_DYNAMIC")),
     ] {
-        let (result, _) = invoke(&script, target, feature, Xcode::ToolError);
-        assert_status(&result, 0, target);
+        let (result, _) = invoke(&script, (os, arch), feature, Xcode::ToolError);
+        assert_status(&result, 0, os);
         lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-");
     }
 }
@@ -101,7 +107,7 @@ fn test_other_targets_and_cpu_only_do_not_require_xcode() {
 fn test_compiler_runtime_discovery_fails_closed() {
     let (_dir, script) = compile("gigastt-core");
     for failure in [Xcode::ToolError, Xcode::MissingArchive] {
-        let (result, _) = invoke(&script, "macos", COREML, failure);
+        let (result, _) = invoke(&script, ("macos", "x86_64"), COREML, failure);
         assert!(!result.status.success());
         lacks(&String::from_utf8(result.stdout).unwrap(), "rustc-link-lib");
     }

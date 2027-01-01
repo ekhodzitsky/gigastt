@@ -16,16 +16,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let is_macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
-    let needs_compiler_rt = env::var_os("CARGO_FEATURE_COREML").is_some()
+    // Static ORT references Apple's availability helper even for CPU-only inference.
+    let static_arm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+        && env::var_os("CARGO_FEATURE_ORT_LOAD_DYNAMIC").is_none();
+    let needs_compiler_rt = static_arm
+        || env::var_os("CARGO_FEATURE_COREML").is_some()
         || env::var_os("CARGO_FEATURE_ANE").is_some()
         || v4_ort;
     if !is_macos || !needs_compiler_rt {
         return Ok(());
     }
 
-    // The static ORT archive contains CoreML availability checks even for
-    // portable CPU builds. Rust's -nodefaultlibs omits their compiler-rt helper.
-    // Ask the selected Xcode toolchain instead of hardcoding its version/path.
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=PATH");
     let directory = clang_runtime_dir()?;
