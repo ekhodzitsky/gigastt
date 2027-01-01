@@ -66,22 +66,13 @@ impl FileParams {
 
     fn profile_conflict(&self, style: TranscriptStyle, family: FileFamily) -> bool {
         let requested = &self.selector;
-        requested
-            .model_family
-            .as_deref()
-            .is_some_and(|x| x != family.name())
-            || requested
-                .model_head
-                .as_deref()
-                .is_some_and(|x| x != family.head().as_str())
-            || requested
-                .transcript_style
-                .as_deref()
-                .is_some_and(|x| x != style.as_str())
-            || requested
-                .model_precision
-                .as_deref()
-                .is_some_and(|x| x != "fp32")
+        let differs = |value: &Option<String>, loaded: &str| {
+            value.as_deref().is_some_and(|value| value != loaded)
+        };
+        differs(&requested.model_family, family.name())
+            || differs(&requested.model_head, family.head().as_str())
+            || differs(&requested.transcript_style, style.as_str())
+            || differs(&requested.model_precision, "fp32")
             || self
                 .export
                 .variant

@@ -52,11 +52,17 @@ fn test_ctc_selectors_reject_rnnt_and_unsupported_decoding() {
     for q in [
         "model_head=rnnt",
         "variant=gigaam-v4-rnnt-e2e-fp32",
-        "beam_size=8",
-        "hotwords=foo",
-        "language_hint=ru",
         "model_family=gigaam_multilingual_v2",
+        "model_head=rnnt&variant=gigaam-v4-ctc-e2e-fp32",
+        "model_precision=int8&format=bogus",
+        "transcript_style=raw&hotwords=foo",
     ] {
+        let status = validate_params(&parse(q), style, profile)
+            .err()
+            .map(|error| error.into_response().status());
+        assert_eq!(status, Some(StatusCode::CONFLICT), "{q}");
+    }
+    for q in ["beam_size=8", "hotwords=foo", "language_hint=ru"] {
         assert!(validate_params(&parse(q), style, profile).is_err(), "{q}");
     }
 }
