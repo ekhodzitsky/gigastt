@@ -7,57 +7,35 @@ use std::sync::Arc;
 const THREADS: usize = 4;
 const PER_THREAD: usize = 5;
 const N: usize = 768;
-type Output = (Vec<f32>, Vec<usize>);
 
-fn load_model() -> Option<Arc<bridge::SharedModel>> {
-    let model_dir = crate::model::default_model_dir();
-    let pkg = Path::new(&model_dir)
-        .join("ane")
-        .join(crate::model::ane_package_dir_name(768));
-    if !crate::model::ane_package_complete(&pkg) {
-        eprintln!("SKIP: ANE bucket-768 package missing at {}", pkg.display());
-        return None;
-    }
-
-    // Compile + load ONCE; share across threads (the production sharing model).
-    Some(Arc::new(
-        bridge::compile_and_load(&pkg, true).expect("compile_and_load bucket-768"),
-    ))
-}
-
-fn input() -> Arc<Vec<f32>> {
+fn input(seed: usize) -> Vec<f32> {
     // Deterministic-but-non-trivial mel input padded to the 768 window.
     const T: usize = 600;
     let mut mel = vec![0.0f32; N_MELS * T];
     for (i, v) in mel.iter_mut().enumerate() {
-        *v = ((i % 97) as f32 * 0.013 - 0.5).sin();
+        *v = (((i + seed) % 97) as f32 * 0.013 - 0.5).sin();
     }
-    Arc::new(pad_time(&mel, N_MELS, T, N))
+    pad_time(&mel, N_MELS, T, N)
 }
 
-fn check((out, shape): &Output, (reference, ref_shape): &Output) {
-    assert_eq!(shape, ref_shape, "concurrent output shape diverged");
-    assert_eq!(
-        out.len(),
-        reference.len(),
-        "concurrent output length diverged"
-    );
+fn check((out, shape): &Output, (reference, expected): &Output) {
+    assert_eq!(shape, expected);
+    assert_eq!(out.len(), reference.len());
+    assert!(out.iter().all(|v| v.is_finite()));
     assert!(
-        out.iter().all(|v| v.is_finite()),
-        "concurrent output has non-finite values"
-    );
-    // Bit-for-bit determinism: same model + same input -> same output.
-    assert_eq!(
-        out, reference,
-        "concurrent prediction diverged from the single-threaded reference"
+        out.iter()
+            .zip(reference)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
     );
 }
 
-pub(super) fn deterministic() {
-    let Some(model) = load_model() else {
-        return;
-    };
-    let padded = input();
+pub(super) fn deterministic() -> anyhow::Result<()> {
+    let pkg = Path::new(&crate::model::default_model_dir())
+        .join("ane")
+        .join(crate::model::ane_package_dir_name(N));
+    anyhow::ensure!(crate::model::ane_package_complete(&pkg), "missing {pkg:?}");
+    let model = Arc::new(bridge::compile_and_load(&pkg, true)?);
+    let padded = Arc::new(input(0));
     // Single-threaded reference output.
     let reference =
         bridge::predict_f32(&model, &padded, &[1, N_MELS, N]).expect("reference predict");
@@ -88,4 +66,5 @@ pub(super) fn deterministic() {
     eprintln!(
         "concurrent OK: {THREADS} threads x {PER_THREAD} predicts = {total} runs, all deterministic & finite"
     );
+    Ok(())
 }
