@@ -92,7 +92,8 @@ from the dependency graph. Opt features back in as needed.
 | `file-decode` | on | file transcription via `ryf` (WAVE family: PCM/IEEE, G.711, G.722, GSM 06.10, ADPCM, RF64) + `syom` (AAC/ADTS, LATM/LOAS, M4A) + `symphonia` (MP3/OGG/FLAC, generic container probe) + `unlace` (supported Matroska AAC and WebM/Matroska Opus demux) + Opura (Opus packets); off → raw-PCM streaming only |
 | `unlace` | off | historical alias enabling `file-decode`; strict WebM/Matroska Opus demuxing is now included |
 | `legacy-webm-opus` | off | explicitly build the previous Symphonia WebM/Matroska Opus route; enables `file-decode` and takes precedence over `unlace` |
-| `diarization` | on | speaker identification via polyvoice |
+| `diarization` | on | includes `diarization-runtime` and Tract for the historical `SpeakerEncoder` file constructor |
+| `diarization-runtime` | via `diarization` | speaker identification through the engine’s CPU ONNX Runtime pool and polyvoice clustering |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
 | `ort-load-dynamic` | off | link a system/vendored onnxruntime instead of the build-time download |
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |
