@@ -146,7 +146,7 @@ impl V4Engine {
             target_env = "gnu"
         )))]
         {
-            let _ = (pack_dir, mkl_runtime_dir, style);
+            drop((pack_dir, mkl_runtime_dir, style));
             Err(V4BindingError::UnsupportedCapability)
         }
     }
@@ -193,7 +193,7 @@ impl V4Engine {
             target_env = "gnu"
         )))]
         {
-            let _ = path;
+            let _unsupported_path = &path;
             Err(V4BindingError::UnsupportedCapability)
         }
     }

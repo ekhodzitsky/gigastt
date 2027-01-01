@@ -199,6 +199,14 @@ pub struct Stream {
     inner: Mutex<StreamInner>,
 }
 
+impl Stream {
+    fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, StreamInner>, GigasttFfiError> {
+        self.inner.lock().map_err(|_| GigasttFfiError::Inference {
+            msg: "Stream mutex poisoned".into(),
+        })
+    }
+}
+
 #[uniffi::export]
 impl Stream {
     /// Open a streaming session against `engine`.
@@ -224,15 +232,11 @@ impl Stream {
         pcm16: Vec<u8>,
         sample_rate: u32,
     ) -> Result<Vec<TranscriptSegment>, GigasttFfiError> {
-        let mut guard = self.inner.lock().expect("stream mutex poisoned");
+        let mut guard = self.lock_state()?;
         let StreamInner { state, reservation } = &mut *guard;
 
-        let mut samples: Vec<f32> = pcm16
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
-            .collect();
+        // An odd trailing byte is discarded at each UniFFI chunk boundary.
+        let mut samples = audio::parse_pcm16_with_carry(&pcm16, &mut None);
 
         if sample_rate != 16000 {
             audio::resample_with_cache(
@@ -258,9 +262,7 @@ impl Stream {
     /// Failure leaves previously returned text incomplete and requires a new stream.
     /// Successful flushes allow further chunks.
     pub fn flush(&self) -> Result<Vec<TranscriptSegment>, GigasttFfiError> {
-        let mut guard = self.inner.lock().map_err(|_| GigasttFfiError::Inference {
-            msg: "Stream mutex poisoned".into(),
-        })?;
+        let mut guard = self.lock_state()?;
         let StreamInner { state, reservation } = &mut *guard;
         let seg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.engine.inner.try_finish_stream(state, reservation)
@@ -275,6 +277,7 @@ impl Stream {
 
 #[cfg(test)]
 mod tests {
+    mod poison;
     use super::*;
     use gigastt_core::error::GigasttError as CoreError;
 
