@@ -63,10 +63,10 @@ extended-aac = ["file-decode"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura", "dep:syom", "dep:unlace"] # file transcription; raw-PCM streaming does not need it
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
-# Independent frontend selections for the verified ORT profiles. Portable
-# builds also accept an explicit MKL directory on GNU Linux x86-64.
+# Keep the 2.x feature implication for downstream users. Portable builds
+# use Rust FFT unless an MKL directory is supplied on GNU Linux x86-64.
 v4-mkl = []
-v4-portable = []
+v4-portable = ["v4-mkl"]
 candle = ["dep:candle-core", "dep:candle-nn", "dep:safetensors"]
 ane = ["dep:tar", "dep:objc2", "dep:objc2-core-ml", "dep:objc2-foundation", "dep:half"]
 # Private/unstable: exposes internal items (tokenizer module + synthetic
