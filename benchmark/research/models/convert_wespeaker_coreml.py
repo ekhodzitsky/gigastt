@@ -1,0 +1,97 @@
+"""Compile the pinned WeSpeaker ONNX to a static Core ML sidecar on macOS.
+Tested with Python 3.12, coremltools 9.0, onnx 1.24.0, numpy 2.3.5 and Xcode 26.2.
+The Float16 bridge packs 148 rounded rows followed by 148 scaled residuals.
+"""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+import coremltools as ct
+import numpy as np
+import onnx
+from coremltools.converters.mil.mil import Builder as mb, types
+
+SOURCE = "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb"
+COMPILED = {
+    "net": "b3f4b361b61f456145501f93b8b208ba58e9333188d49a0fad6d364dd29497e1",
+    "shape": "6a4665c742e99e2a1c34d4e5fcacc0a7f29037c6c3806e9cb49b73c31b1960ac",
+    "weights": "a1a55a981933de666563da2fe9792b23b538a88ff10b6541620f349fd0a6e9f9",
+}
+
+
+def checked_bytes(path, digest):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"Unexpected SHA-256 for {path}")
+    return data
+
+
+def backbone(mel, nodes, weights):
+    features = {"222": mb.expand_dims(x=mb.transpose(x=mel, perm=[0, 2, 1]), axes=[1])}
+    for node in nodes[2:87]:
+        x = features[node.input[0]]
+        if node.op_type == "Conv":
+            attrs = {a.name: onnx.helper.get_attribute_value(a) for a in node.attribute}
+            p = attrs["pads"]
+            out = mb.conv(
+                x=x, weight=weights[node.input[1]], bias=weights[node.input[2]],
+                strides=attrs["strides"], dilations=attrs["dilations"], groups=attrs["group"],
+                pad_type="custom", pad=[p[0], p[2], p[1], p[3]],
+            )
+        elif node.op_type == "Add":
+            out = mb.add(x=x, y=features[node.input[1]])
+        elif node.op_type == "Relu":
+            out = mb.relu(x=x)
+        else:
+            raise ValueError(f"Unexpected operation {node.op_type}")
+        features[node.output[0]] = out
+    return features["343"]
+
+
+def convert(source, package):
+    graph = onnx.load_from_string(checked_bytes(source, SOURCE)).graph
+    w = {t.name: onnx.numpy_helper.to_array(t).copy() for t in graph.initializer}
+
+    @mb.program(input_specs=[mb.TensorSpec(shape=(1, 296, 80), dtype=types.fp32)],
+                opset_version=ct.target.iOS14)
+    def prog(mel):
+        upper, lower = mb.split(x=mel, axis=1, num_splits=2)
+        mel = mb.add(x=upper, y=mb.mul(x=lower, y=np.float32(1 / 1024)))
+        x = backbone(mel, graph.node, w)
+        # Three downsampling stages leave 19 frames. Preserve sample variance.
+        mean = mb.reduce_mean(x=x, axes=[3], keep_dims=True)
+        sub = mb.sub(x=x, y=mean)
+        var = mb.reduce_mean(x=mb.mul(x=sub, y=sub), axes=[3], keep_dims=True)
+        var = mb.real_div(x=mb.mul(x=var, y=np.float32(19)), y=np.float32(18))
+        std = mb.sqrt(x=mb.add(x=var, y=np.float32(w["358"].item())))
+        stats = mb.concat(values=[mb.reshape(x=p, shape=[1, 2560]) for p in (mean, std)], axis=1)
+        raw = mb.linear(x=stats, weight=w["model.seg_1.weight"], bias=w["model.seg_1.bias"])
+        return mb.identity(x=raw, name="encoded")  # The pinned mean_vec is zero.
+
+    model = ct.convert(prog, source="milinternal", convert_to="neuralnetwork",
+                       minimum_deployment_target=ct.target.iOS14, skip_model_load=True)
+    model.user_defined_metadata["source_sha256"] = SOURCE
+    model.save(str(package))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("model_dir", type=Path)
+    target = parser.parse_args().model_dir.resolve(strict=True) / "wespeaker_resnet34.mlmodelc"
+    if os.path.lexists(target):
+        parser.error(f"Refusing to replace {target}")
+    with TemporaryDirectory(dir=target.parent) as tmp:
+        output = Path(tmp) / target.name
+        package = output.with_suffix(".mlpackage")
+        convert(target.with_suffix(".onnx"), package)
+        subprocess.run(["xcrun", "coremlcompiler", "compile", package, tmp], check=True)
+        for key, digest in COMPILED.items():
+            checked_bytes(output / f"model.espresso.{key}", digest)
+        output.rename(target)
+
+
+if __name__ == "__main__":
+    main()
