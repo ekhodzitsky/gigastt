@@ -16,16 +16,9 @@ fn rejects_inline_tests_but_accepts_separate_files() {
 }
 
 #[test]
-fn parses_baseline() {
-    assert_eq!(
-        baseline("file | arguments | f | 1\t5\n")["file | arguments | f | 1"],
-        5
-    );
-}
-
-#[test]
 fn baseline_debt_cannot_grow_or_become_stale() {
     let allowed = baseline("file | arguments | f | 1\t5\n");
+    assert_eq!(allowed["file | arguments | f | 1"], 5);
     assert!(changes(&allowed, &allowed).is_empty());
     assert_eq!(
         changes(&baseline("file | arguments | f | 1\t6\n"), &allowed).len(),
@@ -59,36 +52,57 @@ fn test_unsafe_allowance_rejects_replacement_and_duplication() {
 }
 
 #[test]
-fn test_crate_limit_counts_implementation_across_files() {
-    let mut sizes = BTreeMap::new();
-    for (path, lines) in [
-        ("a/src/lib.rs", 4000),
-        ("a/src/nested/mod.rs", 4000),
-        ("a/src/tests.rs", 500),
-        ("a/src/tests/helper.rs", 100),
-        ("a/tests/check.rs", 800),
-        ("b/src/lib.rs", 8_000),
-    ] {
-        count_lines(&mut sizes, path, lines);
+fn test_package_counts_all_targets_in_nearest_crate() {
+    let mut packages = Packages::from([("a".into(), 0), ("a/b".into(), 0)]);
+    let mut sizes = Findings::new();
+    let targets = [
+        "src/lib.rs",
+        "src/tests.rs",
+        "tests/x.rs",
+        "build.rs",
+        "b/src/lib.rs",
+    ];
+    for file in targets {
+        count_lines(&mut packages, &mut sizes, &format!("a/{file}"), 1_000);
     }
-    assert!(oversized(sizes.clone()).is_empty());
-    count_lines(&mut sizes, "a/src/bin/tool.rs", 1);
-    assert_eq!(oversized(sizes)["a | crate lines | - | 1"], 8_001);
+    assert_eq!(sizes["a"], 1_000);
+    assert_eq!(packages[Path::new("a/b")], 1_000);
+    assert!(oversized(packages.clone(), sizes.clone(), 40_000).is_empty());
+    count_lines(&mut packages, &mut sizes, "a/benches/check.rs", 1);
+    let debt = oversized(packages, sizes, 40_001);
+    assert_eq!(debt["a | package lines | - | 1"], 4_001);
+    assert_eq!(debt[". | repository lines | - | 1"], 40_001);
 }
 
 #[test]
-fn test_project_accepts_172000_lines() {
-    check_project_size(172_000, MAX_RUST_LINES);
-}
-
-#[test]
-#[should_panic(expected = "172001 physical lines")]
-fn test_project_rejects_172001_lines() {
-    check_project_size(172_001, MAX_RUST_LINES);
+fn test_trait_signature_includes_semicolon_and_self() {
+    let source = format!(
+        "trait T {{ async\nfn f(&self,a:u8,b:u8,c:u8,d:u8){}; }}",
+        "\n".repeat(39)
+    );
+    let debt = scan_rust("src/lib.rs", &source);
+    assert_eq!(debt["src/lib.rs | function lines | f | 1"], 41);
+    assert_eq!(debt["src/lib.rs | arguments | f | 1"], 5);
 }
 
 #[test]
 #[should_panic(expected = "maximum 160000")]
-fn test_project_rejects_regrowth_below_absolute_cap() {
+fn test_project_rejects_regrowth_above_target() {
     check_project_size(160_001, 160_000);
+}
+
+#[test]
+fn test_inactive_and_macro_lints_ignore_literals() {
+    let source =
+        r#"#[cfg(any())] fn f(){let _ = x.unwrap();let _:u8=x.r#unwrap(); panic!("expect()");}"#;
+    let debt = scan_rust("crates/a/src/lib.rs", source);
+    assert_eq!(debt.len(), 3);
+    assert_eq!(debt["crates/a/src/lib.rs | lint | discard"], 2);
+    assert_eq!(debt["crates/a/src/lib.rs | lint | unwrap"], 2);
+}
+
+#[test]
+#[should_panic(expected = "workspace must deny rust.unused_must_use")]
+fn test_rejects_weakened_lint() {
+    check_lints(&toml::from_str("[workspace.lints.rust]\nunused_must_use = 'warn'").unwrap());
 }

@@ -26,14 +26,15 @@ Compare the same workload and verify output equivalence before retaining a hint.
 - Validate external data at the boundary. Keep domain rules, orchestration,
   I/O and backend adapters separate. Preserve existing API and wire contracts.
 - Return `Result` or `Option` for expected failures. Add context at operation
-  boundaries. Keep `unwrap()` and `expect()` out of production paths. Tests may
-  use assertions, unwrap and expect.
+  boundaries. Keep `unwrap()` and `expect()` out of new code. Tests may
+  return `Result` and use assertions to verify outcomes.
 - Handle failures where they affect the outcome. If an operation is best
   effort, explain locally why ignoring its failure is safe. Scope lint
   exceptions to the smallest affected item and supply `reason = "..."`.
-  In `gigastt`, Rust rejects unused must-use results and Clippy rejects
-  unexplained `#[allow]`, `todo!()` and `unimplemented!()`. Review explicit
-  discards such as `let _ = ...` separately.
+  Each root workspace member must set `[lints]` with `workspace = true`.
+  Rust denies unused must-use values and implicit unsafe operations in unsafe
+  functions. Clippy denies unexplained allowances, `dbg!`, `todo!` and
+  `unimplemented!`. Run the source gate alongside Clippy.
 - Never add `unsafe`, including in FFI, macros, tests, benchmarks and tools.
   Keep legacy native operations isolated behind documented safe interfaces.
   Prefer a safe API or redesign the boundary when adding functionality.
@@ -53,30 +54,29 @@ Check input sizes before allocating, reuse buffers and review hot paths for
 repeated parsing or copying. Compare early and late packets in the same long
 stream when a change could make latency or memory grow with duration.
 
-## 4-40-400 and crate size
+## 4-40-400-4000-40000
 
 | Metric | Maximum for new code |
 | --- | ---: |
 | Function physical lines | 40 |
 | Arguments, including self | 4 |
 | Maintained Rust file physical lines | 400 |
-| Crate implementation lines | 8,000 |
-| All maintained Rust files combined, including tests and tools | 172,000 |
+| Physical Rust lines per Cargo package, all targets | 4,000 |
+| All maintained Rust files combined, including tests and tools | 40,000 |
 | Immediate tracked entries per `scripts/` or `benchmark/` directory | 20 |
 | Markdown document physical lines | 200 |
 
 Keep functions within four arguments including `self` and 40 physical lines.
 Keep each Rust file within 400 physical lines, including separate test files.
-Aim for 4,000–8,000 implementation lines per crate. Smaller crates are fine.
-Split by responsibility. Existing excess is recorded in the debt baseline.
+Count every physical line, including comments and blanks. Assign each Rust
+file to its nearest Cargo package. Include build scripts, tests, examples,
+benchmarks and tools. Files outside packages still count toward the total.
+Split packages at real ownership boundaries.
 
-The repository ceiling counts every physical line of maintained `.rs` files,
-including blank lines, comments, tests, examples and benchmarks. It has no
-baseline exceptions. After adoption each batch inherits the lower of 172,000
-and the physical Rust line count at its common ancestor with `origin/main`
-(or the accepted comparison base in CI). Each merged reduction lowers the next
-budget automatically. Work toward 100,000–120,000 lines by deleting redundant
-logic and consolidating equivalent implementations. Preserve test coverage,
+Existing excess is recorded in the debt baseline. While above 40,000, the
+repository must also stay at or below the count at the merge base with
+`origin/main` or the CI comparison base. A checkout without a default base
+still enforces the saved limits. Preserve test coverage,
 recognition quality, latency, throughput and memory budgets. Verify affected
 workloads against the accepted revision before retaining a reduction.
 Use meaningful Rust names and avoid opaque boolean flags. Do not create an
@@ -115,17 +115,35 @@ bash scripts/check-rust-tools.sh
 ```
 
 The architecture checker parses Rust syntax independently of inference builds
-and checks maintained Rust files, function spans, argument counts, inline
-tests and Markdown size. It totals physical Rust lines under each package's
-`src/`, including binary targets and excluding separate tests (`tests/`,
-`tests.rs`, `*_tests.rs` and `proptests.rs`). Inline tests count until moved.
-It fingerprints explicit `unsafe` constructs in maintained Rust source by
+and checks function signatures, inline tests and Markdown size. The previous
+8,000-line implementation check also
+remains active during migration so removing tests cannot mask production growth.
+Under `crates/`, it counts direct `unwrap`, `unwrap_err`, `expect`, `expect_err`,
+`panic!`, `unreachable!` and `let _ =` forms per file, including tests, macro
+bodies and inactive feature branches. This token check includes discards of
+values without a must-use annotation. It cannot infer types or inspect macro
+expansions. Reductions must lower the corresponding count.
+
+Run `cargo clippy-production` for all workspace libraries, binaries and build
+scripts with default features. It denies unwrap, expect, panic and unreachable
+calls, wildcard discards of must-use values and undocumented unsafe blocks.
+Document native memory ownership and layout requirements at each operation.
+The checked tensor constructor retains its documented assertion on invalid
+shapes. Both the local batch and CI require the production check alongside
+the all-target workspace check.
+
+Use `cargo clippy-strict` to audit the full target policy with compiler type
+information. It reports existing violations as errors, including tests and
+native boundaries. The normal workspace Clippy gate and source checks must
+pass throughout migration. Keep new workspace packages under `crates/`.
+
+The source gate fingerprints explicit `unsafe` constructs in maintained Rust source by
 file, token content and occurrence count, before macro expansion. Never add
 an unsafe allowance. Remove entries as legacy constructs disappear.
-Existing violations are
-recorded in scripts/maintenance/rust-policy/baseline.tsv: they may remain or shrink, not
-grow. Reduced or resolved violations require reducing or removing baseline rows;
-do not regenerate the baseline to make a
+Existing violations appear in `scripts/maintenance/rust-policy/baseline.tsv`.
+They may remain or shrink and must never
+grow. Reduce or remove the corresponding baseline rows when fixing violations.
+Do not regenerate the baseline to make a
 change pass. Existing ABI exceptions require explicit review. The checker
 enforces the stricter size limits without weakening existing workspace
 Clippy warnings; the policy tool itself also uses the strict Clippy thresholds.

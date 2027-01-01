@@ -80,8 +80,8 @@ when editing documentation. The drift gate includes crate/SDK/benchmark READMEs.
 
 - **Rust style and size.** Apply [Rust development rules](../docs/rust-development.md)
   to new and changed code. The architecture check prevents new or growing
-  violations. Existing debt can only shrink. Apply 4-40-400 and target 4,000–8,000
-  implementation lines per crate. Smaller crates are fine.
+  violations. Apply 4-40-400-4000-40000, including tests and all targets.
+  Existing debt can only shrink. Inherit the root workspace lints in every member.
 - **Single responsibility and SOLID.** Give modules one clear responsibility
   and narrow contracts. Keep domain logic independent of HTTP, CLI, filesystem
   and inference backend details where possible. Direct dependencies toward

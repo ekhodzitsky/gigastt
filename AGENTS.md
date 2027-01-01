@@ -62,6 +62,7 @@ cargo fmt --all --check
 bash scripts/check-rust-tools.sh
 cargo test --workspace --lib --bins
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy-production
 cargo run --quiet --locked --manifest-path scripts/maintenance/docs-tools/Cargo.toml --
 cargo run --quiet --locked --manifest-path scripts/ci/publication-tools/Cargo.toml --bin check-publication --
 ```
@@ -109,11 +110,13 @@ Generated files stay local. Graphify is optional and runs outside CI.
 - Write efficient Rust that a Python or JavaScript developer can follow.
   Add complexity only for correctness or a measured benefit. No new `unsafe`,
   including tests, macros and FFI. Reduce existing debt when possible.
-- Apply 4-40-400 to Rust code. At most four arguments including `self`,
-  40 physical lines per function and 400 per file. Target 4,000–8,000
-  implementation lines per crate. Smaller is fine. Keep tests in separate files.
-- Cap the repository at 172,000 physical Rust lines including tests and tools.
-  Aim for 100,000–120,000 while preserving quality, coverage and performance.
+- Apply 4-40-400-4000-40000. Count self among four arguments, allow 40 lines
+  per function, 400 per file, 4,000 per Cargo package and 40,000 across the
+  repository. Count tests, build scripts, examples, benches and tools.
+  Existing excess may only shrink. Keep one package per real responsibility.
+  Keep tests in separate files.
+- Inherit workspace lints in every product manifest. The source gate limits
+  panic paths and explicit discards per file across feature combinations.
 
 - Use `anyhow` for internal errors and typed `GigasttError` at the public API.
   Convert ORT errors to `RuntimeError` at the runtime seam.
