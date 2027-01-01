@@ -140,7 +140,7 @@ struct DownloadArgs {
     model_variant: ModelVariant,
 
     /// Skip downloading the speaker diarization model
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     #[arg(long, default_value_t = false)]
     skip_diarization: bool,
 

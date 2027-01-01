@@ -2,7 +2,7 @@ mod audio;
 mod recovery;
 use super::configure::{ConfigureError, validate_configure};
 use super::*;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use super::{
     configure::initialize_stream_state,
     recovery::{reconfigure_before_audio, transfer_session_settings},
@@ -31,16 +31,16 @@ impl Signals {
     }
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 struct LoadedState(Arc<AtomicBool>);
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 impl Drop for LoadedState {
     fn drop(&mut self) {
         self.0.store(true, Ordering::Relaxed);
     }
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[tokio::test]
 async fn test_configure_initialization_cancellation_drops_detached_result() {
     for disconnect in [false, true] {
@@ -119,7 +119,7 @@ async fn test_stream_abort_sources_stop_in_flight_work() {
     }
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 async fn wait_for_drop(dropped: &AtomicBool) {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while !dropped.load(Ordering::Relaxed) {

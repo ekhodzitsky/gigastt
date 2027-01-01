@@ -169,9 +169,9 @@ pub async fn readiness(State(state): State<Arc<AppState>>) -> Response {
 /// GET /v1/models — list loaded models and capabilities.
 pub async fn models(State(state): State<Arc<AppState>>) -> Json<ModelInfo> {
     let engine = state.engine.load_full();
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     let diarization = engine.has_speaker_encoder();
-    #[cfg(not(feature = "diarization"))]
+    #[cfg(not(feature = "diarization-runtime"))]
     let diarization = false;
     let variant = engine.variant();
     Json(ModelInfo {

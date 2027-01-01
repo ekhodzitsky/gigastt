@@ -287,7 +287,7 @@ isolated_env_test!(test_cli_transcribe_diarization_default_and_explicit_flag,
                 _ => panic!("expected Transcribe"),
             }
             let result = crate::transcribe_cmd::validate_diarization_options(&matches, false);
-            if expected && !cfg!(feature = "diarization") {
+            if expected && !cfg!(feature = "diarization-runtime") {
                 assert!(matches!(
                     result,
                     Err(gigastt_core::error::GigasttError::InvalidInput { .. })

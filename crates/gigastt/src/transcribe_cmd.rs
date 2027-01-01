@@ -243,7 +243,7 @@ pub(crate) fn validate_diarization_options(
         "--diarization and --stereo-speakers are mutually exclusive"
     } else if args.get_one::<String>("codec").is_some() {
         "--diarization requires an encoded audio file without --codec"
-    } else if !cfg!(feature = "diarization") {
+    } else if !cfg!(feature = "diarization-runtime") {
         "--diarization requires a build with the diarization feature"
     } else {
         return Ok(());

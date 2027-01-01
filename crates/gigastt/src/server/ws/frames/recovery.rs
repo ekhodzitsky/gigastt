@@ -11,7 +11,7 @@ pub(super) fn transfer_session_settings(old: &mut StreamingState, fresh: &mut St
     fresh.partial = old.partial.take();
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub(super) fn reconfigure_before_audio(old: &mut StreamingState, fresh: &mut StreamingState) {
     transfer_session_settings(old, fresh);
     // Before audio the endpointer carries only settings. Never move it on panic recovery.

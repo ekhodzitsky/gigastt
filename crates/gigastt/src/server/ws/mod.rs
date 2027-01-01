@@ -245,9 +245,9 @@ struct Client<'a> {
 
 impl Client<'_> {
     fn ready(&self, engine: &gigastt_core::inference::Engine) -> ServerMessage {
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         let diarization_available = engine.has_speaker_encoder();
-        #[cfg(not(feature = "diarization"))]
+        #[cfg(not(feature = "diarization-runtime"))]
         let diarization_available = false;
 
         ServerMessage::Ready {
