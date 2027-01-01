@@ -12,11 +12,9 @@ use super::super::openai::{OpenAITranscriptionRequest, parse_openai_multipart};
 use super::error::ApiError;
 use super::export::ExportParams;
 use super::state::AppState;
-use super::stream::{
-    StreamError, decode_next, open_stream_chunks, reserve_stream, sse_data_payload,
-};
-use super::stream_watchdog::spawn_stream;
+use super::stream::{producer::Output, start_stream};
 use super::transcribe::run_file_transcription;
+pub(super) const LOG_TARGET: &str = module_path!();
 
 /// POST /v1/audio/transcriptions — OpenAI-compatible file transcription.
 ///
@@ -86,113 +84,11 @@ async fn openai_transcriptions_stream(
     state: Arc<AppState>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let limits = state.limits.load();
-    let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
-    let (chunks, upload_lifetime, mut reservation) =
-        open_stream_chunks(&state, body, reservation, &limits).await?;
-
-    // Channel of pre-rendered SSE `data:` payloads (JSON events or `[DONE]`).
-    let (tx, rx) = tokio::sync::mpsc::channel::<String>(32);
-
-    let seconds = limits.inference_timeout_secs;
-    let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
-    let response_partial = partial.clone();
-    let response_watchdog = spawn_stream(&state, seconds, tx, move |watchdog, tx| {
-        let _upload_lifetime = upload_lifetime;
-        use super::super::openai::{OpenAIStreamAssembler, sse_delta_payload, sse_done_payload};
-
-        let runtime = tokio::runtime::Handle::current();
-        let send = |payload: String| runtime.block_on(watchdog.send(tx, payload));
-
-        let mut asm = OpenAIStreamAssembler::new();
-        let report_error = |asm: &mut OpenAIStreamAssembler, code, message: &str| {
-            if !watchdog.claim_finish() {
-                return;
-            }
-            if let Some(segment) = partial.get()
-                && let Some(delta) = asm.push_segment(&segment.text, false)
-                && !send(sse_delta_payload(&delta))
-            {
-                return;
-            }
-            let error = StreamError {
-                code,
-                message: message.into(),
-            };
-            let _ = send(sse_data_payload(&Err(error)));
-        };
-
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut stream_state = engine.create_state(false);
-            stream_state.abort = Some(watchdog.abort_flag());
-            stream_state.partial = Some(partial.clone());
-            let mut chunks = chunks;
-
-            loop {
-                if watchdog.is_cancelled() {
-                    tracing::info!("OpenAI SSE transcription cancelled by shutdown");
-                    return;
-                }
-                match decode_next(&mut chunks, watchdog, "Transcription failed.", |chunk| {
-                    engine.process_chunk(chunk, &mut stream_state, &mut reservation)
-                }) {
-                    Ok(None) => break,
-                    Err((code, message)) => {
-                        report_error(&mut asm, code, message);
-                        return;
-                    }
-                    Ok(Some(segs)) => {
-                        for seg in segs {
-                            if let Some(delta) = asm.push_segment(&seg.text, seg.is_final)
-                                && !send(sse_delta_payload(&delta))
-                            {
-                                return; // client gone
-                            }
-                        }
-                    }
-                }
-            }
-
-            match engine.try_finish_stream(&mut stream_state, &mut reservation) {
-                Ok(Some(segment)) => {
-                    if !watchdog.claim_finish() {
-                        return;
-                    }
-                    if let Some(delta) = asm.push_segment(&segment.text, segment.is_final)
-                        && !send(sse_delta_payload(&delta))
-                    {
-                        return;
-                    }
-                }
-                Ok(None) => {
-                    if !watchdog.claim_finish() {
-                        return;
-                    }
-                }
-                Err(error) => {
-                    tracing::error!("Final OpenAI SSE decode failed: {error:#}");
-                    report_error(&mut asm, error.code(), "Failed to finish transcription.");
-                    return;
-                }
-            }
-
-            if send(sse_done_payload(asm.text())) {
-                let _ = send("[DONE]".into());
-            }
-        }));
-
-        if result.is_err() {
-            tracing::error!("Panic in OpenAI SSE inference task — triplet recovered");
-            report_error(
-                &mut asm,
-                "inference_panic",
-                "Inference failed unexpectedly.",
-            );
-        }
-        // reservation dropped → pool
-    });
-
-    let stream = response_watchdog
+    let (watchdog, rx, response_partial) = start_stream(&state, body, 32, |send| {
+        Output::OpenAi(super::super::openai::OpenAIStreamAssembler::new(), send)
+    })
+    .await?;
+    let stream = watchdog
         .response(rx, move || {
             let mut error = serde_json::json!({
                 "type": "error", "code": "inference_timeout",

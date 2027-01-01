@@ -7,8 +7,8 @@ use axum::extract::State;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
-use gigastt_core::inference::{Engine, SessionTriplet};
 use gigastt_core::protocol::{ClientMessage, ServerMessage};
+use incoming::AdmittedSession;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -16,10 +16,7 @@ mod frames;
 mod incoming;
 #[cfg(v4_inference)]
 pub(super) mod native_v4;
-use frames::{
-    FrameOutcome, flush_and_final, handle_binary_frame, handle_configure_message,
-    handle_stop_message, send_server_message,
-};
+use frames::{FrameOutcome, frame_error, send_server_message};
 
 /// Ping during silence so proxies keep the connection alive.
 const WS_PING_INTERVAL_SECS: u64 = 30;
@@ -49,6 +46,14 @@ fn session_deadline(max_session_secs: u64) -> tokio::time::Instant {
 /// Borrow a diagnostic preview without exceeding the byte limit.
 fn diagnostic_prefix(text: &str, max_bytes: usize) -> &str {
     &text[..text.floor_char_boundary(max_bytes)]
+}
+
+fn request_id(headers: &axum::http::HeaderMap) -> String {
+    headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 fn native_protocol_requested(headers: &axum::http::HeaderMap) -> bool {
@@ -86,11 +91,7 @@ pub(crate) async fn ws_handler(
             "Server shutting down",
         );
     }
-    let request_id = headers
-        .get("x-request-id")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown")
-        .to_string();
+    let request_id = request_id(&headers);
 
     let max_bytes = state.limits.load().ws_frame_max_bytes;
     ws.max_message_size(max_bytes)
@@ -104,85 +105,41 @@ pub(crate) async fn ws_handler(
         })
 }
 
-/// A session keeps the engine whose pool provided its slot, even across reloads.
-struct AdmittedSession {
-    engine: Arc<Engine>,
-    reservation: gigastt_core::inference::OwnedReservation<SessionTriplet>,
-}
-
-impl AdmittedSession {
-    async fn reserve(engine: Arc<Engine>) -> Result<Self> {
-        let reservation = super::checkout::reserve(&engine.pool).await?;
-        Ok(Self {
-            engine,
-            reservation,
-        })
+fn checkout_error(state: &http::AppState, peer: SocketAddr, timed_out: bool) -> ServerMessage {
+    if timed_out {
+        tracing::warn!("WebSocket pool checkout timeout for {peer}");
+        if let Some(reg) = &state.metrics_registry {
+            reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
+        }
+        ServerMessage::Error {
+            message: "Server busy, try again later".into(),
+            code: "timeout".into(),
+            retry_after_ms: Some(pool_retry_after_ms(&state.limits.load())),
+        }
+    } else {
+        frame_error("pool_closed", "Server is shutting down")
     }
 }
 
 async fn handle_ws(
-    mut socket: WebSocket,
+    socket: WebSocket,
     peer: SocketAddr,
     state: Arc<http::AppState>,
     max_bytes: usize,
 ) {
     let _ws_guard = super::metrics::WsMetricsGuard::new(state.metrics_registry.clone());
-    let checkout_start = std::time::Instant::now();
-    let mut early = Vec::new();
-    let timeout = std::time::Duration::from_secs(state.limits.load().pool_checkout_timeout_secs);
-    let reserve = AdmittedSession::reserve(state.engine.load_full());
-    let checkout = tokio::select! {
-        biased;
-        _ = state.shutdown.cancelled() => {
-            close_socket(&mut socket.split().0, 1001, "server shutdown").await;
-            return;
-        }
-        result = tokio::time::timeout(timeout, reserve) => result,
-        _ = incoming::before_ready(&mut socket, &mut early, max_bytes) => {
-            // Best-effort flush of the automatic Close reply after dropping checkout.
-            let _ = futures_util::FutureExt::now_or_never(socket.flush());
-            return;
-        }
-    };
-    if let (Some(reg), Ok(Ok(_)) | Err(_)) = (&state.metrics_registry, &checkout) {
-        let elapsed = checkout_start.elapsed().as_secs_f64();
-        reg.histogram_record("gigastt_pool_checkout_duration_seconds", &[], elapsed);
-    }
-    let admitted = match checkout {
-        Ok(Ok(guard)) => guard,
-        failure => {
-            let error = if failure.is_err() {
-                tracing::warn!("WebSocket pool checkout timeout for {peer}");
-                if let Some(reg) = &state.metrics_registry {
-                    reg.counter_inc("gigastt_pool_timeouts_total", &[], 1);
-                }
-                ServerMessage::Error {
-                    message: "Server busy, try again later".into(),
-                    code: "timeout".into(),
-                    retry_after_ms: Some(pool_retry_after_ms(&state.limits.load())),
-                }
-            } else {
-                ServerMessage::Error {
-                    message: "Server is shutting down".into(),
-                    code: "pool_closed".into(),
-                    retry_after_ms: None,
-                }
-            };
-            let _ = send_server_message(&mut socket.split().0, &error).await;
-            return;
-        }
+    let Some(connection) = incoming::admit(socket, peer, &state, max_bytes).await else {
+        return;
     };
     let limits = state.limits.load();
     let deadline = session_deadline(limits.max_session_secs);
-    let session = handle_ws_inner(
-        (socket, early),
+    let client = Client {
         peer,
-        admitted,
-        &limits,
-        &state.shutdown,
-        state.metrics_registry.as_ref(),
+        limits: &limits,
+        state: &state,
         deadline,
-    );
+    };
+    let session = client.run(connection);
     if let Err(e) = drain_session(session, &state.shutdown, deadline).await {
         tracing::error!("WebSocket error from {peer}: {e}");
     }
@@ -213,9 +170,14 @@ fn close_frame(code: u16, reason: &'static str) -> WsMessage {
     }))
 }
 
+// A terminal error must never prevent Close or mask an earlier failure.
+async fn notify_terminal(sink: &mut frames::WsSink, error: ServerMessage) {
+    drop(send_server_message(sink, &error).await);
+}
+
 // The peer may already be gone. Close must not mask a failed final write.
 async fn close_socket(sink: &mut frames::WsSink, code: u16, reason: &'static str) {
-    let _ = sink.send(close_frame(code, reason)).await;
+    drop(sink.send(close_frame(code, reason)).await);
 }
 
 // A ping cancels this wait. Only an inbound frame starts a fresh idle period.
@@ -231,12 +193,8 @@ async fn receive_frame<T>(
 }
 
 async fn close_idle(sink: &mut frames::WsSink) {
-    let error = ServerMessage::Error {
-        message: "Idle timeout".into(),
-        code: "idle_timeout".into(),
-        retry_after_ms: None,
-    };
-    let _ = send_server_message(sink, &error).await;
+    let error = frame_error("idle_timeout", "Idle timeout");
+    notify_terminal(sink, error).await;
     close_socket(sink, 1001, "idle timeout").await;
 }
 
@@ -270,141 +228,161 @@ fn session_end(shutdown: bool, deadline: tokio::time::Instant) -> Option<Session
 }
 
 async fn close_expired(sink: &mut frames::WsSink) {
-    let error = ServerMessage::Error {
-        message: "Maximum session duration exceeded".into(),
-        code: "max_session_duration_exceeded".into(),
-        retry_after_ms: None,
-    };
-    let _ = send_server_message(sink, &error).await;
+    let error = frame_error(
+        "max_session_duration_exceeded",
+        "Maximum session duration exceeded",
+    );
+    notify_terminal(sink, error).await;
     close_socket(sink, 1008, "max session duration").await;
 }
 
-/// Runs the WebSocket session loop. The reservation is consumed and returned
-/// to the pool automatically when the function returns (or on panic unwind).
-async fn handle_ws_inner(
-    (socket, early): (WebSocket, Vec<WsMessage>),
+struct Client<'a> {
     peer: SocketAddr,
-    admitted: AdmittedSession,
-    limits: &RuntimeLimits,
-    shutdown: &tokio_util::sync::CancellationToken,
-    metrics: Option<&Arc<super::metrics::MetricsRegistry>>,
-    session_deadline: tokio::time::Instant,
-) -> Result<()> {
-    let engine = &admitted.engine;
-    let (mut sink, source) = socket.split();
-    let source = futures_util::stream::iter(early.into_iter().map(Ok)).chain(source);
-    let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _abort_guard = super::transcription_control::AbortOnDrop(abort.clone());
-    let mut incoming = incoming::Incoming::new(source, abort.clone());
-    let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
-    tracing::info!("Client connected: {peer}");
+    state: &'a http::AppState,
+    limits: &'a RuntimeLimits,
+    deadline: tokio::time::Instant,
+}
 
-    #[cfg(feature = "diarization")]
-    let diarization_available = engine.has_speaker_encoder();
-    #[cfg(not(feature = "diarization"))]
-    let diarization_available = false;
+impl Client<'_> {
+    fn ready(&self, engine: &gigastt_core::inference::Engine) -> ServerMessage {
+        #[cfg(feature = "diarization")]
+        let diarization_available = engine.has_speaker_encoder();
+        #[cfg(not(feature = "diarization"))]
+        let diarization_available = false;
 
-    let ready = ServerMessage::Ready {
-        model: engine.variant().model_id().into(),
-        sample_rate: DEFAULT_SAMPLE_RATE,
-        version: gigastt_core::protocol::PROTOCOL_VERSION.into(),
-        supported_rates: SUPPORTED_RATES.to_vec(),
-        diarization: diarization_available,
-        min_protocol_version: Some(gigastt_core::protocol::MIN_PROTOCOL_VERSION.into()),
-        max_session_secs: limits.max_session_secs,
-        idle_timeout_secs: limits.idle_timeout_secs,
-    };
-    send_server_message(&mut sink, &ready).await?;
-
-    let control = frames::StreamControl {
-        abort: &abort,
-        partial: &partial,
-        shutdown,
-        disconnected: &incoming.closed,
-        timeout_secs: limits.inference_timeout_secs,
-        deadline: session_deadline,
-    };
-    let mut session = frames::Session::new(admitted, control, peer);
-    let mut last_frame = tokio::time::Instant::now();
-    let idle_timeout = std::time::Duration::from_secs(limits.idle_timeout_secs);
-    let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
-    let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
-    ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut unanswered_pings: u32 = 0;
-
-    let result: Result<()> = loop {
-        // Check shutdown and the cap even when frames are continuously ready.
-        if let Some(end) = session_end(shutdown.is_cancelled(), session_deadline) {
-            if let SessionEnd::Expired = end {
-                tracing::warn!(%peer, max_session_secs = limits.max_session_secs, "Session cap reached — closing WS");
-            } else {
-                tracing::info!(%peer, "Shutdown signalled — flushing WS session");
-            }
-            // Both endings attempt Close even if Final failed.
-            let final_result = flush_and_final(&mut sink, &mut session).await;
-            match end {
-                SessionEnd::Shutdown => close_socket(&mut sink, 1001, "server shutdown").await,
-                SessionEnd::Expired => close_expired(&mut sink).await,
-            }
-            break final_result;
+        ServerMessage::Ready {
+            model: engine.variant().model_id().into(),
+            sample_rate: DEFAULT_SAMPLE_RATE,
+            version: gigastt_core::protocol::PROTOCOL_VERSION.into(),
+            supported_rates: SUPPORTED_RATES.to_vec(),
+            diarization: diarization_available,
+            min_protocol_version: Some(gigastt_core::protocol::MIN_PROTOCOL_VERSION.into()),
+            max_session_secs: self.limits.max_session_secs,
+            idle_timeout_secs: self.limits.idle_timeout_secs,
         }
+    }
 
-        tokio::select! {
-            biased;
+    async fn run(
+        &self,
+        (socket, early, admitted): (WebSocket, Vec<WsMessage>, AdmittedSession),
+    ) -> Result<()> {
+        let peer = self.peer;
+        let (mut sink, source) = socket.split();
+        let source = futures_util::stream::iter(early.into_iter().map(Ok)).chain(source);
+        let abort = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _abort_guard = super::transcription_control::AbortOnDrop(abort.clone());
+        let mut incoming = incoming::Incoming::new(source, abort.clone());
+        let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
+        tracing::info!("Client connected: {peer}");
 
-            // Re-enter the checks above so shutdown always has priority.
-            _ = shutdown.cancelled() => continue,
-            _ = tokio::time::sleep_until(session_deadline) => continue,
+        send_server_message(&mut sink, &self.ready(&admitted.engine)).await?;
+        let control = frames::StreamControl {
+            abort: &abort,
+            partial: &partial,
+            shutdown: &self.state.shutdown,
+            disconnected: &incoming.closed,
+            timeout_secs: self.limits.inference_timeout_secs,
+            deadline: self.deadline,
+        };
+        let mut session = frames::Session::new(admitted, control, peer);
+        let result = self
+            .receive(&mut sink, &mut session, &mut incoming.rx)
+            .await;
+        tracing::info!("Client disconnected: {peer}");
+        result
+    }
 
-            _ = ping_interval.tick() => {
-                if let FrameOutcome::Break = keepalive_tick(&mut sink, peer, &mut unanswered_pings).await {
-                    break Ok(());
-                }
-                continue;
+    async fn receive(
+        &self,
+        sink: &mut frames::WsSink,
+        session: &mut frames::Session<'_>,
+        rx: &mut tokio::sync::mpsc::Receiver<Result<WsMessage, axum::Error>>,
+    ) -> Result<()> {
+        let peer = self.peer;
+        let mut last_frame = tokio::time::Instant::now();
+        let idle_timeout = std::time::Duration::from_secs(self.limits.idle_timeout_secs);
+        let ping_period = std::time::Duration::from_secs(WS_PING_INTERVAL_SECS);
+        let mut ping_interval = tokio::time::interval_at(last_frame + ping_period, ping_period);
+        ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut unanswered_pings: u32 = 0;
+        loop {
+            if let Some(end) = session_end(self.state.shutdown.is_cancelled(), self.deadline) {
+                return self.finish(sink, session, end).await;
             }
-
-            maybe_msg = receive_frame(&mut incoming.rx, &mut last_frame, idle_timeout) => {
-                let msg = match maybe_msg {
-                    Ok(Some(Ok(msg))) => msg,
-                    Ok(Some(Err(e))) => break Err(e.into()),
-                    Ok(None) => break Ok(()),
+            let outcome = tokio::select! {
+                biased;
+                _ = self.state.shutdown.cancelled() => continue,
+                _ = tokio::time::sleep_until(self.deadline) => continue,
+                _ = ping_interval.tick() => keepalive_tick(sink, peer, &mut unanswered_pings).await,
+                frame = receive_frame(rx, &mut last_frame, idle_timeout) => match frame {
+                    Ok(Some(msg)) => {
+                        unanswered_pings = 0;
+                        self.dispatch(sink, session, msg?).await?
+                    }
+                    Ok(None) => return Ok(()),
                     Err(_) => {
                         tracing::info!(%peer, ?idle_timeout, "Client idle timeout");
-                        close_idle(&mut sink).await;
-                        break Ok(());
+                        close_idle(sink).await;
+                        return Ok(());
                     }
-                };
-
-                // Any inbound frame proves the peer is alive.
-                unanswered_pings = 0;
-
-                let outcome = match msg {
-                    WsMessage::Binary(data) => handle_binary_frame(&mut sink, &mut session, data, metrics).await,
-                    WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                        Ok(ClientMessage::Stop) => handle_stop_message(&mut sink, &mut session).await,
-                        Ok(message) => handle_configure_message(&mut sink, &mut session, message).await,
-                        Err(_) => if let Some(error) = frames::malformed_configure(&text) {
-                            send_server_message(&mut sink, &error).await.map(|_| FrameOutcome::Continue)
-                        } else {
-                            tracing::debug!(%peer, preview = diagnostic_prefix(&text, 100), "Unrecognized text message");
-                            Ok(FrameOutcome::Continue)
-                        },
-                    },
-                    WsMessage::Close(_) => Ok(FrameOutcome::Break),
-                    _ => Ok(FrameOutcome::Continue), // ignore ping/pong
-                };
-
-                match outcome {
-                    Ok(FrameOutcome::Continue) => continue,
-                    Ok(FrameOutcome::Break) => break Ok(()),
-                    Err(e) => break Err(e),
                 }
+            };
+            if let FrameOutcome::Break = outcome {
+                return Ok(());
             }
         }
-    };
+    }
 
-    tracing::info!("Client disconnected: {peer}");
-    result
+    async fn finish(
+        &self,
+        sink: &mut frames::WsSink,
+        session: &mut frames::Session<'_>,
+        end: SessionEnd,
+    ) -> Result<()> {
+        let peer = self.peer;
+        if let SessionEnd::Expired = end {
+            tracing::warn!(%peer, max_session_secs = self.limits.max_session_secs, "Session cap reached — closing WS");
+        } else {
+            tracing::info!(%peer, "Shutdown signalled — flushing WS session");
+        }
+        // Both endings attempt Close even if Final failed.
+        let final_result = session.flush_and_final(sink).await;
+        match end {
+            SessionEnd::Shutdown => close_socket(sink, 1001, "server shutdown").await,
+            SessionEnd::Expired => close_expired(sink).await,
+        }
+        final_result
+    }
+
+    async fn dispatch(
+        &self,
+        sink: &mut frames::WsSink,
+        session: &mut frames::Session<'_>,
+        msg: WsMessage,
+    ) -> Result<FrameOutcome> {
+        let peer = self.peer;
+        match msg {
+            WsMessage::Binary(data) => {
+                session
+                    .binary(sink, data, self.state.metrics_registry.as_ref())
+                    .await
+            }
+            WsMessage::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
+                Ok(ClientMessage::Stop) => session.stop(sink).await,
+                Ok(message) => session.configure(sink, message).await,
+                Err(_) => {
+                    if let Some(error) = frames::malformed_configure(&text) {
+                        send_server_message(sink, &error).await?;
+                    } else {
+                        tracing::debug!(%peer, preview = diagnostic_prefix(&text, 100), "Unrecognized text message");
+                    }
+                    Ok(FrameOutcome::Continue)
+                }
+            },
+            WsMessage::Close(_) => Ok(FrameOutcome::Break),
+            _ => Ok(FrameOutcome::Continue), // ignore ping/pong
+        }
+    }
 }
 
 #[cfg(test)]

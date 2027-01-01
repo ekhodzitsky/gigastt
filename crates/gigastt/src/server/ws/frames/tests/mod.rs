@@ -1,6 +1,12 @@
 mod audio;
 mod recovery;
+use super::configure::{ConfigureError, validate_configure};
 use super::*;
+#[cfg(feature = "diarization")]
+use super::{
+    configure::initialize_stream_state,
+    recovery::{reconfigure_before_audio, transfer_session_settings},
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio_util::sync::CancellationToken;
 

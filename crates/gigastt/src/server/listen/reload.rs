@@ -1,28 +1,64 @@
-//! Hot configuration reload and rate limiter maintenance for a running listener.
-
+//! Initial settings and the policies retained across engine and SIGHUP reloads.
 use super::super::{
     RuntimeLimits, ServerConfig, config::LimitOverrides, http::AppState, rate_limit::RateLimiter,
 };
+use super::{Engine, ServerStartup, http};
+use anyhow::{Context, Result};
 use arc_swap::ArcSwapOption;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+
+pub(super) struct ConfiguredServer {
+    pub config: ServerConfig,
+    pub startup: ServerStartup,
+}
+
+impl ServerStartup {
+    pub(super) fn configure(self, mut config: ServerConfig) -> Result<ConfiguredServer> {
+        self.overrides.apply(&mut config.limits);
+        config.limits.validate_rate_limit()?;
+        anyhow::ensure!(
+            !self.jobs_file_zero_context || config.limits.jobs_enabled,
+            "--jobs-file-zero-context requires --enable-jobs"
+        );
+        Ok(ConfiguredServer {
+            config,
+            startup: self,
+        })
+    }
+}
+
+pub(super) fn check_job_context(engine: Engine) -> Result<Engine> {
+    engine
+        .validate_file_zero_context()
+        .context("--jobs-file-zero-context")?;
+    Ok(engine)
+}
+
+pub(super) fn checked_builder(
+    builder: Option<http::EngineBuilder>,
+    enabled: bool,
+) -> Option<http::EngineBuilder> {
+    let build = builder?;
+    if !enabled {
+        return Some(build);
+    }
+    Some(Arc::new(move || check_job_context(build()?)))
+}
 
 type LiveLimiter = Arc<ArcSwapOption<RateLimiter>>;
 
 pub(super) fn start(
     config: &ServerConfig,
     state: &AppState,
-    overrides: LimitOverrides,
+    _overrides: LimitOverrides,
 ) -> Option<LiveLimiter> {
     // A reloadable listener needs the layer even when its initial limit is zero.
     let initial = configured_limiter(&config.limits);
     let limiter = (initial.is_some() || (cfg!(unix) && config.config_path.is_some()))
         .then(|| Arc::new(ArcSwapOption::from(initial)));
-    #[cfg(not(unix))]
-    let _ = overrides;
     #[cfg(unix)]
     tokio::spawn(watch_config(
-        config.config_path.clone().map(|path| (path, overrides)),
+        config.config_path.clone().map(|path| (path, _overrides)),
         state.limits.clone(),
         limiter.clone(),
         state.shutdown.clone(),
@@ -67,13 +103,11 @@ async fn read_limits(
     active: Arc<RuntimeLimits>,
     overrides: LimitOverrides,
 ) -> anyhow::Result<RuntimeLimits> {
-    use anyhow::Context;
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().spawn(move || {
         // Shutdown may drop the receiver. The reader never owns live server state.
-        let _ = tx.send(super::super::config::load_reload_config(
-            &path, &active, overrides,
-        ));
+        let loaded = super::super::config::load_reload_config(&path, &active, overrides);
+        drop(tx.send(loaded));
     })?;
     rx.await.context("configuration reader stopped")?
 }

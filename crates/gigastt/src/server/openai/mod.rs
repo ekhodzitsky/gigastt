@@ -315,7 +315,7 @@ async fn discard_tail(multipart: &mut Multipart) {
             }
         }
     };
-    let _ = timeout_at(deadline, drain).await;
+    timeout_at(deadline, drain).await.unwrap_or_default();
 }
 
 #[cfg(test)]
