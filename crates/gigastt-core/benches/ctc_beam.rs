@@ -6,48 +6,11 @@ use gigastt_core::inference::{
 };
 use gigastt_core::runtime_api::{Shape, Tensor, TensorData, TensorDataView, cpu_factory};
 use serde_json::json;
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-struct CountingAllocator;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-fn add(size: usize) {
-    ALLOCS.fetch_add(1, Relaxed);
-    BYTES.fetch_add(size, Relaxed);
-    PEAK.fetch_max(LIVE.fetch_add(size, Relaxed) + size, Relaxed);
-}
-// SAFETY: forward each allocation unchanged to System; only inspect its size.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Relaxed) {
-            add(layout.size());
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ENABLED.load(Relaxed) {
-            LIVE.fetch_sub(layout.size(), Relaxed);
-        }
-        unsafe { System.dealloc(ptr, layout) };
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, size) };
-        if !next.is_null() && ENABLED.load(Relaxed) {
-            LIVE.fetch_sub(layout.size(), Relaxed);
-            add(size);
-        }
-        next
-    }
-}
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+#[path = "support/peak_allocations.rs"]
+mod peak_allocations;
 
 fn main() -> anyhow::Result<()> {
     let Some(output) = std::env::var_os("GIGASTT_CTC_BENCH_OUTPUT") else {
@@ -208,16 +171,8 @@ fn main() -> anyhow::Result<()> {
                     "glossary phrases were dropped"
                 );
                 let (expected, stats) = probe.profile(&logits, frames);
-                ALLOCS.store(0, Relaxed);
-                BYTES.store(0, Relaxed);
-                LIVE.store(0, Relaxed);
-                PEAK.store(0, Relaxed);
-                ENABLED.store(true, Relaxed);
-                let counted = probe.decode(&logits, frames, None);
-                ENABLED.store(false, Relaxed);
-                let allocations = ALLOCS.load(Relaxed);
-                let allocated_bytes = BYTES.load(Relaxed);
-                let peak_live_bytes = PEAK.load(Relaxed);
+                let (counted, [allocations, allocated_bytes, peak_live_bytes, _]) =
+                    peak_allocations::measure(|| probe.decode(&logits, frames, None));
                 anyhow::ensure!(counted == expected, "allocation pass changed output");
                 let allocation = json!({"allocations":allocations,"allocated_bytes":allocated_bytes,
                 "peak_live_bytes":peak_live_bytes});
