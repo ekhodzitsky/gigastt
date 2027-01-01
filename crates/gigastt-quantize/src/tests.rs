@@ -1,4 +1,5 @@
 use super::*;
+mod malformed;
 
 #[test]
 fn test_quantization_without_integer_compute_rejects_output() {
@@ -59,9 +60,7 @@ fn quantize_roundtrip_with(model: ModelProto, ops: QuantizeOps) -> crate::onnx_p
     let tmp_dir = tempfile::tempdir().unwrap();
     let input_path = tmp_dir.path().join("input.onnx");
     let output_path = tmp_dir.path().join("output.onnx");
-    let mut bytes = Vec::new();
-    model.encode(&mut bytes).unwrap();
-    std::fs::write(&input_path, &bytes).unwrap();
+    std::fs::write(&input_path, model.encode_to_vec()).unwrap();
     quantize_model_with(&input_path, &output_path, ops).unwrap();
     let out_bytes = std::fs::read(&output_path).unwrap();
     ModelProto::decode(&out_bytes[..]).unwrap().graph.unwrap()
