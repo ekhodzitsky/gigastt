@@ -207,3 +207,6 @@ required-features = ["__internals", "file-decode"]
 name = "raw_telephony"
 harness = false
 required-features = ["file-decode"]
+
+[lints]
+workspace = true

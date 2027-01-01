@@ -1,0 +1,16 @@
+[alias]
+# Full migration audit. Existing violations remain visible as errors.
+clippy-strict = [
+    "clippy", "--locked", "--workspace", "--all-targets", "--keep-going", "--",
+    "-Dwarnings", "-Funsafe_code", "-Dclippy::unwrap_used", "-Dclippy::expect_used",
+    "-Dclippy::panic", "-Dclippy::unreachable", "-Dclippy::let_underscore_must_use",
+]
+
+# Production libraries, build scripts and CLI. Test targets have separate debt.
+clippy-production = [
+    "clippy", "--locked", "--workspace", "--no-deps",
+    "--lib", "--bins", "--", "-Dwarnings", "-Dclippy::unwrap_used",
+    "-Dclippy::let_underscore_must_use",
+    "-Dclippy::undocumented_unsafe_blocks",
+    "-Dclippy::expect_used", "-Dclippy::panic", "-Dclippy::unreachable",
+]
