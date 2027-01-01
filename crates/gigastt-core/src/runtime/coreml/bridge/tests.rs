@@ -374,3 +374,21 @@ fn bridge_disk_cache_skips_recompile_and_preserves_output() {
         "the real cache dir must be untouched by this test"
     );
 }
+
+#[test]
+#[ignore = "requires the 768 bucket .mlpackage"]
+fn test_independent_models_recover_after_native_error() -> anyhow::Result<()> {
+    let pkg = package_path().ok_or_else(|| anyhow::anyhow!("missing {PACKAGE}"))?;
+    let first = compile_and_load(&pkg, true)?;
+    let second = compile_and_load(&pkg, true)?;
+    let mel = vec![0.25; INPUT_SHAPE.iter().product()];
+    let expected = predict_f32(&first, &mel, &INPUT_SHAPE)?;
+    let held = first.0.lock();
+    anyhow::ensure!(second.0.try_lock().is_some(), "shared prediction lock");
+    let wrong = [1, 64, 767];
+    assert!(predict_f32(&second, &mel[..64 * 767], &wrong).is_err());
+    anyhow::ensure!(second.0.try_lock().is_some(), "lock leaked on error");
+    assert_identical_outputs(&expected, &predict_f32(&second, &mel, &INPUT_SHAPE)?);
+    drop(held);
+    Ok(())
+}
