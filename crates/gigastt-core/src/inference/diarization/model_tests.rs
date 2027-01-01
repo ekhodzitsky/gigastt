@@ -19,7 +19,7 @@ impl CpuOracle {
     fn session(model: &Path, intra_threads: usize) -> ort::Result<Session> {
         let env = crate::runtime::ort::factory::shared_environment().unwrap();
         Session::builder(&env)?
-            // Registering the CPU allocator alone still lets ORT run nodes on CoreML.
+            // Registering CPU alone still lets ORT assign subgraphs to CoreML on macOS.
             .with_auto_device(ort::session::builder::AutoDevicePolicy::PreferCPU)?
             .with_execution_providers([ort::ep::CPU::default().build()])?
             .with_optimization_level(GraphOptimizationLevel::Level3)?
