@@ -202,41 +202,27 @@ impl<T: Send> Pool<T> {
 
 impl<T> PoolInner<T> {
     fn checkin(self: &std::sync::Arc<Self>, mut item: T) {
-        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        // Retry loop: if the waiter at the front of the queue was abandoned
-        // (its receiver was dropped because the checkout future was cancelled
-        // via timeout, select!, or abort), we must skip it and try the next
-        // one, or return the item to the pool. Without this retry a cancelled
-        // waiter permanently leaks a pool slot.
-        loop {
+        while !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             let mut waiters = self.waiters.lock();
-            if let Some(waiter) = waiters.pop_front() {
-                drop(waiters);
-                match waiter {
-                    #[cfg(feature = "async-pool")]
-                    Waiter::Async(tx) => {
-                        // Cancellation after send drops the guard in the channel.
-                        if let Err(mut guard) = tx.send(PoolGuard::new(self.clone(), item)) {
-                            // Recover iteratively even for a long queue of dead receivers.
-                            item = guard.item.take().unwrap_or_else(|| unreachable!());
-                            continue;
-                        }
-                    }
-                    Waiter::Blocking(tx) => {
-                        if let Err(std::sync::mpsc::SendError(returned_item)) = tx.send(item) {
-                            item = returned_item;
-                            continue;
-                        }
-                    }
-                }
-            } else {
-                drop(waiters);
-                let mut items = self.items.lock();
-                items.push_back(item);
-            }
-            break;
+            let Some(waiter) = waiters.pop_front() else {
+                // Registration must see either the returned item or a pending handoff.
+                self.items.lock().push_back(item);
+                return;
+            };
+            drop(waiters);
+            // Retry abandoned receivers iteratively, without dropping a populated guard.
+            item = match waiter {
+                #[cfg(feature = "async-pool")]
+                // Cancellation after send drops the guard in the channel.
+                Waiter::Async(tx) => match tx.send(PoolGuard::new(self.clone(), item)) {
+                    Ok(()) => return,
+                    Err(mut guard) => guard.item.take().unwrap_or_else(|| unreachable!()),
+                },
+                Waiter::Blocking(tx) => match tx.send(item) {
+                    Ok(()) => return,
+                    Err(error) => error.0,
+                },
+            };
         }
     }
 }
