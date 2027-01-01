@@ -106,7 +106,7 @@ syom = { version = "=0.10.3", optional = true }
 # WAVE family ingest (PCM/IEEE, G.711, G.722, GSM 06.10, MS/IMA ADPCM,
 # RF64/RIFX/Wave64). Zero default-feature deps; default features are
 # `adpcm` + `simd`.
-ryf = { version = "0.7", optional = true }
+ryf = { version = "0.7.4", optional = true }
 # Pure-Rust Opus packet decoder. Symphonia demuxes the containers but
 # does not provide an Opus decoder.
 opura = { version = "=0.2.14", optional = true }
