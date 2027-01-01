@@ -117,32 +117,32 @@ fn test_v4_padded_physical_clamp_and_valid_only_scan() {
 }
 
 #[test]
-fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() {
-    let grid = V4FrameGrid::new(960, 641).unwrap();
-    assert!(
-        mock::encoded(
-            vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
-            &grid
-        )
-        .is_err()
-    );
-    assert!(
-        mock::encoded(
-            vec![f32s(&[1, 768, 2], vec![0.; 1536]), i64s(&[1], vec![2])],
-            &grid
-        )
-        .is_err()
-    );
-    assert!(
-        mock::encoded(
-            vec![
-                f32s(&[1, 768, 2], vec![f32::NAN; 1536]),
-                i64s(&[1], vec![1])
-            ],
-            &grid
-        )
-        .is_err()
-    );
+fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() -> anyhow::Result<()> {
+    let grid = V4FrameGrid::new(960, 641)?;
+    let scores = || f32s(&[1, 768, 2], vec![0.; 1536]);
+    let length = |n| i64s(&[1], vec![n]);
+    let rejects = |x, n| mock::encoded(vec![x, n], &grid).is_err();
+    assert!(rejects(f32s(&[1, 768, 1], vec![0.; 768]), length(1)));
+    assert!(rejects(f32s(&[1, 768, 2], vec![f32::NAN; 1536]), length(1)));
+    assert!(rejects(f32s(&[1, 1024, 2], vec![0.; 2048]), length(1)));
+    assert!(rejects(i64s(&[1, 768, 2], vec![0; 1536]), length(1)));
+    assert!(rejects(scores(), f32s(&[1], vec![1.])));
+    assert!(rejects(scores(), i64s(&[1, 1], vec![1])));
+    for n in [-1, 0, 2, 3] {
+        assert!(rejects(scores(), length(n)));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_ctc_invalid_emission_keeps_carry_for_retry() {
+    let mut previous = Some(1);
+    for score in [0.1, f32::INFINITY, f32::NAN] {
+        assert!(ctc::collapse_frame(&[score, -1., -2.], 0, &mut previous, 7).is_err());
+        assert_eq!(previous, Some(1));
+    }
+    let token = ctc::collapse_frame(&[-0.5, -1., -2.], 0, &mut previous, 7);
+    assert!(matches!(token, Ok(Some(t)) if (t.id, t.frame) == (0, 7)));
 }
 
 #[test]
