@@ -1,6 +1,5 @@
 //! ANE encoder package presence and download.
 
-use anyhow::Result;
 use std::path::Path;
 
 use super::super::variant::ANE_BUCKETS;
@@ -14,7 +13,7 @@ use super::acquire_download_lock;
 #[cfg(feature = "net")]
 use super::fetch::{staging_suffix, stream_to_partial_then_finalize};
 #[cfg(feature = "net")]
-use anyhow::Context;
+use anyhow::{Context, Result};
 
 /// Directory name of the unpacked `.mlpackage` for a given mel bucket.
 #[cfg(feature = "ane")]
@@ -23,7 +22,7 @@ pub fn ane_package_dir_name(bucket: usize) -> String {
 }
 
 /// Filename of the published `.tar` artifact for a given mel bucket.
-#[cfg(all(feature = "net", feature = "ane"))]
+#[cfg(all(feature = "ane", any(test, feature = "net")))]
 pub(crate) fn ane_tar_name(bucket: usize) -> String {
     format!("{}.tar", ane_package_dir_name(bucket))
 }
