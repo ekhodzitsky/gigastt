@@ -9,7 +9,7 @@ const MISSING_RUNTIME: &str =
 pub(crate) async fn transcribe(
     _selection: V4Selection,
     _args: crate::TranscribeArgs,
-) -> Result<()> {
+) -> Result<gigastt_core::inference::TranscribeResult> {
     bail!(MISSING_RUNTIME)
 }
 
