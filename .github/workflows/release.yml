@@ -227,11 +227,38 @@ jobs:
             test -z "$FEATURES"
             FEATURES=v4-mkl
           fi
-          if [ -n "$FEATURES" ]; then
-            cargo build --release --locked --target ${{ matrix.target }} -p gigastt --features "$FEATURES"
-          else
-            cargo build --release --locked --target ${{ matrix.target }} -p gigastt
-          fi
+          FEATURES="production${FEATURES:+,$FEATURES}"
+          args=(--locked --target "$TARGET" -p gigastt --no-default-features --features "$FEATURES")
+          cargo tree "${args[@]}" -e normal,build --prefix none --color never > release-tree.txt
+          grep -q '^polyvoice ' release-tree.txt
+          if grep '^tract-' release-tree.txt; then exit 1; fi
+          cargo build --release "${args[@]}" --message-format=json-render-diagnostics > release-build.jsonl
+          echo "RELEASE_FEATURES=$FEATURES" >> "$GITHUB_ENV"
+
+      # The signed asset set has one SBOM, for the Linux amd64 CLI and deb.
+      # Use compiled package IDs (including cached artifacts and build dependencies)
+      # to look up components. Cargo metadata alone unifies unrelated dev features.
+      - name: Generate CycloneDX SBOM
+        if: matrix.deb
+        shell: bash
+        env:
+          VERSION: ${{ needs.resolve-release.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo install --locked --version 0.5.5 cargo-cyclonedx
+          cargo cyclonedx --format json --spec-version 1.5 --manifest-path crates/gigastt/Cargo.toml \
+            --target "$TARGET" --no-default-features --features "$RELEASE_FEATURES"
+          git diff --exit-code -- Cargo.lock
+          jq -e --slurpfile build release-build.jsonl '
+            if any(.components[]; .name | startswith("tract-")) then error("Tract in SBOM") else . end
+            | ([$build[] | .package_id // empty] | unique) as $ids
+            | .metadata.component["bom-ref"] as $root
+            | INDEX(.components[]; .["bom-ref"]) as $index
+            | .components = [($ids - [$root])[] | $index[.] // error("Missing component: " + .)]
+            | select(($ids | index($root)) and any(.components[]; .name == "polyvoice"))
+            | .dependencies |= map(select(.ref as $id | $ids | index($id))
+                | .dependsOn -= (.dependsOn - $ids))
+          ' crates/gigastt/gigastt.cdx.json > "gigastt-${VERSION}.cdx.json"
 
       - name: Package tarball
         id: package
@@ -300,7 +327,7 @@ jobs:
       # the cbindgen-generated C header, for embedding gigastt on ARM servers /
       # Raspberry Pi / any C/C++/Swift host. onnxruntime is statically linked
       # into both libs, so the tarball is self-contained. Built only for the
-      # Linux targets (matrix.ffi); flows into the same SHA256SUMS / SBOM / SLSA
+      # Linux targets (matrix.ffi); flows into the same SHA256SUMS / SLSA
       # / minisign / release pipeline as the binary tarballs via the *.tar.gz
       # globs in the publish job (no publish-job change needed).
       - name: Build FFI library
@@ -469,6 +496,15 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # Checksum normalization accepts only archives and their sidecars.
+      - uses: actions/upload-artifact@v4
+        if: matrix.deb
+        with:
+          name: sbom-amd64
+          path: gigastt-${{ needs.resolve-release.outputs.version }}.cdx.json
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub release
     needs: [resolve-release, build, verify-v4-models]
@@ -541,27 +577,10 @@ jobs:
           done
           cat SHA256SUMS.txt
 
-      # CycloneDX SBOM for the published tag. Generated from the
-      # workspace Cargo.lock so consumers can audit exactly which crate
-      # versions went into the released binary. Output name matches the
-      # release tag so GitHub's asset resolver can find it verbatim.
-      - name: Install Rust toolchain for SBOM generation
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Generate CycloneDX SBOM
-        shell: bash
-        env:
-          TAG: ${{ needs.resolve-release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          cargo install --locked --version 0.5.5 cargo-cyclonedx
-          VERSION="${TAG#v}"
-          # cargo-cyclonedx writes `<crate>.cdx.json` next to Cargo.toml.
-          cargo cyclonedx --format json --spec-version 1.5 --manifest-path crates/gigastt/Cargo.toml
-          mkdir -p dist
-          # Pin the artifact name to the release tag for reproducibility.
-          cp crates/gigastt/gigastt.cdx.json "dist/gigastt-${VERSION}.cdx.json"
-          ls -la "dist/gigastt-${VERSION}.cdx.json"
+      - uses: actions/download-artifact@v8
+        with:
+          name: sbom-amd64
+          path: dist
 
       # SLSA build provenance attestation. Every artefact in
       # `dist/` gets a signed in-toto provenance statement anchored to

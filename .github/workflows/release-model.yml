@@ -31,7 +31,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build native binary and test gates
         run: |
-          cargo build --release -p gigastt --locked
+          cargo build --release -p gigastt --locked --no-default-features --features production
           cargo test --locked --manifest-path scripts/models/model-tools/Cargo.toml
           cargo test --locked --manifest-path scripts/benchmarks/quality-tools/Cargo.toml
           cargo test --locked --manifest-path scripts/runtime/check-tools/Cargo.toml
