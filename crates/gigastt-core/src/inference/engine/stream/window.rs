@@ -233,7 +233,10 @@ impl Engine {
         }
     }
 
-    #[cfg_attr(not(feature = "diarization"), allow(unused_mut))]
+    #[cfg_attr(
+        not(feature = "diarization"),
+        allow(unused_mut, reason = "Only diarization writes speaker labels")
+    )]
     fn update_live_tail(state: &mut StreamingState, mut tail: Vec<WordInfo>, decoded: usize) {
         // Only the text-equal prefix is stable across consecutive hypotheses.
         let agreed = state

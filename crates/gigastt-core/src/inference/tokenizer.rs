@@ -155,7 +155,7 @@ impl Tokenizer {
         self.tokens.len()
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "Whole-sequence decoding for tests")]
     pub fn decode(&self, ids: &[usize]) -> String {
         let mut text = String::new();
         for &id in ids {

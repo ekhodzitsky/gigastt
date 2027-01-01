@@ -76,9 +76,8 @@ impl Engine {
         &self,
         state: &StreamingState,
         num_frames: usize,
-        purpose: &'static str,
+        _purpose: &'static str,
     ) -> anyhow::Result<Option<CtcObservation>> {
-        let _ = purpose;
         let Some(sidecar) = self.speech_admission.as_ref() else {
             return Ok(None);
         };
@@ -98,9 +97,9 @@ impl Engine {
             pending_samples = state.pending_samples,
             frames = length,
             blanks,
-            purpose,
+            purpose = _purpose,
             trailing_blanks,
-            veto = purpose == "admission" && blanks == length,
+            veto = _purpose == "admission" && blanks == length,
             "speech_admission"
         );
         Ok(Some(CtcObservation {

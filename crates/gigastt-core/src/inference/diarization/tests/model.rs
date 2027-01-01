@@ -1,6 +1,6 @@
 #[test]
 #[ignore = "requires pinned WeSpeaker model; run with --release --ignored --exact"]
-#[allow(clippy::assertions_on_constants)] // Reject accidental debug invocation at runtime.
+#[allow(clippy::assertions_on_constants, reason = "Release-only probe")]
 fn test_speaker_quality_and_latency_against_cpu_oracle() {
     assert!(!cfg!(debug_assertions), "latency guard requires --release");
     for name in ["POLYVOICE_SESSION_POOL_SIZE", "POLYVOICE_INTRA_THREADS"] {
@@ -51,7 +51,7 @@ fn resource_backend(backend: &str, model: &Path) -> Box<dyn Embedder> {
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires WeSpeaker; set GIGASTT_SPEAKER_RESOURCE_BACKEND=production or legacy-tract"]
-#[allow(clippy::assertions_on_constants)]
+#[allow(clippy::assertions_on_constants, reason = "Release-only probe")]
 fn test_speaker_resource_probe() {
     assert!(!cfg!(debug_assertions), "resource probe requires --release");
     let backend = std::env::var("GIGASTT_SPEAKER_RESOURCE_BACKEND").unwrap();

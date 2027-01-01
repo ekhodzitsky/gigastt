@@ -133,14 +133,17 @@ fn load_functions(handle: usize, verified: &VerifiedRuntime) -> Result<Functions
     // exports. dlopen handles and symbol addresses remain live forever; POSIX
     // permits conversion of dlsym's result to the corresponding function pointer.
     let abi: AbiFn = unsafe { std::mem::transmute(symbol(handle, c"gigastt_v4_mkl_abi")?) };
+    // SAFETY: the pinned shim exports this exact version-query signature.
     let version: VersionFn =
         unsafe { std::mem::transmute(symbol(handle, c"gigastt_v4_mkl_version")?) };
+    // SAFETY: the pinned forward function has the checked ForwardFn ABI.
     let forward: ForwardFn =
         unsafe { std::mem::transmute(symbol(handle, c"gigastt_v4_mkl_forward")?) };
-    // SAFETY: abi has no arguments; version receives the exact writable 512-byte buffer.
+    // SAFETY: the resolved ABI query takes no arguments.
     check_abi(unsafe { abi() }, verified.profile.shim_abi)?;
     let mut buffer = [0u8; 512];
     ensure!(
+        // SAFETY: the version query receives the full writable buffer and its length.
         unsafe { version(buffer.as_mut_ptr().cast(), buffer.len()) } == 0,
         "MKL version query failed"
     );

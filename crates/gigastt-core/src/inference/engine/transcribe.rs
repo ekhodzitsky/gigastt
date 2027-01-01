@@ -152,7 +152,7 @@ impl Engine {
         if request.diarize {
             let outcome = self.label_speakers(samples, &mut words, ctl)?;
             if let Some(sink) = request.diar_sink {
-                let _ = sink.set(outcome);
+                sink.get_or_init(|| outcome);
             }
         }
         let result = self.finish_transcribe_result(words, duration_s, request.options)?;

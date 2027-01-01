@@ -194,9 +194,8 @@ pub use telephony::{
     quantize_wav_pcm16_in_place,
 };
 
-// Internals re-exported so unit tests (`use super::*`) keep resolving them.
 #[cfg(all(test, feature = "file-decode"))]
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Opus test re-export")]
 pub(crate) use opus::is_recoverable_packet_eof;
 
 /// Cooperative boundary for synchronous container work. An active codec call

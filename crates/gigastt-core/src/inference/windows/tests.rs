@@ -2,7 +2,7 @@ use super::super::{ENCODER_SUBSAMPLING, HOP_LENGTH};
 use super::*;
 
 #[test]
-#[allow(clippy::assertions_on_constants)] // intentional compile-time sanity check on the chunk constants
+#[allow(clippy::assertions_on_constants, reason = "Chunk invariants")]
 fn test_chunk_constants_sane() {
     // Window > overlap (positive stride) and threshold ≥ window so the
     // single-pass path covers everything up to one full window.

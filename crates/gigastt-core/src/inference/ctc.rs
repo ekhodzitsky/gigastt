@@ -265,17 +265,14 @@ fn merge(next: &mut Beam, labels: &[usize], from: &Hypothesis, emission: Emissio
     let slot = match next.iter_mut().find(|(l, _)| l == labels) {
         Some((_, hyp)) => hyp,
         None => {
-            next.push((
-                labels.to_vec(),
-                Hypothesis {
-                    p_blank: f32::NEG_INFINITY,
-                    p_nonblank: f32::NEG_INFINITY,
-                    tokens: from.tokens.clone(),
-                    bias: from.bias,
-                    anchor: from.anchor,
-                },
-            ));
-            &mut next.last_mut().expect("just pushed").1
+            let hyp = Hypothesis {
+                p_blank: f32::NEG_INFINITY,
+                p_nonblank: f32::NEG_INFINITY,
+                tokens: from.tokens.clone(),
+                bias: from.bias,
+                anchor: from.anchor,
+            };
+            &mut next.push_mut((labels.to_vec(), hyp)).1
         }
     };
     match emission {
