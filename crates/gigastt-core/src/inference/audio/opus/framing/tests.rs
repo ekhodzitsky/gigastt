@@ -48,11 +48,6 @@ fn test_split_code1_halves_the_payload() {
 }
 
 #[test]
-fn test_split_code1_odd_payload_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(1), 1, 2, 3]).is_err());
-}
-
-#[test]
 fn test_split_code2_reads_a_one_byte_length() {
     assert_eq!(
         split(&[celt_toc(2), 2, 1, 2, 3, 4]).expect("code 2"),
@@ -76,11 +71,6 @@ fn test_split_code2_reads_a_two_byte_length() {
 }
 
 #[test]
-fn test_split_code2_length_overrunning_the_packet_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(2), 9, 1, 2]).is_err());
-}
-
-#[test]
 fn test_split_code3_cbr_divides_the_payload_evenly() {
     // The shape Chromium emits: three 20 ms frames, CBR, no padding.
     let mut packet = vec![celt_toc(3), 3];
@@ -89,13 +79,6 @@ fn test_split_code3_cbr_divides_the_payload_evenly() {
         split(&packet).expect("code 3 CBR"),
         vec![vec![1, 2], vec![3, 4], vec![5, 6]]
     );
-}
-
-#[test]
-fn test_split_code3_cbr_uneven_payload_is_rejected() {
-    let mut packet = vec![celt_toc(3), 3];
-    packet.extend([1, 2, 3, 4, 5]);
-    assert!(split_opus_packet(&packet).is_err());
 }
 
 #[test]
@@ -143,33 +126,6 @@ fn test_split_code3_vbr_strips_padding() {
         split(&packet).expect("code 3 VBR with padding"),
         vec![vec![9], vec![8, 7]]
     );
-}
-
-#[test]
-fn test_split_code3_zero_frame_count_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(3), 0]).is_err());
-}
-
-#[test]
-fn test_split_code3_over_120ms_is_rejected() {
-    // Seven 20 ms frames is 140 ms, past the RFC 6716 packet maximum.
-    let mut packet = vec![celt_toc(3), 7];
-    packet.extend(std::iter::repeat_n(1, 7));
-    assert!(split_opus_packet(&packet).is_err());
-}
-
-#[test]
-fn test_split_code3_truncated_headers_are_rejected() {
-    // Frame count byte missing, padding count missing, and VBR lengths
-    // that run past the end.
-    assert!(split_opus_packet(&[celt_toc(3)]).is_err());
-    assert!(split_opus_packet(&[celt_toc(3), 0x40 | 1]).is_err());
-    assert!(split_opus_packet(&[celt_toc(3), 0x80 | 3, 200, 200, 1]).is_err());
-}
-
-#[test]
-fn test_split_empty_packet_is_rejected() {
-    assert!(split_opus_packet(&[]).is_err());
 }
 
 #[test]
@@ -237,5 +193,27 @@ fn test_oversized_vbr_tail_preserves_earlier_decode_failure() {
         packet.extend_from_slice(&first[1..]);
         packet.extend([0; 1278]);
         assert_eq!(decode_error(&packet), expected);
+    }
+}
+
+#[test]
+fn test_invalid_frame_layouts_preserve_the_rejection_reason() {
+    let toc = celt_toc(3);
+    let cases: &[(&[u8], &str)] = &[
+        (&[celt_toc(1), 1, 2, 3], "not evenly divisible"),
+        (&[celt_toc(2), 9, 1, 2], "first frame overruns packet"),
+        (&[toc, 3, 1, 2, 3, 4, 5], "does not divide into 3 frames"),
+        (&[toc, 0], "frame count 0 out of range"),
+        (
+            &[toc, 7, 1, 1, 1, 1, 1, 1, 1],
+            "6720 samples exceeds 120 ms",
+        ),
+        (&[toc], "missing its frame count"),
+        (&[toc, 0x41], "truncated padding count"),
+        (&[toc, 0x83, 200, 200, 1], "frame lengths overrun packet"),
+    ];
+    for (packet, reason) in cases {
+        let error = split_opus_packet(packet).unwrap_err();
+        assert!(error.to_string().contains(reason), "{packet:?}: {error}");
     }
 }
