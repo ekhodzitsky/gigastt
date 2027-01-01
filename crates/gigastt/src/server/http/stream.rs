@@ -8,13 +8,16 @@ use futures_util::StreamExt;
 use futures_util::stream::Stream;
 use gigastt_core::error::GigasttError;
 use gigastt_core::inference::audio::AudioChunks;
-use gigastt_core::inference::{CommitPolicy, Engine, OwnedReservation, SessionTriplet};
+use gigastt_core::inference::{CommitPolicy, OwnedReservation, SessionTriplet, TranscriptSnapshot};
 use std::sync::Arc;
 
 use super::error::{ApiError, api_error};
 use super::state::AppState;
 use super::stream_watchdog::{StreamWatchdog, spawn_stream};
 use super::transcribe::reserve_batch_slot;
+pub(super) mod producer;
+use producer::Output;
+const LOG_TARGET: &str = module_path!();
 
 /// Keep both file streams on the same one-second cadence at 16 kHz.
 pub(super) const STREAM_CHUNK_SAMPLES: usize = 16_000;
@@ -88,61 +91,47 @@ pub(super) fn open_stream_chunks_blocking(
     AudioChunks::from_bytes(body, STREAM_CHUNK_SAMPLES, max_audio_secs)
 }
 
-/// Validate before taking capacity and reserve before decoding compressed audio.
-/// Keep the same engine and its pool across a concurrent reload.
-pub(super) async fn reserve_stream(
-    state: &AppState,
-    body: &[u8],
-    limits: &super::super::config::RuntimeLimits,
-) -> Result<(Arc<Engine>, OwnedReservation<SessionTriplet>), ApiError> {
-    super::transcribe::validate_audio_body(body, limits)?;
-    let engine = state.engine.load_full();
-    let reservation = reserve_batch_slot(&engine, limits, state.metrics_registry.as_ref()).await?;
-    Ok((engine, reservation))
+type OpenedStream = (AudioChunks, Bytes, OwnedReservation<SessionTriplet>);
+
+fn probe_upload(
+    body: Bytes,
+    limit: Option<f64>,
+    reservation: OwnedReservation<SessionTriplet>,
+    abort: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<OpenedStream> {
+    let upload = body.clone();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let cancelled = || abort.load(std::sync::atomic::Ordering::Relaxed);
+        anyhow::ensure!(!cancelled(), GigasttError::Cancelled);
+        let chunks = open_stream_chunks_blocking(body, limit)?;
+        anyhow::ensure!(!cancelled(), GigasttError::Cancelled);
+        Ok((chunks, upload, reservation))
+    }))
+    .unwrap_or_else(|_| Err(anyhow::anyhow!("Audio decode thread panicked")))
 }
 
 /// Keep admission and upload ownership inside the tracked worker, including
 /// after a cancelled handler or probe timeout has returned its HTTP response.
-pub(super) async fn open_stream_chunks(
+async fn open_stream_chunks(
     state: &AppState,
     body: Bytes,
     reservation: OwnedReservation<SessionTriplet>,
     limits: &super::super::config::RuntimeLimits,
-) -> Result<(AudioChunks, Bytes, OwnedReservation<SessionTriplet>), ApiError> {
+) -> Result<OpenedStream, ApiError> {
     use super::super::transcription_control::{
         AbortOnDrop, WatchdogOutcome, await_transcription_watchdog,
     };
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64};
     let max_audio_secs = limits.max_audio_secs_opt();
     let abort = Arc::new(AtomicBool::new(state.shutdown.is_cancelled()));
     let _cancel_on_drop = AbortOnDrop(abort.clone());
     let worker_abort = abort.clone();
-    let handle = state.tracker.spawn_blocking(move || {
-        let upload_lifetime = body.clone();
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let check_active = || {
-                anyhow::ensure!(
-                    !worker_abort.load(Ordering::Relaxed),
-                    GigasttError::Cancelled
-                );
-                Ok(())
-            };
-            check_active()?;
-            let chunks = open_stream_chunks_blocking(body, max_audio_secs)?;
-            check_active()?;
-            Ok((chunks, upload_lifetime, reservation))
-        }))
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("Audio decode thread panicked")))
-    });
-    match await_transcription_watchdog(
-        handle,
-        &AtomicU64::new(0),
-        &abort,
-        limits.inference_timeout_secs,
-        &state.shutdown,
-    )
-    .await
-    {
+    let handle = state
+        .tracker
+        .spawn_blocking(move || probe_upload(body, max_audio_secs, reservation, &worker_abort));
+    let timeout = limits.inference_timeout_secs;
+    let progress = AtomicU64::new(0);
+    match await_transcription_watchdog(handle, &progress, &abort, timeout, &state.shutdown).await {
         WatchdogOutcome::TimedOut => {
             if let Some(metrics) = &state.metrics_registry {
                 metrics.counter_inc("gigastt_inference_timeouts_total", &[], 1);
@@ -241,110 +230,10 @@ pub async fn transcribe_stream(
     Query(query): Query<StreamQuery>,
     body: Bytes,
 ) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
-    let bad_request = StatusCode::BAD_REQUEST;
-    let policy = query.commit_policy.as_deref().unwrap_or("auto");
-    let Some(commit_policy) = CommitPolicy::parse_token(policy) else {
-        let msg = "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix";
-        return Err(api_error(bad_request, msg, "invalid_commit_policy"));
-    };
-    if query.channels.as_deref().is_some_and(|v| v != "mono") {
-        let msg =
-            "SSE supports mono only. Use /v1/transcribe?channels=split for separate speakers.";
-        return Err(api_error(bad_request, msg, "invalid_channels"));
-    }
-    let limits = state.limits.load();
-    let (engine, reservation) = reserve_stream(&state, &body, &limits).await?;
-    let (chunks, upload_lifetime, mut reservation) =
-        open_stream_chunks(&state, body, reservation, &limits).await?;
-
-    let (tx, rx) = tokio::sync::mpsc::channel(16);
-    let seconds = limits.inference_timeout_secs;
-    let partial = Arc::new(gigastt_core::inference::TranscriptSnapshot::default());
-    let response_partial = partial.clone();
-    let response_watchdog = spawn_stream(&state, seconds, tx, move |watchdog, tx| {
-        let _upload_lifetime = upload_lifetime;
-        let runtime = tokio::runtime::Handle::current();
-        let send = |item| runtime.block_on(watchdog.send(tx, item));
-        let report_error = |code, message: &str| {
-            if !watchdog.claim_finish() {
-                return;
-            }
-            if let Some(segment) = partial.get()
-                && !send(Ok(segment))
-            {
-                return;
-            }
-            let _ = send(Err(StreamError {
-                code,
-                message: message.into(),
-            }));
-        };
-        // catch_unwind ensures the triplet is returned to the pool even on panic.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut stream_state = engine.create_state(false);
-            stream_state.commit_policy = commit_policy;
-            stream_state.abort = Some(watchdog.abort_flag());
-            stream_state.partial = Some(partial.clone());
-            let mut chunks = chunks;
-
-            loop {
-                if watchdog.is_cancelled() {
-                    tracing::info!("SSE transcription cancelled by shutdown");
-                    if !watchdog.claim_finish() {
-                        return;
-                    }
-                    let segment = engine.flush_truncated(&mut stream_state);
-                    let _ = send(Ok(segment));
-                    return;
-                }
-                match decode_next(
-                    &mut chunks,
-                    watchdog,
-                    "Transcription failed. Please check audio format.",
-                    |chunk| engine.process_chunk(chunk, &mut stream_state, &mut reservation),
-                ) {
-                    Ok(None) => break,
-                    Err((code, message)) => {
-                        report_error(code, message);
-                        return;
-                    }
-                    Ok(Some(segs)) => {
-                        for seg in segs {
-                            if !send(Ok(seg)) {
-                                // Reader disconnected, stalled, or shutdown interrupted the send.
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Final decode of the sub-stride remainder, then flush. Terminal
-            // delivery follows the same bounded wait as ordinary segments.
-            match engine.try_finish_stream(&mut stream_state, &mut reservation) {
-                Ok(Some(segment)) => {
-                    if !watchdog.claim_finish() {
-                        return;
-                    }
-                    let _ = send(Ok(segment));
-                }
-                Ok(None) => {
-                    let _ = watchdog.claim_finish();
-                }
-                Err(error) => {
-                    tracing::error!("Final SSE decode failed: {error:#}");
-                    report_error(error.code(), "Failed to finish transcription.");
-                }
-            }
-        }));
-
-        if result.is_err() {
-            tracing::error!("Panic in SSE inference task — triplet recovered");
-            report_error("inference_panic", "Inference failed unexpectedly.");
-        }
-    });
-
-    let stream = response_watchdog
+    let policy = query.policy()?;
+    let (watchdog, rx, response_partial) =
+        start_stream(&state, body, 16, move |send| Output::Native(policy, send)).await?;
+    let stream = watchdog
         .response(rx, move || {
             let mut items = Vec::new();
             if let Some(mut segment) = response_partial.get() {
@@ -391,4 +280,58 @@ pub(super) fn map_stream_open_error(e: anyhow::Error) -> ApiError {
             )
         }
     }
+}
+impl StreamQuery {
+    fn policy(&self) -> Result<CommitPolicy, ApiError> {
+        let bad_request = StatusCode::BAD_REQUEST;
+        let policy = self.commit_policy.as_deref().unwrap_or("auto");
+        let Some(commit_policy) = CommitPolicy::parse_token(policy) else {
+            let msg = "Unsupported commit_policy. Supported: auto, on_finalize, stable_prefix";
+            return Err(api_error(bad_request, msg, "invalid_commit_policy"));
+        };
+        if self.channels.as_deref().is_some_and(|v| v != "mono") {
+            let msg =
+                "SSE supports mono only. Use /v1/transcribe?channels=split for separate speakers.";
+            return Err(api_error(bad_request, msg, "invalid_channels"));
+        }
+        Ok(commit_policy)
+    }
+}
+
+type Subscription<T> = (
+    Arc<StreamWatchdog>,
+    tokio::sync::mpsc::Receiver<T>,
+    Arc<TranscriptSnapshot>,
+);
+
+/// Share upload lifetime, pool admission and the bounded blocking producer.
+pub(super) async fn start_stream<T: Send + 'static>(
+    state: &AppState,
+    body: Bytes,
+    capacity: usize,
+    output: impl FnOnce(&dyn Fn(T) -> bool) -> Output<'_> + Send + 'static,
+) -> Result<Subscription<T>, ApiError> {
+    let limits = state.limits.load();
+    super::transcribe::validate_audio_body(&body, &limits)?;
+    let engine = state.engine.load_full();
+    let reservation = reserve_batch_slot(&engine, &limits, state.metrics_registry.as_ref()).await?;
+    let (chunks, upload_lifetime, mut reservation) =
+        open_stream_chunks(state, body, reservation, &limits).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(capacity);
+    let partial = Arc::new(TranscriptSnapshot::default());
+    let response_partial = partial.clone();
+    let seconds = limits.inference_timeout_secs;
+    let watchdog = spawn_stream(state, seconds, tx, move |watchdog, tx| {
+        let _upload_lifetime = upload_lifetime;
+        let runtime = tokio::runtime::Handle::current();
+        let send = |item| runtime.block_on(watchdog.send(tx, item));
+        producer::Producer {
+            engine: &engine,
+            reservation: &mut reservation,
+            watchdog,
+            partial: &partial,
+        }
+        .run(chunks, output(&send));
+    });
+    Ok((watchdog, rx, response_partial))
 }
