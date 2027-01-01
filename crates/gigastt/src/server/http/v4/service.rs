@@ -5,7 +5,7 @@ use crate::server::{
     http::state::JobServerState,
     jobs::{InMemoryJobStore, JobQueue, JobStore},
     metrics::{self, MetricsRegistry},
-    ws::native_v4::{NativeState, NativeV4Streaming},
+    ws::native_v4::{NativeRuntime, NativeState, NativeV4Streaming},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, response::Response, routing::get};
@@ -160,7 +160,7 @@ impl FileRunner {
                 Err(_) => {
                     tracing::warn!("v4 metrics listener drain timeout");
                     handle.abort();
-                    let _ = handle.await;
+                    drop(handle.await); // Join the aborted listener after the timeout.
                 }
             }
         }
@@ -179,10 +179,12 @@ impl FileState {
             Arc::new(NativeState::new(
                 pack,
                 runner.style,
-                runner.limits.clone(),
-                runner.shutdown.clone(),
-                runner.tracker.clone(),
-                registry,
+                NativeRuntime {
+                    limits: runner.limits.clone(),
+                    shutdown: runner.shutdown.clone(),
+                    tracker: runner.tracker.clone(),
+                    metrics_registry: registry,
+                },
             ))
         });
         Self {

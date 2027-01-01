@@ -163,18 +163,23 @@ async fn expect_close(socket: &mut ClientSocket, expected: CloseCode) {
     assert_eq!(frame.code, expected);
 }
 
+async fn stop(socket: &mut ClientSocket) {
+    socket
+        .send(Message::text(r#"{"type":"stop"}"#))
+        .await
+        .unwrap();
+    expect_message(socket, "final").await;
+    expect_close(socket, CloseCode::Normal).await;
+}
+
 #[tokio::test]
 async fn test_v4_native_ws_metrics_lifecycle() {
     let server = TestServer::start(true, NativeTestMode::Success).await;
     server.expect_gauge(0).await;
     // Rejected handshakes never own an upgraded connection.
     assert!(server.connect("", false).await.is_err());
-    assert!(
-        server
-            .connect("?model_family=gigaam_v3", true)
-            .await
-            .is_err()
-    );
+    let wrong_family = "?model_family=gigaam_v3";
+    assert!(server.connect(wrong_family, true).await.is_err());
     server.expect_gauge(0).await;
 
     let mut first = server.connect("", true).await.unwrap();
@@ -192,12 +197,7 @@ async fn test_v4_native_ws_metrics_lifecycle() {
     drop(queued);
     server.expect_gauge(2).await;
 
-    first
-        .send(Message::Text(r#"{"type":"stop"}"#.into()))
-        .await
-        .unwrap();
-    expect_message(&mut first, "final").await;
-    expect_close(&mut first, CloseCode::Normal).await;
+    stop(&mut first).await;
     server.expect_gauge(1).await;
     drop(second);
     server.expect_gauge(0).await;
@@ -211,10 +211,7 @@ async fn test_v4_native_ws_metrics_failure_releases_count() {
     let mut socket = server.connect("", true).await.unwrap();
     expect_message(&mut socket, "ready").await;
     server.expect_gauge(1).await;
-    socket
-        .send(Message::Binary(vec![0, 0].into()))
-        .await
-        .unwrap();
+    socket.send(Message::binary(vec![0, 0])).await.unwrap();
     let error = expect_message(&mut socket, "error").await;
     assert_eq!(error["code"], "inference_error");
     expect_close(&mut socket, CloseCode::Error).await;
@@ -238,23 +235,25 @@ async fn test_v4_native_ws_metrics_failure_releases_count() {
 #[tokio::test]
 async fn test_v4_native_ws_metrics_default_disabled() {
     let server = TestServer::start(false, NativeTestMode::Success).await;
-    assert_eq!(
-        server
-            .client
-            .get(format!("http://{}/metrics", server.address))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    let url = format!("http://{}/metrics", server.address);
+    let response = server.client.get(url).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let mut socket = server.connect("", true).await.unwrap();
     expect_message(&mut socket, "ready").await;
-    socket
-        .send(Message::Text(r#"{"type":"stop"}"#.into()))
-        .await
-        .unwrap();
-    expect_message(&mut socket, "final").await;
-    expect_close(&mut socket, CloseCode::Normal).await;
+    stop(&mut socket).await;
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn test_native_configure_locked_after_audio_without_transcript() {
+    let server = TestServer::start(false, NativeTestMode::Success).await;
+    let mut socket = server.connect("", true).await.unwrap();
+    expect_message(&mut socket, "ready").await;
+    socket.send(Message::binary(vec![0, 0])).await.unwrap();
+    let configure = Message::text(r#"{"type":"configure"}"#);
+    socket.send(configure).await.unwrap();
+    let error = expect_message(&mut socket, "error").await;
+    assert_eq!(error["code"], "configure_too_late");
+    expect_close(&mut socket, CloseCode::Policy).await;
     server.finish().await;
 }
