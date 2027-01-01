@@ -94,6 +94,7 @@ from the dependency graph. Opt features back in as needed.
 | `legacy-webm-opus` | off | explicitly build the previous Symphonia WebM/Matroska Opus route; enables `file-decode` and takes precedence over `unlace` |
 | `diarization` | on | includes `diarization-runtime` and Tract for the historical `SpeakerEncoder` file constructor |
 | `diarization-runtime` | via `diarization` | speaker identification through the engine’s CPU ONNX Runtime pool and polyvoice clustering |
+| `speaker-coreml` | off | enables `diarization-runtime` with optional [precompiled WeSpeaker](../../docs/speaker-attribution.md#optional-static-wespeaker-on-apple-silicon) on Apple Silicon |
 | `quantize` | on | packaging-only INT8 rebuild from a local FP32 ONNX (`protoc` required) |
 | `ort-load-dynamic` | off | link a system/vendored onnxruntime instead of the build-time download |
 | `coreml` / `cuda` / `nnapi` | off | ORT execution providers (`coreml` / `cuda` are mutually exclusive) |

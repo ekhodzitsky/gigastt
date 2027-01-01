@@ -156,3 +156,39 @@ Cargo combines features across callers. Ordinary `cargo install gigastt`,
 `diarization` can all bring Tract back. For a registry release with this
 profile use `cargo install gigastt --locked --no-default-features --features production`.
 The shared lockfile and `cargo fetch` can include unused packages.
+
+## Optional static WeSpeaker on Apple Silicon
+
+The `speaker-coreml` feature runs the 1.5-second speaker windows through
+native Core ML with CPUOnly. It does not select the ASR provider or require
+the ANE encoder. The default remains ONNX Runtime. Keep the original
+`wespeaker_resnet34.onnx` for verification and fallback.
+
+Prepare the model locally on the target Mac before starting gigastt.
+Use a trusted model directory. The converter checks the pinned ONNX and
+the compiled network, shapes and weights. It refuses to replace an existing
+directory. Tested with Xcode 26.2 on macOS 26.1. Other compiler versions
+may produce different files and fail the checks.
+
+```sh
+uv run --no-project --python 3.12 --with coremltools==9.0 --with onnx==1.24.0 \
+  --with numpy==2.3.5 benchmark/research/models/convert_wespeaker_coreml.py ~/.gigastt/models
+cargo build --locked --release -p gigastt --no-default-features --features production,speaker-coreml
+target/release/gigastt --offline transcribe recording.wav --diarization -f json
+```
+
+On first use, gigastt verifies the ONNX and the three Espresso files in
+its sibling `wespeaker_resnet34.mlmodelc`. These checks do not authenticate
+the entire directory. Use locally generated files and keep them unchanged
+until engine reload. The runtime
+never compiles or downloads this sidecar. To disable it, move the directory
+aside and reload the engine. A missing, incompatible or damaged export
+leaves inference on ONNX Runtime. A native prediction error switches the
+engine to ONNX Runtime until reload.
+
+All pool slots share one serialized native model. Core ML manages its own
+CPU threads. The fallback retains the configured ONNX Runtime thread count.
+The frontend supplies 148 frames of 80 features. The Float16 bridge sends
+148 rounded rows and 148 scaled rounding residuals. The model adds the
+residuals back before the first convolution. Other lengths use the original
+variable-length ONNX model without changing the audio.

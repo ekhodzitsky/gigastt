@@ -277,6 +277,7 @@ jobs:
           shared-key: ci-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --locked -p gigastt --no-default-features --features production,coreml
+      - run: cargo test --locked -p gigastt-core --no-default-features --features speaker-coreml --lib runtime::coreml::speaker
 
       # Runtime smoke (full manual run only — the model is ~850 MB). Issue #42:
       # CoreML sessions can load fine and still fail at prediction time, so
