@@ -1,7 +1,7 @@
 //! Compare every concurrent result to the single-threaded output.
 use super::*;
 use crate::runtime::coreml::bridge;
-use crate::runtime::coreml::encoder_session::{SharedModel, pad_time};
+use crate::runtime::coreml::encoder_session::pad_time;
 use std::sync::Arc;
 
 const THREADS: usize = 4;
@@ -9,7 +9,7 @@ const PER_THREAD: usize = 5;
 const N: usize = 768;
 type Output = (Vec<f32>, Vec<usize>);
 
-fn load_model() -> Option<Arc<SharedModel>> {
+fn load_model() -> Option<Arc<bridge::SharedModel>> {
     let model_dir = crate::model::default_model_dir();
     let pkg = Path::new(&model_dir)
         .join("ane")
@@ -20,9 +20,9 @@ fn load_model() -> Option<Arc<SharedModel>> {
     }
 
     // Compile + load ONCE; share across threads (the production sharing model).
-    Some(Arc::new(SharedModel(
+    Some(Arc::new(
         bridge::compile_and_load(&pkg, true).expect("compile_and_load bucket-768"),
-    )))
+    ))
 }
 
 fn input() -> Arc<Vec<f32>> {
@@ -60,7 +60,7 @@ pub(super) fn deterministic() {
     let padded = input();
     // Single-threaded reference output.
     let reference =
-        bridge::predict_f32(&model.0, &padded, &[1, N_MELS, N]).expect("reference predict");
+        bridge::predict_f32(&model, &padded, &[1, N_MELS, N]).expect("reference predict");
 
     let mut handles = Vec::with_capacity(THREADS);
     for _ in 0..THREADS {
@@ -69,7 +69,7 @@ pub(super) fn deterministic() {
         handles.push(std::thread::spawn(move || {
             let mut outs = Vec::with_capacity(PER_THREAD);
             for _ in 0..PER_THREAD {
-                let (out, shape) = bridge::predict_f32(&model.0, &padded, &[1, N_MELS, N])
+                let (out, shape) = bridge::predict_f32(&model, &padded, &[1, N_MELS, N])
                     .expect("concurrent predict");
                 outs.push((out, shape));
             }

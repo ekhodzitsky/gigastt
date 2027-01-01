@@ -3,16 +3,26 @@
 use crate::runtime::error::RuntimeError;
 use objc2::rc::Retained;
 use objc2_core_ml::MLModel;
+use parking_lot::Mutex;
 use std::path::Path;
 
 mod cache;
 mod predict;
 pub use predict::predict_f32;
 
-pub type SharedModel = Retained<MLModel>;
+struct OwnedModel(Retained<MLModel>);
+
+// SAFETY: MLModel permits serialized use across threads, not concurrent calls.
+// https://developer.apple.com/documentation/coreml/mlmodel
+// The only Rust-owned retain moves into a private mutex. No handle escapes,
+// so final release on the last owner’s thread follows all predictions.
+unsafe impl Send for OwnedModel {}
+
+pub struct SharedModel(Mutex<OwnedModel>);
 
 pub fn compile_and_load(package: &Path, cpu_and_ne: bool) -> Result<SharedModel, RuntimeError> {
-    cache::compile_and_load(package, cpu_and_ne)
+    let model = cache::compile_and_load(package, cpu_and_ne)?;
+    Ok(SharedModel(Mutex::new(OwnedModel(model))))
 }
 
 pub(super) fn ns_error_message(err: &objc2_foundation::NSError) -> String {
