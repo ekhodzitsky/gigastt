@@ -36,7 +36,7 @@ fn replace_duplicate(keep: &Path, other: &Path) -> Result<bool> {
         .with_context(|| format!("failed to stage {} for hardlink", other.display()))?;
     if let Err(e) = std::fs::hard_link(keep, other) {
         // Best effort: if restoration also fails, the staged copy remains.
-        let _ = std::fs::rename(&tmp, other);
+        drop(std::fs::rename(&tmp, other));
         tracing::warn!(
             target: TRACE_TARGET,
             keep = %keep.display(),
@@ -46,7 +46,8 @@ fn replace_duplicate(keep: &Path, other: &Path) -> Result<bool> {
         );
         return Ok(false);
     }
-    let _ = std::fs::remove_file(&tmp);
+    // The hard link is already live even if the staged copy remains.
+    drop(std::fs::remove_file(&tmp));
     Ok(true)
 }
 
@@ -91,19 +92,18 @@ fn collect_regular_files(root: &Path) -> Result<HashMap<String, Vec<PathBuf>>> {
 }
 
 pub(super) fn same_file(a: &Path, b: &Path) -> Result<bool> {
-    let ma = std::fs::metadata(a)?;
-    let mb = std::fs::metadata(b)?;
+    let _ma = std::fs::metadata(a)?;
+    let _mb = std::fs::metadata(b)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(ma.dev() == mb.dev() && ma.ino() == mb.ino())
+        Ok(_ma.dev() == _mb.dev() && _ma.ino() == _mb.ino())
     }
     #[cfg(not(unix))]
     {
         // Stable `MetadataExt` on Windows does not expose file index / volume
         // serial (those APIs are still `windows_by_handle`). Treat as "not
         // known to be the same" so the caller still attempts a hardlink.
-        let _ = (ma, mb);
         Ok(false)
     }
 }

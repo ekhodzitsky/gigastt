@@ -138,14 +138,11 @@ async fn ensure_bucket(dir: &Path, bucket: usize) -> Result<()> {
     stream_to_partial_then_finalize(&url, &tar_dest, Some(checksum), &tar_name).await?;
 
     tracing::info!("Unpacking {tar_name} into {}", dir.display());
-    if let Err(error) = extract_ane_tar_atomic(&tar_dest, dir, &pkg_name) {
-        // A cleanup failure must not obscure the extraction error.
-        let _ = std::fs::remove_file(&tar_dest);
-        return Err(error);
-    }
-    std::fs::remove_file(&tar_dest)
-        .with_context(|| format!("Failed to remove {}", tar_dest.display()))?;
-    Ok(())
+    let extraction = extract_ane_tar_atomic(&tar_dest, dir, &pkg_name);
+    // Always clean up, preserving any extraction error.
+    let cleanup = std::fs::remove_file(&tar_dest)
+        .with_context(|| format!("Failed to remove {}", tar_dest.display()));
+    extraction.and(cleanup)
 }
 
 /// Unpack `tar_dest` into a unique staging dir under `dir` (same filesystem →
@@ -163,7 +160,7 @@ pub(crate) fn extract_ane_tar_atomic(tar_dest: &Path, dir: &Path, pkg_name: &str
     let staging = dir.join(staging_suffix("extract"));
     let result = unpack_and_install(tar_dest, &staging, dir, pkg_name);
     // Best-effort cleanup on both success and failure, including a partial mkdir.
-    let _ = std::fs::remove_dir_all(&staging);
+    drop(std::fs::remove_dir_all(&staging));
     result
 }
 

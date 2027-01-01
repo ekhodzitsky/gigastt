@@ -19,7 +19,7 @@ pub struct MockFactory {
     sessions: HashMap<String, Arc<MockSession>>,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "Mock helpers used by selected tests")]
 impl MockFactory {
     pub fn new(sessions: HashMap<String, Arc<MockSession>>) -> Self {
         Self { sessions }
@@ -88,7 +88,7 @@ pub struct MockSession {
     check_inputs: bool,
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "Mock helpers used by selected tests")]
 impl MockSession {
     pub fn new(expected_inputs: Vec<Shape>, outputs: Vec<Tensor>) -> Self {
         Self {

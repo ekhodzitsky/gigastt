@@ -25,23 +25,22 @@ pub fn ane_factory() -> Box<dyn RuntimeFactory> {
     Box::new(coreml::factory::AneFactory::new())
 }
 
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use error::RuntimeError;
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use factory::{Runtime, RuntimeFactory};
-pub(crate) use ort::factory::exact_ort_factory;
-pub(crate) use ort::factory::production_factory_variant_with_cache;
 #[cfg(feature = "diarization")]
 pub(crate) use ort::factory::speaker_runtime;
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use ort::factory::{cpu_factory, production_factory};
+pub(crate) use ort::factory::{exact_ort_factory, production_factory_variant_with_cache};
 pub use ort::selection::ExecutionProviderChoice;
 pub(crate) use ort::selection::{
     auto_backend_name, bind_after_primary_failure, resolve_ort_provider,
 };
 #[cfg(v4_ort)]
 pub(crate) use ort::v4::load_multilingual_cpu;
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use session::RuntimeSession;
-#[allow(unused_imports)]
+#[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use tensor::{ElementType, Shape, Tensor, TensorData, TensorDataView, TensorView};

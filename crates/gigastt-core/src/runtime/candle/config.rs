@@ -2,7 +2,7 @@
 // dual-licensed MIT OR Apache-2.0. Copyright (c) the RustASR authors.
 // Adapted for gigastt: import paths changed; compiled against upstream candle 0.9;
 // CTC head not used here (only the v3 Conformer encoder).
-#![allow(dead_code)] // wired into a RuntimeSession in a later task
+#![allow(dead_code, reason = "Partial Candle model config")]
 
 //! Конфигурация GigaAM v3 E2E CTC.
 

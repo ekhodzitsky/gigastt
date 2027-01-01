@@ -49,7 +49,9 @@ impl ExecutionProviderChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundProvider {
     Cpu,
+    #[cfg(feature = "coreml")]
     Coreml,
+    #[cfg(feature = "cuda")]
     Cuda,
 }
 
@@ -57,7 +59,9 @@ impl BoundProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Cpu => "cpu",
+            #[cfg(feature = "coreml")]
             Self::Coreml => "coreml",
+            #[cfg(feature = "cuda")]
             Self::Cuda => "cuda",
         }
     }
@@ -65,11 +69,16 @@ impl BoundProvider {
 
 /// Compiled-in ORT default: CoreML, else CUDA, else CPU.
 pub fn compiled_ort_default() -> BoundProvider {
-    if cfg!(feature = "coreml") {
+    #[cfg(feature = "coreml")]
+    {
         BoundProvider::Coreml
-    } else if cfg!(feature = "cuda") {
+    }
+    #[cfg(all(feature = "cuda", not(feature = "coreml")))]
+    {
         BoundProvider::Cuda
-    } else {
+    }
+    #[cfg(not(any(feature = "coreml", feature = "cuda")))]
+    {
         BoundProvider::Cpu
     }
 }
@@ -88,27 +97,15 @@ pub fn resolve_ort_provider(choice: ExecutionProviderChoice) -> Result<BoundProv
     match choice {
         ExecutionProviderChoice::Auto => Ok(compiled_ort_default()),
         ExecutionProviderChoice::Cpu => Ok(BoundProvider::Cpu),
-        ExecutionProviderChoice::Coreml => {
-            if cfg!(feature = "coreml") {
-                Ok(BoundProvider::Coreml)
-            } else {
-                Err(
-                    "execution provider 'coreml' was requested but this build does not include it \
-                     (rebuild with --features coreml, or use auto/cpu)"
-                        .into(),
-                )
-            }
-        }
-        ExecutionProviderChoice::Cuda => {
-            if cfg!(feature = "cuda") {
-                Ok(BoundProvider::Cuda)
-            } else {
-                Err(
-                    "execution provider 'cuda' was requested but this build does not include it \
-                     (rebuild with --features cuda, or use auto/cpu)"
-                        .into(),
-                )
-            }
+        #[cfg(feature = "coreml")]
+        ExecutionProviderChoice::Coreml => Ok(BoundProvider::Coreml),
+        #[cfg(feature = "cuda")]
+        ExecutionProviderChoice::Cuda => Ok(BoundProvider::Cuda),
+        unavailable => {
+            let name = unavailable.as_str();
+            Err(format!(
+                "execution provider '{name}' was requested but this build does not include it (rebuild with --features {name}, or use auto/cpu)"
+            ))
         }
     }
 }

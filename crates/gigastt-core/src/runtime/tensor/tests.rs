@@ -49,3 +49,11 @@ fn test_shape_elements_zero_dimension() {
     assert_eq!(Shape::new(vec![0]).elements(), 0);
     assert_eq!(Shape::new(vec![2, 0]).elements(), 0);
 }
+
+#[test]
+#[should_panic(
+    expected = "tensor data length mismatch: DataLengthMismatch { expected: 6, got: 5 }"
+)]
+fn test_new_checked_preserves_length_mismatch_contract() {
+    Tensor::new_checked(Shape::new(vec![2, 3]), TensorData::F32(vec![0.0; 5]));
+}

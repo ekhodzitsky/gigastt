@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "Optional provider entry points")]
 
 use crate::runtime::{
     error::RuntimeError,
