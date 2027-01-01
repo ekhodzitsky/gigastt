@@ -245,21 +245,9 @@ impl<T> PoolGuard<T> {
         }
     }
 
-    /// Strip the lifetime so the guard can be moved into a `'static`
-    /// context (e.g. `tokio::task::spawn_blocking`). Returns an
-    /// [`OwnedReservation`] that owns the item and automatically returns it
-    /// to the pool on drop. Call [`OwnedReservation::checkin`] to return the
-    /// item explicitly before the reservation is dropped.
-    pub fn into_owned(mut self) -> OwnedReservation<T> {
-        let item = self
-            .item
-            .take()
-            .unwrap_or_else(|| unreachable!("PoolGuard::into_owned called after drop"));
-        let inner = self.inner.take().unwrap();
-        OwnedReservation {
-            inner,
-            item: Some(item),
-        }
+    /// Move the reservation into a blocking task without returning the item.
+    pub fn into_owned(self) -> OwnedReservation<T> {
+        OwnedReservation { guard: self }
     }
 }
 
@@ -289,53 +277,36 @@ impl<T> Drop for PoolGuard<T> {
     }
 }
 
-/// Owned counterpart to [`PoolGuard`] for `'static` contexts (e.g.
-/// `spawn_blocking`). The item is returned to the pool automatically on drop.
-///
-/// Call [`Self::checkin`] to return the item explicitly and invalidate the
-/// guard. If the reservation is dropped without calling `checkin`, the item
-/// is still returned to the pool via the [`Drop`] impl. This guarantees that
-/// the pool does not leak slots when a `spawn_blocking` task panics or is
-/// cancelled.
+/// Owned session reservation for blocking tasks. Dropping the reservation
+/// returns the item even if the task panics or is cancelled.
 pub struct OwnedReservation<T> {
-    inner: std::sync::Arc<PoolInner<T>>,
-    item: Option<T>,
+    guard: PoolGuard<T>,
 }
 
-impl<T> std::ops::Deref for OwnedReservation<T> {
+impl<T> Deref for OwnedReservation<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
-        self.item
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("OwnedReservation accessed after checkin"))
+        &self.guard
     }
 }
 
-impl<T> std::ops::DerefMut for OwnedReservation<T> {
+impl<T> DerefMut for OwnedReservation<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.item
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("OwnedReservation accessed after checkin"))
+        &mut self.guard
     }
 }
 
 impl<T> OwnedReservation<T> {
-    /// Return the item to the pool explicitly. After this call the reservation
-    /// is empty and its [`Drop`] is a no-op.
-    pub fn checkin(mut self) {
-        if let Some(item) = self.item.take() {
-            self.inner.checkin(item);
-        }
+    /// Return the item immediately.
+    pub fn checkin(self) {
+        drop(self);
     }
 }
 
+// Keep the public Drop implementation. The guard returns the session.
 impl<T> Drop for OwnedReservation<T> {
-    fn drop(&mut self) {
-        if let Some(item) = self.item.take() {
-            self.inner.checkin(item);
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 #[cfg(test)]
