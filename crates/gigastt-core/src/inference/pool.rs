@@ -1,6 +1,8 @@
 //! Session pool: checkout/checkin of inference session triplets.
 
+use std::mem::DropGuard;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use crate::runtime::session::RuntimeSession;
 use crate::runtime::tensor::Tensor;
@@ -53,7 +55,7 @@ impl std::error::Error for PoolError {}
 /// as the concurrency limit — no separate semaphore needed. FIFO ordering is
 /// preserved because waiters are stored in a queue and served in order.
 pub struct Pool<T> {
-    inner: std::sync::Arc<PoolInner<T>>,
+    inner: Arc<PoolInner<T>>,
 }
 
 struct PoolInner<T> {
@@ -65,7 +67,7 @@ struct PoolInner<T> {
 
 enum Waiter<T> {
     #[cfg(feature = "async-pool")]
-    Async(tokio::sync::oneshot::Sender<PoolGuard<T>>),
+    Async(tokio::sync::oneshot::Sender<Lease<T>>),
     Blocking(std::sync::mpsc::Sender<T>),
 }
 
@@ -77,7 +79,7 @@ impl<T: Send> Pool<T> {
     pub fn new(items: Vec<T>) -> Self {
         let total = items.len();
         Self {
-            inner: std::sync::Arc::new(PoolInner {
+            inner: Arc::new(PoolInner {
                 items: parking_lot::Mutex::new(std::collections::VecDeque::from(items)),
                 waiters: parking_lot::Mutex::new(std::collections::VecDeque::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -100,7 +102,9 @@ impl<T: Send> Pool<T> {
             return Ok(guard);
         }
 
-        rx.await.map_err(|_| PoolError::Closed)
+        rx.await
+            .map(|lease| PoolGuard { lease })
+            .map_err(|_| PoolError::Closed)
     }
 
     /// Synchronous (blocking) checkout. Used by FFI and other synchronous callers.
@@ -201,7 +205,7 @@ impl<T: Send> Pool<T> {
 }
 
 impl<T> PoolInner<T> {
-    fn checkin(self: &std::sync::Arc<Self>, mut item: T) {
+    fn checkin(self: &Arc<Self>, mut item: T) {
         while !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             let mut waiters = self.waiters.lock();
             let Some(waiter) = waiters.pop_front() else {
@@ -214,9 +218,9 @@ impl<T> PoolInner<T> {
             item = match waiter {
                 #[cfg(feature = "async-pool")]
                 // Cancellation after send drops the guard in the channel.
-                Waiter::Async(tx) => match tx.send(PoolGuard::new(self.clone(), item)) {
+                Waiter::Async(tx) => match tx.send(lease(self.clone(), item)) {
                     Ok(()) => return,
-                    Err(mut guard) => guard.item.take().unwrap_or_else(|| unreachable!()),
+                    Err(guard) => DropGuard::dismiss(guard).1,
                 },
                 Waiter::Blocking(tx) => match tx.send(item) {
                     Ok(()) => return,
@@ -227,21 +231,24 @@ impl<T> PoolInner<T> {
     }
 }
 
-/// RAII guard that auto-checks-in an item when dropped.
-///
-/// Returned by [`Pool::checkout`]. Deref to access the inner item.
-/// On drop (including panic unwind) the item is returned to the pool;
-/// if the pool was closed in the meantime the item is silently dropped.
+// A live lease always contains a session. Only a failed send disarms its return.
+type Slot<T> = (Arc<PoolInner<T>>, T);
+type Lease<T> = DropGuard<Slot<T>, fn(Slot<T>)>;
+
+fn lease<T>(inner: Arc<PoolInner<T>>, item: T) -> Lease<T> {
+    DropGuard::new((inner, item), |(pool, item)| pool.checkin(item))
+}
+
+/// Returns the checked-out item on drop, including during panic unwinding.
+/// Closing the pool discards returned items.
 pub struct PoolGuard<T> {
-    inner: Option<std::sync::Arc<PoolInner<T>>>,
-    item: Option<T>,
+    lease: Lease<T>,
 }
 
 impl<T> PoolGuard<T> {
-    fn new(inner: std::sync::Arc<PoolInner<T>>, item: T) -> Self {
+    fn new(inner: Arc<PoolInner<T>>, item: T) -> Self {
         Self {
-            inner: Some(inner),
-            item: Some(item),
+            lease: lease(inner, item),
         }
     }
 
@@ -255,25 +262,13 @@ impl<T> Deref for PoolGuard<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
-        self.item
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("PoolGuard accessed after item taken"))
+        &self.lease.1
     }
 }
 
 impl<T> DerefMut for PoolGuard<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.item
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("PoolGuard accessed after item taken"))
-    }
-}
-
-impl<T> Drop for PoolGuard<T> {
-    fn drop(&mut self) {
-        if let (Some(inner), Some(item)) = (self.inner.take(), self.item.take()) {
-            inner.checkin(item);
-        }
+        &mut self.lease.1
     }
 }
 
@@ -304,7 +299,11 @@ impl<T> OwnedReservation<T> {
     }
 }
 
-// Keep the public Drop implementation. The guard returns the session.
+// Preserve both public Drop implementations. The shared lease performs cleanup.
+impl<T> Drop for PoolGuard<T> {
+    fn drop(&mut self) {}
+}
+
 impl<T> Drop for OwnedReservation<T> {
     fn drop(&mut self) {}
 }
