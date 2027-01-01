@@ -196,6 +196,14 @@ jobs:
             | tee "$RUNNER_TEMP/v4-http-tests.log"
           grep -Fq 'test server::http::v4::tests::test_v4_file_vad_uses_one_file_runner_for_all_consumers ... ok' "$RUNNER_TEMP/v4-http-tests.log"
           grep -Fq 'test server::http::v4::native_metrics_tests::test_v4_native_ws_metrics_lifecycle ... ok' "$RUNNER_TEMP/v4-http-tests.log"
+      - name: Portable v4 native WebSocket and CLI contracts
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/v4-portable-tests.log"
+          cargo test --locked -p gigastt --features v4-portable --lib server::ws::native_v4:: -- --color never | tee "$log"
+          grep -Fxq 'test server::ws::native_v4::tests::test_v4_native_cancel_does_not_release_active_worker_reservation ... ok' "$log"
+          cargo test --locked -p gigastt --features v4-portable --test e2e_cli -- --color never | tee "$log"
+          grep -Fxq 'test output::test_v4_output_rejects_input_before_model_setup ... ok' "$log"
       - name: Model-free v4 inference tests
         run: 'cargo test --locked -p gigastt-core --lib --features v4-mkl inference::v4::'
       - name: Portable v4 acoustic and word timing regressions
