@@ -1,5 +1,9 @@
 use super::*;
 
+fn split_opus_packet(packet: &[u8]) -> Result<opura::Packet<'_>> {
+    parse(packet, |_| Ok(()))
+}
+
 /// TOC config 31 (CELT fullband, 20 ms frames) with the requested frame
 /// code — the configuration Chromium's `MediaRecorder` emits.
 fn celt_toc(code: u8) -> u8 {
@@ -13,14 +17,14 @@ fn split(packet: &[u8]) -> Result<Vec<Vec<u8>>> {
 
 #[test]
 fn test_samples_per_frame_covers_the_toc_table() {
-    // SILK 10/20/40/60 ms.
-    assert_eq!(opus_samples_per_frame(0b0000_0000), 480);
-    assert_eq!(opus_samples_per_frame(0b0001_1000), 2880);
-    // Hybrid 10 ms (config 12).
-    assert_eq!(opus_samples_per_frame(0b0110_0000), 480);
-    // CELT 2.5 ms (config 16) and CELT fullband 20 ms (config 31).
-    assert_eq!(opus_samples_per_frame(0b1000_0000), 120);
-    assert_eq!(opus_samples_per_frame(celt_toc(0)), 960);
+    let expected = [
+        480, 960, 1920, 2880, 480, 960, 1920, 2880, 480, 960, 1920, 2880, 480, 960, 480, 960, 120,
+        240, 480, 960, 120, 240, 480, 960, 120, 240, 480, 960, 120, 240, 480, 960,
+    ];
+    for (config, samples) in expected.into_iter().enumerate() {
+        let packet = [(config as u8) << 3];
+        assert_eq!(split_opus_packet(&packet).unwrap().frame_samples(), samples);
+    }
 }
 
 #[test]
@@ -28,7 +32,7 @@ fn test_split_code0_is_one_frame() {
     let packet = [celt_toc(0), 1, 2, 3];
     let framing = split_opus_packet(&packet).expect("code 0");
     assert_eq!(framing.frames(), [&[1u8, 2, 3][..]]);
-    assert_eq!(framing.packet_samples(), 960);
+    assert_eq!(framing.duration_samples(), 960);
 }
 
 #[test]
@@ -40,12 +44,7 @@ fn test_split_code1_halves_the_payload() {
     // 120 ms cap: two 20 ms frames is fine, and the duration doubles.
     let packet = [celt_toc(1), 1, 2];
     let framing = split_opus_packet(&packet).expect("code 1");
-    assert_eq!(framing.packet_samples(), 1920);
-}
-
-#[test]
-fn test_split_code1_odd_payload_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(1), 1, 2, 3]).is_err());
+    assert_eq!(framing.duration_samples(), 1920);
 }
 
 #[test]
@@ -72,11 +71,6 @@ fn test_split_code2_reads_a_two_byte_length() {
 }
 
 #[test]
-fn test_split_code2_length_overrunning_the_packet_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(2), 9, 1, 2]).is_err());
-}
-
-#[test]
 fn test_split_code3_cbr_divides_the_payload_evenly() {
     // The shape Chromium emits: three 20 ms frames, CBR, no padding.
     let mut packet = vec![celt_toc(3), 3];
@@ -85,13 +79,6 @@ fn test_split_code3_cbr_divides_the_payload_evenly() {
         split(&packet).expect("code 3 CBR"),
         vec![vec![1, 2], vec![3, 4], vec![5, 6]]
     );
-}
-
-#[test]
-fn test_split_code3_cbr_uneven_payload_is_rejected() {
-    let mut packet = vec![celt_toc(3), 3];
-    packet.extend([1, 2, 3, 4, 5]);
-    assert!(split_opus_packet(&packet).is_err());
 }
 
 #[test]
@@ -142,28 +129,91 @@ fn test_split_code3_vbr_strips_padding() {
 }
 
 #[test]
-fn test_split_code3_zero_frame_count_is_rejected() {
-    assert!(split_opus_packet(&[celt_toc(3), 0]).is_err());
+fn test_frame_size_limit_and_error_match_the_single_frame_decoder() {
+    let mut packet = vec![celt_toc(0); 1 + 1275];
+    assert_eq!(split_opus_packet(&packet).unwrap().frames()[0].len(), 1275);
+    packet.push(0);
+    let error = split_opus_packet(&packet).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Opus decode error: Opus framing: Opus frame exceeds 1275 bytes"
+    );
 }
 
 #[test]
-fn test_split_code3_over_120ms_is_rejected() {
-    // Seven 20 ms frames is 140 ms, past the RFC 6716 packet maximum.
-    let mut packet = vec![celt_toc(3), 7];
-    packet.extend(std::iter::repeat_n(1, 7));
-    assert!(split_opus_packet(&packet).is_err());
+fn test_invalid_headers_preserve_diagnostics_before_duration_errors() {
+    let toc = celt_toc(3);
+    let cases: &[(&[u8], &str)] = &[
+        (&[], "Opus packet is empty"),
+        (&[celt_toc(2), 252], "Opus packet: truncated frame length"),
+        (
+            &[celt_toc(2), 9],
+            "Opus packet: code 2 first frame overruns packet",
+        ),
+        (&[toc, 0x41, 255], "Opus packet: truncated padding count"),
+        (&[toc, 0x41, 3], "Opus packet: padding overruns packet"),
+        (
+            &[toc, 0x41, 1],
+            "Opus packet: padding overlaps the frame data",
+        ),
+        (&[toc, 7], "Opus packet: 6720 samples exceeds 120 ms"),
+        (
+            &[toc, 7, 0],
+            "Opus packet: code 3 CBR payload of 1 does not divide into 7 frames",
+        ),
+        (&[toc, 0x87, 1], "Opus packet: truncated frame length"),
+        (
+            &[toc, 0x82, 3],
+            "Opus packet: code 3 frame lengths overrun packet",
+        ),
+    ];
+    for (packet, expected) in cases {
+        assert_eq!(
+            split_opus_packet(packet).unwrap_err().to_string(),
+            *expected
+        );
+    }
 }
 
 #[test]
-fn test_split_code3_truncated_headers_are_rejected() {
-    // Frame count byte missing, padding count missing, and VBR lengths
-    // that run past the end.
-    assert!(split_opus_packet(&[celt_toc(3)]).is_err());
-    assert!(split_opus_packet(&[celt_toc(3), 0x40 | 1]).is_err());
-    assert!(split_opus_packet(&[celt_toc(3), 0x80 | 3, 200, 200, 1]).is_err());
+fn test_oversized_vbr_tail_preserves_earlier_decode_failure() {
+    use super::super::{ChannelSelect, OpusStream};
+    let decode_error = |packet: &[u8]| {
+        let mut stream = OpusStream::new(2, ChannelSelect::Mono).unwrap();
+        let mut pcm = vec![1.0];
+        let error = stream.decode_packet(packet, &mut pcm).unwrap_err();
+        assert_eq!(pcm, [1.0]);
+        error.to_string()
+    };
+    let mut first = vec![255; 1276];
+    first[0] = 12;
+    let expected = decode_error(&first);
+    assert!(expected.contains("Opus SILK"));
+    for mut packet in [vec![14, 255, 255], vec![15, 0xc2, 2, 255, 255]] {
+        packet.extend_from_slice(&first[1..]);
+        packet.extend([0; 1278]);
+        assert_eq!(decode_error(&packet), expected);
+    }
 }
 
 #[test]
-fn test_split_empty_packet_is_rejected() {
-    assert!(split_opus_packet(&[]).is_err());
+fn test_invalid_frame_layouts_preserve_the_rejection_reason() {
+    let toc = celt_toc(3);
+    let cases: &[(&[u8], &str)] = &[
+        (&[celt_toc(1), 1, 2, 3], "not evenly divisible"),
+        (&[celt_toc(2), 9, 1, 2], "first frame overruns packet"),
+        (&[toc, 3, 1, 2, 3, 4, 5], "does not divide into 3 frames"),
+        (&[toc, 0], "frame count 0 out of range"),
+        (
+            &[toc, 7, 1, 1, 1, 1, 1, 1, 1],
+            "6720 samples exceeds 120 ms",
+        ),
+        (&[toc], "missing its frame count"),
+        (&[toc, 0x41], "truncated padding count"),
+        (&[toc, 0x83, 200, 200, 1], "frame lengths overrun packet"),
+    ];
+    for (packet, reason) in cases {
+        let error = split_opus_packet(packet).unwrap_err();
+        assert!(error.to_string().contains(reason), "{packet:?}: {error}");
+    }
 }
