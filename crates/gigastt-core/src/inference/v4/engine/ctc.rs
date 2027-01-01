@@ -5,7 +5,7 @@ use crate::{
     error::GigasttError,
     inference::v4::{V4Frontend, encoder::Encoder, session},
     model::{CtcArtifactRole, QualifiedV4CtcPack, TranscriptStyle},
-    runtime::{RuntimeSession, Tensor, ort::v4::load_verified_ctc_cpu},
+    runtime::{RuntimeSession, Tensor, v4::load_verified_ctc_cpu},
     transcript::{WordInfo, aggregate_confidence},
     wordpiece::unicode::is_unicode_punctuation,
 };

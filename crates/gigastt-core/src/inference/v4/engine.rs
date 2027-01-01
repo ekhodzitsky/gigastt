@@ -13,7 +13,7 @@ use super::{
 };
 use crate::error::GigasttError;
 use crate::model::{ArtifactRole, QualifiedV4Pack, TranscriptStyle};
-use crate::runtime::{RuntimeSession, ort::v4::load_verified_cpu};
+use crate::runtime::{RuntimeSession, v4::load_verified_cpu};
 use crate::transcript::{WordInfo, aggregate_confidence};
 
 pub(super) mod ctc;

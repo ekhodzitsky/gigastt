@@ -7,7 +7,7 @@ use super::{
 };
 use crate::error::GigasttError;
 use crate::model::{ArtifactRole, QualifiedMultilingualV2Pack, TranscriptStyle};
-use crate::runtime::load_multilingual_cpu;
+use crate::runtime::v4::load_multilingual_cpu;
 
 /// Explicit local batch-one Multilingual-v2 split RNNT with one CPU thread.
 ///

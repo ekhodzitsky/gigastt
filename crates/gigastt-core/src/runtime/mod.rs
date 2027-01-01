@@ -39,7 +39,7 @@ pub(crate) use ort::selection::{
     auto_backend_name, bind_after_primary_failure, resolve_ort_provider,
 };
 #[cfg(v4_ort)]
-pub(crate) use ort::v4::load_multilingual_cpu;
+pub(crate) use ort::v4;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use session::RuntimeSession;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]

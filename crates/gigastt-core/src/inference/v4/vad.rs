@@ -11,7 +11,7 @@ use crate::{
     error::GigasttError,
     inference::{HOP_LENGTH as HOP, N_FFT as FFT, N_MELS, SECONDS_PER_FRAME as STEP_SECONDS},
     model::VerifiedGigaamVadGraph,
-    runtime::{RuntimeSession, ort::v4::load_verified_vad_cpu},
+    runtime::{RuntimeSession, v4::load_verified_vad_cpu},
 };
 use parking_lot::Mutex;
 

@@ -5,7 +5,7 @@ use crate::model::{
     CtcStreamingArtifactRole as CtcRole, QualifiedMultilingualStreamingPack,
     QualifiedV4CtcStreamingPack, QualifiedV4StreamingPack, StreamingArtifactRole as Role,
 };
-use crate::runtime::ort::v4::{
+use crate::runtime::v4::{
     load_multilingual_streaming_cpu, load_verified_ctc_streaming_cpu, load_verified_streaming_cpu,
 };
 
