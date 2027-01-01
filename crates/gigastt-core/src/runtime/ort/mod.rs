@@ -9,7 +9,7 @@ pub use factory::{OrtExecutionProvider, OrtFactory, default_factory, production_
 #[allow(unused_imports)]
 pub use session::{OrtRuntime, OrtSession};
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) mod v4;
 
 #[cfg(test)]
