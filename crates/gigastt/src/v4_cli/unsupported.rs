@@ -26,12 +26,12 @@ pub(crate) async fn serve(
     models: ServerModels,
     _config: gigastt::server::ServerConfig,
 ) -> Result<()> {
-    let _ = (
+    drop((
         selection.mkl_dir,
         models.model_dir,
         models.file_vad_model,
         models.streaming_dir,
         models.future_context_ms,
-    );
+    ));
     bail!(MISSING_RUNTIME)
 }

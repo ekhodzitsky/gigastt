@@ -122,7 +122,8 @@ pub trait JobStore: Send + Sync + 'static {
             self.update(
                 &id,
                 Box::new(move |job| {
-                    let _ = tx.send(job.transition(transition));
+                    // Commit the transition even if the caller stopped waiting.
+                    tx.send(job.transition(transition)).ok();
                 }),
             )
             .await?;
@@ -285,7 +286,7 @@ impl JobStore for InMemoryJobStore {
                 return Ok(false);
             };
             if let Some(event) = job.terminal_event() {
-                let _ = tx.publish(event);
+                tx.publish(event); // Already terminal, so no subscription to retain.
             } else {
                 Arc::make_mut(job).subscribe(tx);
             }

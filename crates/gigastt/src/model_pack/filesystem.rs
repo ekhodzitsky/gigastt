@@ -217,8 +217,9 @@ pub fn wait_success(child: &mut std::process::Child, timeout: Duration, label: &
             return Ok(());
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            // Reap even if the process exited just before kill. Preserve the timeout.
+            drop(child.kill());
+            drop(child.wait());
             anyhow::bail!("{label} timed out");
         }
         std::thread::sleep(Duration::from_millis(10));
