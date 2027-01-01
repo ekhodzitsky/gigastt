@@ -1,17 +1,14 @@
 #![forbid(unsafe_code)]
 
-fn main() {
-    let crate_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    let config = cbindgen::Config::from_file("cbindgen.toml").unwrap_or_default();
-
-    if let Ok(bindings) = cbindgen::Builder::new()
-        .with_crate(crate_dir)
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").ok_or("missing CARGO_MANIFEST_DIR")?,
+    );
+    let config = cbindgen::Config::from_file(dir.join("cbindgen.toml"))?;
+    let bindings = cbindgen::Builder::new()
+        .with_crate(&dir)
         .with_config(config)
-        .generate()
-    {
-        let out =
-            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("include");
-        std::fs::create_dir_all(&out).ok();
-        bindings.write_to_file(out.join("gigastt.h"));
-    }
+        .generate()?;
+    bindings.write_to_file(dir.join("include/gigastt.h"));
+    Ok(())
 }

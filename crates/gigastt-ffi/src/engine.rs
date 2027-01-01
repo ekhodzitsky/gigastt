@@ -18,7 +18,7 @@ use crate::handles::{GigasttEngine, insert_engine, take_engine};
 /// shorter than `isize::MAX` bytes including the terminator and not mutated
 /// for the duration of the call. Non-UTF-8 input is rejected.
 /// Returns a pointer to a `GigasttEngine` on success, or `NULL` on failure.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_engine_new(model_dir: *const c_char) -> *mut GigasttEngine {
     // SAFETY: the forwarded constructor has the same model_dir contract.
@@ -38,7 +38,7 @@ pub unsafe extern "C" fn gigastt_engine_new(model_dir: *const c_char) -> *mut Gi
 /// shorter than `isize::MAX` bytes including the terminator and not mutated
 /// for the duration of the call. Non-UTF-8 input is rejected.
 /// Returns a pointer to a `GigasttEngine` on success, or `NULL` on failure.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_engine_new_with_pool_size(
     model_dir: *const c_char,
@@ -95,7 +95,7 @@ pub unsafe extern "C" fn gigastt_engine_new_with_pool_size(
 /// shorter than `isize::MAX` bytes including the terminator and not mutated
 /// for the duration of the call. Non-UTF-8 input is rejected.
 /// Returns a pointer to a `GigasttEngine` on success, or `NULL` on failure.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_engine_new_with_threads(
     model_dir: *const c_char,
@@ -147,7 +147,7 @@ pub unsafe extern "C" fn gigastt_engine_new_with_threads(
 /// `engine` must be a live opaque handle returned by an engine constructor,
 /// or `NULL` (in which case this is a no-op). Concurrent free during an
 /// in-flight call is safe (the call's `Arc` keeps the engine alive).
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_engine_free(engine: *mut GigasttEngine) {
     let _dropped = take_engine(engine);

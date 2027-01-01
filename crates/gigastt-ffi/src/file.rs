@@ -18,7 +18,7 @@ use crate::handles::{GigasttEngine, get_engine};
 ///
 /// Returns a pointer to a NUL-terminated UTF-8 string on success, or `NULL` on failure.
 /// The caller **must** free the returned string with `gigastt_string_free`.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_transcribe_file(
     engine: *mut GigasttEngine,
