@@ -381,6 +381,9 @@ pub const SPEAKER_MODEL_FILE: &str = "wespeaker_resnet34.onnx";
 /// Verified against the canonical HuggingFace copy on 2026-04-20; if the
 /// upstream model is ever rotated, update this constant alongside the
 /// SPEAKER_MODEL_FILE bump.
-#[cfg(all(feature = "diarization-runtime", any(feature = "net", test)))]
-pub(super) const SPEAKER_MODEL_SHA256: &str =
+#[cfg(all(
+    feature = "diarization-runtime",
+    any(feature = "net", test, speaker_coreml)
+))]
+pub(crate) const SPEAKER_MODEL_SHA256: &str =
     "3955447b0499dc9e0a4541a895df08b03c69098eba4e56c02b5603e9f7f4fcbb";

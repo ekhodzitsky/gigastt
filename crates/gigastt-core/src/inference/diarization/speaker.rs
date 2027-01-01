@@ -1,11 +1,11 @@
 //! WeSpeaker's established fbank/CMVN frontend with gigastt's CPU runtime.
 use std::path::Path;
 
-use polyvoice::features::{FbankConfig, FbankExtractor, apply_cmvn};
+use polyvoice::features::{FbankConfig, FbankExtractor, FbankWorkspace};
 use polyvoice::{Embedder, EmbedderError};
 
 use crate::inference::pool::Pool;
-use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData, speaker_runtime};
+use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData, speaker_sessions};
 
 use super::SPEAKER_EMBEDDING_DIM;
 
@@ -23,13 +23,9 @@ fn failed(error: impl std::fmt::Display) -> EmbedderError {
 impl SpeakerEmbedder {
     pub(super) fn load(path: &Path, pool_size: usize) -> anyhow::Result<Self> {
         anyhow::ensure!(pool_size > 0, "speaker pool size must be positive");
-        // Preserve the pre-tract CPU budget and its existing environment knobs.
-        // CPU selection and idle-worker policy live at the runtime seam.
         let pool_size = polyvoice::onnx::resolve_session_pool_size(pool_size);
-        let runtime = speaker_runtime(polyvoice::onnx::resolve_intra_threads(pool_size))?;
-        let sessions = (0..pool_size)
-            .map(|_| runtime.load_session(path, true))
-            .collect::<Result<Vec<_>, _>>()?;
+        let threads = polyvoice::onnx::resolve_intra_threads(pool_size);
+        let sessions = speaker_sessions(path, pool_size, threads)?;
         Ok(Self::from_sessions(sessions))
     }
 
@@ -51,30 +47,12 @@ impl SpeakerEmbedder {
     }
 
     fn input_tensor(&self, samples: &[f32]) -> Result<Tensor, EmbedderError> {
-        let padded;
-        let samples = if samples.len() < self.fbank.config.win_length {
-            padded = {
-                let mut data = vec![0.0; self.fbank.config.win_length];
-                data[..samples.len()].copy_from_slice(samples);
-                data
-            };
-            &padded
-        } else {
-            samples
-        };
-        let frames = self.fbank.extract(samples).map_err(failed)?;
-        if frames.is_empty() {
-            return Err(EmbedderError::AudioTooShort {
-                actual_secs: samples.len() as f32 / 16000.0,
-                min_secs: self.fbank.config.win_length as f32 / 16000.0,
-            });
-        }
-        let frames = apply_cmvn(&frames);
-        Tensor::new(
-            Shape::new(vec![1, frames.len(), self.fbank.config.n_mels]),
-            TensorData::F32(frames.into_iter().flatten().collect()),
-        )
-        .map_err(failed)
+        let mut data = Vec::new();
+        let shape = self
+            .fbank
+            .prepare_embedding_into(samples, &mut data, &mut FbankWorkspace::default())
+            .map_err(failed)?;
+        Tensor::new(Shape::new(shape.to_vec()), TensorData::F32(data)).map_err(failed)
     }
 }
 

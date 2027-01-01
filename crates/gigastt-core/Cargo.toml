@@ -51,6 +51,7 @@ cuda = ["ort/cuda"]
 nnapi = ["ort/nnapi"]
 diarization = ["diarization-runtime", "polyvoice/backend-tract"]
 diarization-runtime = ["dep:polyvoice"]
+speaker-coreml = ["diarization-runtime", "dep:objc2", "dep:objc2-core-ml", "dep:objc2-foundation", "dep:half"]
 # Lean-build axes (all on by default; turn off for embedded targets that
 # side-load models and feed raw PCM).
 net = ["dep:reqwest", "dep:tokio", "dep:futures-util"]  # HTTP model download
@@ -119,14 +120,10 @@ polyvoice = { version = "1.2.0", default-features = false, features = ["infer"],
 parking_lot = "0.12"
 libc = "0.2"
 tar = { version = "0.4", optional = true }
-# half is cross-platform; the ANE bridge fills/reads Float16 MLMultiArray buffers.
-half = { version = "2", optional = true }
-# objc2 runtime is platform-agnostic at the crate level; the Apple-framework
-# bindings below are gated to macOS so a non-macOS `--features ane` build still
-# links (the bridge module is `#[cfg(target_os = "macos")]`).
-objc2 = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+half = { version = "2", optional = true }
+objc2 = { version = "0.6", optional = true }
 candle-core = { version = "0.11.1", optional = true, features = ["metal"] }
 candle-nn = { version = "0.11.1", optional = true, features = ["metal"] }
 # Core ML / Apple Neural Engine bindings for the ANE encoder bridge. Each

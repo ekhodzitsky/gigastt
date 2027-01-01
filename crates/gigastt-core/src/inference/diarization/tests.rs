@@ -33,7 +33,7 @@ fn test_classify_offline_error_other_is_failed() {
 // Missing models fail without panicking; the real-model oracle separately
 // verifies rank-3 fbank input and CPU inference behavior.
 #[test]
-fn test_load_speaker_encoder_missing_model_errors() {
+pub(in crate::inference) fn test_load_speaker_encoder_missing_model_errors() {
     let missing = Path::new("/nonexistent/gigastt-test/wespeaker_resnet34.onnx");
     let result = load_speaker_encoder(missing, 1);
     assert!(
@@ -78,7 +78,7 @@ fn test_probe_speaker_encoder_defers_onnx_load() {
 
 #[test]
 #[ignore = "requires the WeSpeaker diarization model"]
-fn test_speaker_encoder_accepts_waveform_audio() {
+pub(in crate::inference) fn test_speaker_encoder_accepts_waveform_audio() {
     let model_path = Path::new(&crate::model::default_model_dir()).join("wespeaker_resnet34.onnx");
     let encoder = load_speaker_encoder(&model_path, 1).expect("speaker encoder should load");
     let samples: Vec<f32> = (0..24_000)

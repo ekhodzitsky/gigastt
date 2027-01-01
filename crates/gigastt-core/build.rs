@@ -2,7 +2,7 @@ use std::{env, error::Error, io, path::PathBuf, process::Command};
 
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rustc-check-cfg=cfg(v4_inference, v4_ort, v4_mkl_runtime)");
+    println!("cargo:rustc-check-cfg=cfg(v4_inference, v4_ort, v4_mkl_runtime, speaker_coreml)");
     let mkl_target = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
         && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64")
         && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
@@ -19,7 +19,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // Static ORT references Apple's availability helper even for CPU-only inference.
     let static_arm = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
         && env::var_os("CARGO_FEATURE_ORT_LOAD_DYNAMIC").is_none();
+    let speaker = is_macos
+        && env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64")
+        && env::var_os("CARGO_FEATURE_SPEAKER_COREML").is_some();
+    if speaker {
+        println!("cargo:rustc-cfg=speaker_coreml");
+    }
     let needs_compiler_rt = static_arm
+        || speaker
         || env::var_os("CARGO_FEATURE_COREML").is_some()
         || env::var_os("CARGO_FEATURE_ANE").is_some()
         || v4_ort;

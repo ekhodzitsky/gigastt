@@ -9,7 +9,7 @@ use objc2_foundation::{NSProcessInfo, NSString, NSURL};
 use super::ns_error_message;
 use crate::runtime::error::RuntimeError;
 
-/// Load a compiled model from the package's sibling `compiled_cache`.
+/// Open compiled speaker models directly. Cache compiled ASR packages on disk.
 ///
 /// The cache key covers the package's byte count, newest mtime and macOS
 /// product version. Compute units are chosen at load time, so both CPU and
@@ -22,32 +22,32 @@ pub(super) fn compile_and_load(
     package: &Path,
     cpu_and_ne: bool,
 ) -> Result<Retained<MLModel>, RuntimeError> {
-    // SAFETY: `MLModelConfiguration::new` allocates+initializes a fresh config;
-    // `setComputeUnits` is a plain setter on that owned object.
+    // SAFETY: the new configuration is exclusively owned until model creation.
     let config: Retained<MLModelConfiguration> = unsafe { MLModelConfiguration::new() };
     let units = if cpu_and_ne {
         MLComputeUnits::CPUAndNeuralEngine
     } else {
         MLComputeUnits::CPUOnly
     };
-    // SAFETY: `config` is a live, uniquely-owned MLModelConfiguration.
+    // SAFETY: the live config is still private to this call.
     unsafe { config.setComputeUnits(units) };
-
+    if package.extension().is_some_and(|ext| ext == "mlmodelc") {
+        return load_model_from_dir(package, &config);
+    }
     let cached = cached_model_path(package);
     if let Some(model) = try_cached_model(package, &cached, &config) {
         return Ok(model);
     }
-
-    tracing::info!(
-        package = %package.display(),
-        cache = %cached.display(),
-        "compiling ANE model (cold-start ~20s), caching for fast restarts"
-    );
-    let compiled_url = compile_package(package)?;
-    if let Some(model) = cache_compiled_model(package, &cached, &compiled_url, &config) {
-        return Ok(model);
-    }
-    load_model_from_url(package, &compiled_url, &config)
+    tracing::info!(package = %package.display(), cache = %cached.display(),
+        "compiling ANE model (cold-start ~20s), caching for fast restarts");
+    let url = compile_package(package)?;
+    let stored = url.path().and_then(|path| {
+        populate_cache(package, Path::new(&path.to_string()))
+            .inspect_err(|e| tracing::warn!(%e, "ANE cache write failed, loading from temp"))
+            .ok()?;
+        load_cached(&cached, &config)
+    });
+    stored.map_or_else(|| load_model_from_url(package, &url, &config), Ok)
 }
 
 fn try_cached_model(
@@ -62,54 +62,18 @@ fn try_cached_model(
         .inspect_err(|e| tracing::warn!(error = %e, "could not compute ANE cache key; recompiling"))
         .ok()?;
     if !meta_matches(&cached_meta_path(package), &key) {
-        tracing::info!(
-            cache = %cached.display(),
-            "ANE compiled-model cache stale (source or OS changed); recompiling"
-        );
+        tracing::info!(cache = %cached.display(), "ANE compiled-model cache stale; recompiling");
         return None;
     }
-    match load_model_from_dir(cached, config) {
-        Ok(model) => {
-            tracing::info!(cache = %cached.display(), "loaded compiled ANE model from cache");
-            Some(model)
-        }
-        Err(e) => {
-            tracing::warn!(
-                cache = %cached.display(),
-                error = %e,
-                "cached ANE model failed to load; recompiling"
-            );
-            None
-        }
-    }
+    load_cached(cached, config)
 }
 
-fn cache_compiled_model(
-    package: &Path,
-    cached: &Path,
-    compiled_url: &NSURL,
-    config: &MLModelConfiguration,
-) -> Option<Retained<MLModel>> {
-    let Some(temp_dir) = url_to_path(compiled_url) else {
-        tracing::warn!("compiled ANE model URL is not a local path; cache skipped");
-        return None;
-    };
-    if let Err(e) = populate_cache(package, &temp_dir) {
-        tracing::warn!(
-            cache = %cached.display(),
-            error = %e,
-            "failed to populate ANE compiled-model cache; loading from temp"
-        );
-        return None;
-    }
-    load_model_from_dir(cached, config)
-        .inspect_err(|e| {
-            tracing::warn!(
-                cache = %cached.display(),
-                error = %e,
-                "freshly cached ANE model failed to load; loading from temp"
-            )
-        })
+fn load_cached(path: &Path, config: &MLModelConfiguration) -> Option<Retained<MLModel>> {
+    load_model_from_dir(path, config)
+        .inspect(|_| tracing::info!(cache = %path.display(), "loaded compiled ANE model from cache"))
+        .inspect_err(
+            |e| tracing::warn!(cache = %path.display(), error = %e, "cached ANE model failed to load"),
+        )
         .ok()
 }
 
@@ -166,19 +130,12 @@ fn load_model_from_url(
     )
 }
 
-// ---- compiled-model disk cache -------------------------------------------
-
-/// Name of the cache subdirectory holding compiled `.mlmodelc` bundles, a
-/// sibling of the source `.mlpackage` files (mirrors ort's `coreml_cache/`).
-const COMPILED_CACHE_DIR: &str = "compiled_cache";
-
-/// Directory holding the compiled-model cache for `package`
-/// (`<package.parent>/compiled_cache`).
+/// The model directory may be read-only. Cache failures use the temporary model.
 pub(super) fn compiled_cache_dir(package: &Path) -> PathBuf {
     package
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(COMPILED_CACHE_DIR)
+        .join("compiled_cache")
 }
 
 /// Cached compiled-model path for `package`
@@ -256,10 +213,7 @@ pub(super) fn current_source_key(package: &Path) -> Result<String, RuntimeError>
 /// True when the sidecar at `meta_path` exists and its content equals `key`
 /// (trimmed). A missing / unreadable / differing sidecar is a miss.
 pub(super) fn meta_matches(meta_path: &Path, key: &str) -> bool {
-    match std::fs::read_to_string(meta_path) {
-        Ok(content) => content.trim() == key.trim(),
-        Err(_) => false,
-    }
+    std::fs::read_to_string(meta_path).is_ok_and(|s| s.trim() == key.trim())
 }
 
 /// Recursively copy directory `src` into `dst` (creating `dst`). Used to copy
@@ -332,13 +286,4 @@ fn sweep_stale_temp_dirs(cache_dir: &Path) {
             discard(&entry.path());
         }
     }
-}
-
-/// Convert a `file://` `NSURL` to a local filesystem path, or `None` if it is
-/// not a file URL with a usable path.
-fn url_to_path(url: &NSURL) -> Option<PathBuf> {
-    // `path` is a safe getter in this objc2-foundation version; it returns an
-    // optional owned NSString (the file-system path of a `file://` URL).
-    let ns = url.path()?;
-    Some(PathBuf::from(ns.to_string()))
 }

@@ -1,18 +1,20 @@
 //! Speaker diarization via polyvoice, with WeSpeaker inference owned by gigastt.
 //!
-//! Both offline and streaming pipelines use the same CPU ONNX Runtime embedder.
-//! The frontend retains WeSpeaker's rank-3, 80-bin fbank + CMVN contract;
-//! polyvoice supplies VAD and clustering, without choosing the production backend.
+//! Offline and streaming share a lazy WeSpeaker pool. The runtime selects the
+//! backend for rank-3 fbank features. Polyvoice supplies VAD and clustering.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+#[cfg(all(test, feature = "file-decode"))]
 use parking_lot::Mutex;
+#[cfg(all(test, feature = "file-decode"))]
+use polyvoice::ClusterConfig;
 use polyvoice::pipeline::{LegacyPipeline, LegacyPipelineError};
 use polyvoice::streaming::StreamingPipeline;
 use polyvoice::{
-    ClusterConfig, DiarizationConfig as DiaConfig, Embedder, EmbedderError, EnergyVad,
-    FbankOnnxExtractor, VadConfig,
+    DiarizationConfig as DiaConfig, Embedder, EmbedderError, EnergyVad, FbankOnnxExtractor,
+    VadConfig,
 };
 
 use super::DiarizationOutcome;
@@ -33,9 +35,7 @@ pub type SpeakerEncoder = Arc<FbankOnnxExtractor>;
 /// Per-session streaming diarization state.
 pub type StreamingDiarizationState = StreamingPipeline<EnergyVad, SharedExtractor>;
 
-/// Adapter that lets a single shared CPU speaker encoder back the
-/// per-session [`StreamingPipeline`]s, which take ownership of their extractor.
-/// The session pool inside the extractor is shared across sessions via `Arc`.
+/// Per-stream adapter over the shared speaker pool.
 pub struct SharedExtractor(LoadedSpeakerEncoder);
 
 impl Embedder for SharedExtractor {
@@ -58,35 +58,22 @@ pub(crate) fn load_speaker_encoder(
     SpeakerEmbedder::load(model_path, pool_size)
 }
 
-/// Lazy WeSpeaker handle: path probed at engine boot, encoder loaded on
-/// first diarization request so unused speaker files do not inflate ready RSS.
-///
-/// Load is attempted once. Success or permanent failure is cached so concurrent
-/// diarization requests do not race multiple session opens, and a corrupt
-/// model does not re-spam warnings on every request.
+/// One load attempt per engine. Concurrent first callers share success or failure.
 pub struct LazySpeakerEncoder {
     path: PathBuf,
-    slot: Mutex<SpeakerLoadSlot>,
-}
-
-enum SpeakerLoadSlot {
-    /// File present; ONNX session not yet opened.
-    Pending,
-    Ready(LoadedSpeakerEncoder),
-    /// Load was attempted and failed; do not retry until engine reload.
-    Failed,
+    slot: OnceLock<Option<LoadedSpeakerEncoder>>,
 }
 
 impl LazySpeakerEncoder {
     #[cfg(test)]
     pub(crate) fn is_pending(&self) -> bool {
-        matches!(*self.slot.lock(), SpeakerLoadSlot::Pending)
+        self.slot.get().is_none()
     }
 
     /// True when the speaker encoder is resident.
     #[cfg(test)]
     pub(crate) fn is_loaded(&self) -> bool {
-        matches!(*self.slot.lock(), SpeakerLoadSlot::Ready(_))
+        self.slot.get().is_some_and(Option::is_some)
     }
 
     /// Path that will be (or was) used for the ONNX load.
@@ -95,38 +82,23 @@ impl LazySpeakerEncoder {
         &self.path
     }
 
-    /// Return a shared encoder, loading on first call.
-    ///
-    /// Returns `None` when load fails (already logged). Subsequent calls after a
-    /// failure also return `None` without re-attempting.
+    /// A failed load stays unavailable until reload.
     pub fn get_or_load(&self) -> Option<LoadedSpeakerEncoder> {
-        let mut slot = self.slot.lock();
-        match &*slot {
-            SpeakerLoadSlot::Ready(enc) => return Some(Arc::clone(enc)),
-            SpeakerLoadSlot::Failed => return None,
-            SpeakerLoadSlot::Pending => {}
-        }
-        match load_speaker_encoder(&self.path, SPEAKER_POOL_SIZE) {
-            Ok(enc) => {
-                tracing::info!("Speaker encoder loaded (diarization available)");
-                let enc = Arc::new(enc);
-                *slot = SpeakerLoadSlot::Ready(Arc::clone(&enc));
-                Some(enc)
-            }
-            Err(e) => {
-                tracing::warn!("Speaker encoder not loaded, diarization unavailable: {e:#}");
-                *slot = SpeakerLoadSlot::Failed;
-                None
-            }
-        }
+        self.slot
+            .get_or_init(|| {
+                load_speaker_encoder(&self.path, SPEAKER_POOL_SIZE)
+                    .inspect(|_| tracing::info!("Speaker encoder loaded (diarization available)"))
+                    .inspect_err(|e| {
+                        tracing::warn!("Speaker encoder not loaded, diarization unavailable: {e:#}")
+                    })
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
     }
 }
 
-/// Probe for `model_dir/wespeaker_resnet34.onnx` without opening a session.
-///
-/// Returns `None` when the file is missing (diarization unavailable). Presence
-/// alone is enough to advertise diarization capability; the session is opened
-/// later via [`LazySpeakerEncoder::get_or_load`].
+/// Advertise a present ONNX file without opening either backend at boot.
 pub fn probe_speaker_encoder(model_dir: &Path) -> Option<LazySpeakerEncoder> {
     let path = model_dir.join("wespeaker_resnet34.onnx");
     if !path.exists() {
@@ -139,29 +111,20 @@ pub fn probe_speaker_encoder(model_dir: &Path) -> Option<LazySpeakerEncoder> {
     );
     Some(LazySpeakerEncoder {
         path,
-        slot: Mutex::new(SpeakerLoadSlot::Pending),
+        slot: OnceLock::new(),
     })
 }
 
 /// Open a per-session streaming diarization pipeline sharing `encoder`.
 pub fn open_streaming(encoder: &LoadedSpeakerEncoder) -> Option<StreamingDiarizationState> {
-    let config = DiaConfig {
-        cluster: ClusterConfig {
-            threshold: 0.5,
-            ..ClusterConfig::default()
-        },
-        ..DiaConfig::default()
-    };
+    let mut config = DiaConfig::default();
+    config.cluster.threshold = 0.5;
     let vad_config = VadConfig::default();
     let vad = EnergyVad::new(-40.0, 16000, vad_config.frame_size);
     let extractor = SharedExtractor(Arc::clone(encoder));
-    match StreamingPipeline::new(vad, extractor, config, vad_config) {
-        Ok(pipeline) => Some(pipeline),
-        Err(e) => {
-            tracing::warn!("Failed to initialize streaming diarization: {e:#}");
-            None
-        }
-    }
+    StreamingPipeline::new(vad, extractor, config, vad_config)
+        .inspect_err(|e| tracing::warn!("Failed to initialize streaming diarization: {e:#}"))
+        .ok()
 }
 
 /// Feed PCM samples into the streaming pipeline; log and ignore feed errors.
@@ -184,15 +147,8 @@ pub struct LabeledTurn {
     pub speaker: u32,
 }
 
-/// Run offline diarization over `samples` (16 kHz mono f32).
-///
-/// `Ok(turns)` on success (empty input yields `Ok(vec![])`). On failure the
-/// error is *classified* so the caller can tell the client why no speakers were
-/// produced instead of degrading silently:
-/// - [`DiarizationOutcome::DurationCeiling`] when the clusterer refuses the
-///   buffer for exceeding its single-pass duration limit — carrying the real
-///   input and ceiling seconds polyvoice reported — and
-/// - [`DiarizationOutcome::Failed`] for any other pipeline error (still logged).
+/// Offline 16 kHz mono. Empty input yields no turns. A duration refusal
+/// includes the actual input duration and ceiling reported by polyvoice.
 pub fn run_offline(
     encoder: &LoadedSpeakerEncoder,
     samples: &[f32],
@@ -310,11 +266,7 @@ pub(crate) fn run_offline_with_abort(
         .map_err(|error| OfflineRunError::Declined(classify_offline_error(error)))
 }
 
-/// Map a polyvoice [`LegacyPipelineError`] to the client-facing [`DiarizationOutcome`].
-///
-/// The duration ceiling is surfaced with the real numbers polyvoice reported;
-/// every other failure is logged and collapsed to
-/// [`DiarizationOutcome::Failed`].
+/// Keep duration refusals distinct from other pipeline errors.
 fn classify_offline_error(e: LegacyPipelineError) -> DiarizationOutcome {
     match e {
         LegacyPipelineError::AudioTooLong {
@@ -392,4 +344,4 @@ mod cancellation_tests;
 #[cfg(all(test, feature = "file-decode"))]
 mod model_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

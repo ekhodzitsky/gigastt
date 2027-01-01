@@ -89,6 +89,8 @@ pub use variant::ANE_BUCKETS;
 pub use variant::ModelVariant;
 #[cfg(feature = "diarization-runtime")]
 pub use variant::SPEAKER_MODEL_FILE;
+#[cfg(speaker_coreml)]
+pub(crate) use variant::SPEAKER_MODEL_SHA256;
 
 /// Count the bytes actually read as well as hashing them. Callers that
 /// validate pinned sizes pass a reader bounded to the expected size plus one.

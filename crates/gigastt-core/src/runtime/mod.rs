@@ -8,7 +8,7 @@ pub mod tensor;
 #[cfg(feature = "candle")]
 pub mod candle;
 
-#[cfg(feature = "ane")]
+#[cfg(any(feature = "ane", speaker_coreml))]
 pub mod coreml;
 
 /// Returns a Candle factory (Metal on Apple Silicon, CPU otherwise).
@@ -30,7 +30,7 @@ pub use error::RuntimeError;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use factory::{Runtime, RuntimeFactory};
 #[cfg(feature = "diarization-runtime")]
-pub(crate) use ort::factory::speaker_runtime;
+pub(crate) use ort::factory::speaker_sessions;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use ort::factory::{cpu_factory, production_factory};
 pub(crate) use ort::factory::{exact_ort_factory, production_factory_variant_with_cache};
