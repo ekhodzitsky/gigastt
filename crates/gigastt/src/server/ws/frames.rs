@@ -1,22 +1,24 @@
-//! Per-frame WebSocket handlers (binary PCM, configure, stop, flush).
-
-use super::super::{config::SUPPORTED_RATES, json_text};
-use super::close_frame;
-use anyhow::{Context, Result};
+//! WebSocket session ownership, worker cancellation and final delivery.
+use super::{ClientMessage, close_frame};
+use crate::server::json_text;
+use anyhow::Result;
 use axum::extract::ws::{Message as WsMessage, WebSocket};
-pub(super) use configure::malformed_configure;
-use configure::{ConfigureError, validate_configure};
 use futures_util::SinkExt;
-use gigastt_core::inference::{
-    EndpointMode, Engine, SessionTriplet, StreamingState, TranscriptSegment, audio,
-};
+use gigastt_core::inference::{Engine, SessionTriplet, StreamingState, TranscriptSegment};
 use gigastt_core::protocol::ServerMessage;
 use std::net::SocketAddr;
 use std::sync::{Arc, atomic::Ordering};
 
+mod audio;
 mod configure;
+mod recovery;
+use audio::AudioInput;
+pub(super) use configure::malformed_configure;
+use recovery::send_abort;
 
-/// Tell the session loop whether to read another frame.
+// Keep existing tracing filters stable across the frame submodules.
+const LOG_TARGET: &str = module_path!();
+
 pub(super) enum FrameOutcome {
     Continue,
     Break,
@@ -24,9 +26,9 @@ pub(super) enum FrameOutcome {
 
 pub(super) type WsSink = futures_util::stream::SplitSink<WebSocket, WsMessage>;
 
-pub(super) struct StreamControl<'a> {
+pub(super) struct StreamControl<'a, P = &'a Arc<gigastt_core::inference::TranscriptSnapshot>> {
     pub abort: &'a Arc<std::sync::atomic::AtomicBool>,
-    pub partial: &'a Arc<gigastt_core::inference::TranscriptSnapshot>,
+    pub partial: P,
     pub shutdown: &'a tokio_util::sync::CancellationToken,
     pub disconnected: &'a tokio_util::sync::CancellationToken,
     pub timeout_secs: u64,
@@ -34,42 +36,24 @@ pub(super) struct StreamControl<'a> {
 }
 
 #[derive(Debug, PartialEq)]
-enum StreamAbort {
+pub(super) enum StreamAbort {
     Cancelled,
     Shutdown,
     Timeout,
     SessionLimit,
 }
 
-struct AbortDetails {
-    code: &'static str,
-    message: &'static str,
-    close_code: u16,
+/// Keep the request span on the blocking worker, even after the client leaves.
+fn spawn_worker<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let span = tracing::Span::current();
+    tokio::task::spawn_blocking(move || span.in_scope(run))
 }
 
-fn abort_details(reason: StreamAbort) -> AbortDetails {
-    match reason {
-        StreamAbort::Timeout => AbortDetails {
-            code: "inference_timeout",
-            message: "Inference timed out.",
-            close_code: 1001,
-        },
-        StreamAbort::SessionLimit => AbortDetails {
-            code: "max_session_duration_exceeded",
-            message: "Maximum session duration exceeded",
-            close_code: 1008,
-        },
-        StreamAbort::Cancelled | StreamAbort::Shutdown => AbortDetails {
-            code: "cancelled",
-            message: "Transcription cancelled.",
-            close_code: 1001,
-        },
-    }
-}
-
-async fn await_decode<T>(
+pub(super) async fn await_decode<T, P>(
     mut handle: tokio::task::JoinHandle<T>,
-    control: &StreamControl<'_>,
+    control: &StreamControl<'_, P>,
 ) -> Result<Result<T, tokio::task::JoinError>, StreamAbort> {
     let timeout = std::time::Duration::from_secs(control.timeout_secs);
     let reason = tokio::select! {
@@ -80,86 +64,23 @@ async fn await_decode<T>(
         joined = &mut handle => return Ok(joined),
         _ = tokio::time::sleep(timeout), if !timeout.is_zero() => StreamAbort::Timeout,
     };
-    // The encoder Run itself cannot be interrupted. Its owner publishes the
-    // interrupted hypothesis and returns the triplet at the next decode step.
+    // Detached decoders keep their slot until the worker exits.
     control.abort.store(true, Ordering::Relaxed);
     Err(reason)
 }
 
-async fn send_abort(
-    sink: &mut WsSink,
-    control: &StreamControl<'_>,
-    reason: StreamAbort,
-) -> Result<()> {
-    let partial = control.partial.get().map(ServerMessage::Partial);
-    if let Some(message) = &partial {
-        send_server_message(sink, message).await?;
-    }
-    if matches!(reason, StreamAbort::Shutdown | StreamAbort::SessionLimit) {
-        // Restore committed text before clients stop reading at the error.
-        let segment = match partial {
-            Some(ServerMessage::Partial(segment)) => segment.into_truncated_final(),
-            _ => TranscriptSegment::empty_truncated_final(),
-        };
-        send_server_message(sink, &ServerMessage::Final(segment)).await?;
-    }
-    let details = abort_details(reason);
-    let error = ServerMessage::Error {
-        code: details.code.into(),
-        message: details.message.into(),
+pub(super) fn frame_error(code: &str, message: impl Into<String>) -> ServerMessage {
+    ServerMessage::Error {
+        code: code.into(),
+        message: message.into(),
         retry_after_ms: None,
-    };
-    send_server_message(sink, &error).await?;
-    sink.send(close_frame(details.close_code, details.message))
-        .await?;
-    Ok(())
+    }
 }
 
 /// Serialize once and propagate write failures to the session loop.
 pub(super) async fn send_server_message(sink: &mut WsSink, msg: &ServerMessage) -> Result<()> {
     sink.send(WsMessage::Text(json_text(msg).into())).await?;
     Ok(())
-}
-
-const MAX_EMPTY_FRAMES: usize = 1_000;
-
-#[derive(Default)]
-struct AudioInput {
-    rate: Option<u32>,
-    started: bool,
-    empty_frames: usize,
-    carry: Option<u8>,
-}
-
-impl AudioInput {
-    fn decode(&mut self, data: &[u8], peer: SocketAddr) -> Result<Option<Vec<f32>>> {
-        if data.is_empty() {
-            self.empty_frames += 1;
-            let within_limit = self.empty_frames <= MAX_EMPTY_FRAMES;
-            anyhow::ensure!(within_limit, "Empty frame limit exceeded");
-            tracing::debug!(%peer, count = self.empty_frames, "Skipping empty binary frame");
-            return Ok(None);
-        }
-        // One byte closes Configure even when the first sample spans two frames.
-        self.started = true;
-        let mut samples = Vec::new();
-        audio::parse_pcm16_with_carry_into(data, &mut self.carry, &mut samples);
-        if self.carry.is_some() {
-            tracing::warn!(%peer, bytes = data.len(), "Odd-length PCM stream, deferring 1 byte");
-        }
-        Ok(Some(samples))
-    }
-}
-
-/// Carry session settings and control handles across a reset, never decoder buffers.
-fn transfer_session_settings(old: &mut StreamingState, fresh: &mut StreamingState) {
-    fresh.punctuation = old.punctuation;
-    fresh.itn = old.itn;
-    fresh.endpoint_mode = old.endpoint_mode;
-    fresh.endpoint_silence = old.endpoint_silence;
-    fresh.commit_policy = old.commit_policy;
-    fresh.abort = old.abort.take();
-    fresh.partial = old.partial.take();
 }
 
 /// Only the admitted engine can decode this slot, including after a reload.
@@ -206,23 +127,14 @@ enum StopFailure {
 type StopResult = Result<TranscriptSegment, StopFailure>;
 
 impl Decoder {
-    // A detached blocking task retains the slot until inference actually exits.
-    fn spawn<T: Send + 'static>(
-        self,
-        run: impl FnOnce(Self) -> T + Send + 'static,
-    ) -> tokio::task::JoinHandle<T> {
-        let span = tracing::Span::current();
-        tokio::task::spawn_blocking(move || span.in_scope(|| run(self)))
-    }
-
     fn catch<T>(&mut self, decode: impl FnOnce(&mut Self) -> T) -> std::thread::Result<T> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(self)))
     }
 
     // The worker owns the reservation until it exits, even after cancellation.
-    async fn finish(self, engine: Arc<Engine>, control: &StreamControl<'_>) -> StopResult {
-        let handle = self.spawn(move |mut decoder| {
-            decoder.catch(|d| engine.try_finish_stream(&mut d.state, &mut d.slot))
+    async fn finish(mut self, engine: Arc<Engine>, control: &StreamControl<'_>) -> StopResult {
+        let handle = spawn_worker(move || {
+            self.catch(|d| engine.try_finish_stream(&mut d.state, &mut d.slot))
         });
         let tail = await_decode(handle, control)
             .await
@@ -235,313 +147,75 @@ impl Decoder {
         }
         Ok(tail.unwrap_or_else(TranscriptSegment::empty_final))
     }
-
-    fn reset(&mut self, engine: &Engine) {
-        let mut fresh = engine.create_state(false);
-        transfer_session_settings(&mut self.state, &mut fresh);
-        self.state = fresh;
-    }
 }
 
-/// Run inference off the reactor, returning the reservation even after a panic.
-pub(super) async fn handle_binary_frame(
-    sink: &mut WsSink,
-    session: &mut Session<'_>,
-    data: axum::body::Bytes,
-    metrics: Option<&Arc<super::super::metrics::MetricsRegistry>>,
-) -> Result<FrameOutcome> {
-    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
-    let (decoder, input) = (&mut session.decoder, &mut session.input);
-    let samples = match input.decode(&data, peer) {
-        Ok(Some(samples)) => samples,
-        Ok(None) => return Ok(FrameOutcome::Continue),
-        Err(error) => {
-            tracing::warn!("Empty binary frame spam from {peer}, closing connection");
-            let err = ServerMessage::Error {
-                message: error.to_string(),
-                code: "policy_violation".into(),
-                retry_after_ms: None,
-            };
-            let _ = send_server_message(sink, &err).await;
-            super::close_socket(sink, 1008, "policy violation").await;
-            return Err(error);
-        }
-    };
-    let mut work = decoder.take().context("Streaming decoder lost")?;
-    let state = &mut work.state;
-    let client_sample_rate = input.rate.unwrap_or(super::DEFAULT_SAMPLE_RATE);
-    let samples_16k = if client_sample_rate == 16000 {
-        samples
-    } else {
-        audio::resample_with_cache(
-            samples,
-            audio::SampleRate(client_sample_rate),
-            audio::SampleRate(16000),
-            &mut state.resampler,
-            &mut state.resample_output_buf,
-        )?;
-        std::mem::take(&mut state.resample_output_buf)
-    };
-
-    let eng = engine.clone();
-    let handle = work.spawn(move |mut decoder| {
-        let result = decoder.catch(|d| eng.process_chunk(&samples_16k, &mut d.state, &mut d.slot));
-        (decoder, result)
-    });
-
-    let join_result = match await_decode(handle, control).await {
-        Ok(joined) => joined,
-        Err(reason) => {
-            if let (StreamAbort::Timeout, Some(reg)) = (&reason, metrics) {
-                reg.counter_inc("gigastt_inference_timeouts_total", &[], 1);
-            }
-            send_abort(sink, control, reason).await?;
+impl Session<'_> {
+    /// Stop sends a single Final before attempting the normal Close handshake.
+    pub(super) async fn stop(&mut self, sink: &mut WsSink) -> Result<FrameOutcome> {
+        let peer = self.peer;
+        tracing::info!("Stop received from {peer}, finalizing");
+        let Some(work) = self.decoder.take() else {
             return Ok(FrameOutcome::Break);
-        }
-    };
-
-    let (mut work, decoded) = join_result.map_err(|error| {
-        tracing::error!("spawn_blocking join error for {peer}: {error}");
-        anyhow::anyhow!("Blocking task join failed")
-    })?;
-    let Ok(result) = decoded else {
-        // Decoder buffers may be mid-update. Clients cannot reconfigure after audio.
-        tracing::error!(%peer, "WS inference panic, triplet recovered and state reset");
-        work.reset(engine);
-        *decoder = Some(work);
-        let error = ServerMessage::Error {
-            message: "Inference failed unexpectedly. Session reset.".into(),
-            code: "inference_panic".into(),
-            retry_after_ms: None,
         };
+        let segment = match work.finish(self.engine.clone(), &self.control).await {
+            Ok(segment) => segment,
+            Err(failure) => return self.send_finish_error(sink, failure).await,
+        };
+        send_server_message(sink, &ServerMessage::Final(segment)).await?;
+        // A slow peer must not delay teardown indefinitely.
+        let close = sink.send(close_frame(1000, "finished"));
+        match tokio::time::timeout(std::time::Duration::from_secs(5), close).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::debug!(%peer, %error, "Stop close frame not delivered"),
+            Err(_) => tracing::debug!(%peer, "Stop close frame timed out"),
+        }
+        Ok(FrameOutcome::Break)
+    }
+
+    /// A failed stop preserves readable text but never masquerades as a successful final.
+    async fn send_finish_error(
+        &mut self,
+        sink: &mut WsSink,
+        failure: StopFailure,
+    ) -> Result<FrameOutcome> {
+        let peer = self.peer;
+        let code = match failure {
+            StopFailure::Abort(reason) => return send_abort(sink, &self.control, reason).await,
+            StopFailure::Decode(error) => {
+                tracing::error!("Final WS decode failed for {peer}: {error:#}");
+                error.code()
+            }
+            StopFailure::Panic => {
+                tracing::error!("Panic in WS final decode for {peer} — triplet recovered");
+                "inference_panic"
+            }
+            StopFailure::Join(error) => {
+                tracing::error!("Blocking task join error on WS stop for {peer}: {error}");
+                "inference_panic"
+            }
+        };
+        let partial = self.control.partial.get();
+        if let Some(partial) = partial.filter(|segment| !segment.text.is_empty()) {
+            send_server_message(sink, &ServerMessage::Partial(partial)).await?;
+        }
+        let error = frame_error(code, "Failed to finish transcription.");
         send_server_message(sink, &error).await?;
-        return Ok(FrameOutcome::Continue);
-    };
-    *decoder = Some(work);
-
-    match result {
-        Ok(segments) => {
-            for seg in segments {
-                let msg = if seg.is_final {
-                    ServerMessage::Final(seg)
-                } else {
-                    ServerMessage::Partial(seg)
-                };
-                send_server_message(sink, &msg).await?;
-            }
-        }
-        Err(e) => {
-            if matches!(e, gigastt_core::error::GigasttError::Cancelled) {
-                send_abort(sink, control, StreamAbort::Cancelled).await?;
-                return Ok(FrameOutcome::Break);
-            }
-            tracing::error!("Inference error for {peer}: {e:#}");
-            let error = ServerMessage::Error {
-                message: "Inference failed. Please check audio format.".into(),
-                code: "inference_error".into(),
-                retry_after_ms: None,
-            };
-            send_server_message(sink, &error).await?;
-        }
+        sink.send(close_frame(1011, "final transcription failed"))
+            .await?;
+        Ok(FrameOutcome::Break)
     }
-    Ok(FrameOutcome::Continue)
-}
 
-#[cfg(feature = "diarization")]
-fn reconfigure_before_audio(old: &mut StreamingState, fresh: &mut StreamingState) {
-    transfer_session_settings(old, fresh);
-    // Before audio the endpointer carries only settings. Never move it on panic recovery.
-    fresh.vad_endpointer = old.vad_endpointer.take();
-}
-
-/// Keep lazy speaker loading off Tokio workers. Cancellation drops the unused
-/// result while the session retains its old state and pool reservation.
-#[cfg(feature = "diarization")]
-async fn initialize_stream_state<T: Send + 'static>(
-    create: impl FnOnce() -> T + Send + 'static,
-    control: &StreamControl<'_>,
-) -> Result<Result<T, tokio::task::JoinError>, StreamAbort> {
-    let span = tracing::Span::current();
-    let handle = tokio::task::spawn_blocking(move || span.in_scope(create));
-    await_decode(handle, control).await
-}
-
-/// Apply session overrides before the first audio frame.
-pub(super) async fn handle_configure_message(
-    sink: &mut WsSink,
-    session: &mut Session<'_>,
-    message: super::ClientMessage,
-) -> Result<FrameOutcome> {
-    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
-    let (decoder, input) = (&mut session.decoder, &mut session.input);
-    let super::ClientMessage::Configure {
-        sample_rate,
-        diarization,
-        protocol_version,
-        punctuation,
-        itn,
-        endpoint_mode,
-        endpoint_silence_ms,
-        min_silence_ms,
-        commit_policy,
-        ..
-    } = message
-    else {
-        return Ok(FrameOutcome::Continue);
-    };
-    let (endpoint_silence, commit_policy) = match validate_configure(
-        input.started,
-        protocol_version,
-        endpoint_silence_ms,
-        commit_policy.as_deref(),
-    ) {
-        Ok(options) => options,
-        Err(error) => return error.send(sink).await,
-    };
-    // Legacy field errors are local. Bad rates allow other overrides, while
-    // a bad endpoint mode retains earlier changes and skips the VAD threshold.
-    let mode = endpoint_mode.map(|token| EndpointMode::parse_token(&token).ok_or(token));
-    if let Some(rate) = sample_rate {
-        if SUPPORTED_RATES.contains(&rate) {
-            input.rate = Some(rate);
-            tracing::info!("Client {peer} configured sample rate: {rate}Hz");
-        } else {
-            ConfigureError::Rate(rate).send(sink).await?;
-        }
+    /// On shutdown or expiry, send Final even for an empty stream. Report failures
+    /// before best-effort Close because a stalled write can exhaust the drain deadline.
+    pub(super) async fn flush_and_final(&mut self, sink: &mut WsSink) -> Result<()> {
+        let segment = match self.decoder.as_mut() {
+            Some(work) => self.engine.flush_truncated(&mut work.state),
+            None => TranscriptSegment::empty_truncated_final(),
+        };
+        send_server_message(sink, &ServerMessage::Final(segment))
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "WebSocket Final write failed"))
     }
-    #[cfg(feature = "diarization")]
-    if let Some(enable_dia) = diarization {
-        tracing::info!("Client {peer} configured diarization: {enable_dia}");
-        let engine = Arc::clone(engine);
-        let mut new_state =
-            match initialize_stream_state(move || engine.create_state(enable_dia), control).await {
-                Ok(joined) => joined?,
-                Err(reason) => {
-                    send_abort(sink, control, reason).await?;
-                    return Ok(FrameOutcome::Break);
-                }
-            };
-        if let Some(work) = decoder.as_mut() {
-            reconfigure_before_audio(&mut work.state, &mut new_state);
-            work.state = new_state;
-        }
-    }
-    #[cfg(not(feature = "diarization"))]
-    let _ = (diarization, control);
-
-    // Apply only explicit overrides so repeated Configure messages compose.
-    if let Some(state) = decoder.as_mut().map(|d| &mut d.state) {
-        if let Some(duration) = endpoint_silence {
-            state.endpoint_silence = duration;
-        }
-        if let Some(policy) = commit_policy {
-            state.commit_policy = policy;
-        }
-        if let Some(p) = punctuation {
-            tracing::info!("Client {peer} configured punctuation: {p}");
-            state.punctuation = Some(p);
-        }
-        if let Some(i) = itn {
-            tracing::info!("Client {peer} configured itn: {i}");
-            state.itn = Some(i);
-        }
-        match mode {
-            Some(Ok(mode)) => {
-                tracing::info!(%peer, ?mode, "Configured endpoint mode");
-                state.endpoint_mode = mode;
-            }
-            Some(Err(token)) => return ConfigureError::Mode(token).send(sink).await,
-            None => {}
-        }
-        if let Some(ms) = min_silence_ms {
-            if engine.has_vad() {
-                let mut cfg = *engine.vad_config();
-                cfg.min_silence_ms = ms;
-                state.vad_endpointer = Some(gigastt_core::vad::VadEndpointer::new(&cfg));
-                tracing::info!("Client {peer} configured min_silence_ms: {ms}");
-            } else {
-                tracing::debug!(%peer, ms, "Ignoring min_silence_ms without VAD");
-            }
-        }
-    }
-    Ok(FrameOutcome::Continue)
-}
-
-/// Stop sends a single Final before attempting the normal Close handshake.
-pub(super) async fn handle_stop_message(
-    sink: &mut WsSink,
-    session: &mut Session<'_>,
-) -> Result<FrameOutcome> {
-    let (engine, control, peer) = (&session.engine, &session.control, session.peer);
-    tracing::info!("Stop received from {peer}, finalizing");
-    let Some(work) = session.decoder.take() else {
-        return Ok(FrameOutcome::Break);
-    };
-    let segment = match work.finish(engine.clone(), control).await {
-        Ok(segment) => segment,
-        Err(failure) => {
-            send_finish_error(sink, control, peer, failure).await?;
-            return Ok(FrameOutcome::Break);
-        }
-    };
-    send_server_message(sink, &ServerMessage::Final(segment)).await?;
-    // A slow peer must not delay teardown indefinitely.
-    let close = sink.send(close_frame(1000, "finished"));
-    match tokio::time::timeout(std::time::Duration::from_secs(5), close).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::debug!(%peer, %error, "Stop close frame not delivered"),
-        Err(_) => tracing::debug!(%peer, "Stop close frame timed out"),
-    }
-    Ok(FrameOutcome::Break)
-}
-
-/// A failed stop preserves readable text but never masquerades as a successful final.
-async fn send_finish_error(
-    sink: &mut WsSink,
-    control: &StreamControl<'_>,
-    peer: SocketAddr,
-    failure: StopFailure,
-) -> Result<()> {
-    let code = match failure {
-        StopFailure::Abort(reason) => return send_abort(sink, control, reason).await,
-        StopFailure::Decode(error) => {
-            tracing::error!("Final WS decode failed for {peer}: {error:#}");
-            error.code()
-        }
-        StopFailure::Panic => {
-            tracing::error!("Panic in WS final decode for {peer} — triplet recovered");
-            "inference_panic"
-        }
-        StopFailure::Join(error) => {
-            tracing::error!("Blocking task join error on WS stop for {peer}: {error}");
-            "inference_panic"
-        }
-    };
-    let partial = control.partial.get();
-    if let Some(partial) = partial.filter(|segment| !segment.text.is_empty()) {
-        send_server_message(sink, &ServerMessage::Partial(partial)).await?;
-    }
-    let error = ServerMessage::Error {
-        code: code.into(),
-        message: "Failed to finish transcription.".into(),
-        retry_after_ms: None,
-    };
-    send_server_message(sink, &error).await?;
-    sink.send(close_frame(1011, "final transcription failed"))
-        .await?;
-    Ok(())
-}
-
-/// On shutdown or expiry, send Final even for an empty stream. Report failures
-/// before best-effort Close because a stalled write can exhaust the drain deadline.
-pub(super) async fn flush_and_final(sink: &mut WsSink, session: &mut Session<'_>) -> Result<()> {
-    let segment = match session.decoder.as_mut() {
-        Some(work) => session.engine.flush_truncated(&mut work.state),
-        None => TranscriptSegment::empty_truncated_final(),
-    };
-    send_server_message(sink, &ServerMessage::Final(segment))
-        .await
-        .inspect_err(|error| tracing::warn!(%error, "WebSocket Final write failed"))
 }
 
 #[cfg(test)]
