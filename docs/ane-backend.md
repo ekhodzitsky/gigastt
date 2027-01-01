@@ -82,6 +82,12 @@ The bucket-768 package alone is enough to engage the ANE path for short files;
 the engine logs which buckets it found and compiles each present package once
 (shared across the session pool).
 
+Synchronous predictions share one mutex per loaded model. Sessions targeting
+the same bucket wait for each other, including while the output is copied.
+Different buckets have independent locks. Feature extraction, input preparation
+and RNNT decoding can overlap. This follows [Apple’s MLModel guidance](https://developer.apple.com/documentation/coreml/mlmodel).
+The ONNX Runtime CoreML provider uses its own execution policy.
+
 ## 3. Run
 
 The server and CLI use the ANE encoder automatically when built with

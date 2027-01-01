@@ -291,7 +291,7 @@ scripts/benchmarks/revision-tools/speaker-revision-probe.rs | inline test | test
 sdks/go/README.md | markdown lines | - | 1	260
 sdks/js/README.md | markdown lines | - | 1	252
 crates/gigastt | crate lines | - | 1	16090
-crates/gigastt-core | crate lines | - | 1	34680
+crates/gigastt-core | crate lines | - | 1	34666
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 040010004160cf9d9dd727d8a56b18868d50371843af800c9aa1e6f4ac78c4ab	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 41a8eaeb20fa6b88bacb7ae7e22119e04afaf853f40dbeb2b5e65b9c725f8f1f	1
 crates/gigastt-core/benches/ctc_beam.rs | unsafe | 91477ffa7bfa0b9d1ffb97fbf4ccefea5bef0093ecf3741c4671ef0f9d6c5b67	1
@@ -371,8 +371,6 @@ crates/gigastt-core/src/runtime/coreml/bridge/predict.rs | unsafe | ed1990b6c0e6
 crates/gigastt-core/src/runtime/coreml/bridge/predict.rs | unsafe | f5b64b87cbe53434404f3c12b54782d957cf1a851488ecf2c4fb92d32c20f885	1
 crates/gigastt-core/src/runtime/coreml/bridge/tests/objc_lifetime.rs | unsafe | a94f7ceb4c206e741435107e724e758a9b9dc0db6e086a718cc297c543b2e23b	1
 crates/gigastt-core/src/runtime/coreml/bridge/tests/objc_lifetime.rs | unsafe | d2f27003832a8cba332509b3247039cfd8a5763eaa226dc507fc08a2981394b6	1
-crates/gigastt-core/src/runtime/coreml/encoder_session.rs | unsafe | ae60193c97884586fa90db7680b386ca8135839fcd72e8f1f5f3b58015edb645	1
-crates/gigastt-core/src/runtime/coreml/encoder_session.rs | unsafe | ca9a95521f537dac7332b4c883ad08dc90ddccebd3100ec1559453816ef82b08	1
 crates/gigastt-core/src/runtime/ort/cache/tests.rs | unsafe | be150f57377b94e45fadf6841dd00c04fd6f9475db98853267a98f585d55def6	1
 crates/gigastt-core/tests/runtime_output_workspace.rs | unsafe | 31e76a76323de2fb9cd7ab7f06f4dd1da719de6f8af1c9a6b784272b1d3a0e5e	1
 crates/gigastt-core/tests/runtime_output_workspace.rs | unsafe | 522c05d0747e556446c933c90061391975f5ce141ad04a8fbf909662c09bb643	1
@@ -473,3 +471,4 @@ scripts/benchmarks/tokenizer-tools/src/driver/library.rs | unsafe | 2e085b012ab8
 scripts/benchmarks/tokenizer-tools/src/driver/library.rs | unsafe | ce584e080d9980a3c61c6a04b7095912f4222c810c78a57a023ec94eebb8149b	1
 scripts/benchmarks/tokenizer-tools/src/measure/cancel.rs | unsafe | 1b2f51c955715d9da6eb4bb018cdd9522eff291d44b2cf987ae45fa18c2eded3	1
 scripts/benchmarks/tokenizer-tools/tokenizer_wrapper.rs | unsafe | 757a664d70e57da8fadd11c282dbf797d697cebf16f5bded1a142f07d67e6326	6
+crates/gigastt-core/src/runtime/coreml/bridge.rs | unsafe | 635fbeaae5e1f475ed9917efe4eb13bd3aa56e169c212fbd95fd14ab95b36f54	1
