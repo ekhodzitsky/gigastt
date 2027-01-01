@@ -2,15 +2,9 @@
 //! Neural Engine via a per-bucket fixed-shape `.mlpackage`, with a pad-up +
 //! fill-floor selection policy and an ort encoder fallback.
 //!
-//! ISOLATION: all `objc2_core_ml` usage stays in `runtime/coreml/` (the model
-//! handle here is produced by [`super::bridge`]; this file only holds it and
-//! calls `bridge::predict_f32`). Gated `#[cfg(all(feature = "ane",
-//! target_os = "macos"))]`.
+//! Each bucket shares one serialized Core ML model across the pool.
 
 use std::sync::Arc;
-
-use objc2::rc::Retained;
-use objc2_core_ml::MLModel;
 
 use crate::runtime::{
     error::RuntimeError,
@@ -56,30 +50,12 @@ const FILL_FLOOR: f64 = 0.5;
 /// [`FILL_FLOOR`] = 0.5 so the quality/cost tradeoff on long clips is unchanged.
 const STREAMING_FILL_FLOOR: f64 = 0.0;
 
-/// `Retained<MLModel>` is not auto-`Send`/`Sync` (it wraps an Objective-C
-/// pointer), but Apple documents `-[MLModel predictionFromFeatures:error:]` as
-/// thread-safe: a single loaded model may be used for prediction concurrently
-/// from multiple threads. We only ever call prediction (never mutate the model)
-/// once it is loaded, so sharing an `Arc<SharedModel>` across pooled encoder
-/// sessions is sound.
-///
-/// SAFETY: the wrapped `MLModel` is immutable after load and Apple guarantees
-/// `predictionFromFeatures:error:` is safe to call concurrently; no other
-/// Objective-C method is invoked on it from this crate.
-pub struct SharedModel(pub Retained<MLModel>);
-
-// SAFETY: see the type-level doc above — prediction on a loaded MLModel is
-// documented thread-safe and we never mutate it after load.
-unsafe impl Send for SharedModel {}
-// SAFETY: same justification — concurrent `&MLModel` prediction is supported.
-unsafe impl Sync for SharedModel {}
-
 /// One compiled bucket model paired with its mel-frame window size.
 pub struct BucketModel {
     /// Padded mel window length `N` this package expects (`[1, 64, N]`).
     pub size: usize,
     /// Shared compiled model (loaded once, shared across all pool slots).
-    pub model: Arc<SharedModel>,
+    pub model: Arc<bridge::SharedModel>,
 }
 
 /// Encoder time subsampling: two stride-2 conv layers (×4 total), each
@@ -185,7 +161,7 @@ impl AneEncoderSession {
             RuntimeError::InferenceFailed(format!("no compiled model for bucket {n}"))
         })?;
         let padded = pad_time(mel, N_MELS, t, n);
-        let (out, shape) = bridge::predict_f32(&bucket.model.0, &padded, &[1, N_MELS, n])?;
+        let (out, shape) = bridge::predict_f32(&bucket.model, &padded, &[1, N_MELS, n])?;
         let t_real_prime = output_length(&shape, t)?;
         let t_padded_prime = shape[2];
         tracing::debug!(

@@ -3,8 +3,6 @@ use super::cache::{
     current_source_key, meta_matches, populate_cache,
 };
 use super::*;
-use objc2::rc::Retained;
-use objc2_core_ml::MLModel;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -229,7 +227,7 @@ fn assert_reference(out: &[f32], out_shape: &[usize], ref_out: &[f32], ref_out_s
     assert!(cos > 0.999, "cosine {cos:.6} <= 0.999 vs Python reference");
 }
 
-fn measure_predictions(model: &MLModel, mel: &[f32], in_shape: &[usize]) {
+fn measure_predictions(model: &SharedModel, mel: &[f32], in_shape: &[usize]) {
     // RTFx: warm 4x, then time ~12 predicts. audio_secs = N/100 (mel hop 10ms).
     for _ in 0..4 {
         let _ = predict_f32(model, mel, in_shape).expect("warm predict");
@@ -288,7 +286,7 @@ fn cold_package(root: &Path, real_pkg: &Path) -> PathBuf {
     pkg
 }
 
-fn timed_load(pkg: &Path) -> (Retained<MLModel>, f64) {
+fn timed_load(pkg: &Path) -> (SharedModel, f64) {
     let start = Instant::now();
     let model = compile_and_load(pkg, true).expect("compile_and_load");
     (model, start.elapsed().as_secs_f64() * 1000.0)
@@ -375,4 +373,22 @@ fn bridge_disk_cache_skips_recompile_and_preserves_output() {
         real_cache_existed,
         "the real cache dir must be untouched by this test"
     );
+}
+
+#[test]
+#[ignore = "requires the 768 bucket .mlpackage"]
+fn test_independent_models_recover_after_native_error() -> anyhow::Result<()> {
+    let pkg = package_path().ok_or_else(|| anyhow::anyhow!("missing {PACKAGE}"))?;
+    let first = compile_and_load(&pkg, true)?;
+    let second = compile_and_load(&pkg, true)?;
+    let mel = vec![0.25; INPUT_SHAPE.iter().product()];
+    let expected = predict_f32(&first, &mel, &INPUT_SHAPE)?;
+    let held = first.0.lock();
+    anyhow::ensure!(second.0.try_lock().is_some(), "shared prediction lock");
+    let wrong = [1, 64, 767];
+    assert!(predict_f32(&second, &mel[..64 * 767], &wrong).is_err());
+    anyhow::ensure!(second.0.try_lock().is_some(), "lock leaked on error");
+    assert_identical_outputs(&expected, &predict_f32(&second, &mel, &INPUT_SHAPE)?);
+    drop(held);
+    Ok(())
 }

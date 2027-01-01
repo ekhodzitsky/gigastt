@@ -18,7 +18,7 @@ use crate::runtime::error::RuntimeError;
 /// Core ML returns a temporary directory. Persisting it avoids repeating a
 /// ~20 s compile per bucket at every startup. If persistence or loading the
 /// new cache fails, the temporary model is still available to this call.
-pub fn compile_and_load(
+pub(super) fn compile_and_load(
     package: &Path,
     cpu_and_ne: bool,
 ) -> Result<Retained<MLModel>, RuntimeError> {

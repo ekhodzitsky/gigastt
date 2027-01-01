@@ -172,6 +172,6 @@ fn ane_e2e_rtfx() {
 #[cfg(all(feature = "ane", target_os = "macos"))]
 #[test]
 #[ignore = "requires ~/.gigastt/models/ane/gigaam_v3_encoder_768.mlpackage + ANE hardware"]
-fn ane_concurrent_prediction_deterministic() {
-    concurrent::deterministic();
+fn ane_concurrent_prediction_deterministic() -> anyhow::Result<()> {
+    concurrent::deterministic()
 }

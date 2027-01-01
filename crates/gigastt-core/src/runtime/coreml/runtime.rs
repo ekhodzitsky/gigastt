@@ -2,10 +2,8 @@
 //! fixed-shape `.mlpackage`, pad-up + fill-floor + ort fallback), decoder and
 //! joiner delegated to an inner ort CPU runtime.
 //!
-//! ISOLATION: `objc2_core_ml` usage stays inside `runtime/coreml/`. Compiling +
-//! holding the `MLModel` handles happens here and in [`super::encoder_session`];
-//! the prediction itself goes through [`super::bridge`]. Gated
-//! `#[cfg(all(feature = "ane", target_os = "macos"))]` (see `coreml/mod.rs`).
+//! The bridge owns the retained model and its prediction lock. The cache
+//! below only serializes model loading and lookup.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +13,7 @@ use crate::model::{ANE_BUCKETS, ane_package_complete, ane_package_dir_name};
 use crate::runtime::{error::RuntimeError, factory::Runtime, session::RuntimeSession};
 
 use super::bridge;
-use super::encoder_session::{AneEncoderSession, BucketModel, SharedModel};
+use super::encoder_session::{AneEncoderSession, BucketModel};
 
 /// Composite runtime. Owns an inner ort runtime (for decoder/joiner + the
 /// encoder fallback) and a lazily-populated, `Arc`-shared cache of compiled
@@ -25,7 +23,7 @@ use super::encoder_session::{AneEncoderSession, BucketModel, SharedModel};
 pub struct AneRuntime {
     ort: Box<dyn Runtime>,
     /// `bucket size -> compiled model`, shared across pool slots.
-    bucket_cache: Mutex<HashMap<usize, Arc<SharedModel>>>,
+    bucket_cache: Mutex<HashMap<usize, Arc<bridge::SharedModel>>>,
 }
 
 impl AneRuntime {
@@ -43,7 +41,7 @@ impl AneRuntime {
         &self,
         ane_dir: &Path,
         bucket: usize,
-    ) -> Result<Arc<SharedModel>, RuntimeError> {
+    ) -> Result<Arc<bridge::SharedModel>, RuntimeError> {
         let mut cache = self
             .bucket_cache
             .lock()
@@ -57,7 +55,7 @@ impl AneRuntime {
         // method holds the cache lock — without this line it looks like a hang.
         tracing::info!(bucket, package = %pkg.display(), "compiling ANE encoder bucket (cold-start, may take several seconds)");
         let model = bridge::compile_and_load(&pkg, true)?;
-        let shared = Arc::new(SharedModel(model));
+        let shared = Arc::new(model);
         cache.insert(bucket, Arc::clone(&shared));
         Ok(shared)
     }

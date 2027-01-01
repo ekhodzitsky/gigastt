@@ -10,7 +10,7 @@ use objc2_core_ml::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
-use super::ns_error_message;
+use super::{SharedModel, ns_error_message};
 use crate::runtime::error::RuntimeError;
 
 type Prediction = (Vec<f32>, Vec<usize>);
@@ -18,7 +18,7 @@ type Prediction = (Vec<f32>, Vec<usize>);
 /// Feed the encoder's Float16 mel array and return row-major f32 samples and shape.
 /// Honor the element strides on both sides, including non-contiguous outputs.
 pub fn predict_f32(
-    model: &MLModel,
+    model: &SharedModel,
     mel: &[f32],
     shape: &[usize],
 ) -> Result<Prediction, RuntimeError> {
@@ -69,7 +69,7 @@ fn fill_input(input: &MLMultiArray, mel: &[f32], shape: &[usize]) {
 }
 
 fn predict_input(
-    model: &MLModel,
+    model: &SharedModel,
     input: Retained<MLMultiArray>,
 ) -> Result<Prediction, RuntimeError> {
     // SAFETY: `featureValueWithMultiArray` borrows the array and returns an owned
@@ -101,7 +101,9 @@ fn predict_input(
     // Erase the concrete provider to the MLFeatureProvider protocol object that
     // `predictionFromFeatures_error` expects (safe reference cast).
     let provider_obj: &ProtocolObject<dyn MLFeatureProvider> = ProtocolObject::from_ref(&*provider);
-    predict_output(model, provider_obj)
+    // Keep the guard until the model-owned output has been copied into Rust.
+    let guard = model.0.lock();
+    predict_output(&guard.0, provider_obj)
 }
 
 fn predict_output(
