@@ -61,19 +61,36 @@ fn load(
         crate::test_support::write_rnnt_layout(dir).unwrap();
         "v3_rnnt"
     };
-    let encoder = MockSession::new(
-        vec![Shape::new(vec![1, 64, mel_frames]), Shape::new(vec![1])],
-        encoder_outputs(encoded),
-    );
-    let sessions = HashMap::from([
-        (format!("{prefix}_encoder_int8"), Arc::new(encoder)),
-        (format!("{prefix}_decoder"), Arc::new(decoder())),
-        (format!("{prefix}_joint"), Arc::new(joiner)),
-    ]);
-    let factory = Box::new(MockFactory::new(sessions));
-    let engine = crate::test_support::load_rnnt_engine_with_factory(dir, 1, factory)
+    let engine = load_scripted(dir, prefix, (mel_frames, encoded), joiner)
         .expect("engine should load with mock runtime");
     (engine, tmp)
+}
+
+fn load_scripted(
+    dir: &std::path::Path,
+    prefix: &str,
+    (mel_frames, encoded): (usize, usize),
+    joiner: MockSession,
+) -> anyhow::Result<Engine> {
+    let encoder = |frames, count| {
+        MockSession::new(
+            vec![Shape::new(vec![1, 64, frames]), Shape::new(vec![1])],
+            encoder_outputs(count),
+        )
+    };
+    // CoreML probes one second of silence (99 mel frames) during load.
+    // The probe must not consume the first token of the test script.
+    let sessions = HashMap::from([
+        (format!("{prefix}_encoder_int8"), Arc::new(encoder(99, 1))),
+        (format!("{prefix}_decoder"), Arc::new(decoder())),
+        (format!("{prefix}_joint"), Arc::new(joint(false))),
+    ]);
+    let factory = Box::new(MockFactory::new(sessions));
+    let engine = crate::test_support::load_rnnt_engine_with_factory(dir, 1, factory)?;
+    let mut slot = engine.pool.checkout_blocking()?;
+    slot.encoder = Box::new(encoder(mel_frames, encoded));
+    slot.joiner = Some(Box::new(joiner));
+    Ok(engine)
 }
 
 pub(super) fn tiny_mock_engine_variant(variant: ModelVariant) -> (Engine, tempfile::TempDir) {
