@@ -112,16 +112,9 @@ impl DecodeControls<'_> {
     }
 }
 
-/// Default number of session triplets in the pool.
-///
-/// Each pooled triplet still materializes encoder weights; ORT's shared
-/// `PrepackedWeights` container (enabled on the CPU production factory) shares
-/// prepacked kernel buffers across sessions when the EP supports it — raw
-/// initializer tensors are not guaranteed to collapse to 1× (remeasure the
-/// pool delta after ORT upgrades). An extra INT8 slot costs on the order of
-/// tens of megabytes resident because the encoder is memory-mapped and
-/// shared; the default pool stays at 2. Raise `--pool-size` when higher
-/// concurrency is needed.
+/// Default to one session on Android and two elsewhere. CPU ORT can share
+/// prepacked weights, but each extra slot still costs memory. Remeasure
+/// pool RSS after ORT upgrades before increasing `--pool-size`.
 #[cfg(target_os = "android")]
 const DEFAULT_POOL_SIZE: usize = 1;
 #[cfg(not(target_os = "android"))]
@@ -144,82 +137,42 @@ const DEFAULT_POOL_SIZE: usize = 2;
 /// [`process_chunk`](Engine::process_chunk) + [`flush_state`](Engine::flush_state).
 pub struct Engine {
     speech_admission: Option<Box<Engine>>,
-    /// Pool of session triplets for interactive inference (WebSocket + SSE
-    /// streaming). REST file transcription uses [`Engine::batch_pool`] when it
-    /// is set, so a long batch job can't starve real-time streaming.
+    /// Interactive WebSocket and SSE sessions. REST shares this pool unless split off.
     pub pool: SessionPool,
-    /// Optional dedicated pool for batch REST file transcription, split off
-    /// from `pool` at load time. `None` means REST shares the interactive pool.
+    /// Dedicated REST sessions, when reserved at load time.
     pub batch_pool: Option<SessionPool>,
     tokenizer: Tokenizer,
     features: FeatureExtractor,
-    /// Recognition head detected on disk at load time. Drives the default
-    /// punctuation policy (`auto`): on for [`ModelVariant::Rnnt`] (bare output),
-    /// off for [`ModelVariant::E2eRnnt`] (already punctuated).
+    /// Detected head. Automatic punctuation applies only to bare RNN-T output.
     variant: ModelVariant,
-    /// Optional punctuation / casing restorer applied to file-transcription
-    /// output and to finalized streaming segments. `None` = pass-through (the
-    /// default, and the only behaviour when no punct model is installed).
-    /// Attached via [`Engine::with_punctuator`].
+    /// Optional punctuation and casing for file results and final streaming segments.
     punctuator: Option<crate::punctuation::Punctuator>,
-    /// Whether to run inverse text normalization (Russian number-words →
-    /// digits) on file-transcription output and finalized streaming segments,
-    /// *before* the punctuation pass. Off by default; toggled via
-    /// [`Engine::with_itn`].
+    /// Optional inverse text normalization before punctuation on final output.
     itn: bool,
-    /// Optional contextual hotword biaser applied inside the greedy RNN-T decode
-    /// loop (shallow fusion). `None` = no biasing (the default), and the decode
-    /// path is then byte-for-byte identical to the un-biased engine. Attached
-    /// via [`Engine::with_biaser`]. Shared across the session pool by reference.
+    /// Optional shallow fusion during greedy RNN-T decoding, shared across sessions.
     biaser: Option<bias::Biaser>,
-    /// Optional Silero VAD. When set, file transcription skips silent regions
-    /// (decoding only detected speech) and streaming endpointing is owned by
-    /// VAD-detected trailing silence (the decoder's blank-run heuristic is
-    /// ignored, so `vad_config.min_silence_ms` fully controls finalization).
-    /// `None` = no VAD: the file path decodes the whole buffer and streaming
-    /// endpointing is byte-for-byte unchanged. Attached via [`Engine::with_vad`].
+    /// Silero skips silent file regions and replaces blank-run endpoints with trailing silence.
     vad: Option<crate::vad::SileroVad>,
-    /// Thresholds for the VAD (speech threshold, min silence/speech, padding).
-    /// Ignored when `vad` is `None`.
+    /// Speech, silence and padding thresholds when VAD is enabled.
     vad_config: crate::vad::VadConfig,
-    /// Default streaming utterance-end policy for new sessions. Overridable
-    /// per session via WS `configure.endpoint_mode`.
+    /// Default endpoint policy, overridable via WS `configure.endpoint_mode`.
     endpoint_mode: EndpointMode,
     endpoint_silence: super::EndpointSilence,
-    /// Max retained streaming encoder window (samples @16kHz) before the window
-    /// commits a stable prefix and slides. Defaults to
-    /// [`STREAM_MAX_WINDOW_SAMPLES`] (2.5 s); overridden at serve time via
-    /// [`Engine::with_stream_max_window_secs`]. Longer windows improve WER on
-    /// long phrases at a linear per-stride encoder-cost increase.
+    /// Encoder window cap in 16 kHz samples. Longer windows trade stride cost for context.
     stream_max_window_samples: usize,
     /// Whether the INT8 quantized encoder is in use.
     int8: bool,
-    /// Stable-prefix commit at the streaming window cap: when true, only the
-    /// prefix two consecutive window hypotheses agree on (minus a commit
-    /// horizon at the window edge) enters the stable prefix; the rest stays
-    /// revisable. When false (default), the cap commits the whole live tail.
+    /// At the cap, commit only consecutive hypotheses’ common prefix outside the
+    /// revision horizon. When disabled, commit the entire live tail.
     stream_stable_prefix: bool,
-    /// Execution provider that actually loaded (`cpu`, `coreml`, `cuda`,
-    /// `candle`, `ane`). `auto` may rewrite this to `cpu` after a fallback.
-    /// An exact request never does.
+    /// Bound ASR provider. Only automatic selection may fall back to CPU.
     execution_provider: String,
-    /// True when pooled encoder sessions run on the ANE fixed-shape pad-up path.
-    /// Selects the 30s long-form chunk window (vs 24s for ort). Derived from
-    /// the loaded encoder session at boot, not from compile-time features alone,
-    /// so non-rnnt heads on an `ane`-feature binary still use the ort window.
+    /// Actual fixed-shape ANE encoder sessions select 30 s chunks instead of 24 s.
     ane_encoder: bool,
-    /// Max session triplets one file decode may hold for overlapping-window
-    /// parallelism. `1` (default) is the historical serial loop. Values `> 1`
-    /// `try_checkout` idle extra slots from the batch pool; if none are free
-    /// the file stays serial. Never waits for a slot (that would deadlock two
-    /// long files each holding one triplet).
+    /// Per-file triplet limit (default one). Extra batch slots use `try_checkout`
+    /// to avoid deadlock between long files holding one slot each.
     file_window_concurrency: usize,
-    /// Lazy speaker encoder for diarization (`None` if model file is absent).
-    ///
-    /// Boot only probes for `wespeaker_resnet34.onnx`; the encoder session is
-    /// opened on the first diarization request so unused speaker files do not
-    /// inflate ready RSS (~+39 MiB when loaded). Shared across sessions via
-    /// the `Arc` inside the loaded encoder.
+    /// Shared WeSpeaker pool. Only an explicit ANE export starts loading at boot.
     #[cfg(feature = "diarization-runtime")]
     speaker_encoder: Option<LazySpeakerEncoder>,
 }

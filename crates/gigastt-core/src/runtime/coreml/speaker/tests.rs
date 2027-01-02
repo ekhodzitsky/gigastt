@@ -34,3 +34,21 @@ fn test_static_speaker_requires_exact_frames() -> anyhow::Result<()> {
     assert_eq!(slots[0].run(&[input(148)?])?[0].shape().dims(), [1, 256]);
     Ok(())
 }
+
+#[test]
+fn test_ane_requires_separate_package_and_pinned_source() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join(crate::model::SPEAKER_MODEL_FILE);
+    std::fs::write(&path, b"wrong weights")?;
+    std::fs::create_dir(path.with_extension("mlmodelc"))?;
+    assert!(ane_package(&path).is_none());
+    let package = dir.path().join("wespeaker_resnet34.ane.mlmodelc");
+    std::fs::create_dir(&package)?;
+    assert_eq!(ane_package(&path).as_ref(), Some(&package));
+    let err = open_ane(&path, &package)
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("unverified ANE source"))?;
+    assert!(err.root_cause().to_string().contains("SHA-256 mismatch"));
+    assert!(open(&path).is_none());
+    Ok(())
+}

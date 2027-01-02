@@ -80,10 +80,8 @@ fn test_macos_static_ort_links_selected_toolchain_runtime() {
         let (result, directory) = invoke(&script, ("macos", arch), feature, Xcode::Available);
         assert_status(&result, 0, "macOS compiler runtime");
         let output = String::from_utf8(result.stdout).unwrap();
-        assert_eq!(
-            output.contains("cargo:rustc-cfg=speaker_coreml"),
-            feature == SPEAKER
-        );
+        let enabled = output.contains("cargo:rustc-cfg=speaker_coreml");
+        assert_eq!(enabled, feature == SPEAKER);
         let search = format!("cargo:rustc-link-search=native={}\n", directory.display());
         has(&output, &search);
         has(&output, "cargo:rustc-link-lib=static=clang_rt.osx\n");

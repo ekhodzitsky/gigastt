@@ -19,7 +19,7 @@ pub(crate) struct WindowDecodeOutcome {
     vetoed: bool,
 }
 impl Engine {
-    /// Whether a speaker model was found at boot. Its session loads on first use.
+    /// Whether the WeSpeaker source was present at boot.
     #[cfg(feature = "diarization-runtime")]
     pub fn has_speaker_encoder(&self) -> bool {
         self.speaker_encoder.is_some()
@@ -40,11 +40,8 @@ impl Engine {
             .and_then(|enc| diarization::open_streaming(&enc))
     }
 
-    /// Create a fresh streaming state for a new connection.
-    ///
-    /// Enabling diarization loads the speaker encoder on first use. Without
-    /// the feature or speaker model, a warning is logged and the session
-    /// proceeds without speaker labels.
+    /// Create a stream, loading or awaiting WeSpeaker when requested.
+    /// Unavailable diarization leaves the session without speaker labels.
     pub fn create_state(&self, diarization_enabled: bool) -> StreamingState {
         #[cfg(feature = "diarization-runtime")]
         let diarization_state = self.stream_diarization(diarization_enabled);

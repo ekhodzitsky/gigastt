@@ -160,8 +160,8 @@ The shared lockfile and `cargo fetch` can include unused packages.
 ## Optional static WeSpeaker on Apple Silicon
 
 The `speaker-coreml` feature runs the 1.5-second speaker windows through
-native Core ML with CPUOnly. It does not select the ASR provider or require
-the ANE encoder. The default remains ONNX Runtime. Keep the original
+native Core ML. The CPUOnly and ANE exports operate independently of
+the ASR provider. The default remains ONNX Runtime. Keep the original
 `wespeaker_resnet34.onnx` for verification and fallback.
 
 Prepare the model locally on the target Mac before starting gigastt.
@@ -177,14 +177,20 @@ cargo build --locked --release -p gigastt --no-default-features --features produ
 target/release/gigastt --offline transcribe recording.wav --diarization -f json
 ```
 
-On first use, gigastt verifies the ONNX and the three Espresso files in
-its sibling `wespeaker_resnet34.mlmodelc`. These checks do not authenticate
-the entire directory. Use locally generated files and keep them unchanged
-until engine reload. The runtime
-never compiles or downloads this sidecar. To disable it, move the directory
-aside and reload the engine. A missing, incompatible or damaged export
-leaves inference on ONNX Runtime. A native prediction error switches the
-engine to ONNX Runtime until reload.
+The default export, `wespeaker_resnet34.mlmodelc`, loads on first use.
+For frequent diarization, add `--ane` to the converter command. This writes
+`wespeaker_resnet34.ane.mlmodelc` with 35 of 36 convolutions in Float16.
+Installing this directory opts each engine into background loading alongside
+GigaAM, including on reload and when no request uses speaker labels. This
+costs idle memory. Server readiness does not wait for the speaker model.
+The first request needing it waits for any unfinished load.
+
+Core ML chooses placement under CPUAndNeuralEngine. If the ANE package
+fails verification or loading, gigastt tries the CPUOnly export, then ONNX
+Runtime. Prediction errors switch to ONNX Runtime until reload. The runtime
+checks only the ONNX source and the compiled graph and weight files.
+Keep trusted local exports unchanged. Move the ANE directory aside and
+reload to restore lazy loading. Neither sidecar is downloaded at runtime.
 
 All pool slots share one serialized native model. Core ML manages its own
 CPU threads. The fallback retains the configured ONNX Runtime thread count.

@@ -6,27 +6,18 @@ mod pools;
 pub(crate) use pools::{LoadOptions, LoadedParts};
 
 impl Engine {
-    /// Load ONNX models with `DEFAULT_POOL_SIZE` concurrent session triplets.
-    /// Auto-detection checks the manifest first, then encoder filenames with
-    /// `rnnt` taking precedence over `e2e_rnnt`. Supply the matching decoder,
-    /// joiner and vocabulary for RNN-T models.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`GigasttError::ModelLoad`] if model files are missing or ONNX session creation fails.
+    /// Load the default pool, preferring the manifest then RNN-T over E2E RNN-T.
+    /// Returns [`GigasttError::ModelLoad`] for missing files or session failures.
     pub fn load(model_dir: &str) -> Result<Self, GigasttError> {
         Self::load_with_pool_size(model_dir, DEFAULT_POOL_SIZE)
     }
 
-    /// Load ONNX models with a custom pool size. Requires the *full* pool to
-    /// load (every triplet); use [`Engine::load_with_pool_size_min`] to boot on
-    /// a partial pool.
+    /// Require all `pool_size` triplets. For partial startup see [`Engine::load_with_pool_size_min`].
     pub fn load_with_pool_size(model_dir: &str, pool_size: usize) -> Result<Self, GigasttError> {
         Self::load_with_pool_size_min(model_dir, pool_size, pool_size)
     }
 
-    /// Load up to `pool_size` triplets. Clamp `min_size` to `1..=pool_size`.
-    /// Fail below that minimum; warn and keep a smaller pool otherwise.
+    /// Load up to `pool_size` triplets, failing below `min_size` clamped to `1..=pool_size`.
     pub fn load_with_pool_size_min(
         model_dir: &str,
         pool_size: usize,
@@ -36,10 +27,8 @@ impl Engine {
         Self::load_with_pools(model_dir, pool_size, min_size, 0)
     }
 
-    /// Reserve `batch_pool_size` triplets for REST file transcription and
-    /// leave at least one for interactive WebSocket and SSE requests. Zero
-    /// shares the interactive pool. Partial loading follows
-    /// [`Engine::load_with_pool_size_min`].
+    /// Reserve REST slots while keeping at least one interactive slot. Zero shares
+    /// the pool. Partial startup follows [`Engine::load_with_pool_size_min`].
     pub fn load_with_pools(
         model_dir: &str,
         pool_size: usize,
@@ -49,10 +38,7 @@ impl Engine {
         Self::load_with_pools_threads(model_dir, pool_size, min_size, batch_pool_size, 1)
     }
 
-    /// Like [`Engine::load_with_pools`], with CPU encoder intra-op threads.
-    /// Defaults to one. Higher counts can speed up long recordings; a clamp
-    /// prevents `pool_size * threads` from oversubscribing logical CPUs.
-    /// CoreML and CUDA use accelerator scheduling.
+    /// Set CPU intra-op threads per encoder (default one), subject to the pool CPU budget.
     pub fn load_with_pools_threads(
         model_dir: &str,
         pool_size: usize,
@@ -70,9 +56,7 @@ impl Engine {
         )
     }
 
-    /// Like [`Engine::load_with_pools_threads`], with an optional explicit
-    /// recognition head (`--model-variant`). Missing files for the selected
-    /// head fail with `ModelLoad`; `None` keeps automatic selection.
+    /// Select a head explicitly or pass `None` for detection. Missing heads fail to load.
     pub fn load_with_pools_threads_variant(
         model_dir: &str,
         variant: Option<ModelVariant>,
@@ -92,9 +76,7 @@ impl Engine {
         )
     }
 
-    /// Like [`Engine::load_with_pools_threads_variant`], with an optional ORT
-    /// CPU graph cache directory. Defaults to `<model_dir>/optimized_cache`;
-    /// choose a writable directory for read-only model installs.
+    /// Override `<model_dir>/optimized_cache` for read-only model directories.
     #[allow(clippy::too_many_arguments, reason = "Stable loader API")]
     pub fn load_with_pools_threads_variant_cache(
         model_dir: &str,
@@ -117,10 +99,8 @@ impl Engine {
         )
     }
 
-    /// Like [`Engine::load_with_pools_threads_variant_cache`], with an explicit
-    /// execution provider. `Auto` may fall back to CPU. An exact provider fails
-    /// the load when it is not compiled in, or when a CoreML warmup would
-    /// otherwise rebuild the pool on CPU.
+    /// Choose the ASR provider. Only `Auto` may fall back to CPU, including after
+    /// Core ML warmup failure. The WeSpeaker sidecar is selected independently.
     #[allow(clippy::too_many_arguments, reason = "Stable loader API")]
     pub fn load_with_execution_provider(
         model_dir: &str,
@@ -253,15 +233,18 @@ impl SessionLoader<'_> {
         let variant = self.files.variant;
         tracing::info!("Detected model variant: {variant:?}");
         self.log_backend();
+        #[cfg(feature = "diarization-runtime")]
+        let speaker_encoder = diarization::probe_speaker_encoder(self.dir);
+        #[cfg(speaker_coreml)]
+        if let Some(speaker) = &speaker_encoder {
+            speaker.prefetch_ane();
+        }
         let (triplets, execution_provider) = self.sessions(runtime)?;
         let tokenizer = Tokenizer::load(&self.files.vocab).map_err(|e| load_error(self.dir, e))?;
         tracing::info!(
             "Models loaded (vocab_size={}, pool_size={pool_size})",
             tokenizer.vocab_size()
         );
-        // Probe only. The first diarization request opens the speaker session.
-        #[cfg(feature = "diarization-runtime")]
-        let speaker_encoder = diarization::probe_speaker_encoder(self.dir);
         // Only actual ANE sessions use the fixed-shape 30s chunk window.
         let ane_encoder = triplets.first().is_some_and(|t| t.encoder.is_ane_encoder());
         let (pool, batch_pool) = Engine::split_pool(triplets, self.options.batch_pool_size);

@@ -10,6 +10,8 @@ pub mod candle;
 
 #[cfg(any(feature = "ane", speaker_coreml))]
 pub mod coreml;
+#[cfg(speaker_coreml)]
+pub(crate) use coreml::speaker::ane_package;
 
 /// Returns a Candle factory (Metal on Apple Silicon, CPU otherwise).
 #[cfg(feature = "candle")]

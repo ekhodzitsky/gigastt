@@ -61,10 +61,28 @@ pub(crate) fn load_speaker_encoder(
 /// One load attempt per engine. Concurrent first callers share success or failure.
 pub struct LazySpeakerEncoder {
     path: PathBuf,
-    slot: OnceLock<Option<LoadedSpeakerEncoder>>,
+    slot: Arc<OnceLock<Option<LoadedSpeakerEncoder>>>,
 }
 
 impl LazySpeakerEncoder {
+    // Only a separately installed ANE export opts into work before the first request.
+    #[cfg(speaker_coreml)]
+    pub(super) fn prefetch_ane(&self) {
+        if crate::runtime::ane_package(&self.path).is_none() {
+            return;
+        }
+        let loader = Self {
+            path: self.path.clone(),
+            slot: Arc::clone(&self.slot),
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("wespeaker-ane".into())
+            .spawn(move || drop(loader.get_or_load()))
+        {
+            tracing::warn!(%error, "deferring WeSpeaker load to first request");
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn is_pending(&self) -> bool {
         self.slot.get().is_none()
@@ -105,13 +123,10 @@ pub fn probe_speaker_encoder(model_dir: &Path) -> Option<LazySpeakerEncoder> {
         tracing::warn!("wespeaker_resnet34.onnx not found, diarization unavailable");
         return None;
     }
-    tracing::info!(
-        "Speaker encoder present at {} (lazy load on first diarization request)",
-        path.display()
-    );
+    tracing::info!("Speaker encoder present at {}", path.display());
     Some(LazySpeakerEncoder {
         path,
-        slot: OnceLock::new(),
+        slot: Arc::default(),
     })
 }
 
