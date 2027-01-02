@@ -1,5 +1,6 @@
 //! Static WeSpeaker via one serialized Core ML model and lazy ORT fallbacks.
-use super::bridge::{SharedModel, compile_and_load, predict_f32};
+//! Both exports are already compiled and can live in a read-only model directory.
+use super::bridge::{SharedModel, load_precompiled, predict_f32};
 use crate::model::{SPEAKER_MODEL_SHA256, verify_pinned_checksum};
 use crate::runtime::{Runtime, RuntimeError, RuntimeSession, Shape, Tensor, TensorData};
 use objc2::rc::autoreleasepool;
@@ -23,7 +24,7 @@ fn open_ane(path: &Path, dir: &Path) -> anyhow::Result<SharedModel> {
     verify_pinned_checksum(path, SPEAKER_MODEL_SHA256)?;
     verify_pinned_checksum(&dir.join("model.mil"), PROGRAM)?;
     verify_pinned_checksum(&dir.join("weights/weight.bin"), ANE_WEIGHTS)?;
-    let model = autoreleasepool(|_| compile_and_load(dir, true))?;
+    let model = autoreleasepool(|_| load_precompiled(dir, true))?;
     tracing::info!("using Core ML CPUAndNeuralEngine for WeSpeaker");
     Ok(model)
 }
@@ -50,7 +51,7 @@ fn verified(path: &Path, dir: &Path) -> anyhow::Result<SharedModel> {
     verify_pinned_checksum(&dir.join("model.espresso.net"), NET)?;
     verify_pinned_checksum(&dir.join("model.espresso.shape"), SHAPE)?;
     verify_pinned_checksum(&dir.join("model.espresso.weights"), WEIGHTS)?;
-    Ok(autoreleasepool(|_| compile_and_load(dir, false))?)
+    Ok(autoreleasepool(|_| load_precompiled(dir, false))?)
 }
 
 struct Speaker {
