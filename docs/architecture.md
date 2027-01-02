@@ -194,10 +194,10 @@ installation downloads already prepared models. Build the server without the
 quantizer:
 
 ```sh
-cargo build --release -p gigastt --no-default-features --features diarization
+cargo build --release -p gigastt --no-default-features --features diarization-runtime
 ```
 
-Omit `--features diarization` to also remove diarization. These builds have no
+Omit `--features diarization-runtime` to also remove diarization. These builds have no
 `quantize` subcommand or quantizer-specific protobuf build dependency, but
 retain download, transcription, and serving from prepared models.
 

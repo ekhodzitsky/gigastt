@@ -44,7 +44,7 @@ impl OrtRuntime {
         }
     }
 
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     pub(crate) fn without_spinning(mut self) -> Self {
         self.allow_spinning = false;
         self

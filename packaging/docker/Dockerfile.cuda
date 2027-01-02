@@ -63,7 +63,7 @@ RUN mkdir -p crates/gigastt-core/src crates/gigastt-quantize/src crates/gigastt-
     echo 'fn main() {}' > crates/gigastt-core/examples/quantize_file.rs && \
     echo 'fn main() {}' > crates/gigastt/tests/benchmark.rs && \
     echo '# stub' > crates/gigastt-quantize/README.md && \
-    cargo build --release -p gigastt --features cuda --locked && \
+    cargo build --release -p gigastt --locked --no-default-features --features production,cuda && \
     rm -rf crates/*/src target/release/deps/gigastt* target/release/gigastt*
 
 COPY crates/ crates/
@@ -73,7 +73,7 @@ COPY crates/ crates/
 # Touch sources so cargo rebuilds the workspace crates instead of reusing the
 # dummy rlibs (COPY preserves older host mtimes — see Dockerfile).
 RUN find crates -name '*.rs' -exec touch {} + && \
-    cargo build --release -p gigastt --features cuda --locked && \
+    cargo build --release -p gigastt --locked --no-default-features --features production,cuda && \
     strip target/release/gigastt
 
 # Stage the pinned redistribution notices only after compiling the application.

@@ -149,7 +149,7 @@ fn test_cancelled_second_channel_keeps_first_channel_text() {
 }
 
 #[test]
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 fn test_cancel_after_recognition_skips_lazy_speaker_load() {
     let (mut engine, tmp) = crate::test_support::rnnt_engine();
     std::fs::write(tmp.path().join("wespeaker_resnet34.onnx"), b"invalid model").unwrap();

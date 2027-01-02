@@ -14,14 +14,7 @@ use super::session::OrtRuntime;
 #[cfg(all(feature = "coreml", feature = "cuda"))]
 compile_error!("features `coreml` and `cuda` are mutually exclusive");
 
-/// `ort` execution provider selector.
-///
-/// As of `ort` 2.0.0-rc.13 the CoreML / CUDA / NNAPI providers live behind
-/// `ort`'s own `coreml` / `cuda` / `nnapi` Cargo features, so the variants that
-/// name them are compiled in only when our matching feature (which enables the
-/// upstream one) is on. A default CPU build carries only `Cpu`. This type is
-/// crate-internal (`pub(crate) mod runtime`), so the feature-conditional variant
-/// set is not part of the public API.
+/// Internal ORT providers. Each accelerator requires its matching Cargo feature.
 #[derive(Clone, Copy)]
 pub enum OrtExecutionProvider {
     Cpu,
@@ -227,14 +220,22 @@ pub fn cpu_factory() -> Box<dyn RuntimeFactory> {
     Box::new(OrtFactory::cpu())
 }
 
-/// Speaker pools need threaded CPU inference without idle workers competing
-/// with another slot or the recognition encoder between embedding calls.
-#[cfg(feature = "diarization")]
-pub(crate) fn speaker_runtime(intra_threads: usize) -> Result<Box<dyn Runtime>, RuntimeError> {
-    let environment = shared_environment()?;
-    Ok(Box::new(
-        OrtRuntime::new(environment, intra_threads, &OrtFactory::cpu()).without_spinning(),
-    ))
+/// Use the same CPU policy for ordinary sessions and lazy Core ML fallbacks.
+#[cfg(feature = "diarization-runtime")]
+pub(crate) fn speaker_sessions(
+    path: &Path,
+    count: usize,
+    threads: usize,
+) -> Result<Vec<Box<dyn crate::runtime::RuntimeSession>>, RuntimeError> {
+    let cpu =
+        OrtRuntime::new(shared_environment()?, threads, &OrtFactory::cpu()).without_spinning();
+    #[cfg(speaker_coreml)]
+    let cpu = Arc::new(cpu);
+    #[cfg(speaker_coreml)]
+    if let Some(slots) = crate::runtime::coreml::speaker::sessions(path, count, cpu.clone()) {
+        return Ok(slots);
+    }
+    (0..count).map(|_| cpu.load_session(path, true)).collect()
 }
 
 /// Returns a production `ort` factory that preserves the provider selection and

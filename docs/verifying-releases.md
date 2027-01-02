@@ -166,6 +166,11 @@ package's effective version. Missing tags and mismatches stop all publishing
 jobs.
 GitHub Releases for tags with a prerelease suffix are marked as prereleases.
 
+The release workflow requires a tag that provides the `production` feature.
+The CycloneDX SBOM covers Rust packages compiled for the Linux x86-64 CLI
+and its Debian package, including build dependencies. Other targets, FFI
+libraries and container system packages have different dependency sets.
+
 Every binary build, SBOM and container context uses the same resolved commit,
 even when manual dispatch selects a different workflow ref. Container revision
 labels identify that commit. The SLSA predicate records both the invoking

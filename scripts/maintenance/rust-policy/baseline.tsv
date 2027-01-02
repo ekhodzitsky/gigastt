@@ -1,4 +1,4 @@
-. | repository lines | - | 1	167179
+. | repository lines | - | 1	167178
 .github/CONTRIBUTING.md | markdown lines | - | 1	211
 README.md | markdown lines | - | 1	207
 benchmark/README.md | markdown lines | - | 1	591
@@ -13,8 +13,8 @@ crates/gigastt-batch/src/batch/tests/collisions.rs | lint | unwrap	66
 crates/gigastt-batch/src/batch/tests/collisions.rs | lint | unwrap_err	1
 crates/gigastt-batch/src/batch/tests/wav.rs | lint | unwrap	1
 crates/gigastt-batch/src/batch/watch/tests.rs | lint | unwrap	6
-crates/gigastt-core | crate lines | - | 1	34493
-crates/gigastt-core | package lines | - | 1	70315
+crates/gigastt-core | crate lines | - | 1	34451
+crates/gigastt-core | package lines | - | 1	70309
 crates/gigastt-core/benches/ctc_beam.rs | function lines | main | 1	185
 crates/gigastt-core/benches/decode.rs | function lines | bench_decode | 1	62
 crates/gigastt-core/benches/decode.rs | lint | expect	1
@@ -188,7 +188,7 @@ crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | lint | pan
 crates/gigastt-core/src/inference/engine/tests/runtime_workspace.rs | lint | unwrap	13
 crates/gigastt-core/src/inference/engine/tests/speech_admission.rs | lint | unwrap	40
 crates/gigastt-core/src/inference/engine/tests/speech_admission/fixture.rs | lint | unwrap	8
-crates/gigastt-core/src/inference/engine/tests/stream.rs | lint | expect	21
+crates/gigastt-core/src/inference/engine/tests/stream.rs | lint | expect	19
 crates/gigastt-core/src/inference/engine/tests/transcribe.rs | lint | expect	6
 crates/gigastt-core/src/inference/engine/words/tests/publication.rs | lint | unwrap	13
 crates/gigastt-core/src/inference/engine/words/tests/zero_context.rs | lint | expect	2

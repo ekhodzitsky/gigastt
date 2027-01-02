@@ -475,12 +475,12 @@ Regenerating them requires an independently reviewed quality comparison.
 
 ## What these checks establish
 
-The speaker oracle uses the pre-migration CPU budget (available CPUs divided
-by four pool slots, at least one intra-op thread). Unset
-`POLYVOICE_SESSION_POOL_SIZE` and `POLYVOICE_INTRA_THREADS` when running the
-reference test; the production adapter continues to honor these existing
-upstream tuning variables. Idle speaker workers do not spin while another
-session or ASR inference uses the CPU.
+The independent speaker oracle pins `AutoDevicePolicy::PreferCPU`. Registering
+the CPU provider alone lets ORT select CoreML on macOS, invalidating the CPU
+comparison. The oracle uses one quarter of available CPUs (at least one thread).
+Unset `POLYVOICE_SESSION_POOL_SIZE` and `POLYVOICE_INTRA_THREADS` for this test.
+Production honors both overrides and disables idle spinning so speaker workers
+do not compete with other sessions or ASR between calls.
 
 The speaker oracle detects replacing the production CPU implementation with a
 substantially slower backend, without depending on the speed of a particular

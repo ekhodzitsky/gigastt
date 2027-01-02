@@ -1,10 +1,4 @@
 use super::*;
-#[cfg(feature = "diarization")]
-use crate::inference::diarization::SPEAKER_EMBEDDING_DIM;
-#[cfg(feature = "diarization")]
-use polyvoice::Embedder;
-#[cfg(feature = "diarization")]
-use std::path::Path;
 
 #[test]
 #[ignore = "requires model"]
@@ -27,7 +21,7 @@ fn test_create_state_initial_fields() {
 #[test]
 #[ignore = "requires model"]
 fn test_create_state_diarization_flag_ignored_without_feature() {
-    // Without the `diarization` feature the flag is silently ignored and a
+    // Without the `diarization-runtime` feature the flag is silently ignored and a
     // perfectly usable state still comes back.
     let engine = Engine::load_with_pool_size(&crate::model::default_model_dir(), 1)
         .expect("engine should load");
@@ -36,37 +30,17 @@ fn test_create_state_diarization_flag_ignored_without_feature() {
 }
 
 // Missing speaker models must return an error without panicking.
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 fn test_load_speaker_encoder_missing_model_errors() {
-    let missing = Path::new("/nonexistent/gigastt-test/wespeaker_resnet34.onnx");
-    let result = diarization::load_speaker_encoder(missing, 1);
-    assert!(
-        result.is_err(),
-        "a missing WeSpeaker model must surface as Err, not panic or Ok"
-    );
+    diarization::tests::test_load_speaker_encoder_missing_model_errors();
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 #[ignore = "requires the WeSpeaker diarization model"]
 fn test_speaker_encoder_accepts_waveform_audio() {
-    let model_path = Path::new(&crate::model::default_model_dir()).join("wespeaker_resnet34.onnx");
-    let encoder =
-        diarization::load_speaker_encoder(&model_path, 1).expect("speaker encoder should load");
-    let samples: Vec<f32> = (0..24_000)
-        .map(|i| {
-            let phase = std::f32::consts::TAU * 220.0 * i as f32 / 16_000.0;
-            0.1 * phase.sin()
-        })
-        .collect();
-
-    let embedding = encoder
-        .embed(&samples)
-        .expect("waveform must be converted to rank-3 fbank features");
-
-    assert_eq!(embedding.len(), SPEAKER_EMBEDDING_DIM);
-    assert!(embedding.iter().all(|value| value.is_finite()));
+    diarization::tests::test_speaker_encoder_accepts_waveform_audio();
 }
 
 #[test]

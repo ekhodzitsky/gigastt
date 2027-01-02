@@ -456,7 +456,7 @@ fn cli_download_json_happy_path_stdout_is_pure_ndjson() {
             "--model-variant",
             "rnnt",
             "--progress=json",
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             "--skip-diarization",
         ])
         .output()
@@ -508,7 +508,7 @@ fn cli_download_offline_rejects_fp32_only_install() {
             "--model-variant",
             "rnnt",
             "--progress=json",
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             "--skip-diarization",
         ])
         .output()
@@ -541,7 +541,7 @@ fn cli_download_json_error_event_and_exit_code_are_consistent() {
             "--model-variant",
             "rnnt",
             "--progress=json",
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             "--skip-diarization",
         ])
         .output()
@@ -573,7 +573,7 @@ fn cli_download_json_error_event_and_exit_code_are_consistent() {
 // ─── no-model: air-gapped mode (GIGASTT_OFFLINE / --offline) ────────────────
 
 fn assert_offline_download_error(command: &mut Command) {
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     command.arg("--skip-diarization");
     let tmp = tempfile::tempdir().expect("tempdir");
     let out = command

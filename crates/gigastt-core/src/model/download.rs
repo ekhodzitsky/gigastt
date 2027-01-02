@@ -387,7 +387,7 @@ pub use ane::{ane_package_complete, ane_package_dir_name, default_ane_model_dir,
 
 #[cfg(feature = "net")]
 mod sidecars;
-#[cfg(all(feature = "net", feature = "diarization"))]
+#[cfg(all(feature = "net", feature = "diarization-runtime"))]
 pub use sidecars::ensure_speaker_model;
 #[cfg(feature = "net")]
 pub use sidecars::{ensure_punct_model, ensure_vad_model};

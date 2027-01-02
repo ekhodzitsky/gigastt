@@ -46,6 +46,7 @@ pub(super) fn time_pairs(
     }
 }
 
+#[cfg(feature = "diarization")]
 pub(super) fn legacy_encoder(model: &Path) -> FbankOnnxExtractor {
     FbankOnnxExtractor::new(
         model,
@@ -56,11 +57,9 @@ pub(super) fn legacy_encoder(model: &Path) -> FbankOnnxExtractor {
     .unwrap()
 }
 
-pub(super) fn controls(model: &Path, oracle: &CpuOracle, clips: &[Vec<f32>]) {
-    // Retain a measured control for the backend this repair replaced. Its
-    // timing is diagnostic; only the production/oracle ratio gates CI.
-    let legacy = legacy_encoder(model);
-    let times = time_pairs(&legacy, oracle, clips);
+#[cfg(feature = "diarization")]
+pub(super) fn legacy_control(model: &Path, oracle: &CpuOracle, clips: &[Vec<f32>]) {
+    let times = time_pairs(&legacy_encoder(model), oracle, clips);
     eprintln!(
         "legacy tract control {}",
         serde_json::json!({
@@ -70,6 +69,9 @@ pub(super) fn controls(model: &Path, oracle: &CpuOracle, clips: &[Vec<f32>]) {
             "oracle_round_seconds": times.reference,
         })
     );
+}
+
+pub(super) fn threaded_control(model: &Path, clips: &[Vec<f32>]) {
     let threaded = CpuOracle::new(model, 1);
     let mut threaded_times = Vec::new();
     for _ in 0..7 {
@@ -96,7 +98,6 @@ pub(super) fn check_latency(
         reference,
         ratio,
     } = times;
-    let rounds = candidate.len();
     eprintln!(
         "speaker performance {}",
         serde_json::json!({
@@ -107,7 +108,7 @@ pub(super) fn check_latency(
             "clips": clips,
             "intra_threads": reference_threads,
             "onnx_runtime": ort::info(),
-            "rounds": rounds,
+            "rounds": candidate.len(),
             "candidate_round_seconds": candidate,
             "oracle_round_seconds": reference,
         })

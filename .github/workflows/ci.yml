@@ -276,7 +276,8 @@ jobs:
         with:
           shared-key: ci-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p gigastt --features coreml
+      - run: cargo build --release --locked -p gigastt --no-default-features --features production,coreml
+      - run: cargo test --locked -p gigastt-core --no-default-features --features speaker-coreml --lib runtime::coreml::speaker
 
       # Runtime smoke (full manual run only — the model is ~850 MB). Issue #42:
       # CoreML sessions can load fine and still fail at prediction time, so
@@ -331,7 +332,7 @@ jobs:
         with:
           shared-key: ci-release
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo build --release -p gigastt --features cuda
+      - run: cargo build --release --locked -p gigastt --no-default-features --features production,cuda
 
   build-diarization:
     runs-on: ubuntu-latest
@@ -347,6 +348,81 @@ jobs:
           shared-key: ci-release
           save-if: false
       - run: cargo build --release -p gigastt --features diarization
+      - name: Check production dependency graphs and historical positive control
+        run: |
+          set -euo pipefail
+          tree=(cargo tree --locked -e 'normal,build' --prefix none --color never --format '{p}|{f}')
+          control=$("${tree[@]}" -p gigastt --features production)
+          grep '^tract-' <<<"$control"
+          for profile in production production,cuda production,coreml production,ane production,v4-mkl production,v4-portable; do
+            graph=$("${tree[@]}" -p gigastt --no-default-features --features "$profile")
+            if grep '^tract-' <<<"$graph"; then
+              echo "::error::Tract enabled by $profile"
+              exit 1
+            fi
+            grep -E '^gigastt .*\|.*diarization-runtime' <<<"$graph"
+            grep -E '^gigastt-core .*\|.*diarization-runtime' <<<"$graph"
+            grep -E '^polyvoice .*\|infer$' <<<"$graph"
+            grep '^gigastt-quantize ' <<<"$graph"
+          done
+      - name: Check independent public Rust consumers
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          set -euo pipefail
+          for package in gigastt-core gigastt; do
+            for profile in default diarization diarization-runtime; do
+              dir=$(mktemp -d)
+              mkdir "$dir/src"
+              cat > "$dir/Cargo.toml" <<TOML
+          [workspace]
+          [package]
+          name = "speaker-consumer"
+          edition = "2024"
+          [profile.dev]
+          debug = 0
+          [dependencies.$package]
+          path = "$PWD/crates/$package"
+          TOML
+              if [[ $profile != default ]]; then
+                printf 'default-features = false\nfeatures = ["%s"]\n' "$profile" >> "$dir/Cargo.toml"
+              fi
+              cat > "$dir/src/lib.rs" <<RS
+          use ${package//-/_}::inference::{Engine, SpeakerEncoder, StreamingDiarizationState};
+          pub fn stream(engine: &Engine) -> Option<StreamingDiarizationState> {
+              engine.create_state(true).diarization_state
+          }
+          pub fn verify() {
+              fn traits<T: Send + Sync + Unpin>() {}
+              traits::<SpeakerEncoder>();
+          }
+          RS
+              if [[ $profile != diarization-runtime ]]; then
+                echo 'pub fn legacy() { std::hint::black_box(<SpeakerEncoder as std::ops::Deref>::Target::new); }' >> "$dir/src/lib.rs"
+              fi
+              cargo check --manifest-path "$dir/Cargo.toml"
+              if [[ $profile == diarization-runtime ]]; then
+                graph=$(cargo tree --locked --manifest-path "$dir/Cargo.toml" -e normal,build --prefix none --color never)
+                if grep '^tract-' <<<"$graph"; then exit 1; fi
+              fi
+              # Only add polyvoice after checking the unassisted consumer.
+              echo '[dependencies.polyvoice]' >> "$dir/Cargo.toml"
+              printf 'version = "1.2"\ndefault-features = false\nfeatures = ["infer"]\n' >> "$dir/Cargo.toml"
+              cat >> "$dir/src/lib.rs" <<'RS'
+          type Handle = std::sync::Arc<polyvoice::FbankOnnxExtractor>;
+          pub fn into_arc(value: SpeakerEncoder) -> Handle { value }
+          pub fn from_arc(value: Handle) -> SpeakerEncoder { value }
+          RS
+              cargo check --manifest-path "$dir/Cargo.toml"
+            done
+          done
+      - name: Exercise the production speaker runtime
+        run: |
+          set -euo pipefail
+          cargo test --locked -p gigastt-core --no-default-features --features diarization-runtime,net,async-pool,file-decode,quantize \
+            --lib inference::diarization:: -- --color never | tee "$RUNNER_TEMP/diarization.log"
+          grep -Fq 'test_speaker_padding_normalization_and_pool_return ... ok' "$RUNNER_TEMP/diarization.log"
+      - run: cargo build --release --locked -p gigastt --no-default-features --features production
 
   build-ane:
     needs: comparison-base

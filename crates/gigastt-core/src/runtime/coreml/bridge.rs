@@ -7,6 +7,8 @@ use parking_lot::Mutex;
 use std::path::Path;
 
 mod cache;
+#[cfg(any(feature = "ane", test))]
+mod disk;
 mod predict;
 pub use predict::predict_f32;
 
@@ -20,8 +22,16 @@ unsafe impl Send for OwnedModel {}
 
 pub struct SharedModel(Mutex<OwnedModel>);
 
+#[cfg(any(feature = "ane", test))]
 pub fn compile_and_load(package: &Path, cpu_and_ne: bool) -> Result<SharedModel, RuntimeError> {
     let model = cache::compile_and_load(package, cpu_and_ne)?;
+    Ok(SharedModel(Mutex::new(OwnedModel(model))))
+}
+
+/// Verified speaker packages never enter the ASR compilation cache.
+#[cfg(speaker_coreml)]
+pub(super) fn load_precompiled(dir: &Path, cpu_and_ne: bool) -> Result<SharedModel, RuntimeError> {
+    let model = cache::load_model_from_dir(dir, &cache::configuration(cpu_and_ne))?;
     Ok(SharedModel(Mutex::new(OwnedModel(model))))
 }
 

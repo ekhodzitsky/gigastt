@@ -80,7 +80,7 @@ Use `gigastt transcribe recording.wav --diarization -f json` to opt in to
 the existing offline speaker attribution (or set `GIGASTT_DIARIZATION=true`).
 The default remains plain transcription. The legacy `rnnt`, `e2e_rnnt`,
 `ml_ctc`, and `ml_ctc_large` profiles can use this path when the build
-includes the default `diarization` feature and
+includes `diarization-runtime` (also enabled by `diarization`) and
 `wespeaker_resnet34.onnx` is present in the selected model directory.
 The JSON output includes a numeric `speaker` on words that match a
 speaker turn. Explicit attribution fails if the speaker model cannot load
@@ -115,3 +115,86 @@ retune the threshold on a four-clip English sample either.
 Two limits remain. The Russian `rnnt` head produces no words here, so
 speakers never reach the client. And this subset is one to two minutes; a
 longer meeting was not in the part of the archive that transferred.
+
+## Production builds and Rust clients
+
+The CLI and server share one executable. Build only that package to keep
+other workspace members from enabling their default features.
+
+```sh
+cargo build --release --locked -p gigastt --no-default-features --features production
+cargo tree --locked -p gigastt --no-default-features --features production -e normal,build
+cargo install --locked --path crates/gigastt --no-default-features --features production
+```
+
+`production` combines `diarization-runtime` and `quantize`. The engine
+loads WeSpeaker lazily through its CPU ONNX Runtime pool. The tree should
+contain polyvoice with `infer` and no `tract-*` packages. Append one
+supported option to the feature list, for example `production,cuda`
+on Linux or `production,coreml` on macOS. Other profiles include
+`production,ane`, `production,candle`, `production,v4-mkl` and
+`production,v4-portable`. See [platform requirements](architecture.md).
+Use just `quantize` to omit diarization, or just `diarization-runtime`
+to omit quantization.
+
+Both Rust crates keep `diarization` enabled by default. It includes
+`diarization-runtime` and the Tract backend for the historical
+`<SpeakerEncoder as Deref>::Target::new` file constructor and
+[benchmark controls](performance-regressions.md#running-the-speaker-check-locally).
+The lighter profile keeps the same `Arc<FbankOnnxExtractor>` type and
+engine functionality. For example, after the matching crates are published,
+choose one dependency declaration per client.
+
+```toml
+gigastt-core = "2.24"
+# For a PCM client that supplies local models and uses the engine only
+# gigastt-core = { version = "2.24", default-features = false, features = ["diarization-runtime"] }
+```
+
+Cargo combines features across callers. Ordinary `cargo install gigastt`,
+`--features production` with defaults, and another dependency requesting
+`diarization` can all bring Tract back. For a registry release with this
+profile use `cargo install gigastt --locked --no-default-features --features production`.
+The shared lockfile and `cargo fetch` can include unused packages.
+
+## Optional static WeSpeaker on Apple Silicon
+
+The `speaker-coreml` feature runs the 1.5-second speaker windows through
+native Core ML. The CPUOnly and ANE exports operate independently of
+the ASR provider. The default remains ONNX Runtime. Keep the original
+`wespeaker_resnet34.onnx` for verification and fallback.
+
+Prepare the model locally on the target Mac before starting gigastt.
+Use a trusted model directory. The converter checks the pinned ONNX and
+the compiled network, shapes and weights. It refuses to replace an existing
+directory. Tested with Xcode 26.2 on macOS 26.1. Other compiler versions
+may produce different files and fail the checks.
+
+```sh
+uv run --no-project --python 3.12 --with coremltools==9.0 --with onnx==1.24.0 \
+  --with numpy==2.3.5 benchmark/research/models/convert_wespeaker_coreml.py ~/.gigastt/models
+cargo build --locked --release -p gigastt --no-default-features --features production,speaker-coreml
+target/release/gigastt --offline transcribe recording.wav --diarization -f json
+```
+
+The default export, `wespeaker_resnet34.mlmodelc`, loads on first use.
+For frequent diarization, add `--ane` to the converter command. This writes
+`wespeaker_resnet34.ane.mlmodelc` with 35 of 36 convolutions in Float16.
+Installing this directory opts each engine into background loading alongside
+GigaAM, including on reload and when no request uses speaker labels. This
+costs idle memory. Server readiness does not wait for the speaker model.
+The first request needing it waits for any unfinished load.
+
+Core ML chooses placement under CPUAndNeuralEngine. If the ANE package
+fails verification or loading, gigastt tries the CPUOnly export, then ONNX
+Runtime. Prediction errors switch to ONNX Runtime until reload. The runtime
+checks only the ONNX source and the compiled graph and weight files.
+Keep trusted local exports unchanged. Move the ANE directory aside and
+reload to restore lazy loading. Neither sidecar is downloaded at runtime.
+
+All pool slots share one serialized native model. Core ML manages its own
+CPU threads. The fallback retains the configured ONNX Runtime thread count.
+The frontend supplies 148 frames of 80 features. The Float16 bridge sends
+148 rounded rows and 148 scaled rounding residuals. The model adds the
+residuals back before the first convolution. Other lengths use the original
+variable-length ONNX model without changing the audio.

@@ -13,7 +13,7 @@ fn download(dir: &Path) -> Command {
         .env_remove("GIGASTT_LANGUAGE_HINT")
         .env_remove("GIGASTT_V4_MKL_RUNTIME_DIR")
         .env_remove("GIGASTT_DOWNLOAD_PROGRESS");
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     cmd.arg("--skip-diarization");
     cmd
 }

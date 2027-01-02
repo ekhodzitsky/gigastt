@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PRED_HIDDEN;
 use super::audio;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use super::diarization::StreamingDiarizationState;
 use super::features::{MelBuffers, MelSpectrogram};
 use crate::transcript::WordInfo;
@@ -142,7 +142,7 @@ pub struct StreamingState {
     /// the retained buffer without bound.
     pub cap_streak: usize,
     /// Diarization state (present only when diarization is enabled).
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     pub diarization_state: Option<StreamingDiarizationState>,
 }
 

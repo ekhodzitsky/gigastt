@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use super::super::variant::{PUNCT_FILES, PUNCT_HF_REPO, VAD_MODEL_SHA256, VAD_MODEL_URL};
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 use super::super::variant::{SPEAKER_HF_REPO, SPEAKER_MODEL_FILE, SPEAKER_MODEL_SHA256};
 
 #[cfg(unix)]
@@ -18,7 +18,7 @@ use super::fetch::stream_to_partial_then_finalize;
 /// `SPEAKER_MODEL_SHA256`, and atomically renames it into place. On checksum mismatch or
 /// crash the final path is never observable, so a subsequent `ensure_speaker_model` call
 /// will re-download from scratch rather than loading a tampered model.
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[cfg(feature = "net")]
 pub async fn ensure_speaker_model(model_dir: &str) -> Result<()> {
     let dir = Path::new(model_dir);

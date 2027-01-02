@@ -461,7 +461,7 @@ Optional side models (not required for core ASR):
 |------|------|
 | `punct/` (RUPunct) | `--punctuation auto/on` on `rnnt` |
 | `vad/silero_vad.onnx` | `--vad` |
-| `wespeaker_resnet34.onnx` | provisioned by `download`; loaded lazily for diarization |
+| `wespeaker_resnet34.onnx` | provisioned by `download`, lazy except with the [optional ANE sidecar](speaker-attribution.md#optional-static-wespeaker-on-apple-silicon) |
 
 The default ONNX path uses a prequantized encoder; some operators remain
 floating point. `gigastt quantize` is packaging-only (needs a local

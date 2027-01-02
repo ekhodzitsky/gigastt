@@ -13,6 +13,10 @@ Versions 0.1.0 and 0.1.1 were published to crates.io on 2026-04-09 and yanked
 
 ## [Unreleased]
 
+- Add optional precompiled WeSpeaker inference on Apple Silicon with `speaker-coreml` and ONNX Runtime fallback.
+
+- Ship the CLI and server with CPU speaker inference and no Tract. Keep the Rust `diarization` feature and its file constructor for existing clients.
+
 - Add an MKL-free acoustic frontend to the optional `v4-portable` source build.
 - Derive v4 file word times from the lexical tokens, including when punctuation has its own token.
 

@@ -12,7 +12,7 @@ impl Session<'_> {
     ) -> Result<FrameOutcome> {
         let ClientMessage::Configure {
             sample_rate,
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             diarization,
             protocol_version,
             endpoint_silence_ms,
@@ -32,7 +32,7 @@ impl Session<'_> {
             Err(error) => return error.send(sink).await,
         };
         self.configure_rate(sink, *sample_rate).await?;
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         if let Some(enable) = *diarization
             && let Err(reason) = self.configure_speakers(enable).await?
         {
@@ -109,7 +109,7 @@ impl Session<'_> {
         }
     }
 
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     async fn configure_speakers(&mut self, enable: bool) -> Result<Result<(), StreamAbort>> {
         tracing::info!(target: LOG_TARGET, "Client {} configured diarization: {enable}", self.peer);
         let engine = self.engine.clone();
@@ -127,7 +127,7 @@ impl Session<'_> {
     }
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub(super) async fn initialize_stream_state<T: Send + 'static>(
     create: impl FnOnce() -> T + Send + 'static,
     control: &StreamControl<'_>,

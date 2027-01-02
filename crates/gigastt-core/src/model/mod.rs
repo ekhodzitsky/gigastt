@@ -57,7 +57,7 @@ pub(crate) use versioned::{
 
 #[cfg(all(feature = "net", feature = "ane"))]
 pub use download::ensure_ane_packages;
-#[cfg(all(feature = "net", feature = "diarization"))]
+#[cfg(all(feature = "net", feature = "diarization-runtime"))]
 pub use download::ensure_speaker_model;
 pub(crate) use download::verify_pinned_checksum;
 pub use download::{
@@ -87,8 +87,10 @@ pub use progress::{
 #[cfg(feature = "ane")]
 pub use variant::ANE_BUCKETS;
 pub use variant::ModelVariant;
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 pub use variant::SPEAKER_MODEL_FILE;
+#[cfg(speaker_coreml)]
+pub(crate) use variant::SPEAKER_MODEL_SHA256;
 
 /// Count the bytes actually read as well as hashing them. Callers that
 /// validate pinned sizes pass a reader bounded to the expected size plus one.

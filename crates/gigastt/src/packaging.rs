@@ -108,7 +108,7 @@ async fn fetch_assets(args: crate::DownloadArgs, explicit_variant: bool) -> anyh
     let manifest = std::path::Path::new(&model_dir).join(model::MANIFEST_FILE);
     let requested = (explicit_variant || !manifest.try_exists()?).then_some(args.model_variant);
     model::ensure_model_variant(requested, &model_dir).await?;
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     if !args.skip_diarization {
         model::ensure_speaker_model(&model_dir).await?;
     }

@@ -92,7 +92,7 @@ async fn check_blocked_decode(engine: &Engine, disconnect: bool) {
     assert_eq!(engine.pool.available(), 1);
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[test]
 fn test_configured_vad_survives_reconfiguration_but_not_decoder_recovery() {
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +155,7 @@ fn test_configure_absence_and_explicit_replacement_are_distinct() {
     assert_eq!(policy, Some(CommitPolicy::OnFinalize));
 }
 
-#[cfg(feature = "diarization")]
+#[cfg(feature = "diarization-runtime")]
 #[tokio::test]
 async fn test_configure_initialization_keeps_reactor_responsive() {
     let signals = Signals::default();

@@ -38,7 +38,7 @@ Choose one installation method:
   Requires Rust 1.101+, a native toolchain and `protoc`; Linux also needs OpenSSL
   development files. [Build prerequisites](.github/CONTRIBUTING.md#development).
 
-Docker and offline/systemd packages: [deployment](docs/deployment.md).
+[Tract-free builds](docs/speaker-attribution.md#production-builds-and-rust-clients) and [Docker and offline deployment](docs/deployment.md).
 
 ### Optional GigaAM v4 on GNU/Linux x86-64
 

@@ -234,7 +234,7 @@ impl Engine {
     }
 
     #[cfg_attr(
-        not(feature = "diarization"),
+        not(feature = "diarization-runtime"),
         allow(unused_mut, reason = "Only diarization writes speaker labels")
     )]
     fn update_live_tail(state: &mut StreamingState, mut tail: Vec<WordInfo>, decoded: usize) {
@@ -257,7 +257,7 @@ impl Engine {
             "stream decode window"
         );
 
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         if let Some(dia) = state.diarization_state.as_mut()
             && let Some(speaker) = diarization::last_turn_speaker(dia)
         {

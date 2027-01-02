@@ -8,8 +8,10 @@ pub mod tensor;
 #[cfg(feature = "candle")]
 pub mod candle;
 
-#[cfg(feature = "ane")]
+#[cfg(any(feature = "ane", speaker_coreml))]
 pub mod coreml;
+#[cfg(speaker_coreml)]
+pub(crate) use coreml::speaker::ane_package;
 
 /// Returns a Candle factory (Metal on Apple Silicon, CPU otherwise).
 #[cfg(feature = "candle")]
@@ -29,8 +31,8 @@ pub fn ane_factory() -> Box<dyn RuntimeFactory> {
 pub use error::RuntimeError;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use factory::{Runtime, RuntimeFactory};
-#[cfg(feature = "diarization")]
-pub(crate) use ort::factory::speaker_runtime;
+#[cfg(feature = "diarization-runtime")]
+pub(crate) use ort::factory::speaker_sessions;
 #[allow(unused_imports, reason = "Runtime re-exports vary by backend")]
 pub use ort::factory::{cpu_factory, production_factory};
 pub(crate) use ort::factory::{exact_ort_factory, production_factory_variant_with_cache};

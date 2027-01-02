@@ -64,7 +64,7 @@ pub enum DiarizationOutcome {
     /// Speaker turns were produced and each word labeled.
     Applied,
     /// Requested, but no speaker encoder is available — the model file is
-    /// absent or failed to load, or this build lacks the `diarization` feature.
+    /// absent or failed to load, or this build lacks the `diarization-runtime` feature.
     /// Server capability is advertised on `/health` and the WebSocket `Ready`
     /// message; this reports it per request.
     NoSpeakerModel,

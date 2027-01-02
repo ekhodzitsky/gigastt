@@ -24,6 +24,7 @@ fn compile(package: &str) -> (TempDir, PathBuf) {
 
 const COREML: Option<&str> = Some("CARGO_FEATURE_COREML");
 const ANE: Option<&str> = Some("CARGO_FEATURE_ANE");
+const SPEAKER: Option<&str> = Some("CARGO_FEATURE_SPEAKER_COREML");
 const PORTABLE: &str = "CARGO_FEATURE_V4_PORTABLE";
 
 enum Xcode {
@@ -74,10 +75,13 @@ fn test_macos_static_ort_links_selected_toolchain_runtime() {
         ("x86_64", ANE),
         ("x86_64", Some(PORTABLE)),
         ("aarch64", None),
+        ("aarch64", SPEAKER),
     ] {
         let (result, directory) = invoke(&script, ("macos", arch), feature, Xcode::Available);
         assert_status(&result, 0, "macOS compiler runtime");
         let output = String::from_utf8(result.stdout).unwrap();
+        let enabled = output.contains("cargo:rustc-cfg=speaker_coreml");
+        assert_eq!(enabled, feature == SPEAKER);
         let search = format!("cargo:rustc-link-search=native={}\n", directory.display());
         has(&output, &search);
         has(&output, "cargo:rustc-link-lib=static=clang_rt.osx\n");
@@ -91,6 +95,8 @@ fn test_other_targets_and_dynamic_cpu_do_not_require_xcode() {
         ("linux", "aarch64", COREML),
         ("ios", "aarch64", COREML),
         ("linux", "aarch64", ANE),
+        ("linux", "aarch64", SPEAKER),
+        ("macos", "x86_64", SPEAKER),
         ("ios", "aarch64", ANE),
         ("linux", "aarch64", Some(PORTABLE)),
         ("ios", "aarch64", Some(PORTABLE)),

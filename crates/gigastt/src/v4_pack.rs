@@ -29,7 +29,7 @@ fn reject_legacy_options(args: &ArgMatches) -> Result<()> {
         "transcript_style",
         "language_hint",
         "v4_mkl_runtime_dir",
-        #[cfg(feature = "diarization")]
+        #[cfg(feature = "diarization-runtime")]
         "skip_diarization",
         #[cfg(feature = "ane")]
         "ane",

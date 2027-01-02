@@ -20,21 +20,20 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
     let clips = golos_clips();
     assert_frozen_embeddings(encoder.as_ref(), &clips);
     assert_embeddings(encoder.as_ref(), &oracle, &clips);
-    // Compare whole offline turns and streaming labels, not just vector shape.
     let samples: Vec<_> = clips
         .iter()
         .flat_map(|c| c.iter().copied().chain(vec![0.0; 8000]))
         .collect();
     let reference = reference_turns(&samples, &oracle);
-    let actual = run_offline(&encoder, &samples).unwrap();
-    assert_turns(&reference, &actual);
+    assert_turns(&reference, &run_offline(&encoder, &samples).unwrap());
     let mut actual_stream = open_streaming(&encoder).unwrap();
     let mut reference_stream = reference_stream(oracle);
     assert_streaming(&samples, &mut actual_stream, &mut reference_stream);
-    // A second oracle avoids borrowing it back out of StreamingPipeline.
     let oracle = CpuOracle::new(&model, reference_threads);
     let times = latency::time_pairs(encoder.as_ref(), &oracle, &clips);
-    latency::controls(&model, &oracle, &clips);
+    #[cfg(feature = "diarization")]
+    latency::legacy_control(&model, &oracle, &clips);
+    latency::threaded_control(&model, &clips);
     latency::check_latency(times, clips.len(), load_seconds, reference_threads);
 }
 
@@ -42,6 +41,7 @@ fn test_speaker_quality_and_latency_against_cpu_oracle() {
 fn resource_backend(backend: &str, model: &Path) -> Box<dyn Embedder> {
     match backend {
         "production" => Box::new(load_speaker_encoder(model, SPEAKER_POOL_SIZE).unwrap()),
+        #[cfg(feature = "diarization")]
         "legacy-tract" => Box::new(latency::legacy_encoder(model)),
         _ => panic!("unknown resource backend"),
     }

@@ -52,7 +52,7 @@ jobs:
           key: asr-models-2025
 
       - name: Build gigastt
-        run: cargo build --release -p gigastt
+        run: cargo build --release -p gigastt --locked --no-default-features --features production
 
       - name: Download gigastt model
         run: ./target/release/gigastt download

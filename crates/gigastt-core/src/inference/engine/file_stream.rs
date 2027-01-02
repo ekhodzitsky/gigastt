@@ -37,7 +37,7 @@ impl Recording<'_> {
 impl Engine {
     /// Offline diarization needs the whole recording for a second pass.
     pub(crate) fn stream_eligible(&self, diarize: bool) -> bool {
-        !(cfg!(feature = "diarization") && diarize)
+        !(cfg!(feature = "diarization-runtime") && diarize)
     }
 
     pub(super) fn transcribe_recording(

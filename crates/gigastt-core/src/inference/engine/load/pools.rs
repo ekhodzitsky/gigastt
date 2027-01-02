@@ -32,7 +32,7 @@ pub(crate) struct LoadedParts {
     pub(crate) int8: bool,
     pub(crate) ane_encoder: bool,
     pub(crate) execution_provider: &'static str,
-    #[cfg(feature = "diarization")]
+    #[cfg(feature = "diarization-runtime")]
     pub(crate) speaker_encoder: Option<LazySpeakerEncoder>,
 }
 
@@ -67,7 +67,7 @@ impl Engine {
             ane_encoder: parts.ane_encoder,
             execution_provider: parts.execution_provider.into(),
             file_window_concurrency: 1,
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             speaker_encoder: parts.speaker_encoder,
         }
     }

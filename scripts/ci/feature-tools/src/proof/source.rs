@@ -10,7 +10,7 @@ pub const BUILD_SCRIPTS: [(&str, &str); 5] = [
     ),
     (
         "crates/gigastt-core/build.rs",
-        "2d957149ead89837f591e0c41acc659a01319533344101788fb679472bf3108d",
+        "12bbfde5462e63d35183bbfbe29c3871e5348c7721c4ae18162f9718a4d8486f",
     ),
     (
         "crates/gigastt-ffi/build.rs",
@@ -44,7 +44,7 @@ pub const REVIEWED_OBSERVERS: [(&str, &str); 2] = [
     // Strip GIGASTT_* overrides from the CLI test child process.
     (
         "crates/gigastt/tests/e2e_cli.rs",
-        "75d7fa16a073768a62941b2761127906147ee06a68cc5ee22eae6e080ffecc63",
+        "2ee8ce080c3d62038a20b82774583f177c85083dc4ad5b5dc777fd4593eb824f",
     ),
     (
         "crates/gigastt/src/model_pack/filesystem.rs",

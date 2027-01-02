@@ -52,7 +52,7 @@ isolated_env_test!(test_cli_download_v4_pack_validation,
             &["--model-dir", "legacy"][..],
             &["--model-variant", "rnnt"],
             &["--model-family", "gigaam_v3"],
-            #[cfg(feature = "diarization")]
+            #[cfg(feature = "diarization-runtime")]
             &["--skip-diarization"],
             #[cfg(feature = "ane")]
             &["--ane"],

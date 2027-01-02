@@ -67,7 +67,7 @@ RUN mkdir -p crates/gigastt-core/src crates/gigastt-quantize/src crates/gigastt-
     echo 'fn main() {}' > crates/gigastt-core/examples/quantize_file.rs && \
     echo 'fn main() {}' > crates/gigastt/tests/benchmark.rs && \
     echo '# stub' > crates/gigastt-quantize/README.md && \
-    cargo build --release -p gigastt --locked && \
+    cargo build --release -p gigastt --locked --no-default-features --features production && \
     rm -rf crates/*/src target/release/deps/gigastt* target/release/gigastt*
 
 # Now bring in the actual source and build the real binary.
@@ -78,7 +78,7 @@ COPY crates/ crates/
 # binary against them. Touch the sources to force a rebuild of the workspace
 # crates; the dependency cache stays valid.
 RUN find crates -name '*.rs' -exec touch {} + && \
-    cargo build --release -p gigastt --locked && \
+    cargo build --release -p gigastt --locked --no-default-features --features production && \
     strip target/release/gigastt
 
 # Stage the pinned redistribution notices only after compiling the application.
@@ -95,7 +95,7 @@ RUN cargo run --locked --manifest-path scripts/packaging/notice-tools/Cargo.toml
 FROM builder AS v4-builder
 
 RUN test "$(dpkg --print-architecture)" = amd64 && \
-    cargo build --release -p gigastt --locked --features v4-mkl && \
+    cargo build --release -p gigastt --locked --no-default-features --features production,v4-mkl && \
     strip target/release/gigastt
 
 FROM debian:trixie-slim AS v4-cpu
