@@ -16,13 +16,13 @@ use symphonia::core::io::MediaSource;
 ///
 /// The type is deliberately small and crate-private: it only needs to satisfy
 /// `Read + Seek + Send + Sync` so symphonia's `MediaSourceStream` can drive it.
-#[allow(dead_code)] // unused when `file-decode` is off (raw-PCM-only lean build)
+#[allow(dead_code, reason = "Only needed for file decoding")]
 pub(crate) struct BytesMediaSource {
     data: Bytes,
     pos: u64,
 }
 
-#[allow(dead_code)] // `new` is only called by the file-decode path
+#[allow(dead_code, reason = "Only needed for file decoding")]
 impl BytesMediaSource {
     pub(crate) fn new(data: Bytes) -> Self {
         Self { data, pos: 0 }

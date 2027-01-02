@@ -104,8 +104,8 @@ For lean builds, enable `file-decode` or its legacy alias to include Syom AAC.
 With neither `file-decode` nor features that enable it selected, Syom stays
 out of the build.
 
-File decoding uses Opura for 48 kHz mono/stereo Opus packets. The shared
-container reader, frame splitter and 16 kHz resampler are unchanged.
+Opura parses Opus packets and decodes their frames at 48 kHz for mono and
+stereo. Ogg and WebM share this path before resampling to 16 kHz.
 Disabling `file-decode` excludes Opura. The previous decoder remains available
 by rebuilding the previous release from its original lockfile.
 

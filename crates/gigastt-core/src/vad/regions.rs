@@ -26,11 +26,35 @@ pub fn regions_from_probs(
     let min_speech = VadConfig::ms_to_samples(cfg.min_speech_ms);
     let pad = VadConfig::ms_to_samples(cfg.speech_pad_ms);
 
-    // 1. Raw speech runs from the thresholded probabilities.
+    let regions = speech_runs(probs, frame_samples, total_samples, cfg.threshold);
+    if regions.is_empty() {
+        return regions;
+    }
+    // Merge regions separated by a silence gap shorter than min_silence.
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
+    for (s, e) in regions {
+        match merged.last_mut() {
+            Some(last) if s.saturating_sub(last.1) < min_silence => last.1 = e,
+            _ => merged.push((s, e)),
+        }
+    }
+
+    // Drop regions shorter than min_speech (measured before padding).
+    merged.retain(|(s, e)| e - s >= min_speech);
+    pad_regions(merged, pad, total_samples)
+}
+
+fn speech_runs(
+    probs: &[f32],
+    frame_samples: usize,
+    total_samples: usize,
+    threshold: f32,
+) -> Vec<(usize, usize)> {
+    // Raw speech runs from the thresholded probabilities.
     let mut regions: Vec<(usize, usize)> = Vec::new();
     let mut run_start: Option<usize> = None;
     for (i, &p) in probs.iter().enumerate() {
-        let speech = p >= cfg.threshold;
+        let speech = p >= threshold;
         if speech && run_start.is_none() {
             run_start = Some(i * frame_samples);
         } else if !speech && let Some(s) = run_start.take() {
@@ -40,26 +64,19 @@ pub fn regions_from_probs(
     if let Some(s) = run_start.take() {
         regions.push((s, total_samples));
     }
-    if regions.is_empty() {
-        return regions;
-    }
+    regions
+}
 
-    // 2. Merge regions separated by a silence gap shorter than min_silence.
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(regions.len());
-    for (s, e) in regions {
-        match merged.last_mut() {
-            Some(last) if s.saturating_sub(last.1) < min_silence => last.1 = e,
-            _ => merged.push((s, e)),
-        }
-    }
-
-    // 3. Drop regions shorter than min_speech (measured before padding).
-    merged.retain(|(s, e)| e - s >= min_speech);
+fn pad_regions(
+    merged: Vec<(usize, usize)>,
+    pad: usize,
+    total_samples: usize,
+) -> Vec<(usize, usize)> {
     if merged.is_empty() {
         return merged;
     }
 
-    // 4. Pad each side, clamp to the signal, then re-merge any overlaps the
+    // Pad each side, clamp to the signal, then re-merge any overlaps the
     //    padding introduced.
     let mut padded: Vec<(usize, usize)> = Vec::with_capacity(merged.len());
     for (s, e) in merged {
@@ -86,9 +103,9 @@ pub fn remap_compressed_seconds(
     regions: &[(usize, usize)],
     sample_rate: f64,
 ) -> f64 {
-    if regions.is_empty() {
+    let Some(&(_, end)) = regions.last() else {
         return t_compressed_s;
-    }
+    };
     let target = (t_compressed_s * sample_rate).max(0.0);
     let mut acc = 0.0f64; // compressed-sample offset at the current region's start
     for &(s, e) in regions {
@@ -99,6 +116,5 @@ pub fn remap_compressed_seconds(
         }
         acc += len;
     }
-    let &(_, end) = regions.last().expect("non-empty checked above");
     end as f64 / sample_rate
 }

@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "Optional provider entry points")]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -40,26 +40,23 @@ impl OrtExecutionProvider {
     /// CoreML's version-scoped `coreml_cache/ort-<minor>/` next to the model).
     pub(crate) fn execution_providers(
         self,
-        model_path: &Path,
-        secondary_cpu: bool,
+        _model_path: &Path,
+        _secondary_cpu: bool,
     ) -> Vec<ort::ep::ExecutionProviderDispatch> {
-        #[cfg(not(feature = "coreml"))]
-        let _ = model_path;
-        // Only the CUDA arm consults this. CoreML always keeps a CPU EP for
-        // dynamic-shape ops; a CPU-only build has nothing else to register.
-        #[cfg(not(feature = "cuda"))]
-        let _ = secondary_cpu;
         match self {
             Self::Cpu => vec![ort::ep::CPU::default().build()],
             #[cfg(feature = "coreml")]
-            Self::CoreML => vec![coreml_provider(model_path), ort::ep::CPU::default().build()],
+            Self::CoreML => vec![
+                coreml_provider(_model_path),
+                ort::ep::CPU::default().build(),
+            ],
             #[cfg(feature = "cuda")]
             Self::Cuda => {
                 // `auto` keeps CPU as a second provider so a missing GPU still
                 // loads. An exact `cuda` request omits it: session creation
                 // fails instead of silently running on CPU.
                 let mut eps = vec![ort::ep::CUDA::default().build()];
-                if secondary_cpu {
+                if _secondary_cpu {
                     eps.push(ort::ep::CPU::default().build());
                 }
                 eps
@@ -272,16 +269,13 @@ pub(crate) enum BackendKind {
 /// multi-head fix) is unit-testable without model files.
 pub(crate) fn select_backend(variant: Option<crate::model::ModelVariant>) -> BackendKind {
     let is_rnnt = variant == Some(crate::model::ModelVariant::Rnnt);
-    #[cfg(feature = "candle")]
-    if is_rnnt {
-        return BackendKind::Candle;
+    if is_rnnt && cfg!(feature = "candle") {
+        BackendKind::Candle
+    } else if is_rnnt && cfg!(all(feature = "ane", target_os = "macos")) {
+        BackendKind::Ane
+    } else {
+        BackendKind::Ort
     }
-    #[cfg(all(feature = "ane", target_os = "macos"))]
-    if is_rnnt {
-        return BackendKind::Ane;
-    }
-    let _ = is_rnnt;
-    BackendKind::Ort
 }
 
 /// Build the ort factory for an exact provider. CPU keeps the optimized-graph
@@ -295,12 +289,8 @@ pub(crate) fn exact_ort_factory(
         BoundProvider::Cpu => Box::new(cached_cpu_factory(model_dir, optimized_cache_dir)),
         #[cfg(feature = "coreml")]
         BoundProvider::Coreml => Box::new(OrtFactory::coreml()),
-        #[cfg(not(feature = "coreml"))]
-        BoundProvider::Coreml => unreachable!("coreml is rejected before this factory is built"),
         #[cfg(feature = "cuda")]
         BoundProvider::Cuda => Box::new(OrtFactory::cuda_exact()),
-        #[cfg(not(feature = "cuda"))]
-        BoundProvider::Cuda => unreachable!("cuda is rejected before this factory is built"),
     }
 }
 
@@ -334,21 +324,19 @@ pub(crate) fn production_factory_variant(
 /// `CacheDirectory` when the model dir is read-only under systemd
 /// `ProtectSystem=strict`).
 pub(crate) fn production_factory_variant_with_cache(
-    model_dir: &Path,
-    variant: Option<crate::model::ModelVariant>,
-    optimized_cache_dir: Option<PathBuf>,
+    _model_dir: &Path,
+    _variant: Option<crate::model::ModelVariant>,
+    _optimized_cache_dir: Option<PathBuf>,
 ) -> Box<dyn RuntimeFactory> {
     // Only the plain Rnnt head is supported by Candle and ANE.
     #[cfg(feature = "candle")]
-    if select_backend(variant) == BackendKind::Candle {
+    if select_backend(_variant) == BackendKind::Candle {
         return crate::runtime::candle_factory();
     }
     #[cfg(all(feature = "ane", target_os = "macos"))]
-    if select_backend(variant) == BackendKind::Ane {
+    if select_backend(_variant) == BackendKind::Ane {
         return crate::runtime::ane_factory();
     }
-    #[cfg(not(any(feature = "candle", all(feature = "ane", target_os = "macos"))))]
-    let _ = variant;
 
     // Automatic CUDA permits CPU fallback. NNAPI is mobile-only and selected
     // through default_factory, never through the server's production path.
@@ -357,9 +345,7 @@ pub(crate) fn production_factory_variant_with_cache(
     #[cfg(all(feature = "cuda", not(feature = "coreml")))]
     let factory = OrtFactory::cuda();
     #[cfg(not(any(feature = "coreml", feature = "cuda")))]
-    let factory = cached_cpu_factory(model_dir, optimized_cache_dir);
-    #[cfg(any(feature = "coreml", feature = "cuda"))]
-    let _ = (model_dir, optimized_cache_dir);
+    let factory = cached_cpu_factory(_model_dir, _optimized_cache_dir);
     Box::new(factory)
 }
 

@@ -42,5 +42,5 @@ pub use v4::{
 };
 
 #[cfg(test)]
-#[allow(unsafe_code)] // Calls the unsafe C ABI with test-owned data.
+#[allow(unsafe_code, reason = "Exercise the C ABI with test-owned data")]
 mod tests;

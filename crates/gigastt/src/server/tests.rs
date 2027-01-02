@@ -18,11 +18,7 @@ fn test_json_text_serializes() {
 
 #[test]
 fn test_json_text_fallback_on_error() {
-    // A type that intentionally fails serialization is hard to construct
-    // with serde, so we assert the fallback path exists by checking the
-    // function compiles and the happy path works. The fallback is a
-    // static string that we can at least verify is present in the binary
-    // by inspecting the source.
+    // Verify serialization of the protocol error envelope.
     let msg = gigastt_core::protocol::ServerMessage::Error {
         message: "test".into(),
         code: "test".into(),
@@ -34,15 +30,7 @@ fn test_json_text_fallback_on_error() {
 
 #[test]
 fn test_rate_limit_interval_formula() {
-    // Mirrors the formula used in `run_with_config` so a regression on the
-    // integer-divide `/60` fix (truncates sub-60 rpm to 1 rps) trips
-    // a unit test before reaching the e2e path.
-    const MAX_RPM: u64 = 60_000;
-    fn interval_ms_for(rpm: u32) -> u64 {
-        let rpm = (rpm as u64).min(MAX_RPM);
-        (60_000u64 / rpm).max(1)
-    }
-    let cases: &[(u32, u64)] = &[
+    let cases = [
         (1, 60_000),
         (10, 6_000),
         (30, 2_000),
@@ -53,11 +41,8 @@ fn test_rate_limit_interval_formula() {
         (120_000, 1), // clamped to MAX_RPM, stays at 1 ms
     ];
     for (rpm, expected) in cases {
-        assert_eq!(
-            interval_ms_for(*rpm),
-            *expected,
-            "rpm={rpm} should map to interval_ms={expected}"
-        );
+        let limiter = rate_limit::RateLimiter::new(rpm, 1);
+        assert_eq!(limiter.interval_ms(), expected, "rpm={rpm}");
     }
 }
 
@@ -253,38 +238,38 @@ async fn test_run_with_shutdown_starts_and_stops() {
 }
 
 #[tokio::test]
-async fn test_run_with_config_listener_clamps_zero_timeout() {
+async fn test_run_with_config_listener_clamps_zero_timeout() -> Result<()> {
+    use tokio::net::TcpListener;
+    use tokio::time::{Duration, timeout};
     let (engine, _tmp) = mock_engine();
     let mut config = ServerConfig::local(0);
     config.limits.pool_checkout_timeout_secs = 0;
     config.metrics_enabled = true;
-    config.metrics_listen = "127.0.0.1:0".parse().unwrap();
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let handle = tokio::spawn(async move {
-        run_with_config_listener(engine, config, Some(shutdown_rx), listener).await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    // A dropped sender must trigger the same cleanup, including the metrics listener.
-    drop(shutdown_tx);
-    tokio::time::timeout(std::time::Duration::from_secs(3), handle)
-        .await
-        .expect("shutdown left a listener running")
-        .expect("join")
-        .expect("server should stop gracefully");
+    config.metrics_listen = "127.0.0.1:0".parse()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let handle = tokio::spawn(run_with_config_listener(engine, config, Some(rx), listener));
+    timeout(Duration::from_secs(5), wait_for_handoff(addr)).await?;
+    drop(tx);
+    let joined = timeout(Duration::from_secs(3), handle).await?;
+    joined??;
+    drop(TcpListener::bind(addr).await?);
+    Ok(())
 }
 
 enum BootExit {
     Abort,
     Failure,
     Shutdown,
+    SenderDropped,
     Handoff,
 }
 
 #[tokio::test]
 async fn test_run_with_config_loading_bootstrap_then_shutdown() {
     use BootExit::*;
-    for exit in [Abort, Failure, Shutdown, Handoff] {
+    for exit in [Abort, Failure, Shutdown, SenderDropped, Handoff] {
         tokio::time::timeout(std::time::Duration::from_secs(5), exercise_boot(exit))
             .await
             .expect("bootstrap retained the loader, signal receiver or listener");
@@ -312,8 +297,12 @@ async fn exercise_boot(exit: BootExit) {
             assert_eq!(err.to_string(), "load failed");
             signal.closed().await;
         }
-        BootExit::Shutdown => {
-            signal.send(()).unwrap();
+        BootExit::Shutdown | BootExit::SenderDropped => {
+            if matches!(exit, BootExit::Shutdown) {
+                signal.send(()).unwrap();
+            } else {
+                drop(signal);
+            }
             server.await.unwrap().unwrap();
             gate.closed().await;
         }

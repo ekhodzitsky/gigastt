@@ -4,47 +4,10 @@ use gigastt_core::inference::audio::{
     encode_wav_pcm16, quantize_wav_pcm16_in_place,
 };
 use serde_json::json;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
-struct CountingAllocator;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static ALLOCS: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-fn add(size: usize) {
-    ALLOCS.fetch_add(1, Relaxed);
-    BYTES.fetch_add(size, Relaxed);
-    PEAK.fetch_max(LIVE.fetch_add(size, Relaxed) + size, Relaxed);
-}
-// SAFETY: forward each allocation unchanged to System; only inspect its size.
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() && ENABLED.load(Relaxed) {
-            add(layout.size());
-        }
-        ptr
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ENABLED.load(Relaxed) {
-            LIVE.fetch_sub(layout.size(), Relaxed);
-        }
-        unsafe { System.dealloc(ptr, layout) };
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let next = unsafe { System.realloc(ptr, layout, size) };
-        if !next.is_null() && ENABLED.load(Relaxed) {
-            LIVE.fetch_sub(layout.size(), Relaxed);
-            add(size);
-        }
-        next
-    }
-}
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
+#[path = "support/peak_allocations.rs"]
+mod peak_allocations;
 
 enum Prepared {
     Wav(Vec<u8>),
@@ -235,19 +198,9 @@ fn main() -> anyhow::Result<()> {
         cpu_ms.push(resources()?.0 - cpu);
         std::hint::black_box(prepared);
     }
-    ALLOCS.store(0, Relaxed);
-    BYTES.store(0, Relaxed);
-    LIVE.store(0, Relaxed);
-    PEAK.store(0, Relaxed);
-    ENABLED.store(true, Relaxed);
-    let prepared = prepare(&data, codec, &mode)?;
-    ENABLED.store(false, Relaxed);
-    let (allocations, allocated, peak, retained) = (
-        ALLOCS.load(Relaxed),
-        BYTES.load(Relaxed),
-        PEAK.load(Relaxed),
-        LIVE.load(Relaxed),
-    );
+    let (prepared, [allocations, allocated, peak, retained]) =
+        peak_allocations::measure(|| prepare(&data, codec, &mode));
+    let prepared = prepared?;
     println!(
         "{}",
         json!({"mode":mode,"codec":format!("{codec:?}"),"seconds":seconds,"fixture":fixture,

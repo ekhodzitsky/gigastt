@@ -88,30 +88,33 @@ fn test_renamed_recording_allows_distinct_output_only() {
 }
 
 #[test]
-fn test_output_aliases_and_replacement_during_transcription_preserve_audio() {
-    let dir = tempfile::tempdir().unwrap();
-    let audio = dir.path().join("audio.wav");
-    let transcript = dir.path().join("transcript");
-    let (input, output) = (audio.to_str().unwrap(), transcript.to_str().unwrap());
-    fs::write(input, "recording").unwrap();
-    fs::write(output, "old transcript").unwrap();
-    let checked = || Some(check_output(input, output).unwrap());
-    write_output(output, checked(), "new").unwrap();
-    assert_eq!(fs::read(output).unwrap(), b"new");
-    let original = checked();
-    fs::remove_file(output).unwrap();
-    fs::hard_link(input, output).unwrap();
-    let relative = dir.path().join("./audio.wav");
-    for path in [input, relative.to_str().unwrap(), output] {
+fn test_output_aliases_and_replacement_during_transcription_preserve_audio() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = |name: &str| dir.path().join(name).display().to_string();
+    let (input, output) = (&path("audio.wav"), &path("transcript"));
+    fs::write(input, "recording")?;
+    fs::write(output, "old transcript")?;
+    let checked = || check_output(input, output).map(Some);
+    write_output(output, checked()?, "new")?;
+    assert_eq!(fs::read(output)?, b"new");
+    let (regular, hard, _link) = (checked()?, checked()?, checked()?);
+    fs::rename(output, dir.path().join("previous"))?;
+    fs::write(output, "unrelated")?;
+    assert!(write_output(output, regular, "bad").is_err());
+    assert_eq!(fs::read(output)?, b"unrelated");
+    fs::remove_file(output)?;
+    fs::hard_link(input, output)?;
+    for path in [input, &path("./audio.wav"), output] {
         let error = check_output(input, path).unwrap_err();
         assert!(error.to_string().contains("--output"));
     }
-    assert!(write_output(output, original, "text").is_err());
+    assert!(write_output(output, hard, "bad").is_err());
     #[cfg(unix)]
     {
-        fs::remove_file(output).unwrap();
-        std::os::unix::fs::symlink(input, output).unwrap();
-        assert!(check_output(input, output).is_err());
+        fs::remove_file(output)?;
+        std::os::unix::fs::symlink(input, output)?;
+        assert!(checked().is_err() && write_output(output, _link, "bad").is_err());
     }
-    assert_eq!(fs::read(input).unwrap(), b"recording");
+    assert_eq!(fs::read(input)?, b"recording");
+    Ok(())
 }

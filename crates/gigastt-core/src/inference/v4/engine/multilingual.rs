@@ -1,14 +1,13 @@
 //! Explicit, independently qualified Multilingual-v2 FP32 full-context engine.
 
 use super::{
-    AnyResult, AtomicBool, Head, Mutex, Path, RuntimeSession, V4DualTranscription, V4Frontend,
-    V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot, decode, model_error,
-    native_features,
+    AnyResult, AtomicBool, Encoder, Head, LanguageHint, Mutex, Path, RuntimeSession,
+    V4DualTranscription, V4Frontend, V4Pcm, V4Tokenizer, V4Transcription, acquire_request_slot,
+    check_cancel, model_error, native_features,
 };
 use crate::error::GigasttError;
-use crate::inference::v4::LanguageHint;
 use crate::model::{ArtifactRole, QualifiedMultilingualV2Pack, TranscriptStyle};
-use crate::runtime::load_multilingual_cpu;
+use crate::runtime::v4::load_multilingual_cpu;
 
 /// Explicit local batch-one Multilingual-v2 split RNNT with one CPU thread.
 ///
@@ -57,27 +56,18 @@ impl MultilingualV2Engine {
     ) -> Result<Self, GigasttError> {
         let load = || -> AnyResult<Self> {
             let frontend = V4Frontend::with_mkl_dir(mkl_runtime_dir)?;
-            let encoder = load_multilingual_cpu(pack.read_graph_bytes(ArtifactRole::Encoder)?)?;
-            let load_head = |style, decoder, joint| -> AnyResult<Head> {
-                Ok(Head {
-                    tokenizer: V4Tokenizer::from_multilingual_v2_pack(pack, style)?,
-                    predictor: load_multilingual_cpu(pack.read_graph_bytes(decoder)?)?,
-                    joiner: load_multilingual_cpu(pack.read_graph_bytes(joint)?)?,
-                })
-            };
+            let session =
+                |role| -> AnyResult<_> { Ok(load_multilingual_cpu(pack.read_graph_bytes(role)?)?) };
+            let encoder = session(ArtifactRole::Encoder)?;
+            let [raw, e2e] = Head::load_pair(
+                |style| V4Tokenizer::from_multilingual_v2_pack(pack, style),
+                session,
+            )?;
             Ok(Self {
                 frontend,
                 encoder,
-                raw: load_head(
-                    TranscriptStyle::Raw,
-                    ArtifactRole::RawDecoder,
-                    ArtifactRole::RawJoint,
-                )?,
-                e2e: load_head(
-                    TranscriptStyle::E2e,
-                    ArtifactRole::E2eDecoder,
-                    ArtifactRole::E2eJoint,
-                )?,
+                raw,
+                e2e,
                 request: Mutex::new(()),
                 pack_identity: pack.identity().to_owned(),
             })
@@ -106,7 +96,7 @@ impl MultilingualV2Engine {
     ) -> Result<V4Transcription, GigasttError> {
         let _slot = acquire_request_slot(&self.request, cancel)?;
         let features = native_features(&self.frontend, input, cancel)?;
-        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoder = Encoder::Multilingual(self.encoder.as_ref(), language);
         let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let head = match style {
             TranscriptStyle::Raw => &self.raw,
@@ -126,7 +116,7 @@ impl MultilingualV2Engine {
         let features = native_features(&self.frontend, input, cancel)?;
         #[cfg(test)]
         let feature_values = features.values.clone();
-        let encoder = decode::Encoder::Multilingual(self.encoder.as_ref(), language);
+        let encoder = Encoder::Multilingual(self.encoder.as_ref(), language);
         let encoded = encoder.run(features.values, &features.grid, cancel)?;
         let raw = self
             .raw
@@ -134,7 +124,7 @@ impl MultilingualV2Engine {
         let e2e = self
             .e2e
             .decode_multilingual(&encoded, features.grid, cancel)?;
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         Ok(V4DualTranscription {
             raw,
             e2e,

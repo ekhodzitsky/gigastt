@@ -6,8 +6,8 @@ use super::super::{
     transcribe::render_transcript,
 };
 use super::{
-    FileFamily, FileParams, FileRunner, FileState, api_run_error, style_name, unsupported,
-    validate_body, validate_multilingual_openai_query, validate_params, validate_vad_openai_query,
+    FileFamily, FileRunner, FileState, api_run_error, unsupported, validate_body,
+    validate_multilingual_openai_query, validate_vad_openai_query,
 };
 use crate::server::{
     openai::{
@@ -40,15 +40,14 @@ pub(super) async fn transcribe(
     Extension(permit): Extension<UploadPermit>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let params = FileParams::parse(&uri)?;
-    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
+    let (export, hint) = state.runner.file_options(&uri)?;
     validate_body(&state.runner.limits, &body)?;
     let result = state
         .runner
         .run(permit.retain(body), hint, Arc::new(AtomicBool::new(false)))
         .await
         .map_err(|e| api_run_error(e, &state.runner))?;
-    render_transcript(result, &params.export, None)
+    render_transcript(result, &export, None)
 }
 
 fn final_payload(result: TranscribeResult) -> String {
@@ -78,15 +77,14 @@ pub(super) async fn stream(
     Extension(permit): Extension<UploadPermit>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let params = FileParams::parse(&uri)?;
-    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
+    let (export, hint) = state.runner.file_options(&uri)?;
     validate_body(&state.runner.limits, &body)?;
-    if params.export.format.is_some()
-        || params.export.download.is_some()
-        || params.export.segments.is_some()
-        || params.export.max_chars_per_line.is_some()
-        || params.export.max_words_per_line.is_some()
-        || params.export.word_timestamps.is_some()
+    if export.format.is_some()
+        || export.download.is_some()
+        || export.segments.is_some()
+        || export.max_chars_per_line.is_some()
+        || export.max_words_per_line.is_some()
+        || export.word_timestamps.is_some()
     {
         return Err(unsupported(
             "v4 SSE returns one final transcript event, not an export attachment",
@@ -177,7 +175,7 @@ pub(super) async fn health(State(state): State<Arc<FileState>>) -> Json<Value> {
         "variant": id,
         "family": runner.family.name(),
         "head": runner.family.head().as_str(),
-        "style": style_name(runner.style),
+        "style": runner.style.as_str(),
         "precision": "fp32",
         "version": env!("CARGO_PKG_VERSION"),
         "punctuation": false,
@@ -196,7 +194,7 @@ pub(super) async fn models(State(state): State<Arc<FileState>>) -> Json<Value> {
         "variant": id,
         "family": runner.family.name(),
         "head": runner.family.head().as_str(),
-        "style": style_name(runner.style),
+        "style": runner.style.as_str(),
         "precision": "fp32",
         "encoder": "fp32",
         "mode": "full_context",

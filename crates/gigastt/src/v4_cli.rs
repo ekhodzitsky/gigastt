@@ -1,10 +1,7 @@
 //! Explicit family selection, isolated from the legacy model variant recipe.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::Args;
-use gigastt_core::{
-    inference::v4::LanguageHint,
-    model::{PackHead, TranscriptStyle},
-};
+use gigastt_core::{inference::v4::LanguageHint, model::TranscriptStyle};
 use std::path::PathBuf;
 
 mod validation;
@@ -13,9 +10,13 @@ use validation::validate_command;
 pub(crate) use validation::validate_requested_profile;
 
 #[cfg(v4_inference)]
+mod file;
+#[cfg(v4_inference)]
 mod native;
 #[cfg(v4_inference)]
-pub(crate) use native::{batch_transcribe_fn, serve, transcribe};
+pub(crate) use file::{batch_transcribe_fn, transcribe};
+#[cfg(v4_inference)]
+pub(crate) use native::serve;
 
 #[cfg(not(v4_inference))]
 mod unsupported;
@@ -65,29 +66,46 @@ pub(crate) struct FamilyArgs {
     v4_mkl_runtime_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Model {
+    Rnnt,
+    Ctc,
+    Multilingual(LanguageHint),
+}
+
+impl Model {
+    fn select(family: &str, head: Option<&str>, hint: Option<LanguageHint>) -> Option<Self> {
+        match (family, head) {
+            ("gigaam_v4", Some("rnnt")) => Some(Self::Rnnt),
+            ("gigaam_v4", Some("ctc")) => Some(Self::Ctc),
+            ("gigaam_multilingual_v2", None | Some("rnnt")) => {
+                Some(Self::Multilingual(hint.unwrap_or_default()))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct V4Selection {
-    pub head: PackHead,
-    pub style: TranscriptStyle,
-    pub mkl_dir: Option<PathBuf>,
-    pub multilingual_hint: Option<LanguageHint>,
+    model: Model,
+    style: TranscriptStyle,
+    mkl_dir: Option<PathBuf>,
 }
 
 impl V4Selection {
     fn supports_gigaam_vad(&self) -> bool {
-        self.style == TranscriptStyle::Raw
-            && self.head == PackHead::Rnnt
-            && self.multilingual_hint.is_none()
+        self.style == TranscriptStyle::Raw && self.model == Model::Rnnt
     }
 }
 
 impl FamilyArgs {
     pub(crate) fn resolve(&self) -> Result<Option<V4Selection>> {
-        let multilingual = self.model_family.as_deref() == Some("gigaam_multilingual_v2");
+        let family = self.model_family.as_deref().unwrap_or_default();
         ensure!(
-            multilingual || self.language_hint.is_none(),
+            family == "gigaam_multilingual_v2" || self.language_hint.is_none(),
             "--language-hint requires --model-family gigaam_multilingual_v2"
         );
-        if !multilingual && self.model_family.as_deref() != Some("gigaam_v4") {
+        if !matches!(family, "gigaam_v4" | "gigaam_multilingual_v2") {
             ensure!(
                 self.model_head.is_none()
                     && self.transcript_style.is_none()
@@ -97,32 +115,22 @@ impl FamilyArgs {
             );
             return Ok(None);
         }
-        self.selection(multilingual).map(Some)
-    }
-
-    fn selection(&self, multilingual: bool) -> Result<V4Selection> {
-        let head = match self.model_head.as_deref() {
-            None if multilingual => PackHead::Rnnt,
-            Some("rnnt") => PackHead::Rnnt,
-            Some("ctc") if !multilingual => PackHead::Ctc,
-            _ => anyhow::bail!(
-                "v4 requires explicit --model-head rnnt or ctc; Multilingual-v2 requires rnnt"
-            ),
-        };
-        let style = match self.transcript_style.as_deref() {
-            Some("raw") => TranscriptStyle::Raw,
-            Some("e2e") => TranscriptStyle::E2e,
-            _ => anyhow::bail!("v4 requires explicit --transcript-style raw or e2e"),
-        };
+        let model = Model::select(family, self.model_head.as_deref(), self.language_hint).context(
+            "v4 requires explicit --model-head rnnt or ctc; Multilingual-v2 requires rnnt",
+        )?;
+        let style = self
+            .transcript_style
+            .as_deref()
+            .and_then(|s| s.parse().ok())
+            .context("v4 requires explicit --transcript-style raw or e2e")?;
         ensure!(
             cfg!(feature = "v4-portable") || self.v4_mkl_runtime_dir.is_some(),
             "v4 requires --v4-mkl-runtime-dir PATH"
         );
-        Ok(V4Selection {
-            head,
+        Ok(Some(V4Selection {
+            model,
             style,
             mkl_dir: self.v4_mkl_runtime_dir.clone(),
-            multilingual_hint: multilingual.then(|| self.language_hint.unwrap_or_default()),
-        })
+        }))
     }
 }

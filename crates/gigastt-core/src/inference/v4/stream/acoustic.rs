@@ -33,7 +33,7 @@ impl AcousticCache {
         packet: &mut Packet<'_>,
         pcm: &[f32],
     ) -> Result<Option<Encoded>, GigasttError> {
-        decode::check_cancel(packet.cancel)?;
+        check_cancel(packet.cancel)?;
         self.wave.extend_from_slice(pcm);
         let mel = self.extract(engine, packet)?;
         #[cfg(test)]
@@ -67,7 +67,7 @@ impl AcousticCache {
         #[cfg(test)]
         packet.trace.feature_input.extend_from_slice(samples);
         let mel = (engine.mel)(samples);
-        decode::check_cancel(packet.cancel)?;
+        check_cancel(packet.cancel)?;
         let mel = mel.map_err(inference_error)?;
         if mel.len() != MELS * frames || mel.iter().any(|v| !v.is_finite()) {
             return Err(inference_error(anyhow::anyhow!(

@@ -1,96 +1,13 @@
-//! Bounded native mono file decoding for explicit v4 requests.
+//! File recognition with the selected full-context model.
 
+use super::super::input::Input;
 use super::{
     LanguageHint, MultilingualV2Engine, V4Engine, V4Pcm, V4Transcription, V4VadTranscription,
-    decode,
 };
-use crate::inference::v4::{
-    FULL_CONTEXT_SECONDS, GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, SAMPLE_RATE,
-};
-use crate::{error::GigasttError, inference::audio, model::TranscriptStyle};
+use crate::inference::v4::GigaamVad;
+use crate::{error::GigasttError, model::TranscriptStyle};
 use bytes::Bytes;
-use std::{
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
-
-fn effective_limit(requested: Option<f64>, ceiling: f64) -> Result<f64, GigasttError> {
-    match requested {
-        None => Ok(ceiling),
-        Some(limit) if limit.is_finite() && limit > 0.0 => Ok(limit.min(ceiling)),
-        Some(_) => Err(GigasttError::InvalidInput {
-            message: "v4 audio duration limit must be finite and positive".into(),
-        }),
-    }
-}
-
-fn finish_decoded(
-    pcm: Vec<f32>,
-    limit: f64,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    decode::check_cancel(cancel)?;
-    if pcm.len() > audio::max_samples_for_secs(Some(limit), SAMPLE_RATE as u32) {
-        return Err(GigasttError::AudioTooLong {
-            observed_secs: pcm.len() as f64 / SAMPLE_RATE as f64,
-            limit_secs: limit,
-        });
-    }
-    if pcm.len() < crate::inference::N_FFT {
-        return Err(GigasttError::InvalidAudio {
-            reason: "v4 requires at least one complete 320-sample window".into(),
-        });
-    }
-    Ok(pcm)
-}
-
-pub(super) fn decode_file(
-    path: &Path,
-    max_audio_secs: Option<f64>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    Input::Path(path).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
-}
-
-pub(super) fn decode_bytes(
-    bytes: Bytes,
-    max_audio_secs: Option<f64>,
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<f32>, GigasttError> {
-    Input::Bytes(bytes).decode(max_audio_secs, FULL_CONTEXT_SECONDS, cancel)
-}
-
-pub(super) enum Input<'a> {
-    Path(&'a Path),
-    Bytes(Bytes),
-}
-
-impl Input<'_> {
-    pub(super) fn decode(
-        self,
-        max_audio_secs: Option<f64>,
-        ceiling: f64,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Vec<f32>, GigasttError> {
-        decode::check_cancel(cancel)?;
-        let limit = effective_limit(max_audio_secs, ceiling)?;
-        let abort = cancel.map(|flag| move || flag.load(Ordering::Relaxed));
-        let abort = abort
-            .as_ref()
-            .map(|check| check as &(dyn Fn() -> bool + Sync));
-        let pcm = match self {
-            Self::Path(path) => {
-                let path = path.to_str().ok_or_else(|| GigasttError::InvalidInput {
-                    message: "audio path must be valid UTF-8".into(),
-                })?;
-                audio::decode_audio_file_with_abort(path, Some(limit), abort)
-            }
-            Self::Bytes(bytes) => audio::decode_audio_bytes_with_abort(bytes, Some(limit), abort),
-        }
-        .map_err(audio::decode_error)?;
-        finish_decoded(pcm, limit, cancel)
-    }
-}
+use std::{path::Path, sync::atomic::AtomicBool};
 
 impl V4Engine {
     /// Decode a supported container to native mono 16 kHz PCM and recognize
@@ -114,7 +31,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_file(path, max_audio_secs, cancel)?;
+        let pcm = Input::Path(path).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -127,7 +44,7 @@ impl V4Engine {
         vad: &GigaamVad,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        let pcm = Input::Path(path).decode(None, GIGAAM_VAD_MAX_INPUT_SECONDS as f64, cancel)?;
+        let pcm = Input::Path(path).vad(None, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, style, vad, cancel)
     }
 
@@ -153,7 +70,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -168,11 +85,7 @@ impl V4Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4VadTranscription, GigasttError> {
-        let pcm = Input::Bytes(bytes).decode(
-            max_audio_secs,
-            GIGAAM_VAD_MAX_INPUT_SECONDS as f64,
-            cancel,
-        )?;
+        let pcm = Input::Bytes(bytes).vad(max_audio_secs, cancel)?;
         self.transcribe_with_gigaam_vad(&pcm, TranscriptStyle::Raw, vad, cancel)
     }
 }
@@ -187,7 +100,7 @@ impl MultilingualV2Engine {
         language: LanguageHint,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_file(path, None, cancel)?;
+        let pcm = Input::Path(path).full(None, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
     }
 
@@ -212,7 +125,7 @@ impl MultilingualV2Engine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4Transcription, GigasttError> {
-        let pcm = decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, language, cancel)
     }
 }

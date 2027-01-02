@@ -1,19 +1,7 @@
-//! Minimal HTTP bootstrap responder used while the engine is still loading.
-//!
-//! On first run gigastt downloads the lean INT8 model pack (~225 MB)
-//! before it can serve real requests. Without this, the TCP port is
-//! unbound during that window, so `curl --fail /health` and Docker `HEALTHCHECK`
-//! probes see connection-refused — indistinguishable from a crashed container.
-//!
-//! [`super::run_with_config_loading`] binds the listener up front and answers
-//! probes with this responder until the engine is ready, then hands the *same*
-//! socket to the full server (no rebind, no gap). The responder is deliberately
-//! tiny — a hand-written HTTP/1.1 reply per connection — so it has zero engine
-//! state and cannot itself fail to start:
-//!
-//! - `GET /health` → `200 {"status":"ok","model":"loading","version":"…"}`
-//! - `GET /ready`  → `503 {"status":"not_ready","reason":"initializing"}`
-//! - anything else → `503 {"error":"server is starting up","code":"initializing"}`
+//! Serve probes on the API socket until the engine finishes loading.
+//! This keeps long model downloads visible to health checks without rebinding.
+//! Health reports loading (200), readiness reports initializing (503), and
+//! other requests receive a startup error (503).
 
 use anyhow::{Context, Result};
 use gigastt_core::inference::Engine;
@@ -80,8 +68,9 @@ where
          {body}",
         len = body.len(),
     );
-    let _ = stream.write_all(response.as_bytes()).await;
-    let _ = stream.flush().await;
+    // A departing probe cannot be retried. Always attempt the final flush.
+    drop(stream.write_all(response.as_bytes()).await);
+    drop(stream.flush().await);
 }
 
 /// Extract the request-target path from a raw HTTP/1.1 request, stripping any
@@ -116,97 +105,4 @@ fn bootstrap_response(path: &str, version: &str) -> (&'static str, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn path_of(req: &str) -> &str {
-        request_path(req.as_bytes())
-    }
-
-    #[test]
-    fn test_request_path_parsing() {
-        assert_eq!(
-            path_of("GET /health HTTP/1.1\r\nHost: x\r\n\r\n"),
-            "/health"
-        );
-        assert_eq!(path_of("GET /ready?x=1 HTTP/1.1\r\n\r\n"), "/ready");
-        assert_eq!(
-            path_of("POST /v1/transcribe HTTP/1.1\r\n"),
-            "/v1/transcribe"
-        );
-        assert_eq!(path_of("garbage"), "/");
-        assert_eq!(path_of(""), "/");
-    }
-
-    #[test]
-    fn test_bootstrap_response_codes() {
-        assert_eq!(bootstrap_response("/health", "9.9.9").0, "200 OK");
-        assert!(
-            bootstrap_response("/health", "9.9.9")
-                .1
-                .contains("\"model\":\"loading\"")
-        );
-        assert!(
-            bootstrap_response("/health", "9.9.9")
-                .1
-                .contains("\"version\":\"9.9.9\"")
-        );
-        assert_eq!(
-            bootstrap_response("/ready", "9.9.9").0,
-            "503 Service Unavailable"
-        );
-        assert!(
-            bootstrap_response("/ready", "9.9.9")
-                .1
-                .contains("\"reason\":\"initializing\"")
-        );
-        assert_eq!(
-            bootstrap_response("/v1/transcribe", "9.9.9").0,
-            "503 Service Unavailable"
-        );
-        assert!(
-            bootstrap_response("/v1/transcribe", "9.9.9")
-                .1
-                .contains("\"code\":\"initializing\"")
-        );
-    }
-
-    #[tokio::test]
-    async fn test_handle_bootstrap_conn_health_over_duplex() {
-        let (mut client, server) = tokio::io::duplex(2048);
-        let task = tokio::spawn(async move {
-            handle_bootstrap_conn(server, "1.2.3").await;
-        });
-        client
-            .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out = Vec::new();
-        client.read_to_end(&mut out).await.unwrap();
-        task.await.unwrap();
-        let resp = String::from_utf8(out).unwrap();
-        assert!(resp.starts_with("HTTP/1.1 200 OK"), "got: {resp}");
-        assert!(resp.contains("content-length:"));
-        assert!(resp.contains("\"status\":\"ok\""));
-        assert!(resp.contains("\"model\":\"loading\""));
-    }
-
-    #[tokio::test]
-    async fn test_handle_bootstrap_conn_ready_is_503() {
-        let (mut client, server) = tokio::io::duplex(2048);
-        let task = tokio::spawn(async move {
-            handle_bootstrap_conn(server, "1.2.3").await;
-        });
-        client
-            .write_all(b"GET /ready HTTP/1.1\r\n\r\n")
-            .await
-            .unwrap();
-        let mut out = Vec::new();
-        client.read_to_end(&mut out).await.unwrap();
-        task.await.unwrap();
-        let resp = String::from_utf8(out).unwrap();
-        assert!(resp.starts_with("HTTP/1.1 503"), "got: {resp}");
-        assert!(resp.contains("\"status\":\"not_ready\""));
-        assert!(resp.contains("\"reason\":\"initializing\""));
-    }
-}
+mod tests;

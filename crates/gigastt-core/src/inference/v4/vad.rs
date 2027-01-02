@@ -4,13 +4,14 @@ use std::{ops::Range, path::Path, sync::atomic::AtomicBool};
 
 use super::{
     GIGAAM_VAD_MAX_INPUT_SECONDS, SUBSAMPLING, V4Frontend, complete_mel_frames,
-    engine::{acquire_request_slot, decode, inference_error, model_error},
+    engine::{acquire_request_slot, inference_error, model_error},
+    session,
 };
 use crate::{
     error::GigasttError,
     inference::{HOP_LENGTH as HOP, N_FFT as FFT, N_MELS, SECONDS_PER_FRAME as STEP_SECONDS},
     model::VerifiedGigaamVadGraph,
-    runtime::{RuntimeSession, ort::v4::load_verified_vad_cpu},
+    runtime::{RuntimeSession, v4::load_verified_vad_cpu},
 };
 use parking_lot::Mutex;
 
@@ -67,7 +68,7 @@ fn validate_sample_count(samples: usize) -> Result<(), GigasttError> {
 }
 
 fn validate_input(samples: &[f32], cancel: Option<&AtomicBool>) -> Result<(), GigasttError> {
-    decode::check_cancel(cancel)?;
+    session::check_cancel(cancel)?;
     validate_sample_count(samples.len())?;
     if samples.iter().any(|p| !p.is_finite()) {
         return Err(GigasttError::InvalidAudio {
@@ -140,9 +141,9 @@ impl GigaamVad {
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<GigaamVadSegment>, GigasttError> {
         let probs = self.speech_probabilities(samples, cancel)?;
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         let result = segmentation::segments(&probs, samples.len()).map_err(inference_error);
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         result
     }
 
@@ -157,12 +158,12 @@ impl GigaamVad {
             trace: Vec::new(),
         };
         for window in plan {
-            decode::check_cancel(cancel)?;
+            session::check_cancel(cancel)?;
             let features = self
                 .frontend
                 .compute(&samples[window.first..window.last])
                 .map_err(inference_error)?;
-            decode::check_cancel(cancel)?;
+            session::check_cancel(cancel)?;
             let mel = window.mel;
             if features.grid.mel_frames() != mel {
                 return Err(inference_error(anyhow::anyhow!(
@@ -182,7 +183,7 @@ impl GigaamVad {
                 logits,
             });
         }
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         Ok(scored)
     }
 
@@ -193,14 +194,14 @@ impl GigaamVad {
         cancel: Option<&AtomicBool>,
     ) -> Result<Vec<f32>, GigasttError> {
         let input = [
-            decode::f32_tensor(&[1, N_MELS, mel], values)?,
-            decode::i64_tensor(&[1], vec![mel as i64])?,
+            session::f32_tensor(&[1, N_MELS, mel], values)?,
+            session::i64_tensor(&[1], vec![mel as i64])?,
         ];
-        let outputs = decode::run_session(self.session.as_ref(), &input, cancel)?;
+        let outputs = session::run_session(self.session.as_ref(), &input, cancel)?;
         let [output]: [_; 1] = outputs.try_into().map_err(|_| {
             inference_error(anyhow::anyhow!("GigaAM VAD expected one logits tensor"))
         })?;
-        decode::f32_output(output, &[1, mel.div_ceil(SUBSAMPLING)], "GigaAM VAD logits")
+        session::f32_output(output, &[1, mel.div_ceil(SUBSAMPLING)], "GigaAM VAD logits")
             .map_err(inference_error)
     }
 }

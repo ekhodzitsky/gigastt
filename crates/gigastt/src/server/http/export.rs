@@ -36,11 +36,7 @@ pub(super) fn render_export_response(
         include_word_timestamps: params.word_timestamps.unwrap_or(false),
     };
 
-    // Precedence for `format` × `segments`: only Markdown composes with
-    // `segments=true`, switching to `### [mm:ss]` section headers over the same
-    // cue boundaries as SRT/VTT. `txt`/`srt`/`vtt` ignore `segments` (flat /
-    // already cue-based); plain `format=md` keeps the frontmatter + `# Transcript`
-    // blob unchanged.
+    // Only Markdown changes rendering when segments are requested.
     let body = if format == ExportFormat::Md && params.segments.unwrap_or(false) {
         gigastt_core::export::to_md_segments(
             result,
@@ -54,36 +50,36 @@ pub(super) fn render_export_response(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, format.content_type());
 
-    if let Some(filename) = &params.download {
-        let filename = if filename.is_empty() {
-            format!("transcript.{}", format.extension())
-        } else {
-            filename.clone()
-        };
-        // The filename is user-controlled (query param), so emit it as an
-        // RFC 6266 value: quotes/semicolons can no longer inject extra header
-        // parameters (filename spoofing) and non-ASCII names survive via
-        // `filename*`. The helper output is pure ASCII, which makes the header
-        // conversion infallible; keep the defensive fallback anyway.
-        let disposition = header::HeaderValue::from_str(&content_disposition_attachment(&filename))
-            .unwrap_or_else(|_| {
-                header::HeaderValue::from_str(&format!(
-                    "attachment; filename=\"transcript.{}\"",
-                    format.extension()
-                ))
-                .expect("static content-disposition is always a valid header value")
-            });
-        builder = builder.header(header::CONTENT_DISPOSITION, disposition);
+    if let Some(name) = params.download.as_deref() {
+        builder = builder.header(header::CONTENT_DISPOSITION, download_header(name, format)?);
     }
 
-    let response = builder.body(axum::body::Body::from(body)).map_err(|e| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &format!("failed to build response: {e}"),
-            "internal_error",
-        )
-    })?;
-    Ok(Some(response))
+    builder
+        .body(axum::body::Body::from(body))
+        .map(Some)
+        .map_err(response_error)
+}
+
+fn response_error(error: impl std::fmt::Display) -> ApiError {
+    api_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &format!("failed to build response: {error}"),
+        "internal_error",
+    )
+}
+
+fn download_header(name: &str, format: ExportFormat) -> Result<header::HeaderValue, ApiError> {
+    let default = || format!("transcript.{}", format.extension());
+    let value = if name.is_empty() {
+        content_disposition_attachment(&default())
+    } else {
+        content_disposition_attachment(name)
+    };
+    header::HeaderValue::from_str(&value)
+        .or_else(|_| {
+            header::HeaderValue::from_str(&format!("attachment; filename=\"{}\"", default()))
+        })
+        .map_err(response_error)
 }
 
 /// Build a `Content-Disposition: attachment` value for a user-controlled

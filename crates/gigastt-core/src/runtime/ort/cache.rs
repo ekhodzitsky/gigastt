@@ -208,7 +208,7 @@ impl PendingCache {
 impl Drop for PendingCache {
     fn drop(&mut self) {
         // Best effort on errors/unwind; after publication the path is absent.
-        let _ = std::fs::remove_file(&self.0);
+        drop(std::fs::remove_file(&self.0));
     }
 }
 

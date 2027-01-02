@@ -17,6 +17,7 @@ revision=${1:-$(git rev-parse HEAD)}
 cargo fmt --all --check
 bash scripts/check-rust-tools.sh
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo clippy-production
 if command -v typos >/dev/null 2>&1; then
     typos
 fi

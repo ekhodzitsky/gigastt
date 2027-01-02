@@ -2,9 +2,10 @@
 
 use super::http::AppState;
 use anyhow::Result;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver};
+use tokio_util::task::AbortOnDropHandle;
 
-pub(in crate::server) async fn wait_for_shutdown(shutdown: Option<oneshot::Receiver<()>>) {
+pub(in crate::server) async fn wait_for_shutdown(shutdown: Option<Receiver<()>>) {
     if let Some(rx) = shutdown {
         if let Err(error) = rx.await {
             tracing::warn!("Shutdown sender dropped before firing: {error}");
@@ -35,7 +36,7 @@ async fn ctrl_c() {
 
 pub(super) async fn serve(
     servers: impl Future<Output = std::io::Result<((), ())>>,
-    shutdown: Option<oneshot::Receiver<()>>,
+    shutdown: Option<Receiver<()>>,
     state: &AppState,
     drain_secs: u64,
 ) -> Result<()> {
@@ -69,4 +70,34 @@ pub(super) async fn serve(
         "Drain window expired with tracked tasks still running or listeners still draining"
     );
     Ok(())
+}
+
+/// One subscription covers bootstrap and serving, and stops when the owner exits.
+pub(super) fn subscribe(shutdown: Option<Receiver<()>>) -> (Receiver<()>, AbortOnDropHandle<()>) {
+    let (tx, rx) = oneshot::channel();
+    let signal = AbortOnDropHandle::new(tokio::spawn(async move {
+        wait_for_shutdown(shutdown).await;
+        tx.send(()).ok(); // Startup may already have failed.
+    }));
+    (rx, signal)
+}
+
+/// In-flight requests can finish during drain. Cancel stalled bodies only on exit.
+pub(super) fn guard_requests(app: axum::Router) -> (axum::Router, tokio_util::sync::DropGuard) {
+    let stop = tokio_util::sync::CancellationToken::new();
+    let guard = stop.clone().drop_guard();
+    let app = app.layer(axum::middleware::from_fn(
+        move |req, next: axum::middleware::Next| {
+            let stop = stop.clone();
+            async move {
+                stop.run_until_cancelled(next.run(req))
+                    .await
+                    .ok_or_else(|| {
+                        let error = serde_json::json!({"error": "Server is shutting down", "code": "shutting_down"});
+                        (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::Json(error))
+                    })
+            }
+        },
+    ));
+    (app, guard)
 }

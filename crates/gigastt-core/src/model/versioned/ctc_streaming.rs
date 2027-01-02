@@ -154,11 +154,9 @@ impl CtcStreamingPackDescriptor {
     fn validate_profile(&self) -> Result<()> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Ctc
+                && (self.family, self.head) == super::V4_CTC
                 && self.mode == PackMode::Streaming
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu"
+                && super::cpu_fp32(self.precision, &self.provider)
                 && self.abi == "v4_ctc_streaming_split_v1"
                 && valid_cache_context(
                     &self.future_context_ms,
@@ -264,7 +262,15 @@ impl QualifiedV4CtcStreamingPack {
         );
         Ok(pieces)
     }
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
+    pub(crate) fn read_head(&self, style: TranscriptStyle) -> Result<VerifiedV4CtcStreamingGraph> {
+        self.read_graph(match style {
+            TranscriptStyle::Raw => CtcStreamingArtifactRole::RawCtc,
+            TranscriptStyle::E2e => CtcStreamingArtifactRole::E2eCtc,
+        })
+    }
+
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph(
         &self,
         role: CtcStreamingArtifactRole,
@@ -289,12 +295,12 @@ fn vocabulary(style: TranscriptStyle) -> Vec<char> {
     v.chars().collect()
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedV4CtcStreamingGraph {
     role: CtcStreamingArtifactRole,
     bytes: Vec<u8>,
 }
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4CtcStreamingGraph {
     pub(crate) fn role(&self) -> CtcStreamingArtifactRole {
         self.role

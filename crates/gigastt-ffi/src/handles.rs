@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use gigastt_core::inference::{Engine, OwnedReservation, SessionTriplet, StreamingState};
 
 /// Opaque C type. Never constructed — returned pointers are table ids.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "Opaque C handle used only through pointers")]
 pub struct GigasttEngine {
     _private: (),
 }
 
 /// Opaque C type. Never constructed — returned pointers are table ids.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "Opaque C handle used only through pointers")]
 pub struct GigasttStream {
     _private: (),
 }
@@ -106,7 +106,7 @@ pub(crate) fn take_stream(ptr: *mut GigasttStream) -> Option<Arc<Mutex<StreamSlo
 }
 
 /// Opaque v4 C type. Never constructed; its pointers encode table IDs.
-#[allow(dead_code)]
+#[allow(dead_code, reason = "Opaque C handle used only through pointers")]
 pub struct GigasttV4Engine {
     _private: (),
 }

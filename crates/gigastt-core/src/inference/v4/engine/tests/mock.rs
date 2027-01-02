@@ -1,4 +1,5 @@
-use super::{LanguageHint, V4FrameGrid, decode, logits, predictor_outputs};
+use super::{LanguageHint, V4FrameGrid, logits, predictor_outputs};
+use crate::inference::v4::encoder::Encoded;
 use crate::runtime::{
     RuntimeError, RuntimeSession,
     tensor::{Shape, Tensor, TensorData},
@@ -37,8 +38,8 @@ pub(super) fn multilingual_encoder(hint: LanguageHint) -> impl RuntimeSession {
     })
 }
 
-pub(super) fn encoded(outputs: Vec<Tensor>, grid: &V4FrameGrid) -> anyhow::Result<decode::Encoded> {
-    decode::Encoded::from_profile_outputs(outputs, grid, 768)
+pub(super) fn encoded(outputs: Vec<Tensor>, grid: &V4FrameGrid) -> anyhow::Result<Encoded> {
+    Encoded::from_profile_outputs(outputs, grid, 768)
 }
 
 pub(super) fn cached_predictor(

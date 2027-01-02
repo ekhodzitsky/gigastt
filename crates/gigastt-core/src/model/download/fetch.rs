@@ -50,7 +50,7 @@ impl Drop for PartialFileGuard {
             // Best-effort: a missing file (already cleaned up, or never
             // created because the request failed before staging) is fine,
             // and a removal failure must not mask the original error.
-            let _ = std::fs::remove_file(path);
+            drop(std::fs::remove_file(path));
         }
     }
 }
@@ -93,9 +93,8 @@ pub(crate) fn finalize_download(
     if let Some(expected) = expected_sha256 {
         let actual = sha256_file(partial_path)?;
         if actual != expected {
-            // Remove the corrupt partial so a retry starts clean and so a
-            // restart cannot promote the partial to final via race.
-            let _ = std::fs::remove_file(partial_path);
+            // A cleanup failure must not hide the verification failure.
+            drop(std::fs::remove_file(partial_path));
             anyhow::bail!("SHA-256 mismatch for {label}: expected {expected}, got {actual}");
         }
         tracing::info!("SHA-256 verified: {label}");

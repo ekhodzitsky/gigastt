@@ -1,6 +1,6 @@
 //! Independently pinned, language-conditioned Multilingual-v2 streaming pack.
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 use super::multilingual::external::read_checked;
 use super::multilingual::external::{
     FilePin, checked_bytes, read_index, read_manifest, verify_file,
@@ -152,11 +152,9 @@ impl MultilingualStreamingPackDescriptor {
     fn validate(&self) -> Result<BTreeSet<String>> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamMultilingualV2
-                && self.head == PackHead::Rnnt
+                && (self.family, self.head) == MULTILINGUAL_V2
                 && self.mode == PackMode::Streaming
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu"
+                && cpu_fp32(self.precision, &self.provider)
                 && self.abi == ABI
                 && self.state_schema == STATE,
             "unsupported Multilingual-v2 streaming profile"
@@ -286,12 +284,10 @@ impl QualifiedMultilingualStreamingPack {
         checked_bytes(&self.dir.join(&a.file), a.bytes, &a.sha256)
     }
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        self.artifact_bytes(match style {
-            TranscriptStyle::Raw => Role::RawTokenizer,
-            TranscriptStyle::E2e => Role::E2eTokenizer,
-        })
+        let (_, _, tokenizer) = Role::for_style(style);
+        self.artifact_bytes(tokenizer)
     }
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: Role,
@@ -317,15 +313,15 @@ impl QualifiedMultilingualStreamingPack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 type ExternalBuffers = Vec<(String, std::sync::Arc<[u8]>)>;
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedMultilingualStreamingGraph {
     role: Role,
     bytes: Vec<u8>,
     external: ExternalBuffers,
 }
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedMultilingualStreamingGraph {
     pub(crate) fn into_parts(self) -> (Role, Vec<u8>, ExternalBuffers) {
         (self.role, self.bytes, self.external)

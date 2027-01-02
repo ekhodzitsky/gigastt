@@ -63,7 +63,8 @@ extended-aac = ["file-decode"]
 file-decode = ["dep:symphonia", "dep:ryf", "dep:opura", "dep:syom", "dep:unlace"] # file transcription; raw-PCM streaming does not need it
 ort-load-dynamic = ["ort/load-dynamic"]                 # system/vendored onnxruntime instead of download-binaries
 quantize = ["dep:gigastt-quantize"]
-# Explicit side-loaded oneMKL frontend for qualified v4 packs (GNU Linux x86-64 only).
+# Keep the 2.x feature implication for downstream users. Portable builds
+# use Rust FFT unless an MKL directory is supplied on GNU Linux x86-64.
 v4-mkl = []
 v4-portable = ["v4-mkl"]
 candle = ["dep:candle-core", "dep:candle-nn", "dep:safetensors"]
@@ -78,6 +79,7 @@ __internals = []
 # Hash every encoder byte before graph-cache lookup; portable CPU acceleration.
 sha2 = { version = "0.11", default-features = false }
 memchr = { version = "2", default-features = false }
+# The legacy engine and public factories need ORT even without v4.
 ort = "=2.0.0-rc.15"
 candle-core = { version = "0.11.1", optional = true }
 candle-nn = { version = "0.11.1", optional = true }
@@ -104,7 +106,7 @@ syom = { version = "=0.10.3", optional = true }
 # WAVE family ingest (PCM/IEEE, G.711, G.722, GSM 06.10, MS/IMA ADPCM,
 # RF64/RIFX/Wave64). Zero default-feature deps; default features are
 # `adpcm` + `simd`.
-ryf = { version = "0.7", optional = true }
+ryf = { version = "0.7.4", optional = true }
 # Pure-Rust Opus packet decoder. Symphonia demuxes the containers but
 # does not provide an Opus decoder.
 opura = { version = "=0.2.14", optional = true }
@@ -114,7 +116,7 @@ gigastt-quantize = { version = "2.24.0", path = "../gigastt-quantize", optional 
 # VAD, fbank and clustering only in production: speaker inference uses our CPU
 # runtime. Keep backend-tract for the public legacy SpeakerEncoder type alias;
 # removing that dependency surface needs a major release. Never use it in Engine.
-polyvoice = { version = "1.0.0", default-features = false, features = ["backend-tract"], optional = true }
+polyvoice = { version = "1.2.0", default-features = false, features = ["backend-tract"], optional = true }
 parking_lot = "0.12"
 libc = "0.2"
 tar = { version = "0.4", optional = true }
@@ -205,3 +207,6 @@ required-features = ["__internals", "file-decode"]
 name = "raw_telephony"
 harness = false
 required-features = ["file-decode"]
+
+[lints]
+workspace = true

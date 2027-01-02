@@ -1,6 +1,8 @@
 //! Session pool: checkout/checkin of inference session triplets.
 
+use std::mem::DropGuard;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use crate::runtime::session::RuntimeSession;
 use crate::runtime::tensor::Tensor;
@@ -53,7 +55,7 @@ impl std::error::Error for PoolError {}
 /// as the concurrency limit — no separate semaphore needed. FIFO ordering is
 /// preserved because waiters are stored in a queue and served in order.
 pub struct Pool<T> {
-    inner: std::sync::Arc<PoolInner<T>>,
+    inner: Arc<PoolInner<T>>,
 }
 
 struct PoolInner<T> {
@@ -65,7 +67,7 @@ struct PoolInner<T> {
 
 enum Waiter<T> {
     #[cfg(feature = "async-pool")]
-    Async(tokio::sync::oneshot::Sender<T>),
+    Async(tokio::sync::oneshot::Sender<Lease<T>>),
     Blocking(std::sync::mpsc::Sender<T>),
 }
 
@@ -77,7 +79,7 @@ impl<T: Send> Pool<T> {
     pub fn new(items: Vec<T>) -> Self {
         let total = items.len();
         Self {
-            inner: std::sync::Arc::new(PoolInner {
+            inner: Arc::new(PoolInner {
                 items: parking_lot::Mutex::new(std::collections::VecDeque::from(items)),
                 waiters: parking_lot::Mutex::new(std::collections::VecDeque::new()),
                 closed: std::sync::atomic::AtomicBool::new(false),
@@ -92,71 +94,27 @@ impl<T: Send> Pool<T> {
     /// [`close`](Self::close) before an item became available.
     #[cfg(feature = "async-pool")]
     pub async fn checkout(&self) -> Result<PoolGuard<T>, PoolError> {
-        // Fast path
-        {
-            let mut items = self.inner.items.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            if let Some(item) = items.pop_front() {
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
+        if let Some(guard) = self.try_checkout()? {
+            return Ok(guard);
         }
-
-        // Slow path: register as an async waiter
         let (tx, rx) = tokio::sync::oneshot::channel();
-        {
-            let mut waiters = self.inner.waiters.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            // Re-check items under the waiters lock to prevent the lost-wakeup
-            // race: between releasing items.lock() and acquiring waiters.lock(),
-            // another thread may have checked in an item and pushed it back to
-            // items because there were no waiters yet.
-            let mut items = self.inner.items.lock();
-            if let Some(item) = items.pop_front() {
-                drop(items);
-                drop(waiters);
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
-            waiters.push_back(Waiter::Async(tx));
+        if let Some(guard) = self.register(Waiter::Async(tx))? {
+            return Ok(guard);
         }
 
-        match rx.await {
-            Ok(item) => Ok(PoolGuard::new(self.inner.clone(), item)),
-            Err(_) => Err(PoolError::Closed),
-        }
+        rx.await
+            .map(|lease| PoolGuard { lease })
+            .map_err(|_| PoolError::Closed)
     }
 
     /// Synchronous (blocking) checkout. Used by FFI and other synchronous callers.
     pub fn checkout_blocking(&self) -> Result<PoolGuard<T>, PoolError> {
-        // Fast path
-        {
-            let mut items = self.inner.items.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            if let Some(item) = items.pop_front() {
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
+        if let Some(guard) = self.try_checkout()? {
+            return Ok(guard);
         }
-
-        // Slow path: register as a blocking waiter
         let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let mut waiters = self.inner.waiters.lock();
-            if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(PoolError::Closed);
-            }
-            // Same lost-wakeup guard as the async variant.
-            let mut items = self.inner.items.lock();
-            if let Some(item) = items.pop_front() {
-                drop(items);
-                drop(waiters);
-                return Ok(PoolGuard::new(self.inner.clone(), item));
-            }
-            waiters.push_back(Waiter::Blocking(tx));
+        if let Some(guard) = self.register(Waiter::Blocking(tx))? {
+            return Ok(guard);
         }
 
         match rx.recv() {
@@ -202,8 +160,23 @@ impl<T: Send> Pool<T> {
     /// Returns [`PoolError::Closed`] when the pool has been shut down, matching
     /// [`checkout`](Self::checkout) / [`checkout_blocking`](Self::checkout_blocking).
     pub fn try_checkout(&self) -> Result<Option<PoolGuard<T>>, PoolError> {
-        let mut out = self.try_checkout_n(1)?;
-        Ok(out.pop())
+        let mut items = self.inner.items.lock();
+        if self.inner.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(PoolError::Closed);
+        }
+        Ok(items
+            .pop_front()
+            .map(|item| PoolGuard::new(self.inner.clone(), item)))
+    }
+
+    fn register(&self, waiter: Waiter<T>) -> Result<Option<PoolGuard<T>>, PoolError> {
+        let mut waiters = self.inner.waiters.lock();
+        // An item may have returned while we were creating the channel.
+        let guard = self.try_checkout()?;
+        if guard.is_none() {
+            waiters.push_back(waiter);
+        }
+        Ok(guard)
     }
 
     /// Non-blocking: take up to `n` items in one lock. Stops at the first miss
@@ -232,77 +205,56 @@ impl<T: Send> Pool<T> {
 }
 
 impl<T> PoolInner<T> {
-    fn checkin(&self, mut item: T) {
-        if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-        // Retry loop: if the waiter at the front of the queue was abandoned
-        // (its receiver was dropped because the checkout future was cancelled
-        // via timeout, select!, or abort), we must skip it and try the next
-        // one, or return the item to the pool. Without this retry a cancelled
-        // waiter permanently leaks a pool slot.
-        loop {
+    fn checkin(self: &Arc<Self>, mut item: T) {
+        while !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             let mut waiters = self.waiters.lock();
-            if let Some(waiter) = waiters.pop_front() {
-                drop(waiters);
-                match waiter {
-                    #[cfg(feature = "async-pool")]
-                    Waiter::Async(tx) => {
-                        if let Err(returned_item) = tx.send(item) {
-                            item = returned_item;
-                            continue;
-                        }
-                    }
-                    Waiter::Blocking(tx) => {
-                        if let Err(std::sync::mpsc::SendError(returned_item)) = tx.send(item) {
-                            item = returned_item;
-                            continue;
-                        }
-                    }
-                }
-            } else {
-                drop(waiters);
-                let mut items = self.items.lock();
-                items.push_back(item);
-            }
-            break;
+            let Some(waiter) = waiters.pop_front() else {
+                // Registration must see either the returned item or a pending handoff.
+                self.items.lock().push_back(item);
+                return;
+            };
+            drop(waiters);
+            // Retry abandoned receivers iteratively, without dropping a populated guard.
+            item = match waiter {
+                #[cfg(feature = "async-pool")]
+                // Cancellation after send drops the guard in the channel.
+                Waiter::Async(tx) => match tx.send(lease(self.clone(), item)) {
+                    Ok(()) => return,
+                    Err(guard) => DropGuard::dismiss(guard).1,
+                },
+                Waiter::Blocking(tx) => match tx.send(item) {
+                    Ok(()) => return,
+                    Err(error) => error.0,
+                },
+            };
         }
     }
 }
 
-/// RAII guard that auto-checks-in an item when dropped.
-///
-/// Returned by [`Pool::checkout`]. Deref to access the inner item.
-/// On drop (including panic unwind) the item is returned to the pool;
-/// if the pool was closed in the meantime the item is silently dropped.
+// A live lease always contains a session. Only a failed send disarms its return.
+type Slot<T> = (Arc<PoolInner<T>>, T);
+type Lease<T> = DropGuard<Slot<T>, fn(Slot<T>)>;
+
+fn lease<T>(inner: Arc<PoolInner<T>>, item: T) -> Lease<T> {
+    DropGuard::new((inner, item), |(pool, item)| pool.checkin(item))
+}
+
+/// Returns the checked-out item on drop, including during panic unwinding.
+/// Closing the pool discards returned items.
 pub struct PoolGuard<T> {
-    inner: Option<std::sync::Arc<PoolInner<T>>>,
-    item: Option<T>,
+    lease: Lease<T>,
 }
 
 impl<T> PoolGuard<T> {
-    fn new(inner: std::sync::Arc<PoolInner<T>>, item: T) -> Self {
+    fn new(inner: Arc<PoolInner<T>>, item: T) -> Self {
         Self {
-            inner: Some(inner),
-            item: Some(item),
+            lease: lease(inner, item),
         }
     }
 
-    /// Strip the lifetime so the guard can be moved into a `'static`
-    /// context (e.g. `tokio::task::spawn_blocking`). Returns an
-    /// [`OwnedReservation`] that owns the item and automatically returns it
-    /// to the pool on drop. Call [`OwnedReservation::checkin`] to return the
-    /// item explicitly before the reservation is dropped.
-    pub fn into_owned(mut self) -> OwnedReservation<T> {
-        let item = self
-            .item
-            .take()
-            .unwrap_or_else(|| unreachable!("PoolGuard::into_owned called after drop"));
-        let inner = self.inner.take().unwrap();
-        OwnedReservation {
-            inner,
-            item: Some(item),
-        }
+    /// Move the reservation into a blocking task without returning the item.
+    pub fn into_owned(self) -> OwnedReservation<T> {
+        OwnedReservation { guard: self }
     }
 }
 
@@ -310,75 +262,50 @@ impl<T> Deref for PoolGuard<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
-        self.item
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("PoolGuard accessed after item taken"))
+        &self.lease.1
     }
 }
 
 impl<T> DerefMut for PoolGuard<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.item
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("PoolGuard accessed after item taken"))
+        &mut self.lease.1
     }
 }
 
-impl<T> Drop for PoolGuard<T> {
-    fn drop(&mut self) {
-        if let (Some(inner), Some(item)) = (self.inner.take(), self.item.take()) {
-            inner.checkin(item);
-        }
-    }
-}
-
-/// Owned counterpart to [`PoolGuard`] for `'static` contexts (e.g.
-/// `spawn_blocking`). The item is returned to the pool automatically on drop.
-///
-/// Call [`Self::checkin`] to return the item explicitly and invalidate the
-/// guard. If the reservation is dropped without calling `checkin`, the item
-/// is still returned to the pool via the [`Drop`] impl. This guarantees that
-/// the pool does not leak slots when a `spawn_blocking` task panics or is
-/// cancelled.
+/// Owned session reservation for blocking tasks. Dropping the reservation
+/// returns the item even if the task panics or is cancelled.
 pub struct OwnedReservation<T> {
-    inner: std::sync::Arc<PoolInner<T>>,
-    item: Option<T>,
+    guard: PoolGuard<T>,
 }
 
-impl<T> std::ops::Deref for OwnedReservation<T> {
+impl<T> Deref for OwnedReservation<T> {
     type Target = T;
 
     fn deref(&self) -> &Self::Target {
-        self.item
-            .as_ref()
-            .unwrap_or_else(|| unreachable!("OwnedReservation accessed after checkin"))
+        &self.guard
     }
 }
 
-impl<T> std::ops::DerefMut for OwnedReservation<T> {
+impl<T> DerefMut for OwnedReservation<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        self.item
-            .as_mut()
-            .unwrap_or_else(|| unreachable!("OwnedReservation accessed after checkin"))
+        &mut self.guard
     }
 }
 
 impl<T> OwnedReservation<T> {
-    /// Return the item to the pool explicitly. After this call the reservation
-    /// is empty and its [`Drop`] is a no-op.
-    pub fn checkin(mut self) {
-        if let Some(item) = self.item.take() {
-            self.inner.checkin(item);
-        }
+    /// Return the item immediately.
+    pub fn checkin(self) {
+        drop(self);
     }
 }
 
+// Preserve both public Drop implementations. The shared lease performs cleanup.
+impl<T> Drop for PoolGuard<T> {
+    fn drop(&mut self) {}
+}
+
 impl<T> Drop for OwnedReservation<T> {
-    fn drop(&mut self) {
-        if let Some(item) = self.item.take() {
-            self.inner.checkin(item);
-        }
-    }
+    fn drop(&mut self) {}
 }
 
 #[cfg(test)]

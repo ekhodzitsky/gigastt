@@ -64,17 +64,19 @@ crate::test_env::isolated_env_test!(test_v4_server_file_vad_profile,
 #[cfg(v4_inference)]
 #[tokio::test]
 async fn test_v4_server_file_vad_missing_sidecar_fails_startup() {
-    use gigastt_core::{error::GigasttError, model::TranscriptStyle};
+    use gigastt_core::error::GigasttError;
 
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("missing-vad.onnx");
+    let family = crate::v4_cli::FamilyArgs {
+        model_family: Some("gigaam_v4".into()),
+        model_head: Some("rnnt".into()),
+        transcript_style: Some("raw".into()),
+        v4_mkl_runtime_dir: Some(dir.path().to_owned()),
+        ..Default::default()
+    };
     let error = crate::v4_cli::serve(
-        crate::v4_cli::V4Selection {
-            head: crate::v4_cli::PackHead::Rnnt,
-            style: TranscriptStyle::Raw,
-            mkl_dir: Some(dir.path().to_owned()),
-            multilingual_hint: None,
-        },
+        family.resolve().unwrap().unwrap(),
         crate::v4_cli::ServerModels {
             model_dir: dir.path().join("file-pack").display().to_string(),
             file_vad_model: Some(missing.clone()),

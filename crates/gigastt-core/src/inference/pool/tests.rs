@@ -385,3 +385,6 @@ fn test_pool_sequential_checkouts_visit_every_item() {
     seen.sort_unstable();
     assert_eq!(seen, vec![1, 2, 3]);
 }
+
+#[cfg(feature = "async-pool")]
+mod handoff;

@@ -33,7 +33,7 @@ pub fn check_ws(root: &Path, allow: &Allowlist) -> Result<Failures> {
         return Ok(vec![format!("{WS_DIR}/: directory missing")]);
     }
     let mut emitted = Strings::new();
-    let pattern = regex(r#"\bcode:\s*"([a-z_]+)""#);
+    let pattern = regex(r#"\b(?:code:|(?:frame_error|abort_error)\()\s*"([a-z_]+)""#);
     collect_codes(&directory, &pattern, &mut emitted)?;
     Ok(compare_codes(&async_codes, &api_codes, &emitted, allow))
 }

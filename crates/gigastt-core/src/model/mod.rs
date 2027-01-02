@@ -14,9 +14,9 @@
 
 mod cache;
 mod download;
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 mod gigaam_vad;
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) use gigaam_vad::VerifiedGigaamVadGraph;
 mod manifest;
 mod progress;
@@ -49,7 +49,7 @@ pub use versioned::{
     V4StreamContext, VersionedPackDescriptor, ctc_classes, multilingual_streaming_graph_specs,
     multilingual_v2_abi,
 };
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) use versioned::{
     VerifiedMultilingualStreamingGraph, VerifiedMultilingualV2Graph, VerifiedV4CtcGraph,
     VerifiedV4CtcStreamingGraph, VerifiedV4Graph, VerifiedV4StreamingGraph,

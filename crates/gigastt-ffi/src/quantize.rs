@@ -18,7 +18,7 @@ use crate::boundary::{catch_ffi_panic, to_cstring};
 ///
 /// Returns a newly allocated C string on both success and error.
 /// The caller **must** free the returned string with `gigastt_string_free`.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_quantize_model(
     model_dir: *const c_char,

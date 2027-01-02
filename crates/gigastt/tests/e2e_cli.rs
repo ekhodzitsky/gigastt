@@ -207,12 +207,12 @@ fn assert_preflight_error(args: &[&str], exit: i32, expected: &[&str]) {
     std::fs::write(&output, "keep").unwrap();
     std::fs::write(tmp.path().join("empty.wav"), []).unwrap();
     std::fs::create_dir_all(tmp.path().join("audio/.ready")).unwrap();
+    let env = std::env::vars_os().filter(|(k, _)| !k.to_string_lossy().starts_with("GIGASTT_"));
     let out = Command::new(bin())
         .current_dir(tmp.path())
-        .env_remove("GIGASTT_SAMPLE_RATE")
-        .env_remove("GIGASTT_CODEC")
-        .arg("--offline")
-        .args(args)
+        .env_clear()
+        .envs(env)
+        .args(["--offline"].iter().chain(args))
         .args(["--model-dir=models", "--punctuation=off", "--itn=off"])
         .output()
         .unwrap();

@@ -37,24 +37,19 @@ fn test_exact_cpu_binds_cpu() {
 
 #[test]
 fn test_exact_unavailable_provider_fails() {
-    for (choice, bound, compiled) in [
-        (
-            ExecutionProviderChoice::Coreml,
-            BoundProvider::Coreml,
-            cfg!(feature = "coreml"),
-        ),
-        (
-            ExecutionProviderChoice::Cuda,
-            BoundProvider::Cuda,
-            cfg!(feature = "cuda"),
-        ),
+    for (choice, compiled) in [
+        (ExecutionProviderChoice::Coreml, cfg!(feature = "coreml")),
+        (ExecutionProviderChoice::Cuda, cfg!(feature = "cuda")),
     ] {
         let result = resolve_ort_provider(choice);
         if compiled {
-            assert_eq!(result.unwrap(), bound);
+            assert_eq!(result.map(|p| p.as_str()), Ok(choice.as_str()));
         } else {
-            let msg = result.unwrap_err();
-            assert!(msg.contains(choice.as_str()), "{msg}");
+            let name = choice.as_str();
+            let message = format!(
+                "execution provider '{name}' was requested but this build does not include it (rebuild with --features {name}, or use auto/cpu)"
+            );
+            assert_eq!(result, Err(message));
         }
     }
 }

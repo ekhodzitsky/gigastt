@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
 
-use super::{FULL_CONTEXT_SAMPLES, V4FrameGrid};
+use super::{V4FrameGrid, V4Pcm};
 use crate::inference::{HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS};
 use crate::model::{
     PackAbi, QualifiedV4CtcPack, QualifiedV4CtcStreamingPack, QualifiedV4Pack,
@@ -61,19 +61,6 @@ impl AlignedFloats {
 
 fn log_energy(energy: f32) -> f32 {
     energy.clamp(1e-9, 1e9).ln()
-}
-
-pub(super) fn validate_pcm(samples: &[f32], valid_samples: usize) -> Result<V4FrameGrid> {
-    ensure!(
-        samples.len() <= FULL_CONTEXT_SAMPLES,
-        "v4 frontend supports at most 30 seconds per full-context buffer"
-    );
-    let grid = V4FrameGrid::new(samples.len(), valid_samples)?;
-    ensure!(
-        samples.iter().all(|x| x.is_finite()),
-        "v4 PCM must be finite"
-    );
-    Ok(grid)
 }
 
 /// Log-mel tensor and explicit physical/valid geometry.
@@ -218,7 +205,7 @@ impl V4Frontend {
     /// Compute features on an explicitly padded buffer and preserve its
     /// separate valid prefix. No hidden resampling or padding occurs.
     pub fn compute_padded(&self, samples: &[f32], valid_samples: usize) -> Result<V4Features> {
-        let grid = validate_pcm(samples, valid_samples)?;
+        let grid = V4Pcm::padded(samples, valid_samples).grid()?;
         self.compute_on_grid(samples, grid)
     }
 

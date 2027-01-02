@@ -1,39 +1,29 @@
 //! Keep the maintained tooling layout navigable.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_ENTRIES: usize = 20;
 
 pub fn validate(paths: &[String]) -> Vec<String> {
-    let mut entries: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut entries: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for path in paths {
-        if !path.starts_with("scripts/") && !path.starts_with("benchmark/") {
-            continue;
-        }
-        let mut parent = PathBuf::new();
-        for component in path.split('/') {
-            if parent.starts_with("scripts") || parent.starts_with("benchmark") {
-                entries
-                    .entry(parent.clone())
-                    .or_default()
-                    .insert(component.to_owned());
+        let mut current = path.as_str();
+        while let Some((dir, name)) = current.rsplit_once('/') {
+            if matches!(dir.split('/').next(), Some("scripts" | "benchmark")) {
+                entries.entry(dir).or_default().insert(name);
             }
-            parent.push(component);
+            current = dir;
         }
     }
-    entries
-        .into_iter()
-        .filter(|(_, entries)| entries.len() > MAX_ENTRIES)
-        .map(|(directory, entries)| {
-            format!(
-                "{} has {} tracked entries (maximum {MAX_ENTRIES})",
-                directory.display(),
-                entries.len()
-            )
-        })
-        .collect()
+    let mut failures = Vec::new();
+    for (dir, names) in entries {
+        let count = names.len();
+        if count > MAX_ENTRIES {
+            failures.push(format!(
+                "{dir} has {count} tracked entries (maximum {MAX_ENTRIES})"
+            ));
+        }
+    }
+    failures
 }
 
 #[cfg(test)]

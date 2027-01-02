@@ -44,7 +44,7 @@ pub use streaming::{
     V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
     V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
 };
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) use {
     ctc::VerifiedV4CtcGraph, ctc_streaming::VerifiedV4CtcStreamingGraph,
     multilingual::VerifiedMultilingualV2Graph,
@@ -370,7 +370,7 @@ pub struct V4HeadFiles {
     pub cache_identity: String,
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedV4Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,

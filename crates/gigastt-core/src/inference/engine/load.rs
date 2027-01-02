@@ -95,7 +95,7 @@ impl Engine {
     /// Like [`Engine::load_with_pools_threads_variant`], with an optional ORT
     /// CPU graph cache directory. Defaults to `<model_dir>/optimized_cache`;
     /// choose a writable directory for read-only model installs.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "Stable loader API")]
     pub fn load_with_pools_threads_variant_cache(
         model_dir: &str,
         variant: Option<ModelVariant>,
@@ -121,7 +121,7 @@ impl Engine {
     /// execution provider. `Auto` may fall back to CPU. An exact provider fails
     /// the load when it is not compiled in, or when a CoreML warmup would
     /// otherwise rebuild the pool on CPU.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, reason = "Stable loader API")]
     pub fn load_with_execution_provider(
         model_dir: &str,
         variant: Option<ModelVariant>,
@@ -322,12 +322,9 @@ impl SessionLoader<'_> {
         runtime: &dyn Runtime,
     ) -> Result<(Vec<SessionTriplet>, &'static str), GigasttError> {
         let model_load = |e| load_error(self.dir, e);
-        #[cfg(not(feature = "coreml"))]
-        let _ = (self.factory, self.options.allow_cpu_fallback);
         match self.triplets(runtime).map_err(model_load) {
             Ok(triplets) => Ok((triplets, self.options.execution_provider)),
-            #[cfg(feature = "coreml")]
-            Err(load_err) if self.options.allow_cpu_fallback => {
+            Err(load_err) if cfg!(feature = "coreml") && self.options.allow_cpu_fallback => {
                 tracing::warn!(
                     "CoreML EP failed to load sessions ({load_err:#}); falling back to CPU execution provider"
                 );

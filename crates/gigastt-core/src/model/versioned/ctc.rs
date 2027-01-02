@@ -121,12 +121,10 @@ impl CtcPackDescriptor {
     fn validate_profile(&self) -> Result<()> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Ctc
+                && (self.family, self.head) == super::V4_CTC
                 && self.abi == CtcPackAbi::V4CtcSplitV1
                 && self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
+                && super::cpu_fp32(self.precision, &self.provider),
             "unsupported v4 CTC pack profile; require CPU FP32 full context",
         );
         ensure!(
@@ -249,7 +247,15 @@ impl QualifiedV4CtcPack {
         read_artifact_bytes(&self.dir.join(&a.file), a)
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
+    pub(crate) fn read_head(&self, style: TranscriptStyle) -> Result<VerifiedV4CtcGraph> {
+        self.read_graph(match style {
+            TranscriptStyle::Raw => CtcArtifactRole::RawCtc,
+            TranscriptStyle::E2e => CtcArtifactRole::E2eCtc,
+        })
+    }
+
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph(&self, role: CtcArtifactRole) -> Result<VerifiedV4CtcGraph> {
         ensure!(
             role != CtcArtifactRole::Config,
@@ -262,13 +268,13 @@ impl QualifiedV4CtcPack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedV4CtcGraph {
     role: CtcArtifactRole,
     bytes: Vec<u8>,
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4CtcGraph {
     pub(crate) fn role(&self) -> CtcArtifactRole {
         self.role

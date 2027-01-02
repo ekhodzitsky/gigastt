@@ -162,7 +162,7 @@ impl Job {
     /// Evict the oldest live listener when the subscriber limit is reached.
     pub(crate) fn subscribe(&mut self, tx: JobEventSender) {
         if let Some(event) = self.terminal_event() {
-            let _ = tx.publish(event); // A disconnected client needs no further events.
+            tx.publish(event); // A disconnected client needs no further events.
             return;
         }
         self.event_channels.retain(|tx| !tx.is_closed());

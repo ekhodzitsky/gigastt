@@ -212,3 +212,28 @@ pub(super) fn check_stereo(file: &[u8]) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn test_repacketized_ogg_frames_preserve_pcm_and_decoder_state() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let mut source = demux(TONE)?;
+    let mut next = || source.next_packet()?.context("missing packet");
+    let (a, b, c) = (next()?.data, next()?.data, next()?.data);
+    let toc = a[0];
+    let len = u8::try_from(a.len() - 1)?;
+    assert_eq!((toc & 3, b[0], c[0], b.len()), (0, toc, toc, a.len()));
+    let mut single = OpusStream::new(1, ChannelSelect::Mono)?;
+    let mut packed = OpusStream::new(1, ChannelSelect::Mono)?;
+    let (mut expected, mut actual) = (Vec::new(), Vec::new());
+    let vbr = [toc | 3, 0x82, len];
+    for (header, tail) in [(&[toc | 1][..], &b), (&[toc | 2, len], &c), (&vbr, &c)] {
+        let packet = [header, &a[1..], &tail[1..]].concat();
+        single.decode_packet(&a, &mut expected)?;
+        single.decode_packet(tail, &mut expected)?;
+        assert_eq!(packed.decode_packet(&packet, &mut actual)?, 1920);
+    }
+    single.decode_packet(&c, &mut expected)?;
+    packed.decode_packet(&c, &mut actual)?;
+    assert_eq!(actual, expected);
+    Ok(())
+}

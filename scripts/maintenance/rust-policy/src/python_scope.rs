@@ -1,5 +1,5 @@
 //! Require an explicit inventory decision for every maintained Python source.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 fn retained_family(family: &str) -> bool {
     matches!(
@@ -13,8 +13,8 @@ fn retained_family(family: &str) -> bool {
     )
 }
 
-fn parse_inventory(source: &str) -> Result<BTreeMap<String, String>, String> {
-    let mut entries = BTreeMap::new();
+fn parse_inventory(source: &str) -> Result<BTreeSet<String>, String> {
+    let mut entries = BTreeSet::new();
     for (index, line) in source.lines().enumerate().skip(1) {
         let fields: Vec<_> = line.split('\t').collect();
         let [original, path, _, decision, family, reason, ..] = fields.as_slice() else {
@@ -31,17 +31,12 @@ fn parse_inventory(source: &str) -> Result<BTreeMap<String, String>, String> {
             }
             continue;
         }
-        let valid = match *decision {
-            "retain" => retained_family(family) && !path.starts_with("scripts/"),
-            _ => false,
-        };
+        let valid =
+            *decision == "retain" && retained_family(family) && !path.starts_with("scripts/");
         if !valid || !path.ends_with(".py") {
             return Err(format!("invalid Python scope decision for {path}"));
         }
-        if entries
-            .insert(path.to_string(), decision.to_string())
-            .is_some()
-        {
+        if !entries.insert(path.to_string()) {
             return Err(format!("duplicate Python inventory path: {path}"));
         }
     }
@@ -49,7 +44,7 @@ fn parse_inventory(source: &str) -> Result<BTreeMap<String, String>, String> {
 }
 
 pub fn validate(inventory: &str, paths: impl IntoIterator<Item = String>) -> Vec<String> {
-    let entries = match parse_inventory(inventory) {
+    let expected = match parse_inventory(inventory) {
         Ok(entries) => entries,
         Err(error) => return vec![error],
     };
@@ -57,7 +52,6 @@ pub fn validate(inventory: &str, paths: impl IntoIterator<Item = String>) -> Vec
         .into_iter()
         .filter(|path| path.ends_with(".py"))
         .collect();
-    let expected: BTreeSet<_> = entries.into_keys().collect();
     let mut failures = Vec::new();
     for path in current.difference(&expected) {
         failures.push(format!("unreviewed Python source: {path}"));

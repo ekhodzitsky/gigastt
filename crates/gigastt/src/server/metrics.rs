@@ -5,7 +5,7 @@ use arc_swap::ArcSwap;
 use gigastt_core::inference::Engine;
 use parking_lot::RwLock;
 use std::collections::HashMap;
-use std::fmt::Write;
+use std::fmt;
 use std::sync::Arc;
 
 /// Default histogram bucket bounds (seconds-scaled). Upper bound `f64::INFINITY`
@@ -200,108 +200,89 @@ impl MetricsRegistry {
     /// the `0.0.4; charset=utf-8` content type: `# HELP` and `# TYPE`
     /// comments per family, then one sample per (name, labels) pair.
     pub fn render_prometheus(&self) -> String {
-        let mut out = String::new();
-
-        // Counters first — stable alphabetical order for reproducible
-        // scrape output across invocations.
-        render_scalars(&mut out, "counter", &self.counters.read());
-        render_scalars(&mut out, "gauge", &self.gauges.read());
-
-        let histograms = self.histograms.read();
-        let mut names: Vec<&Arc<str>> = histograms.keys().collect();
-        names.sort();
-        for name in names {
-            let family = &histograms[name];
-            if !family.help.is_empty() {
-                let _ = writeln!(out, "# HELP {name} {}", family.help);
+        fmt::from_fn(|out| {
+            render_scalars(out, "counter", &self.counters.read())?;
+            render_scalars(out, "gauge", &self.gauges.read())?;
+            for (name, family) in sorted(&self.histograms.read()) {
+                family.render(out, name)?;
             }
-            let _ = writeln!(out, "# TYPE {name} histogram");
-            let mut label_keys: Vec<&Labels> = family.series.keys().collect();
-            label_keys.sort();
-            for labels in label_keys {
-                let series = &family.series[labels];
-                // Emit one `_bucket{le="<upper>"}` line per boundary plus
-                // the implicit `+Inf` line carrying the grand total. When
-                // the series has pre-existing labels we splice `le=` in as
-                // another comma-separated entry; when it doesn't we emit
-                // the `le=` label alone.
-                let base = format_labels(labels);
-                let inner = trim_outer_braces(&base);
-                let le_prefix: &str = if inner.is_empty() { "" } else { "," };
-                for (i, &upper) in family.buckets.iter().enumerate() {
-                    let _ = writeln!(
-                        out,
-                        "{name}_bucket{{{inner}{le_prefix}le=\"{}\"}} {}",
-                        fmt_f64_prom(upper),
-                        series.counts[i],
-                    );
-                }
-                let _ = writeln!(
-                    out,
-                    "{name}_bucket{{{inner}{le_prefix}le=\"+Inf\"}} {}",
-                    series.count
-                );
-                let _ = writeln!(out, "{name}_sum{} {}", base, fmt_f64_prom(series.sum),);
-                let _ = writeln!(out, "{name}_count{} {}", base, series.count,);
-            }
-            out.push('\n');
-        }
-
-        out
+            Ok(())
+        })
+        .to_string()
     }
 }
 
-fn render_scalars<T: std::fmt::Display>(
-    out: &mut String,
+// Stable ordering across scrapes for both families and label sets.
+fn sorted<K: Ord, V>(entries: &HashMap<K, V>) -> Vec<(&K, &V)> {
+    let mut rows: Vec<_> = entries.iter().collect();
+    rows.sort_unstable_by_key(|(key, _)| *key);
+    rows
+}
+
+fn render_header(out: &mut fmt::Formatter<'_>, name: &str, kind: &str, help: &str) -> fmt::Result {
+    if !help.is_empty() {
+        writeln!(out, "# HELP {name} {help}")?;
+    }
+    writeln!(out, "# TYPE {name} {kind}")
+}
+
+impl HistogramFamily {
+    fn render(&self, out: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
+        render_header(out, name, "histogram", &self.help)?;
+        for (labels, series) in sorted(&self.series) {
+            let base = format_labels(labels);
+            let inner = trim_outer_braces(&base);
+            let comma = if inner.is_empty() { "" } else { "," };
+            for (i, &upper) in self.buckets.iter().enumerate() {
+                writeln!(
+                    out,
+                    "{name}_bucket{{{inner}{comma}le=\"{}\"}} {}",
+                    fmt_f64_prom(upper),
+                    series.counts[i]
+                )?;
+            }
+            writeln!(
+                out,
+                "{name}_bucket{{{inner}{comma}le=\"+Inf\"}} {}",
+                series.count
+            )?;
+            writeln!(out, "{name}_sum{base} {}", fmt_f64_prom(series.sum))?;
+            writeln!(out, "{name}_count{base} {}", series.count)?;
+        }
+        writeln!(out)
+    }
+}
+
+fn render_scalars<T: fmt::Display>(
+    out: &mut fmt::Formatter<'_>,
     kind: &str,
     families: &HashMap<Arc<str>, ScalarFamily<T>>,
-) {
-    let mut names: Vec<_> = families.keys().collect();
-    names.sort();
-    for name in names {
-        let family = &families[name];
-        if !family.help.is_empty() {
-            let _ = writeln!(out, "# HELP {name} {}", family.help);
+) -> fmt::Result {
+    for (name, family) in sorted(families) {
+        render_header(out, name, kind, &family.help)?;
+        for (labels, value) in sorted(&family.values) {
+            writeln!(out, "{name}{} {value}", format_labels(labels))?;
         }
-        let _ = writeln!(out, "# TYPE {name} {kind}");
-        let mut keys: Vec<_> = family.values.keys().collect();
-        keys.sort();
-        for labels in keys {
-            let value = &family.values[labels];
-            let _ = writeln!(out, "{name}{} {value}", format_labels(labels));
-        }
-        out.push('\n');
+        writeln!(out)?;
     }
+    Ok(())
 }
 
-/// Strip the surrounding `{ … }` from a pre-formatted label block so we
-/// can splice the `le=…` sample label into the same comma-separated
-/// sequence. Returns `""` when the input has no labels.
 fn trim_outer_braces(formatted: &str) -> &str {
-    if formatted.is_empty() {
-        return "";
-    }
-    let inner = formatted
+    formatted
         .strip_prefix('{')
         .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or(formatted);
-    if inner.is_empty() { "" } else { inner }
+        .unwrap_or(formatted)
 }
 
 /// Format a float the way the Prometheus go client does: `+Inf` for
 /// infinity, `NaN` for NaN, default `{}` otherwise.
 fn fmt_f64_prom(v: f64) -> String {
-    if v.is_infinite() {
-        return if v.is_sign_positive() {
-            "+Inf".into()
-        } else {
-            "-Inf".into()
-        };
+    match v {
+        f64::INFINITY => "+Inf".into(),
+        f64::NEG_INFINITY => "-Inf".into(),
+        _ => v.to_string(),
     }
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    format!("{v}")
 }
 
 /// Register the request-level families shared by legacy and versioned servers.

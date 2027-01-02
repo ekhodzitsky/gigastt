@@ -136,7 +136,7 @@ pub(in super::super) fn checked_bytes(path: &Path, length: u64, digest: &str) ->
     Ok(bytes)
 }
 
-#[cfg(any(test, v4_inference))]
+#[cfg(any(test, v4_ort))]
 pub(in super::super) fn read_checked(path: &Path, pin: &FilePin) -> Result<Vec<u8>> {
     checked_bytes(path, pin.bytes, &pin.sha256)
 }

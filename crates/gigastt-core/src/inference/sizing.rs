@@ -101,6 +101,7 @@ fn host_ram_bytes() -> u64 {
     {
         // SAFETY: sysconf has no side effects and returns -1 on error.
         let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+        // SAFETY: the page size query has no pointer arguments and returns -1 on failure.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if pages > 0 && page_size > 0 {
             (pages as u64).saturating_mul(page_size as u64)
@@ -220,14 +221,11 @@ pub(crate) fn split_pool_items<T: Send>(
 
 /// Probe a freshly-built state; on failure, rebuild it once and re-probe.
 ///
-/// `probe` is a runtime self-check, `rebuild` converts the failed state into
-/// a replacement (receiving the probe error so it can log the cause). A
-/// rebuilt state that still fails the probe is a hard error — there is no
-/// second fallback level.
-///
-/// Production call site is CoreML runtime-fallback; unit tests exercise the
-/// pure decision logic without a session.
-#[cfg_attr(not(any(test, feature = "coreml")), allow(dead_code))]
+/// `rebuild` receives the first probe error for logging. A second failure is final.
+#[cfg_attr(
+    not(any(test, feature = "coreml")),
+    allow(dead_code, reason = "CoreML fallback and tests only")
+)]
 pub(crate) fn probe_or_rebuild<S>(
     state: S,
     probe: impl Fn(&S) -> anyhow::Result<()>,

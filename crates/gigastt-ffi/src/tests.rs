@@ -14,20 +14,16 @@ fn test_catch_ffi_panic_swallows_unwind() {
 
 fn shared_test_engine() -> *mut GigasttEngine {
     use std::sync::OnceLock;
-    struct SendPtr(*mut GigasttEngine);
-    // SAFETY: the pointer is written exactly once by `get_or_init` and then
-    // only read by test threads.  The underlying `GigasttEngine` is `Send`.
-    unsafe impl Send for SendPtr {}
-    unsafe impl Sync for SendPtr {}
-    static ENGINE: OnceLock<SendPtr> = OnceLock::new();
-    ENGINE
-        .get_or_init(|| {
-            let dir = CString::new(gigastt_core::model::default_model_dir()).unwrap();
-            let engine = unsafe { gigastt_engine_new(dir.as_ptr()) };
-            assert!(!engine.is_null(), "failed to load engine for ffi tests");
-            SendPtr(engine)
-        })
-        .0
+    // The C handle encodes a table key. No thread dereferences the pointer.
+    static ENGINE: OnceLock<usize> = OnceLock::new();
+    let id = ENGINE.get_or_init(|| {
+        let dir = CString::new(gigastt_core::model::default_model_dir()).unwrap();
+        // SAFETY: dir is a live NUL-terminated string for the entire call.
+        let engine = unsafe { gigastt_engine_new(dir.as_ptr()) };
+        assert!(!engine.is_null(), "failed to load engine for ffi tests");
+        engine.addr()
+    });
+    ptr::without_provenance_mut(*id)
 }
 
 fn generate_test_wav(duration_s: u32, sample_rate: u32) -> Vec<u8> {
@@ -56,23 +52,27 @@ fn generate_test_wav(duration_s: u32, sample_rate: u32) -> Vec<u8> {
     wav
 }
 
-#[test]
-fn test_quantize_model_null_dir() {
-    let r = unsafe { gigastt_quantize_model(ptr::null(), false) };
+fn quantize(dir: Option<&CStr>, force: bool) -> Result<String, std::ffi::IntoStringError> {
+    let path = dir.map_or(ptr::null(), CStr::as_ptr);
+    // SAFETY: the ABI accepts null, and any borrowed C string outlives the call.
+    let r = unsafe { gigastt_quantize_model(path, force) };
     assert!(!r.is_null());
-    let s = unsafe { CStr::from_ptr(r) }.to_str().unwrap();
-    assert!(s.contains("null"));
+    // SAFETY: copy the owned, terminated result before releasing it once via the ABI.
+    let message = unsafe { CStr::from_ptr(r) }.to_owned();
     unsafe { gigastt_string_free(r) };
+    message.into_string()
 }
 
 #[test]
-fn test_quantize_model_invalid_utf8() {
-    let bad = [0x80u8, 0x81, 0x82, 0];
-    let r = unsafe { gigastt_quantize_model(bad.as_ptr() as *const c_char, false) };
-    assert!(!r.is_null());
-    let s = unsafe { CStr::from_ptr(r) }.to_str().unwrap();
-    assert!(s.contains("UTF-8"));
-    unsafe { gigastt_string_free(r) };
+fn test_quantize_model_null_dir() -> Result<(), std::ffi::IntoStringError> {
+    assert!(quantize(None, false)?.contains("null"));
+    Ok(())
+}
+
+#[test]
+fn test_quantize_model_invalid_utf8() -> Result<(), std::ffi::IntoStringError> {
+    assert!(quantize(Some(c"\x80\x81\x82"), false)?.contains("UTF-8"));
+    Ok(())
 }
 
 #[test]
@@ -165,35 +165,30 @@ fn test_engine_new_with_pool_size_success() {
 
 #[test]
 #[ignore = "requires model"]
-fn test_quantize_model_idempotent() {
-    let dir = CString::new(gigastt_core::model::default_model_dir()).unwrap();
-    let r = unsafe { gigastt_quantize_model(dir.as_ptr(), false) };
-    assert!(!r.is_null());
-    let s = unsafe { CStr::from_ptr(r) }.to_str().unwrap();
-    assert_eq!(s, "ok");
-    unsafe { gigastt_string_free(r) };
+fn test_quantize_model_idempotent() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = CString::new(gigastt_core::model::default_model_dir())?;
+    assert_eq!(quantize(Some(&dir), false)?, "ok");
+    Ok(())
 }
 
 #[test]
-fn test_ffi_quantize_refuses_versioned_pack_with_legacy_files() {
-    let tmp = tempfile::tempdir().unwrap();
+fn test_ffi_quantize_refuses_versioned_pack_with_legacy_files()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
     let variant = gigastt_core::model::ModelVariant::Rnnt;
     let encoder = tmp.path().join(variant.encoder_file());
     let int8 = tmp.path().join(variant.encoder_int8_file());
-    std::fs::write(encoder, b"legacy").unwrap();
-    std::fs::write(&int8, b"original int8").unwrap();
+    std::fs::write(encoder, b"legacy")?;
+    std::fs::write(&int8, b"original int8")?;
     std::fs::write(
         tmp.path().join(gigastt_core::model::MANIFEST_FILE),
         "schema_version = 1\nfamily = \"gigaam_v4\"\n",
-    )
-    .unwrap();
-    let dir = CString::new(tmp.path().to_str().unwrap()).unwrap();
-    let result = unsafe { gigastt_quantize_model(dir.as_ptr(), false) };
-    assert!(!result.is_null());
-    let message = unsafe { CStr::from_ptr(result) }.to_str().unwrap();
+    )?;
+    let dir = CString::new(tmp.path().as_os_str().as_encoded_bytes())?;
+    let message = quantize(Some(&dir), false)?;
     assert!(message.contains("versioned model packs"), "{message}");
-    unsafe { gigastt_string_free(result) };
-    assert_eq!(std::fs::read(int8).unwrap(), b"original int8");
+    assert_eq!(std::fs::read(int8)?, b"original int8");
+    Ok(())
 }
 
 #[test]
@@ -227,44 +222,25 @@ fn test_engine_new_missing_model_returns_null() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// A directory with no recognition-head encoder makes `detect_in_dir`
-/// return `None`; quantize must report that as an error string (not "ok"),
-/// exercising the no-encoder-found branch.
-#[test]
-fn test_quantize_model_no_encoder_found() {
-    let tmp = std::env::temp_dir().join(format!("gigastt_ffi_quant_empty_{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    let dir = CString::new(tmp.to_str().unwrap()).unwrap();
-    let r = unsafe { gigastt_quantize_model(dir.as_ptr(), false) };
-    assert!(!r.is_null());
-    let s = unsafe { CStr::from_ptr(r) }.to_str().unwrap();
+fn check_missing_encoder(force: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let dir = CString::new(tmp.path().as_os_str().as_encoded_bytes())?;
+    let message = quantize(Some(&dir), force)?;
     assert!(
-        s.contains("no recognition-head encoder"),
-        "unexpected message: {s}"
+        message.contains("no recognition-head encoder"),
+        "unexpected message: {message}"
     );
-    unsafe { gigastt_string_free(r) };
-    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(())
 }
 
-/// `force = true` on a model-less directory still has nothing to quantize,
-/// so the no-encoder-found branch fires regardless of the force flag.
 #[test]
-fn test_quantize_model_no_encoder_found_forced() {
-    let tmp = std::env::temp_dir().join(format!(
-        "gigastt_ffi_quant_empty_force_{}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&tmp).unwrap();
-    let dir = CString::new(tmp.to_str().unwrap()).unwrap();
-    let r = unsafe { gigastt_quantize_model(dir.as_ptr(), true) };
-    assert!(!r.is_null());
-    let s = unsafe { CStr::from_ptr(r) }.to_str().unwrap();
-    assert!(
-        s.contains("no recognition-head encoder"),
-        "unexpected message: {s}"
-    );
-    unsafe { gigastt_string_free(r) };
-    let _ = std::fs::remove_dir_all(&tmp);
+fn test_quantize_model_no_encoder_found() -> Result<(), Box<dyn std::error::Error>> {
+    check_missing_encoder(false)
+}
+
+#[test]
+fn test_quantize_model_no_encoder_found_forced() -> Result<(), Box<dyn std::error::Error>> {
+    check_missing_encoder(true)
 }
 
 /// Invalid UTF-8 in `model_dir` must yield a NULL engine handle via the
@@ -327,4 +303,12 @@ fn test_engine_new_with_threads_success() {
         assert!(!engine.is_null(), "threads = {threads}");
         unsafe { gigastt_engine_free(engine) };
     }
+}
+
+#[test]
+fn test_panic_diagnostic_tolerates_a_closed_sink() {
+    super::boundary::write_panic(&mut [][..], "closed");
+    let mut log = Vec::new();
+    super::boundary::write_panic(&mut log, "open");
+    assert_eq!(log, b"open: panic\n");
 }

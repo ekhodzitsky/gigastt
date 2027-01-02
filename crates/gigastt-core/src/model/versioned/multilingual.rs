@@ -4,7 +4,7 @@ use super::*;
 pub(super) mod external;
 #[cfg(test)]
 use external::parse_external_index;
-#[cfg(any(test, v4_inference))]
+#[cfg(any(test, v4_ort))]
 use external::read_checked;
 use external::{FilePin, checked_bytes, read_index, read_manifest, verify_file};
 
@@ -162,11 +162,9 @@ impl MultilingualV2PackDescriptor {
     fn validate(&self) -> Result<BTreeSet<String>> {
         ensure!(
             self.schema_version == SCHEMA_VERSION
-                && self.family == PackFamily::GigaamMultilingualV2
-                && self.head == PackHead::Rnnt
+                && (self.family, self.head) == MULTILINGUAL_V2
                 && self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu"
+                && cpu_fp32(self.precision, &self.provider)
                 && self.abi == ABI,
             "unsupported Multilingual-v2 pack profile; require explicit full-context RNNT FP32 CPU"
         );
@@ -298,13 +296,11 @@ impl QualifiedMultilingualV2Pack {
     }
 
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        self.artifact_bytes(match style {
-            TranscriptStyle::Raw => ArtifactRole::RawTokenizer,
-            TranscriptStyle::E2e => ArtifactRole::E2eTokenizer,
-        })
+        let (_, _, tokenizer) = ArtifactRole::for_style(style);
+        self.artifact_bytes(tokenizer)
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(
         &self,
         role: ArtifactRole,
@@ -336,17 +332,17 @@ impl QualifiedMultilingualV2Pack {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 type ExternalInitializers = Vec<(String, std::sync::Arc<[u8]>)>;
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 pub(crate) struct VerifiedMultilingualV2Graph {
     role: ArtifactRole,
     bytes: Vec<u8>,
     external: ExternalInitializers,
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedMultilingualV2Graph {
     pub(crate) fn into_parts(self) -> (ArtifactRole, Vec<u8>, ExternalInitializers) {
         (self.role, self.bytes, self.external)

@@ -1,111 +1,13 @@
-//! Native v4 model loading and command execution for supported v4 targets.
-use super::{ServerModels, V4Selection};
+//! Startup for the file server and optional streaming models.
+use super::{Model, ServerModels, V4Selection};
 use anyhow::{Result, ensure};
-use gigastt::{
-    batch::TranscribeFn,
-    server::{self, NativeV4Streaming, ServerConfig},
-};
+use gigastt::server::{self, NativeV4Streaming, ServerConfig};
 use gigastt_core::{
-    export::ExportFormat,
     inference::v4::{GigaamVad, LanguageHint, MultilingualV2Engine, V4CtcEngine, V4Engine},
-    model::{
-        PackHead, QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext,
-    },
+    model::{QualifiedMultilingualStreamingPack, QualifiedMultilingualV2Pack, V4StreamContext},
 };
-use std::{
-    path::{Path, PathBuf},
-    str::FromStr,
-    sync::Arc,
-};
-
-pub(crate) async fn transcribe(selection: V4Selection, args: crate::TranscribeArgs) -> Result<()> {
-    let format = ExportFormat::from_str(&args.format).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let result = tokio::task::spawn_blocking(move || {
-        let run = load_transcriber(
-            selection,
-            Path::new(&args.model.model_dir),
-            args.v4_gigaam_vad_model.as_deref(),
-        )?;
-        run(args.file.into())
-    })
-    .await??;
-    let rendered = format.render(&result, &args.render.options());
-    if let Some(path) = args.output {
-        std::fs::write(path, rendered)?;
-    } else {
-        println!("{rendered}");
-    }
-    Ok(())
-}
-
-/// Load one qualified full-context engine for serial offline directory transcription.
-pub(crate) async fn batch_transcribe_fn(
-    selection: V4Selection,
-    model_dir: String,
-    gigaam_vad_model: Option<PathBuf>,
-) -> Result<TranscribeFn> {
-    tokio::task::spawn_blocking(move || {
-        load_transcriber(
-            selection,
-            Path::new(&model_dir),
-            gigaam_vad_model.as_deref(),
-        )
-    })
-    .await?
-}
-
-fn load_transcriber(
-    selection: V4Selection,
-    pack: &Path,
-    vad_path: Option<&Path>,
-) -> Result<TranscribeFn> {
-    let style = selection.style;
-    if let Some(vad_path) = vad_path {
-        ensure!(
-            selection.supports_gigaam_vad(),
-            "GigaAM VAD requires explicit raw v4 RNNT"
-        );
-        let vad = GigaamVad::load_with_runtime(vad_path, selection.mkl_dir.as_deref())?;
-        let engine = V4Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-        return Ok(Arc::new(move |path| {
-            Ok(engine
-                .transcribe_file_with_gigaam_vad(&path, style, &vad, None)?
-                .transcript)
-        }));
-    }
-    if let Some(hint) = selection.multilingual_hint {
-        let engine = MultilingualV2Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-        return Ok(Arc::new(move |path| {
-            Ok(server::v4_result(
-                engine.transcribe_file(&path, style, hint, None)?,
-            ))
-        }));
-    }
-    load_single_head(selection, pack)
-}
-
-fn load_single_head(selection: V4Selection, pack: &Path) -> Result<TranscribeFn> {
-    let style = selection.style;
-    match selection.head {
-        PackHead::Rnnt => {
-            let engine = V4Engine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-            Ok(Arc::new(move |path| {
-                Ok(server::v4_result(
-                    engine.transcribe_file(&path, style, None)?,
-                ))
-            }))
-        }
-        PackHead::Ctc => {
-            let engine = V4CtcEngine::load_with_runtime(pack, selection.mkl_dir.as_deref())?;
-            Ok(Arc::new(move |path| {
-                Ok(server::v4_ctc_result(
-                    engine.transcribe_file(&path, style, None)?,
-                ))
-            }))
-        }
-        _ => anyhow::bail!("unsupported v4 head"),
-    }
-}
+use std::path::Path;
+use tokio::task::spawn_blocking;
 
 pub(crate) async fn serve(
     selection: V4Selection,
@@ -117,29 +19,28 @@ pub(crate) async fn serve(
         "--v4-file-vad-model requires explicit raw GigaAM v4 RNNT FP32"
     );
     let style = selection.style;
-    if let Some(hint) = selection.multilingual_hint {
-        let (engine, streaming) = tokio::task::spawn_blocking(move || {
-            models.load_multilingual(selection.mkl_dir.as_deref(), hint)
-        })
-        .await??;
-        server::run_multilingual_v2_files_with_streaming(
-            engine, style, hint, config, streaming, None,
-        )
-        .await
-    } else if selection.head == PackHead::Ctc {
-        let (engine, streaming) =
-            tokio::task::spawn_blocking(move || models.load_ctc(selection.mkl_dir.as_deref()))
-                .await??;
-        server::run_v4_ctc_files_with_streaming(engine, style, config, streaming, None).await
-    } else {
-        ensure!(selection.head == PackHead::Rnnt, "unsupported v4 head");
-        let (engine, streaming, vad) =
-            tokio::task::spawn_blocking(move || models.load_rnnt(selection.mkl_dir.as_deref()))
-                .await??;
-        if let Some(vad) = vad {
-            server::run_v4_files_with_gigaam_vad(engine, vad, config, streaming, None).await
-        } else {
-            server::run_v4_files_with_streaming(engine, style, config, streaming, None).await
+    match selection.model {
+        Model::Multilingual(hint) => {
+            let load = move || models.load_multilingual(selection.mkl_dir.as_deref(), hint);
+            let (engine, stream) = spawn_blocking(load).await??;
+            server::run_multilingual_v2_files_with_streaming(
+                engine, style, hint, config, stream, None,
+            )
+            .await
+        }
+        Model::Ctc => {
+            let load = move || models.load_ctc(selection.mkl_dir.as_deref());
+            let (engine, stream) = spawn_blocking(load).await??;
+            server::run_v4_ctc_files_with_streaming(engine, style, config, stream, None).await
+        }
+        Model::Rnnt => {
+            let load = move || models.load_rnnt(selection.mkl_dir.as_deref());
+            let (engine, stream, vad) = spawn_blocking(load).await??;
+            if let Some(vad) = vad {
+                server::run_v4_files_with_gigaam_vad(engine, vad, config, stream, None).await
+            } else {
+                server::run_v4_files_with_streaming(engine, style, config, stream, None).await
+            }
         }
     }
 }

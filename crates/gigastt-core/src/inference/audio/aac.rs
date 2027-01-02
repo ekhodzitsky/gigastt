@@ -47,7 +47,7 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.rx.take(); // Unblock a producer waiting to send before joining it.
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            drop(join.join()); // Do not propagate a worker panic from Drop.
         }
     }
 }
@@ -116,21 +116,17 @@ impl BlockSender {
         Ok(())
     }
     fn finish(mut self, result: syom::Result<()>, tail: Option<AacBlock>) {
-        match result {
-            Ok(()) => {
-                if let Some(block) = tail
-                    && self.send(block).is_err()
-                {
-                    return;
-                }
-                let _ = self.flush();
-            }
-            Err(error) => {
-                // Completed logical blocks precede errors; incomplete PCM is discarded.
-                if self.flush().is_ok() {
-                    let _ = self.tx.send(Err(map_aac(error)));
-                }
-            }
+        if result.is_ok()
+            && let Some(block) = tail
+            && self.send(block).is_err()
+        {
+            return;
+        }
+        // Completed blocks precede errors. A disconnected reader needs neither.
+        if self.flush().is_ok()
+            && let Err(error) = result
+        {
+            drop(self.tx.send(Err(map_aac(error))));
         }
     }
 }

@@ -10,24 +10,23 @@ fn hex(bytes: &[u8]) -> String {
 
 // The same probe is compiled against both revisions. Older bridges take
 // explicit feature names, newer ones bind the encoder's names internally.
-use objc2_core_ml::MLModel;
 type Output = (Vec<f32>, Vec<usize>);
 type Prediction = Result<Output, crate::runtime::RuntimeError>;
 
-trait Predict<Signature> {
-    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output;
+trait Predict<M: ?Sized, Signature> {
+    fn predict(&self, model: &M, mel: &[f32]) -> Output;
 }
 
 struct Named;
-impl<F: Fn(&MLModel, &str, &[f32], &[usize], &str) -> Prediction> Predict<Named> for F {
-    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output {
+impl<M: ?Sized, F: Fn(&M, &str, &[f32], &[usize], &str) -> Prediction> Predict<M, Named> for F {
+    fn predict(&self, model: &M, mel: &[f32]) -> Output {
         self(model, "mel", mel, &[1, 64, 768], "encoded").unwrap()
     }
 }
 
 struct Fixed;
-impl<F: Fn(&MLModel, &[f32], &[usize]) -> Prediction> Predict<Fixed> for F {
-    fn predict(&self, model: &MLModel, mel: &[f32]) -> Output {
+impl<M: ?Sized, F: Fn(&M, &[f32], &[usize]) -> Prediction> Predict<M, Fixed> for F {
+    fn predict(&self, model: &M, mel: &[f32]) -> Output {
         self(model, mel, &[1, 64, 768]).unwrap()
     }
 }

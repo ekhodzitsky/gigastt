@@ -20,30 +20,39 @@ pub const GIGAAM_VAD_MAX_INPUT_SECONDS: u64 = 120;
 
 #[cfg(v4_inference)]
 mod frontend;
+#[cfg(any(v4_ort, all(v4_inference, feature = "file-decode")))]
+mod input;
+#[cfg(v4_inference)]
+mod pcm;
 #[cfg(v4_inference)]
 pub use frontend::{V4Features, V4Frontend};
-
 #[cfg(v4_inference)]
+pub use pcm::V4Pcm;
+
+#[cfg(v4_ort)]
+mod encoder;
+#[cfg(v4_ort)]
 mod engine;
-#[cfg(v4_inference)]
-pub use engine::{
-    MultilingualV2Engine, V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription,
-    V4DualTranscription, V4Engine, V4Pcm, V4Token, V4Transcription, V4VadTranscription,
-};
-
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
+mod session;
+#[cfg(v4_ort)]
 mod stream;
-#[cfg(v4_inference)]
-pub use stream::{
-    MultilingualV2StreamingEngine, MultilingualV2StreamingSession, V4_STREAM_MAX_PACKET_SAMPLES,
-    V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS, V4StreamingDelta, V4StreamingEngine,
-    V4StreamingPacket, V4StreamingSession, V4StreamingStyles,
-};
-
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 mod vad;
-#[cfg(v4_inference)]
-pub use vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment};
+#[cfg(v4_ort)]
+pub use {
+    engine::{
+        MultilingualV2Engine, V4CtcDualTranscription, V4CtcEngine, V4CtcTranscription,
+        V4DualTranscription, V4Engine, V4Token, V4Transcription, V4VadTranscription,
+    },
+    stream::{
+        MultilingualV2StreamingEngine, MultilingualV2StreamingSession,
+        V4_STREAM_MAX_PACKET_SAMPLES, V4_STREAM_MAX_SESSION_SAMPLES, V4_STREAM_MAX_SESSIONS,
+        V4StreamingDelta, V4StreamingEngine, V4StreamingPacket, V4StreamingSession,
+        V4StreamingStyles,
+    },
+    vad::{GIGAAM_VAD_MAX_INPUT_SAMPLES, GigaamVad, GigaamVadSegment},
+};
 
 const SAMPLE_RATE: usize = 16_000;
 #[cfg(v4_inference)]

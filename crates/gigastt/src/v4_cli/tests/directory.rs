@@ -83,7 +83,7 @@ crate::test_env::isolated_env_test!(test_multilingual_directory_typed_hint,
                 let matches = crate::Cli::command().try_get_matches_from(args).unwrap();
                 let cli = crate::Cli::from_arg_matches(&matches).unwrap();
                 let selection = cli.family.resolve().unwrap().unwrap();
-                assert_eq!(selection.multilingual_hint, Some(canonical.parse().unwrap()));
+                assert_eq!(selection.model, super::Model::Multilingual(canonical.parse().unwrap()));
                 let result = crate::v4_cli::validate_requested_profile(&matches, Some(&selection));
                 if supported {
                     assert!(result.is_ok(), "{command} {hint:?}: {result:?}");

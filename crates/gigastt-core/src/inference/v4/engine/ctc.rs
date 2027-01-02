@@ -1,13 +1,11 @@
 //! Full-context CTC with literal characters and scores from actual log-probabilities.
 
-use super::{
-    V4FrameGrid, V4Pcm, V4Token, acquire_request_slot, decode, inference_error, model_error,
-};
+use super::{V4FrameGrid, V4Pcm, V4Token, acquire_request_slot, inference_error, model_error};
 use crate::{
     error::GigasttError,
-    inference::v4::V4Frontend,
+    inference::v4::{V4Frontend, encoder::Encoder, session},
     model::{CtcArtifactRole, QualifiedV4CtcPack, TranscriptStyle},
-    runtime::{RuntimeSession, Tensor, ort::v4::load_verified_ctc_cpu},
+    runtime::{RuntimeSession, Tensor, v4::load_verified_ctc_cpu},
     transcript::{WordInfo, aggregate_confidence},
     wordpiece::unicode::is_unicode_punctuation,
 };
@@ -61,13 +59,9 @@ struct CtcHead {
 
 impl CtcHead {
     fn load(pack: &QualifiedV4CtcPack, style: TranscriptStyle) -> AnyResult<Self> {
-        let role = match style {
-            TranscriptStyle::Raw => CtcArtifactRole::RawCtc,
-            TranscriptStyle::E2e => CtcArtifactRole::E2eCtc,
-        };
         Ok(Self {
             vocabulary: pack.vocabulary(style)?,
-            session: load_verified_ctc_cpu(pack.read_graph(role)?)?,
+            session: load_verified_ctc_cpu(pack.read_head(style)?)?,
             style,
         })
     }
@@ -79,11 +73,11 @@ impl CtcHead {
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
         let outputs =
-            decode::run_session(self.session.as_ref(), std::slice::from_ref(encoded), cancel)?;
+            session::run_session(self.session.as_ref(), std::slice::from_ref(encoded), cancel)?;
         let [values]: [Tensor; 1] = outputs
             .try_into()
             .map_err(|_| inference_error(anyhow::anyhow!("expected one v4 CTC score tensor")))?;
-        let log_probs = decode::f32_output(
+        let log_probs = session::f32_output(
             values,
             &[1, grid.encoder_frames(), self.vocabulary.len() + 1],
             "v4 CTC log probabilities",
@@ -91,7 +85,7 @@ impl CtcHead {
         .map_err(inference_error)?;
         let result =
             interpret(&log_probs, &self.vocabulary, self.style, grid).map_err(inference_error)?;
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         Ok(result)
     }
 }
@@ -133,30 +127,44 @@ fn interpret(
     Ok(out)
 }
 
+/// Blank resets repetition. Reject invalid emissions before changing the carry.
+pub(in crate::inference::v4) fn collapse_frame(
+    row: &[f32],
+    id: usize,
+    previous: &mut Option<usize>,
+    frame: usize,
+) -> Result<Option<V4Token>, f32> {
+    let emit = id != row.len() - 1 && *previous != Some(id);
+    let logp = row[id];
+    if emit && (!logp.is_finite() || logp > 0.0) {
+        return Err(logp);
+    }
+    *previous = Some(id);
+    Ok(emit.then(|| V4Token {
+        id,
+        frame,
+        confidence: f64::from(logp).exp(),
+    }))
+}
+
 impl V4CtcTranscription {
     fn collapse(&mut self, log_probs: &[f32], vocab: &[char]) -> AnyResult<()> {
-        let blank = vocab.len();
-        let mut previous = blank;
+        let mut previous = None;
         let mut word = String::new();
         let mut start = 0;
         let rows = log_probs
-            .chunks_exact(blank + 1)
+            .chunks_exact(vocab.len() + 1)
             .take(self.grid.valid_encoder_frames());
         for (frame, row) in rows.enumerate() {
-            let id = decode::argmax_first(row);
+            let id = session::argmax_first(row);
             #[cfg(test)]
             self.labels.push(id);
-            let emit = id != previous && id != blank;
-            previous = id;
-            if !emit {
+            let Some(token) = collapse_frame(row, id, &mut previous, frame)
+                .map_err(|_| anyhow::anyhow!("invalid positive v4 CTC selected log probability"))?
+            else {
                 continue;
-            }
+            };
             let piece = vocab[id];
-            let logp = row[id];
-            ensure!(
-                logp <= 0.0,
-                "invalid positive v4 CTC selected log probability"
-            );
             self.text.push(piece);
             if piece == ' ' {
                 self.finish_word(start, std::mem::take(&mut word))?;
@@ -164,11 +172,7 @@ impl V4CtcTranscription {
             } else {
                 word.push(piece);
             }
-            self.tokens.push(V4Token {
-                id,
-                frame,
-                confidence: f64::from(logp).exp(),
-            });
+            self.tokens.push(token);
         }
         self.finish_word(start, word)
     }
@@ -190,14 +194,10 @@ fn make_word(text: String, tokens: &[V4Token], grid: &V4FrameGrid) -> AnyResult<
         .zip(text.chars())
         .filter_map(|(token, ch)| (!is_unicode_punctuation(ch)).then_some(token.frame));
     let (start, end) = super::words::speech_bounds(frames, grid)
-        .or_else(|| {
-            let start = grid.frame_bounds(tokens.first()?.frame)?.0;
-            let end = grid.frame_bounds(tokens.last()?.frame)?.1;
-            Some((start, end))
-        })
+        .or_else(|| super::words::speech_bounds(tokens.iter().map(|t| t.frame), grid))
         .context("invalid v4 CTC word bounds")?;
-    let mean = tokens.iter().map(|t| t.confidence).sum::<f64>() / tokens.len() as f64;
-    Ok(WordInfo::new(text, start, end, mean as f32, None))
+    let confidence = super::word_confidence(tokens);
+    Ok(WordInfo::new(text, start, end, confidence, None))
 }
 
 /// Explicit local GigaAM v4 CTC CPU FP32 engine, not a legacy model variant.
@@ -266,9 +266,8 @@ impl V4CtcEngine {
         grid: &V4FrameGrid,
         cancel: Option<&AtomicBool>,
     ) -> Result<Tensor, GigasttError> {
-        let encoded =
-            decode::Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
-        decode::f32_tensor(&[1, decode::CHANNELS, encoded.physical], encoded.data)
+        let encoded = Encoder::Bilingual(self.encoder.as_ref()).run(values, grid, cancel)?;
+        session::f32_tensor(&[1, encoded.channels, encoded.physical], encoded.data)
     }
 
     /// Recognize the explicit style on 16 kHz PCM. A cancellation is checked
@@ -303,7 +302,7 @@ impl V4CtcEngine {
         let encoded = self.encode(features.values, &features.grid, cancel)?;
         let raw = self.raw.decode(&encoded, features.grid, cancel)?;
         let e2e = self.e2e.decode(&encoded, features.grid, cancel)?;
-        decode::check_cancel(cancel)?;
+        session::check_cancel(cancel)?;
         Ok(V4CtcDualTranscription {
             raw,
             e2e,
@@ -316,6 +315,9 @@ impl V4CtcEngine {
 }
 
 #[cfg(feature = "file-decode")]
+use super::super::input::Input;
+
+#[cfg(feature = "file-decode")]
 impl V4CtcEngine {
     /// Decode a supported container to 16 kHz mono, then recognize one style.
     /// No implicit chunking, headerless codec, or channel separation.
@@ -325,7 +327,7 @@ impl V4CtcEngine {
         style: TranscriptStyle,
         cancel: Option<&AtomicBool>,
     ) -> Result<V4CtcTranscription, GigasttError> {
-        let pcm = super::file::decode_file(path, None, cancel)?;
+        let pcm = Input::Path(path).full(None, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 
@@ -338,7 +340,7 @@ impl V4CtcEngine {
         cancel: Option<&AtomicBool>,
         max_audio_secs: Option<f64>,
     ) -> Result<V4CtcTranscription, GigasttError> {
-        let pcm = super::file::decode_bytes(bytes, max_audio_secs, cancel)?;
+        let pcm = Input::Bytes(bytes).full(max_audio_secs, cancel)?;
         self.transcribe(V4Pcm::full(&pcm), style, cancel)
     }
 }

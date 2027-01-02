@@ -76,11 +76,11 @@ fn test_v4_portable_frontend_padded_features() {
 #[test]
 fn test_v4_mkl_frame_geometry_rejects_invalid_inputs_before_native_call() {
     for n in [0, 1, 319, 480001] {
-        assert!(validate_pcm(&vec![0.0; n], n).is_err());
+        assert!(V4Pcm::full(&vec![0.; n]).grid().is_err());
     }
-    assert!(validate_pcm(&vec![f32::NAN; 320], 320).is_err());
-    assert!(validate_pcm(&[0.0; 320], 321).is_err());
-    let grid = validate_pcm(&[0.0; 960], 641).unwrap();
+    assert!(V4Pcm::full(&[f32::NAN; 320]).grid().is_err());
+    assert!(V4Pcm::padded(&[0.; 320], 321).grid().is_err());
+    let grid = V4Pcm::padded(&[0.; 960], 641).grid().unwrap();
     assert_eq!((grid.mel_frames(), grid.valid_mel_frames()), (5, 3));
 }
 

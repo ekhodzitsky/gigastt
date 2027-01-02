@@ -48,7 +48,7 @@ impl Drop for WaveSource {
         // Drop the receiver first so a blocked send unblocks, then join.
         self.rx.take();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            drop(join.join()); // Do not propagate a worker panic from Drop.
         }
     }
 }
@@ -134,7 +134,8 @@ where
                 Ok(())
             };
             if let Err(err) = run() {
-                let _ = tx.send(Err(wave_err(err)));
+                // Only a disconnected reader can reject the terminal error.
+                drop(tx.send(Err(wave_err(err))));
             }
         })
         .context("Failed to start WAVE decode thread")

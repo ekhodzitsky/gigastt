@@ -25,14 +25,14 @@ pub(super) enum Container {
 }
 
 impl Input<'_> {
-    pub(super) fn probe(self, limit: Option<f64>, abort: Abort<'_>) -> Result<Container> {
-        #[cfg(feature = "legacy-webm-opus")]
-        let _ = limit;
+    pub(super) fn probe(self, _limit: Option<f64>, abort: Abort<'_>) -> Result<Container> {
         #[cfg(not(feature = "legacy-webm-opus"))]
         let unidentified = {
             let probe = match &self {
-                Self::Path(path) => UnlaceSource::probe(std::fs::File::open(path)?, limit),
-                Self::Bytes(data) => UnlaceSource::probe(std::io::Cursor::new(data.clone()), limit),
+                Self::Path(path) => UnlaceSource::probe(std::fs::File::open(path)?, _limit),
+                Self::Bytes(data) => {
+                    UnlaceSource::probe(std::io::Cursor::new(data.clone()), _limit)
+                }
             };
             match probe {
                 Ok(Some(stream)) => return Ok(Container::Unlace(Box::new(stream))),

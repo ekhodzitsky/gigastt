@@ -9,8 +9,8 @@ fn rnnt<'a>(
     predict: &'a dyn RuntimeSession,
     join: &'a dyn RuntimeSession,
     multilingual: Option<TranscriptStyle>,
-) -> decode::Rnnt<'a> {
-    decode::Rnnt {
+) -> rnnt::Rnnt<'a> {
+    rnnt::Rnnt {
         predict,
         join,
         multilingual,
@@ -57,7 +57,7 @@ fn test_multilingual_encoder_hint_and_style_caps_preserve_physical_window() {
     let grid = V4FrameGrid::new(960, 641).unwrap();
     let hint = "ru-en".parse::<LanguageHint>().unwrap();
     let encoder = multilingual_encoder(hint);
-    let encoder = decode::Encoder::Multilingual(&encoder, hint);
+    let encoder = Encoder::Multilingual(&encoder, hint);
     let encoded = encoder.run(vec![0.; 64 * 5], &grid, None).unwrap();
     for (style, classes) in [(TranscriptStyle::Raw, 2027), (TranscriptStyle::E2e, 4027)] {
         let blank = classes - 1;
@@ -117,32 +117,32 @@ fn test_v4_padded_physical_clamp_and_valid_only_scan() {
 }
 
 #[test]
-fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() {
-    let grid = V4FrameGrid::new(960, 641).unwrap();
-    assert!(
-        mock::encoded(
-            vec![f32s(&[1, 768, 1], vec![0.; 768]), i64s(&[1], vec![1])],
-            &grid
-        )
-        .is_err()
-    );
-    assert!(
-        mock::encoded(
-            vec![f32s(&[1, 768, 2], vec![0.; 1536]), i64s(&[1], vec![2])],
-            &grid
-        )
-        .is_err()
-    );
-    assert!(
-        mock::encoded(
-            vec![
-                f32s(&[1, 768, 2], vec![f32::NAN; 1536]),
-                i64s(&[1], vec![1])
-            ],
-            &grid
-        )
-        .is_err()
-    );
+fn test_v4_encoder_rejects_wrong_physical_or_valid_shape() -> anyhow::Result<()> {
+    let grid = V4FrameGrid::new(960, 641)?;
+    let scores = || f32s(&[1, 768, 2], vec![0.; 1536]);
+    let length = |n| i64s(&[1], vec![n]);
+    let rejects = |x, n| mock::encoded(vec![x, n], &grid).is_err();
+    assert!(rejects(f32s(&[1, 768, 1], vec![0.; 768]), length(1)));
+    assert!(rejects(f32s(&[1, 768, 2], vec![f32::NAN; 1536]), length(1)));
+    assert!(rejects(f32s(&[1, 1024, 2], vec![0.; 2048]), length(1)));
+    assert!(rejects(i64s(&[1, 768, 2], vec![0; 1536]), length(1)));
+    assert!(rejects(scores(), f32s(&[1], vec![1.])));
+    assert!(rejects(scores(), i64s(&[1, 1], vec![1])));
+    for n in [-1, 0, 2, 3] {
+        assert!(rejects(scores(), length(n)));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_ctc_invalid_emission_keeps_carry_for_retry() {
+    let mut previous = Some(1);
+    for score in [0.1, f32::INFINITY, f32::NAN] {
+        assert!(ctc::collapse_frame(&[score, -1., -2.], 0, &mut previous, 7).is_err());
+        assert_eq!(previous, Some(1));
+    }
+    let token = ctc::collapse_frame(&[-0.5, -1., -2.], 0, &mut previous, 7);
+    assert!(matches!(token, Ok(Some(t)) if (t.id, t.frame) == (0, 7)));
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn test_v4_cancelled_slot_and_encoder_do_not_call_native() {
         panic!("cancelled encoder must not run")
     });
     assert!(matches!(
-        decode::Encoder::Bilingual(&encoder).run(vec![0.; 64], &grid, Some(&flag)),
+        Encoder::Bilingual(&encoder).run(vec![0.; 64], &grid, Some(&flag)),
         Err(GigasttError::Cancelled)
     ));
     flag.store(false, Ordering::Relaxed);
@@ -289,7 +289,7 @@ fn test_v4_invalid_predictor_and_joiner_outputs_fail_closed() {
         scores[7] = 0.1;
         Ok(vec![f32s(&[1, 8, 1, 1025], scores)])
     });
-    let mut state = decode::GreedyState::new(1024);
+    let mut state = rnnt::GreedyState::new(1024);
     let result = rnnt(&correct, &invalid_score, None).block(&encoded, &mut state, None);
     assert!(matches!(result, Err(GigasttError::Inference { .. })));
     assert_eq!(state.frame_offset, 0);
@@ -315,7 +315,7 @@ fn test_v4_streaming_blank_prediction_persists_across_packets_with_absolute_offs
         }
         Ok(vec![logits(labels)])
     });
-    let mut state = decode::GreedyState::new(1024);
+    let mut state = rnnt::GreedyState::new(1024);
     let head = rnnt(&predict, &join, None);
     let first = head.block(&encoded, &mut state, None).unwrap();
     assert!(first.tokens.is_empty());

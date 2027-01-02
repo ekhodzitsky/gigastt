@@ -42,9 +42,8 @@ pub(super) struct AddedTokenFile {
     pub(super) rstrip: bool,
     #[serde(default = "default_true")]
     pub(super) normalized: bool,
-    // Parsed for completeness; special-ness does not change encoding here.
     #[serde(default)]
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "Metadata does not affect encoding")]
     special: bool,
 }
 

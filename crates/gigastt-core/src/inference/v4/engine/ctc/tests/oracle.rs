@@ -231,8 +231,8 @@ fn check_input(id: &str, r: &Value) -> Result<Value> {
     ensure!(super::super::oracle::digest(&bytes) == string(r, "wav_sha256")?);
     let pcm = &r["pcm"];
     let expected = read_pcm(pcm)?;
-    let by_path = super::super::file::decode_file(wav, None, None)?;
-    let by_bytes = super::super::file::decode_bytes(bytes.into(), None, None)?;
+    let by_path = Input::Path(wav).full(None, None)?;
+    let by_bytes = Input::Bytes(bytes.into()).full(None, None)?;
     for native in [&by_path, &by_bytes] {
         ensure!(
             native

@@ -205,6 +205,29 @@ fn check_manifest(package: &Package, manifest: &str, root: &Path) -> Result<()> 
     Ok(())
 }
 
+// These tests use include! to preserve exact test names. The same scan must
+// cover the included Rust files independently, even behind a disabled cfg.
+pub fn check_tracked(path: &str, mut text: String, sources: &BTreeSet<String>) -> Result<()> {
+    let children: &[&str] = match path {
+        "crates/gigastt-core/src/inference/diarization/model_tests.rs" => &["tests/model.rs"],
+        "crates/gigastt-core/src/model/tests/download.rs" => &[
+            "download/transfer.rs",
+            "download/installs.rs",
+            "download/packs.rs",
+        ],
+        _ => &[],
+    };
+    for child in children {
+        let (dir, _) = path.rsplit_once('/').context("missing source directory")?;
+        ensure!(
+            sources.contains(&format!("{dir}/{child}")),
+            "untracked include: {child}"
+        );
+        text = text.replace(&format!(r#"include!("{child}");"#), "");
+    }
+    source::check_source(path, text.as_bytes())
+}
+
 /// Inspect the workspace and reject unreviewed observers, targets or feature edges.
 pub fn inspect_workspace() -> Result<Features> {
     let metadata = metadata()?;
@@ -238,7 +261,7 @@ pub fn inspect_workspace() -> Result<Features> {
     );
     for path in &sources {
         if !source::standalone_tool(path) {
-            source::check_source(path, &fs::read(path)?)?;
+            check_tracked(path, fs::read_to_string(path)?, &sources)?;
         }
     }
     Ok(features)

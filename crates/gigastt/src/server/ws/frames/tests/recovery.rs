@@ -6,44 +6,45 @@ use gigastt_core::test_support::{
 use std::time::Duration;
 
 #[tokio::test]
-async fn test_catch_unwind_preserves_ownership_across_panic() {
-    let dir = tempfile::tempdir().unwrap();
-    write_rnnt_layout(dir.path()).unwrap();
+async fn test_catch_unwind_preserves_ownership_across_panic() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_rnnt_layout(dir.path())?;
     let factory = FailingStreamFactory::new(false, true);
-    let engine =
-        Arc::new(load_rnnt_engine_with_factory(dir.path(), 1, Box::new(factory.clone())).unwrap());
-    let slot = engine.pool.checkout().await.unwrap().into_owned();
+    let scripted = Box::new(factory.clone());
+    let engine = Arc::new(load_rnnt_engine_with_factory(dir.path(), 1, scripted)?);
+    let slot = engine.pool.checkout().await?.into_owned();
     let mut state = engine.create_state(false);
-    let abort = Arc::new(AtomicBool::new(false));
-    state.abort = Some(abort.clone());
+    let signals = Signals::default();
+    state.abort = Some(signals.abort.clone());
+    state.partial = Some(signals.partial.clone());
+    state.punctuation = Some(false);
+    state.itn = Some(true);
     state.endpoint_mode = EndpointMode::Manual;
-    state.endpoint_silence = EndpointSilence::new(1500).unwrap();
+    state.endpoint_silence = EndpointSilence::new(1500)?;
     state.commit_policy = CommitPolicy::OnFinalize;
     factory.arm(1);
     let worker = engine.clone();
-    let (mut decoder, result) = Decoder { state, slot }
-        .spawn(move |mut decoder| {
-            let result = decoder
-                .catch(|d| worker.process_chunk(&vec![0.0; 16_000], &mut d.state, &mut d.slot));
-            (decoder, result)
-        })
-        .await
-        .unwrap();
+    let decoder = Decoder { state, slot };
+    let (mut decoder, result) =
+        spawn_worker(move || decoder.process(&worker, &vec![0.0; 16_000])).await?;
     assert!(result.is_err());
     assert_eq!(engine.pool.available(), 0);
     decoder.reset(&engine);
     let fresh = &mut decoder.state;
-    assert!(Arc::ptr_eq(fresh.abort.as_ref().unwrap(), &abort));
+    let abort = fresh.abort.as_ref();
+    let partial = fresh.partial.as_ref();
+    assert!(abort.is_some_and(|a| Arc::ptr_eq(a, &signals.abort)));
+    assert!(partial.is_some_and(|p| Arc::ptr_eq(p, &signals.partial)));
+    assert_eq!((fresh.punctuation, fresh.itn), (Some(false), Some(true)));
     assert_eq!(fresh.endpoint_mode, EndpointMode::Manual);
     assert_eq!(fresh.endpoint_silence.milliseconds(), 1500);
     assert_eq!(fresh.commit_policy, CommitPolicy::OnFinalize);
     assert!(fresh.audio_buffer.is_empty());
     factory.arm(usize::MAX);
-    engine
-        .process_chunk(&vec![0.0; 16_000], fresh, &mut decoder.slot)
-        .unwrap();
+    engine.process_chunk(&vec![0.0; 16_000], fresh, &mut decoder.slot)?;
     drop(decoder);
     assert_eq!(engine.pool.available(), 1);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]
@@ -61,7 +62,8 @@ async fn check_blocked_decode(engine: &Engine, disconnect: bool) {
     let slot = engine.pool.checkout().await.unwrap().into_owned();
     let (release, gate) = std::sync::mpsc::channel();
     let (start, ready) = tokio::sync::oneshot::channel();
-    let handle = Decoder { state, slot }.spawn(move |decoder| {
+    let decoder = Decoder { state, slot };
+    let handle = spawn_worker(move || {
         start.send(()).unwrap();
         gate.recv_timeout(Duration::from_secs(5)).unwrap();
         drop(decoder);
@@ -133,27 +135,14 @@ fn test_malformed_configure_reports_only_the_invalid_field() {
 
 #[test]
 fn test_configure_rejects_whole_message_in_protocol_order() {
+    use ConfigureError::*;
     let check = |started, version: &str, silence| {
-        validate_configure(
-            started,
-            Some(version.into()),
-            Some(silence),
-            Some("invalid"),
-        )
+        validate_configure(started, Some(version), Some(silence), Some("invalid"))
     };
-    assert!(matches!(check(true, "9", 0), Err(ConfigureError::TooLate)));
-    assert!(matches!(
-        check(false, "9", 0),
-        Err(ConfigureError::Protocol(_))
-    ));
-    assert!(matches!(
-        check(false, "1.1", 0),
-        Err(ConfigureError::Silence(_))
-    ));
-    assert!(matches!(
-        check(false, "1.2", 1500),
-        Err(ConfigureError::Commit)
-    ));
+    assert!(matches!(check(true, "9", 0), Err(TooLate)));
+    assert!(matches!(check(false, "9", 0), Err(Protocol(_))));
+    assert!(matches!(check(false, "1.1", 0), Err(Silence(_))));
+    assert!(matches!(check(false, "1.2", 1500), Err(Commit)));
 }
 
 #[test]
@@ -227,14 +216,11 @@ async fn finish_without_socket(case: TailCase) -> StopResult {
             factory.arm(1);
         }
     }
-    let control = StreamControl {
-        abort: &Arc::new(AtomicBool::new(matches!(case, TailCase::Cancelled))),
-        partial: &Default::default(),
-        shutdown: &CancellationToken::new(),
-        disconnected: &CancellationToken::new(),
-        timeout_secs: 0,
-        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-    };
+    let signals = Signals::default();
+    signals
+        .abort
+        .store(matches!(case, TailCase::Cancelled), Ordering::Relaxed);
+    let control = signals.control(0, 5);
     let outcome = Decoder { state, slot }
         .finish(engine.clone(), &control)
         .await;

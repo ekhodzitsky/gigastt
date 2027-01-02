@@ -95,45 +95,7 @@ pub fn quantize_model_with(input: &Path, output: &Path, ops: QuantizeOps) -> Res
 
     let graph = model.graph.as_mut().context("Model has no graph")?;
 
-    // Build map: initializer_name → index.
-    let init_map: HashMap<String, usize> = graph
-        .initializer
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.name().to_string(), i))
-        .collect();
-
-    // Collect quantization targets: (node_index, weight_input_index, weight_name, init_index).
-    let mut targets = Vec::new();
-    for (ni, node) in graph.node.iter().enumerate() {
-        if !ops.allows(node.op_type()) {
-            continue;
-        }
-        // The integer chain implements plain A @ B. Preserve general Gemm
-        // semantics (bias, transposes and scaling) instead of dropping them.
-        if node.op_type() == "Gemm"
-            && (!node.attribute.is_empty()
-                || node.input.get(2).is_some_and(|bias| !bias.is_empty()))
-        {
-            continue;
-        }
-        // Weight is input[1] for MatMul/Conv/Gemm.
-        if node.input.len() < 2 {
-            continue;
-        }
-        let weight_name = &node.input[1];
-        if let Some(&init_idx) = init_map.get(weight_name) {
-            let init = &graph.initializer[init_idx];
-            if init.data_type() != FLOAT {
-                continue;
-            }
-            let num_elements: i64 = init.dims.iter().product();
-            if num_elements > 0 && num_elements as usize >= MIN_ELEMENTS {
-                targets.push((ni, 1usize, weight_name.clone(), init_idx));
-            }
-        }
-    }
-
+    let targets = quantization_targets(graph, ops)?;
     tracing::info!(
         "Found {} quantizable weight tensors in {} nodes",
         targets.len(),
@@ -144,7 +106,7 @@ pub fn quantize_model_with(input: &Path, output: &Path, ops: QuantizeOps) -> Res
     let mut new_initializers = Vec::new();
     let mut quantized: HashMap<String, QuantizedWeight> = HashMap::new();
 
-    for (node_idx, _input_idx, weight_name, init_idx) in &targets {
+    for (node_idx, elements, weight_name, init_idx) in &targets {
         if quantized.contains_key(weight_name) {
             continue;
         }
@@ -157,8 +119,7 @@ pub fn quantize_model_with(input: &Path, output: &Path, ops: QuantizeOps) -> Res
             continue;
         }
 
-        let expected_elements: usize = dims.iter().map(|&d: &i64| d.max(0) as usize).product();
-        if expected_elements != float_data.len() {
+        if *elements != float_data.len() {
             tracing::warn!(
                 "Skipping tensor '{}': shape mismatch (dims={:?}, data={})",
                 init.name(),
@@ -239,7 +200,7 @@ pub fn quantize_model_with(input: &Path, output: &Path, ops: QuantizeOps) -> Res
         "No weights were quantized; refusing to write a float-only model as INT8"
     );
 
-    for (node_idx, _input_idx, weight_name, _init_idx) in &targets {
+    for (node_idx, _, weight_name, _) in &targets {
         let Some(qw) = quantized.get(weight_name) else {
             continue; // weight was skipped above (shape mismatch / zero channels)
         };
@@ -305,6 +266,48 @@ pub fn quantize_model_with(input: &Path, output: &Path, ops: QuantizeOps) -> Res
     );
 
     Ok(())
+}
+
+type Target = (usize, usize, String, usize);
+
+fn quantization_targets(graph: &onnx_proto::GraphProto, ops: QuantizeOps) -> Result<Vec<Target>> {
+    let names: HashMap<_, _> = graph
+        .initializer
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name(), i))
+        .collect();
+    let mut targets = Vec::new();
+    for (index, node) in graph.node.iter().enumerate() {
+        if !ops.allows(node.op_type()) {
+            continue;
+        }
+        // Integer MatMul cannot represent Gemm bias, scaling or transposes.
+        if node.op_type() == "Gemm"
+            && (!node.attribute.is_empty()
+                || node.input.get(2).is_some_and(|bias| !bias.is_empty()))
+        {
+            continue;
+        }
+        let Some(&weight) = node.input.get(1).and_then(|key| names.get(key.as_str())) else {
+            continue;
+        };
+        let init = &graph.initializer[weight];
+        let name = init.name();
+        if init.data_type() != FLOAT {
+            continue;
+        }
+        let elements = init
+            .dims
+            .iter()
+            .try_fold(1usize, |n, &dim| n.checked_mul(usize::try_from(dim).ok()?))
+            .with_context(|| format!("invalid dimensions for weight {name}"))?;
+        if elements >= MIN_ELEMENTS {
+            anyhow::ensure!(!node.output.is_empty(), "missing output for node {index}");
+            targets.push((index, elements, name.to_owned(), weight));
+        }
+    }
+    Ok(targets)
 }
 
 #[cfg(test)]

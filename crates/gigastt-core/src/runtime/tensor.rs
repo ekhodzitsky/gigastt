@@ -81,7 +81,14 @@ impl Tensor {
     /// Use only when dimensions are statically known; prefer [`Self::new`] for
     /// runtime-sized tensors.
     pub fn new_checked(shape: Shape, data: TensorData) -> Self {
-        Self::new(shape, data).expect("tensor data length mismatch")
+        let expected = shape.elements();
+        let got = data.len();
+        assert!(
+            expected == got,
+            "tensor data length mismatch: {:?}",
+            crate::runtime::RuntimeError::DataLengthMismatch { expected, got }
+        );
+        Self { shape, data }
     }
 
     pub fn shape(&self) -> &Shape {

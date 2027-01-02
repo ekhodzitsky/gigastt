@@ -8,3 +8,4 @@ publish = false
 syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 sha2 = { version = "0.11", default-features = false }
+toml = "1"

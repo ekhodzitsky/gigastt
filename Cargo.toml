@@ -10,6 +10,16 @@ rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/ekhodzitsky/gigastt"
 
+[workspace.lints.rust]
+unused_must_use = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
 # Fast local feedback without changing optimization, overflow checks or assertions.
 [profile.dev]
 debug = 0

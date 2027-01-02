@@ -18,7 +18,7 @@ use crate::runtime::error::RuntimeError;
 /// Core ML returns a temporary directory. Persisting it avoids repeating a
 /// ~20 s compile per bucket at every startup. If persistence or loading the
 /// new cache fails, the temporary model is still available to this call.
-pub fn compile_and_load(
+pub(super) fn compile_and_load(
     package: &Path,
     cpu_and_ne: bool,
 ) -> Result<Retained<MLModel>, RuntimeError> {
@@ -316,7 +316,7 @@ fn publish_model(staging: &Path, destination: &Path, trash: &Path) -> std::io::R
 
 // Leftovers are harmless and the next sweep retries cleanup.
 fn discard(path: &Path) {
-    let _ = std::fs::remove_dir_all(path);
+    drop(std::fs::remove_dir_all(path));
 }
 
 /// Best-effort removal of leftover `.staging.*` / `.trash.*` dirs in `cache_dir`

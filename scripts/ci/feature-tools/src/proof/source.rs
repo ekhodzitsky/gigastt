@@ -6,15 +6,15 @@ use regex::bytes::{Regex, RegexBuilder};
 pub const BUILD_SCRIPTS: [(&str, &str); 5] = [
     (
         "crates/gigastt/build.rs",
-        "9201c329468877b65f18b4409cb45533b8d5d3848099e1e1c3198f2a64a8b5fa",
+        "2db7edfac071471b621200564b3e2731697b01d215706d1621226160bb42c90a",
     ),
     (
         "crates/gigastt-core/build.rs",
-        "13ed75dc40ff5e9a4848e74c5487ce5110456d614d9db588384262cae2c52d86",
+        "2d957149ead89837f591e0c41acc659a01319533344101788fb679472bf3108d",
     ),
     (
         "crates/gigastt-ffi/build.rs",
-        "64810a353441b7a0e5b9d3ab23442658d2ebd0d612db2b190c609ea858fdec8c",
+        "d7d59afcb59a8ca183b17e529016df96e3b09e815a25698271bc419ec3982fb2",
     ),
     (
         "crates/gigastt-node/build.rs",
@@ -40,10 +40,17 @@ pub fn standalone_tool(path: &str) -> bool {
 
 /// Reviewed workspace sources that enumerate the environment for reasons
 /// unrelated to Cargo feature labels. Exact hashes keep the exemption narrow.
-pub const REVIEWED_OBSERVERS: [(&str, &str); 1] = [(
-    "crates/gigastt/src/model_pack/filesystem.rs",
-    "8aa2684aea5f5a0fe5faac035b851c89575bb701543daec7af72de2933c3a449",
-)];
+pub const REVIEWED_OBSERVERS: [(&str, &str); 2] = [
+    // Strip GIGASTT_* overrides from the CLI test child process.
+    (
+        "crates/gigastt/tests/e2e_cli.rs",
+        "75d7fa16a073768a62941b2761127906147ee06a68cc5ee22eae6e080ffecc63",
+    ),
+    (
+        "crates/gigastt/src/model_pack/filesystem.rs",
+        "d105ea2a549f8175b657256df71262bcc86f3aa74de5d140068ac2422573618e",
+    ),
+];
 
 fn reject_tool_reference(source: &[u8], path: &str) -> Result<()> {
     // Absolute paths and parent traversal can import unchecked standalone sources.
@@ -63,17 +70,11 @@ fn reject_tool_reference(source: &[u8], path: &str) -> Result<()> {
 
 /// Preserve all reviewed build-script hashes and observer checks from the original proof.
 pub fn check_source(path: &str, source: &[u8]) -> Result<()> {
-    if let Some((_, expected)) = BUILD_SCRIPTS.iter().find(|(name, _)| *name == path) {
+    let mut reviewed = BUILD_SCRIPTS.iter().chain(&REVIEWED_OBSERVERS);
+    if let Some((_, expected)) = reviewed.find(|(name, _)| *name == path) {
         ensure!(
             crate::digest(source) == *expected,
-            "reviewed build script changed: {path}"
-        );
-        return Ok(());
-    }
-    if let Some((_, expected)) = REVIEWED_OBSERVERS.iter().find(|(name, _)| *name == path) {
-        ensure!(
-            crate::digest(source) == *expected,
-            "reviewed observer changed: {path}"
+            "reviewed source changed: {path}"
         );
         return Ok(());
     }

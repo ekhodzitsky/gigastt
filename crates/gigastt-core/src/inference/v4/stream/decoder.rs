@@ -1,61 +1,10 @@
 //! Decode each shared acoustic block with the selected RNNT or CTC head.
+use super::super::{engine::ctc::collapse_frame, session::argmax_first};
 use super::*;
-
-pub(super) struct Head {
-    pub(super) tokenizer: V4Tokenizer,
-    pub(super) predictor: Box<dyn RuntimeSession>,
-    pub(super) joiner: Box<dyn RuntimeSession>,
-}
-impl Head {
-    fn roles(style: TranscriptStyle) -> (Role, Role) {
-        match style {
-            TranscriptStyle::Raw => (Role::RawDecoder, Role::RawJoint),
-            TranscriptStyle::E2e => (Role::E2eDecoder, Role::E2eJoint),
-        }
-    }
-    pub(super) fn load_multilingual(
-        pack: &QualifiedMultilingualStreamingPack,
-        style: TranscriptStyle,
-    ) -> AnyResult<Self> {
-        let (predictor, joiner) = Self::roles(style);
-        Ok(Self {
-            tokenizer: V4Tokenizer::from_multilingual_streaming_pack(pack, style)?,
-            predictor: load_multilingual_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
-            joiner: load_multilingual_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
-        })
-    }
-    pub(super) fn load(pack: &QualifiedV4StreamingPack, style: TranscriptStyle) -> AnyResult<Self> {
-        let (predictor, joiner) = Self::roles(style);
-        Ok(Self {
-            tokenizer: V4Tokenizer::from_bytes(style, &pack.read_tokenizer_bytes(style)?)?,
-            predictor: load_verified_streaming_cpu(pack.read_graph_bytes(predictor)?)?,
-            joiner: load_verified_streaming_cpu(pack.read_graph_bytes(joiner)?)?,
-        })
-    }
-}
 
 pub(super) struct CtcHead {
     pub(super) vocabulary: Vec<String>,
     pub(super) scorer: Box<dyn RuntimeSession>,
-}
-impl CtcHead {
-    pub(super) fn load(
-        pack: &QualifiedV4CtcStreamingPack,
-        style: TranscriptStyle,
-    ) -> AnyResult<Self> {
-        let role = match style {
-            TranscriptStyle::Raw => CtcRole::RawCtc,
-            TranscriptStyle::E2e => CtcRole::E2eCtc,
-        };
-        Ok(Self {
-            vocabulary: pack
-                .vocabulary(style)?
-                .into_iter()
-                .map(|c| c.to_string())
-                .collect(),
-            scorer: load_verified_ctc_streaming_cpu(pack.read_graph(role)?)?,
-        })
-    }
 }
 pub(super) enum StreamHead {
     Rnnt(Box<Head>),
@@ -77,23 +26,16 @@ impl CtcState {
             classes > 1 && scores.len().is_multiple_of(classes),
             "invalid CTC logit geometry"
         );
-        let blank = classes - 1;
         for (local, row) in scores.chunks_exact(classes).enumerate() {
-            let id = decode::argmax_first(row);
+            let id = argmax_first(row);
             #[cfg(test)]
             delta.ctc_labels.push(id);
-            if id != blank && self.previous != Some(id) {
-                ensure!(
-                    row[id] <= 0.0 && row[id].is_finite(),
-                    "invalid CTC selected log probability"
-                );
-                delta.tokens.push(V4Token {
-                    id,
-                    frame: self.frame_offset + local,
-                    confidence: f64::from(row[id]).exp(),
-                });
+            let frame = self.frame_offset + local;
+            if let Some(token) = collapse_frame(row, id, &mut self.previous, frame)
+                .map_err(|_| anyhow::anyhow!("invalid CTC selected log probability"))?
+            {
+                delta.tokens.push(token);
             }
-            self.previous = Some(id);
         }
         self.frame_offset += scores.len() / classes;
         Ok(())
@@ -199,12 +141,7 @@ impl HeadState {
                     StreamProfile::Multilingual => Some(style),
                     StreamProfile::Ctc => return Err(mismatch()),
                 };
-                let rnnt = decode::Rnnt {
-                    predict: head.predictor.as_ref(),
-                    join: head.joiner.as_ref(),
-                    multilingual,
-                };
-                let trajectory = rnnt.block(encoded, state, cancel)?;
+                let trajectory = head.rnnt(multilingual).block(encoded, state, cancel)?;
                 Ok(V4StreamingDelta {
                     tokens: trajectory.tokens,
                     #[cfg(test)]

@@ -132,7 +132,7 @@ impl V4Engine {
             target_env = "gnu"
         )))]
         {
-            let _ = (pack_dir, mkl_runtime_dir, style);
+            drop((pack_dir, mkl_runtime_dir, style));
             Err(unsupported())
         }
     }
@@ -147,7 +147,7 @@ impl V4Engine {
             target_arch = "x86_64",
             target_env = "gnu"
         )))]
-        let _ = path;
+        let _unsupported_path = &path;
         AsyncTask::new(V4TranscribeFileTask {
             #[cfg(all(
                 feature = "v4-mkl",

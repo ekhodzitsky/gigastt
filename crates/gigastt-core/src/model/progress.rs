@@ -154,8 +154,8 @@ pub fn emit_progress_event(event: &ProgressEvent) {
     use std::io::Write;
     let stdout = std::io::stdout();
     let mut lock = stdout.lock();
-    let _ = writeln!(lock, "{}", event.to_ndjson());
-    let _ = lock.flush();
+    drop(writeln!(lock, "{}", event.to_ndjson()));
+    drop(lock.flush());
 }
 
 /// Classify a failed download for the NDJSON `error` event / exit-code

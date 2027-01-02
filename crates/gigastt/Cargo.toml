@@ -10,14 +10,6 @@ description = "Local STT server powered by GigaAM v3 (rnnt head by default, e2e_
 keywords = ["stt", "speech-recognition", "gigaam", "onnx", "russian"]
 categories = ["multimedia::audio", "command-line-utilities"]
 
-[lints.rust]
-unused_must_use = "deny"
-
-[lints.clippy]
-allow_attributes_without_reason = "deny"
-todo = "deny"
-unimplemented = "deny"
-
 [[bin]]
 name = "gigastt"
 
@@ -122,3 +114,6 @@ gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features 
 tokio = { version = "1", features = ["test-util", "macros", "rt-multi-thread"] }
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", features = ["stream", "json", "multipart"] }
+
+[lints]
+workspace = true

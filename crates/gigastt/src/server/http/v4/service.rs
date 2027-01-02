@@ -1,11 +1,11 @@
 //! Start both listeners atomically and drain native work on shutdown.
-use super::{FileProfile, FileRunner, FileState, router, style_name};
+use super::{FileProfile, FileRunner, FileState, router};
 use crate::server::{
     RuntimeLimits, ServerConfig,
     http::state::JobServerState,
     jobs::{InMemoryJobStore, JobQueue, JobStore},
     metrics::{self, MetricsRegistry},
-    ws::native_v4::{NativeState, NativeV4Streaming},
+    ws::native_v4::{NativeRuntime, NativeState, NativeV4Streaming},
 };
 use anyhow::{Context, Result, ensure};
 use axum::{Router, extract::State, response::Response, routing::get};
@@ -105,7 +105,7 @@ impl FileProfile {
         let metrics_server = metrics.map(|m| m.start(state.runner.shutdown.clone()));
         tracing::info!(
             "gigastt v4 server listening on http://{addr}, file style {}, native WebSocket {}",
-            style_name(state.runner.style),
+            state.runner.style.as_str(),
             state.native_ws.is_some()
         );
         let stop = state.clone();
@@ -160,7 +160,7 @@ impl FileRunner {
                 Err(_) => {
                     tracing::warn!("v4 metrics listener drain timeout");
                     handle.abort();
-                    let _ = handle.await;
+                    drop(handle.await); // Join the aborted listener after the timeout.
                 }
             }
         }
@@ -179,10 +179,12 @@ impl FileState {
             Arc::new(NativeState::new(
                 pack,
                 runner.style,
-                runner.limits.clone(),
-                runner.shutdown.clone(),
-                runner.tracker.clone(),
-                registry,
+                NativeRuntime {
+                    limits: runner.limits.clone(),
+                    shutdown: runner.shutdown.clone(),
+                    tracker: runner.tracker.clone(),
+                    metrics_registry: registry,
+                },
             ))
         });
         Self {

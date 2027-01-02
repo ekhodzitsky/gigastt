@@ -17,7 +17,7 @@ impl StreamProfile {
     pub(super) const fn channels(self) -> usize {
         match self {
             Self::V4 | Self::Ctc => CHANNELS,
-            Self::Multilingual => 1024,
+            Self::Multilingual => MULTILINGUAL_CHANNELS,
         }
     }
     pub(super) const fn front(self) -> &'static [&'static [usize]] {
@@ -130,7 +130,7 @@ impl State {
         };
         let e2e = advance(&mut self.e2e, &engine.e2e, TranscriptStyle::E2e)?;
         let raw = advance(&mut self.raw, &engine.raw, TranscriptStyle::Raw)?;
-        decode::check_cancel(packet.cancel)?;
+        check_cancel(packet.cancel)?;
         self.samples = packet.samples;
         self.finished = packet.final_packet;
         Ok(V4StreamingPacket {

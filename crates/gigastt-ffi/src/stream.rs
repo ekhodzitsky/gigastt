@@ -19,7 +19,7 @@ use crate::handles::{
 /// # Safety
 /// `engine` must be a live opaque handle returned by an engine constructor.
 /// Returns a pointer to a `GigasttStream` on success, or `NULL` on failure.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_stream_new(engine: *mut GigasttEngine) -> *mut GigasttStream {
     let Some(slot) = get_engine(engine) else {
@@ -61,7 +61,7 @@ pub unsafe extern "C" fn gigastt_stream_new(engine: *mut GigasttEngine) -> *mut 
 ///
 /// Returns a newly allocated JSON array string on success, or `NULL` on failure.
 /// The caller **must** free the returned string with `gigastt_string_free`.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_stream_process_chunk(
     engine: *mut GigasttEngine,
@@ -70,7 +70,7 @@ pub unsafe extern "C" fn gigastt_stream_process_chunk(
     len: usize,
     sample_rate: u32,
 ) -> *mut c_char {
-    let _ = engine; // engine id is optional; the stream holds its own Arc
+    let _compatibility_handle = engine; // The stream retains its own engine Arc.
     let Some(stream_arc) = get_stream(stream) else {
         tracing::error!("gigastt_stream_process_chunk: stream is null or freed");
         return ptr::null_mut();
@@ -80,21 +80,29 @@ pub unsafe extern "C" fn gigastt_stream_process_chunk(
         return ptr::null_mut();
     }
 
+    if len > isize::MAX as usize {
+        tracing::error!("gigastt_stream_process_chunk: PCM buffer exceeds slice limit");
+        return ptr::null_mut();
+    }
+
     let mut stream_guard = stream_arc.lock().unwrap_or_else(|e| e.into_inner());
-    let stream_ref = &mut *stream_guard;
-
-    // Convert PCM16 LE bytes → f32 samples.
-    // SAFETY: non-null checked above; caller guarantees the readable buffer,
-    // allocation bounds and shared access for the duration of this call.
+    // SAFETY: null and slice size were checked. The caller guarantees one
+    // initialized, readable buffer without mutation until this call returns.
     let bytes = unsafe { std::slice::from_raw_parts(pcm16_bytes, len) };
-    let pcm16: Vec<i16> = bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| i16::from_le_bytes(*c))
-        .collect();
-    let mut samples_f32: Vec<f32> = pcm16.iter().map(|&s| s as f32 / 32768.0).collect();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        process_pcm(&mut stream_guard, bytes, sample_rate)
+    })) {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!("gigastt_stream_process_chunk: panic during inference");
+            ptr::null_mut()
+        }
+    }
+}
 
+fn process_pcm(stream_ref: &mut StreamSlot, bytes: &[u8], sample_rate: u32) -> *mut c_char {
+    // The C API discards an odd trailing byte at each packet boundary.
+    let mut samples_f32 = audio::parse_pcm16_with_carry(bytes, &mut None);
     // Resample to 16 kHz if needed.
     if sample_rate != 16000 {
         if let Err(e) = audio::resample_with_cache(
@@ -115,23 +123,20 @@ pub unsafe extern "C" fn gigastt_stream_process_chunk(
         tracing::error!("gigastt_stream_process_chunk: stream already freed");
         return ptr::null_mut();
     };
-    let segments = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        engine_slot
-            .engine
-            .process_chunk(&samples_f32, &mut stream_ref.state, reservation)
-    })) {
-        Ok(Ok(segs)) => segs,
-        Ok(Err(e)) => {
+    match engine_slot
+        .engine
+        .process_chunk(&samples_f32, &mut stream_ref.state, reservation)
+    {
+        Ok(segments) => segments_json(&segments),
+        Err(e) => {
             tracing::error!("gigastt_stream_process_chunk: inference failed: {e}");
-            return ptr::null_mut();
+            ptr::null_mut()
         }
-        Err(_) => {
-            tracing::error!("gigastt_stream_process_chunk: panic during inference");
-            return ptr::null_mut();
-        }
-    };
+    }
+}
 
-    let json = serde_json::to_string(&segments).unwrap_or_else(|_| "[]".into());
+fn segments_json(segments: &[gigastt_core::inference::TranscriptSegment]) -> *mut c_char {
+    let json = serde_json::to_string(segments).unwrap_or_else(|_| "[]".into());
     match CString::new(json) {
         Ok(cstr) => cstr.into_raw(),
         Err(_) => ptr::null_mut(),
@@ -149,13 +154,13 @@ pub unsafe extern "C" fn gigastt_stream_process_chunk(
 /// Returns a newly allocated JSON array string (possibly `[]`) on success,
 /// or `NULL` on failure. The caller **must** free the returned string with
 /// `gigastt_string_free`.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_stream_flush(
     engine: *mut GigasttEngine,
     stream: *mut GigasttStream,
 ) -> *mut c_char {
-    let _ = engine;
+    let _compatibility_handle = engine;
     let Some(stream_arc) = get_stream(stream) else {
         tracing::error!("gigastt_stream_flush: stream is null or freed");
         return ptr::null_mut();
@@ -178,11 +183,7 @@ pub unsafe extern "C" fn gigastt_stream_flush(
             }
         };
 
-        let json = serde_json::to_string(&segments).unwrap_or_else(|_| "[]".into());
-        match CString::new(json) {
-            Ok(cstr) => cstr.into_raw(),
-            Err(_) => ptr::null_mut(),
-        }
+        segments_json(&segments)
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -193,7 +194,7 @@ pub unsafe extern "C" fn gigastt_stream_flush(
 /// `stream` must be a pointer returned by `gigastt_stream_new` and not yet freed,
 /// or `NULL` (in which case this is a no-op). Concurrent free during an
 /// in-flight call is safe.
-#[allow(unsafe_code)] // Exported C ABI boundary.
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_stream_free(stream: *mut GigasttStream) {
     let _dropped = take_stream(stream);

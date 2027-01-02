@@ -5,22 +5,74 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use syn::visit::{self, Visit};
+use syn::{
+    spanned::Spanned,
+    visit::{self, Visit},
+};
 
 mod directory_policy;
 mod python_scope;
 mod safety;
 
-const MAX_RUST_LINES: usize = 172_000;
-
+const MAX_RUST_LINES: usize = 40_000;
+const MAX_PACKAGE_LINES: usize = 4_000;
 type Findings = BTreeMap<String, usize>;
-
-fn separate_test(path: &str) -> bool {
-    path.split('/')
-        .any(|part| part == "tests" || part == "tests.rs")
+type Packages = BTreeMap<PathBuf, usize>;
+fn check_lints(manifest: &toml::Table) {
+    let lints = &manifest["workspace"]["lints"];
+    for (group, name) in [
+        ("rust", "unused_must_use"),
+        ("rust", "unsafe_op_in_unsafe_fn"),
+        ("clippy", "allow_attributes_without_reason"),
+        ("clippy", "todo"),
+        ("clippy", "unimplemented"),
+        ("clippy", "dbg_macro"),
+    ] {
+        assert!(
+            matches!(
+                lints[group].get(name).and_then(toml::Value::as_str),
+                Some("deny" | "forbid")
+            ),
+            "workspace must deny {group}.{name}"
+        );
+    }
 }
 
-fn count_lines(sizes: &mut Findings, path: &str, lines: usize) {
+fn packages(paths: &[String]) -> Packages {
+    let mut packages = Packages::new();
+    for file in paths {
+        let path = Path::new(file);
+        if !path.ends_with("Cargo.toml") {
+            continue;
+        }
+        let text = fs::read_to_string(path).expect("read Cargo manifest");
+        let manifest: toml::Table = toml::from_str(&text).expect("parse Cargo manifest");
+        if file == "Cargo.toml" {
+            check_lints(&manifest);
+        }
+        if manifest.contains_key("package") {
+            if path.starts_with("crates") {
+                let inherited = manifest.get("lints").and_then(|t| t.get("workspace"));
+                assert_eq!(
+                    inherited.and_then(toml::Value::as_bool),
+                    Some(true),
+                    "{file} must inherit workspace lints"
+                );
+            }
+            packages.insert(path.parent().expect("manifest directory").to_owned(), 0);
+        }
+    }
+    packages
+}
+
+fn count_lines(packages: &mut Packages, sizes: &mut Findings, path: &str, lines: usize) {
+    for dir in Path::new(path).ancestors().skip(1) {
+        if let Some(size) = packages.get_mut(dir) {
+            *size += lines;
+            break;
+        }
+    }
+    // Retain the existing implementation ratchet during migration.
     if separate_test(path) || path.ends_with("_tests.rs") || path.ends_with("/proptests.rs") {
         return;
     }
@@ -29,12 +81,27 @@ fn count_lines(sizes: &mut Findings, path: &str, lines: usize) {
     }
 }
 
-fn oversized(sizes: Findings) -> Findings {
-    sizes
-        .into_iter()
-        .filter(|(_, lines)| *lines > 8_000)
-        .map(|(package, lines)| (format!("{package} | crate lines | - | 1"), lines))
-        .collect()
+fn oversized(packages: Packages, sizes: Findings, total: usize) -> Findings {
+    let mut debt = Findings::new();
+    for (dir, lines) in packages {
+        if lines > MAX_PACKAGE_LINES {
+            debt.insert(format!("{} | package lines | - | 1", dir.display()), lines);
+        }
+    }
+    for (package, lines) in sizes {
+        if lines > 8_000 {
+            debt.insert(format!("{package} | crate lines | - | 1"), lines);
+        }
+    }
+    if total > MAX_RUST_LINES {
+        debt.insert(". | repository lines | - | 1".into(), total);
+    }
+    debt
+}
+
+fn separate_test(path: &str) -> bool {
+    path.split('/')
+        .any(|part| part == "tests" || part == "tests.rs")
 }
 
 struct Audit<'a> {
@@ -63,7 +130,7 @@ impl Audit<'_> {
 
     fn function(&mut self, sig: &syn::Signature, end: proc_macro2::Span) {
         let name = sig.ident.to_string();
-        let lines = end.end().line - sig.fn_token.span.start().line + 1;
+        let lines = end.end().line - sig.span().start().line + 1;
         self.record("function lines", &name, lines);
         self.record("arguments", &name, sig.inputs.len());
     }
@@ -91,15 +158,11 @@ impl<'ast> Visit<'ast> for Audit<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        if let Some(block) = &item.default {
-            self.function(&item.sig, block.brace_token.span.close());
-        } else {
-            self.record(
-                "arguments",
-                &item.sig.ident.to_string(),
-                item.sig.inputs.len(),
-            );
-        }
+        let end = match &item.default {
+            Some(block) => block.brace_token.span.close(),
+            None => item.semi_token.expect("trait signature terminator").span,
+        };
+        self.function(&item.sig, end);
         visit::visit_trait_item_fn(self, item);
     }
 
@@ -112,12 +175,11 @@ impl<'ast> Visit<'ast> for Audit<'_> {
 }
 
 fn scan_rust(path: &str, source: &str) -> Findings {
-    let separate_test = separate_test(path);
     let mut audit = Audit {
         path,
         findings: Findings::new(),
         occurrences: BTreeMap::new(),
-        separate_test,
+        separate_test: separate_test(path),
     };
     audit.record("file lines", "-", source.lines().count());
     let syntax = syn::parse_file(source).unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -126,74 +188,41 @@ fn scan_rust(path: &str, source: &str) -> Findings {
     audit.findings
 }
 
-fn maintained_paths(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .current_dir(root)
-        .output()
-        .expect("list maintained files");
-    assert!(output.status.success());
-    let paths = String::from_utf8(output.stdout).expect("UTF-8 paths");
-    paths
+fn git(args: &[&str]) -> String {
+    let output = Command::new("git").args(args).output().expect("run git");
+    assert!(output.status.success(), "git {args:?} failed");
+    String::from_utf8(output.stdout).expect("UTF-8 git output")
+}
+
+fn maintained_paths() -> Vec<String> {
+    git(&["ls-files", "-zco", "--exclude-standard"])
         .split('\0')
-        .filter(|path| !path.is_empty() && root.join(path).is_file())
+        .filter(|path| Path::new(path).is_file())
         .map(str::to_owned)
         .collect()
 }
 
-fn project_limit() -> usize {
-    let base = std::env::var("GIGASTT_RUST_BASE").unwrap_or_else(|_| "origin/main".into());
+fn project_limit() -> Option<usize> {
+    let base = std::env::var("GIGASTT_RUST_BASE").ok();
+    let reference = base.as_deref().unwrap_or("origin/main");
     let revision = Command::new("git")
-        .args(["merge-base", "HEAD", &base])
+        .args(["merge-base", "HEAD", reference])
         .output()
         .expect("resolve Rust size baseline");
-    if !revision.status.success() && std::env::var_os("GIGASTT_RUST_BASE").is_none() {
-        return MAX_RUST_LINES;
+    if !revision.status.success() {
+        assert!(base.is_none(), "cannot resolve Rust size baseline");
+        return None; // A checkout without origin/main still enforces the saved debt.
     }
-    assert!(
-        revision.status.success(),
-        "cannot resolve Rust size baseline"
-    );
     let commit = String::from_utf8(revision.stdout).expect("commit id");
-    let commit = commit.trim();
-    // The first batch establishes the limit for subsequent batches.
-    let policy = Command::new("git")
-        .args([
-            "show",
-            &format!("{commit}:scripts/maintenance/rust-policy/src/main.rs"),
-        ])
-        .output()
-        .expect("read previous policy");
-    assert!(
-        policy.status.success(),
-        "missing Rust size policy at baseline"
-    );
-    if !String::from_utf8_lossy(&policy.stdout).contains("MAX_RUST_LINES") {
-        return MAX_RUST_LINES;
-    }
-    baseline_rust_lines(commit).min(MAX_RUST_LINES)
-}
-
-fn baseline_rust_lines(commit: &str) -> usize {
-    let counts = Command::new("git")
-        .args(["grep", "-c", "^", commit, "--", "*.rs"])
-        .output()
-        .expect("count baseline Rust lines");
-    assert!(counts.status.success(), "cannot count baseline Rust lines");
-    let counts = String::from_utf8(counts.stdout).expect("Rust paths");
-    counts
+    let counts = git(&["grep", "-c", "^", commit.trim(), "--", "*.rs"]);
+    let total = counts
         .lines()
         .map(|line| {
             let (_, count) = line.rsplit_once(':').expect("line count");
             count.parse::<usize>().expect("numeric line count")
         })
-        .sum()
+        .sum();
+    Some(total)
 }
 
 fn check_project_size(lines: usize, limit: usize) {
@@ -203,30 +232,30 @@ fn check_project_size(lines: usize, limit: usize) {
     );
 }
 
-fn scan(root: &Path, paths: &[String]) -> Findings {
+fn scan(paths: &[String]) -> Findings {
+    let mut packages = packages(paths);
     let mut total = 0;
     let mut sizes = Findings::new();
     let mut findings = Findings::new();
     for path in paths {
-        if path == "CHANGELOG.md" {
-            continue;
-        }
         if path.ends_with(".rs") {
-            let source = fs::read_to_string(root.join(path)).expect("read Rust source");
+            let source = fs::read_to_string(path).expect("read Rust source");
             let lines = source.lines().count();
             total += lines;
-            count_lines(&mut sizes, path, lines);
+            count_lines(&mut packages, &mut sizes, path, lines);
             findings.extend(scan_rust(path, &source));
-        } else if path.ends_with(".md") {
-            let source = fs::read_to_string(root.join(path)).expect("read Markdown");
+        } else if path.ends_with(".md") && path != "CHANGELOG.md" {
+            let source = fs::read_to_string(path).expect("read Markdown");
             let lines = source.lines().count();
             if lines > 200 {
                 findings.insert(format!("{path} | markdown lines | - | 1"), lines);
             }
         }
     }
-    check_project_size(total, project_limit());
-    findings.extend(oversized(sizes));
+    if let Some(limit) = project_limit() {
+        check_project_size(total, limit);
+    }
+    findings.extend(oversized(packages, sizes, total));
     findings
 }
 
@@ -241,31 +270,22 @@ fn baseline(source: &str) -> Findings {
         .collect()
 }
 
-fn repository_root() -> PathBuf {
-    let output = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .output()
-        .expect("locate repository");
-    assert!(output.status.success(), "run inside the repository");
-    PathBuf::from(String::from_utf8(output.stdout).expect("UTF-8 path").trim())
-}
-
 fn main() {
-    let root = repository_root();
-    let paths = maintained_paths(&root);
-    let findings = scan(&root, &paths);
+    let root = git(&["rev-parse", "--show-toplevel"]);
+    std::env::set_current_dir(root.trim()).expect("enter repository");
+    let paths = maintained_paths();
+    let findings = scan(&paths);
     if std::env::args().nth(1).as_deref() == Some("--snapshot") {
         for (key, value) in findings {
             println!("{key}\t{value}");
         }
         return;
     }
-    let saved = fs::read_to_string(root.join("scripts/maintenance/rust-policy/baseline.tsv"))
-        .expect("read baseline");
+    let saved =
+        fs::read_to_string("scripts/maintenance/rust-policy/baseline.tsv").expect("read baseline");
     let allowed = baseline(&saved);
     let mut failures = changes(&findings, &allowed);
-    let inventory =
-        fs::read_to_string(root.join("docs/python-inventory.tsv")).expect("read Python inventory");
+    let inventory = fs::read_to_string("docs/python-inventory.tsv").expect("read Python inventory");
     failures.extend(python_scope::validate(&inventory, paths.clone()));
     failures.extend(directory_policy::validate(&paths));
     for failure in &failures {
@@ -278,17 +298,13 @@ fn main() {
 }
 
 fn changes(current: &Findings, allowed: &Findings) -> Vec<String> {
+    let keys: std::collections::BTreeSet<_> = current.keys().chain(allowed.keys()).collect();
     let mut failures = Vec::new();
-    for (key, value) in current {
-        let previous = allowed.get(key).copied().unwrap_or(0);
-        if *value > previous {
-            failures.push(format!("{key}: {value} (existing allowance: {previous})"));
-        }
-    }
-    for (key, value) in allowed {
+    for key in keys {
         let actual = current.get(key).copied().unwrap_or(0);
-        if actual < *value {
-            failures.push(format!("{key}: reduce baseline from {value} to {actual}"));
+        let previous = allowed.get(key).copied().unwrap_or(0);
+        if actual != previous {
+            failures.push(format!("{key}: {actual} (baseline: {previous})"));
         }
     }
     failures

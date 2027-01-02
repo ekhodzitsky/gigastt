@@ -1,118 +1,24 @@
 //! Exact batch-one author windowed greedy schedule for verified v4 RNNT.
 
-use anyhow::{Context, Result as AnyResult, anyhow, ensure};
-use std::sync::atomic::{AtomicBool, Ordering};
+use anyhow::{Result as AnyResult, anyhow, ensure};
+use std::sync::atomic::AtomicBool;
 
-use super::{LanguageHint, V4FrameGrid, V4Token, inference_error};
+use super::super::encoder::Encoded;
+use super::super::session::{
+    argmax_first, check_cancel, f32_output, f32_tensor, i64_tensor, run_session,
+};
+use super::{V4Token, inference_error};
 use crate::error::GigasttError;
-use crate::inference::N_MELS;
 use crate::model::{TranscriptStyle, V4_RNNT_SPLIT_ABI, multilingual_v2_abi};
-use crate::runtime::{RuntimeSession, Shape, Tensor, TensorData};
+use crate::runtime::{RuntimeSession, Tensor};
 
-pub(super) const CHANNELS: usize = 768;
-const MULTILINGUAL_CHANNELS: usize = 1024;
 const HIDDEN: usize = 320;
 const BLANK: usize = V4_RNNT_SPLIT_ABI.blank_id;
 const CLASSES: usize = BLANK + 1;
 const WINDOW: usize = 8;
 const MAX_SYMBOLS: usize = V4_RNNT_SPLIT_ABI.max_symbols_per_step;
 
-pub(in crate::inference::v4) fn check_cancel(
-    cancel: Option<&AtomicBool>,
-) -> Result<(), GigasttError> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-        Err(GigasttError::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-pub(in crate::inference::v4) fn run_session(
-    session: &dyn RuntimeSession,
-    inputs: &[Tensor],
-    cancel: Option<&AtomicBool>,
-) -> Result<Vec<Tensor>, GigasttError> {
-    check_cancel(cancel)?;
-    let result = session.run(inputs);
-    check_cancel(cancel)?;
-    result.map_err(Into::into)
-}
-
-pub(in crate::inference::v4) fn f32_tensor(
-    shape: &[usize],
-    data: Vec<f32>,
-) -> Result<Tensor, GigasttError> {
-    let shape = Shape::new(shape.to_vec());
-    Ok(Tensor::new(shape, TensorData::F32(data))?)
-}
-pub(in crate::inference::v4) fn i64_tensor(
-    shape: &[usize],
-    data: Vec<i64>,
-) -> Result<Tensor, GigasttError> {
-    let shape = Shape::new(shape.to_vec());
-    Ok(Tensor::new(shape, TensorData::I64(data))?)
-}
-pub(in crate::inference::v4) fn f32_output(
-    tensor: Tensor,
-    shape: &[usize],
-    label: &str,
-) -> AnyResult<Vec<f32>> {
-    ensure!(tensor.shape().dims() == shape, "unexpected {label} shape");
-    let TensorData::F32(data) = tensor.into_data() else {
-        anyhow::bail!("unexpected {label} element type");
-    };
-    ensure!(data.iter().all(|v| v.is_finite()), "non-finite {label}");
-    Ok(data)
-}
-
-pub(in crate::inference::v4) struct Encoded {
-    pub(in crate::inference::v4) data: Vec<f32>,
-    pub(in crate::inference::v4) physical: usize,
-    pub(in crate::inference::v4) valid: usize,
-    pub(in crate::inference::v4) channels: usize,
-}
 impl Encoded {
-    pub(super) fn from_profile_outputs(
-        outputs: Vec<Tensor>,
-        grid: &V4FrameGrid,
-        channels: usize,
-    ) -> AnyResult<Self> {
-        let [values, length]: [Tensor; 2] = outputs
-            .try_into()
-            .map_err(|_| anyhow!("expected two v4 encoder outputs"))?;
-        let physical = grid.encoder_frames();
-        let data = f32_output(values, &[1, channels, physical], "v4 encoder")?;
-        ensure!(
-            length.shape().dims() == [1],
-            "unexpected v4 encoded length shape"
-        );
-        let TensorData::I64(length) = length.into_data() else {
-            anyhow::bail!("unexpected v4 encoded length type");
-        };
-        let valid = usize::try_from(length[0]).context("negative v4 encoded length")?;
-        ensure!(
-            valid == grid.valid_encoder_frames() && 0 < valid && valid <= physical,
-            "v4 encoded valid length mismatch"
-        );
-        Ok(Self {
-            data,
-            physical,
-            valid,
-            channels,
-        })
-    }
-    /// Streaming uses a valid-sliced block before gathering W8.
-    pub(in crate::inference::v4) fn valid_prefix(mut self) -> Self {
-        if self.physical != self.valid {
-            self.data = self
-                .data
-                .chunks_exact(self.physical)
-                .flat_map(|channel| channel[..self.valid].iter().copied())
-                .collect();
-            self.physical = self.valid;
-        }
-        self
-    }
     fn window(&self, pos: usize) -> Result<Tensor, GigasttError> {
         // Gather through the physical tail, including padding. Only the
         // valid prefix participates in token selection.
@@ -123,40 +29,6 @@ impl Encoded {
             }
         }
         f32_tensor(&[1, self.channels, WINDOW], values)
-    }
-}
-
-pub(super) enum Encoder<'a> {
-    Bilingual(&'a dyn RuntimeSession),
-    Multilingual(&'a dyn RuntimeSession, LanguageHint),
-}
-
-impl Encoder<'_> {
-    pub(super) fn run(
-        self,
-        values: Vec<f32>,
-        grid: &V4FrameGrid,
-        cancel: Option<&AtomicBool>,
-    ) -> Result<Encoded, GigasttError> {
-        let mel = grid.mel_frames();
-        if values.len() != N_MELS * mel || values.iter().any(|x| !x.is_finite()) {
-            return Err(inference_error(anyhow!("invalid v4 mel tensor")));
-        }
-        let length =
-            i64::try_from(grid.valid_mel_frames()).map_err(|err| inference_error(err.into()))?;
-        let mel = f32_tensor(&[1, N_MELS, mel], values)?;
-        let length = i64_tensor(&[1], vec![length])?;
-        let (outputs, channels) = match self {
-            Self::Bilingual(session) => (run_session(session, &[mel, length], cancel)?, CHANNELS),
-            Self::Multilingual(session, language) => {
-                let vector = f32_tensor(&[1, 32], Vec::from(language.as_vector()))?;
-                (
-                    run_session(session, &[mel, length, vector], cancel)?,
-                    MULTILINGUAL_CHANNELS,
-                )
-            }
-        };
-        Encoded::from_profile_outputs(outputs, grid, channels).map_err(inference_error)
     }
 }
 
@@ -198,18 +70,6 @@ fn predictor(
         h: f32_output(h, &[1, 1, HIDDEN], "v4 predictor hidden state").map_err(inference_error)?,
         c: f32_output(c, &[1, 1, HIDDEN], "v4 predictor cell state").map_err(inference_error)?,
     })
-}
-
-pub(in crate::inference::v4) fn argmax_first(row: &[f32]) -> usize {
-    // Only validated, finite, nonempty log-softmax rows reach here. Strict
-    // comparison retains the first index on an equal score (author argmax).
-    let mut best = 0;
-    for (index, &value) in row.iter().enumerate().skip(1) {
-        if value > row[best] {
-            best = index;
-        }
-    }
-    best
 }
 
 /// The prediction cache is deliberately carried across blank-only blocks.

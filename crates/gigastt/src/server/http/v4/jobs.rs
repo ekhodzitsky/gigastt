@@ -109,11 +109,10 @@ pub(super) async fn submit_job(
     uri: Uri,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let params = FileParams::parse(&uri)?;
-    let hint = validate_params(&params, state.runner.style, state.runner.family)?;
+    let (export, hint) = state.runner.file_options(&uri)?;
     let jobs = require_jobs(&state)?;
     let limits = &state.runner.limits;
-    let input = (params.export, body);
+    let input = (export, body);
     if matches!(state.runner.family, FileFamily::MultilingualV2(_)) {
         let store = state.runner.job_store.as_ref().ok_or_else(|| {
             api_error(

@@ -35,8 +35,13 @@ const fn layer_cache_shapes() -> [&'static [usize]; 54] {
         shapes[i] = match STEP_INPUTS[FIRST_CACHE + i].shape {
             [1, 32, 768] => &[1, 32, 768],
             [1, 768, 2] => &[1, 768, 2],
-            [1, 16, 1024] => &[1, 16, 1024],
-            _ => panic!("unexpected streaming layer cache shape"),
+            shape => {
+                assert!(
+                    matches!(shape, [1, 16, 1024]),
+                    "unexpected streaming layer cache shape"
+                );
+                &[1, 16, 1024]
+            }
         };
         i += 1;
     }

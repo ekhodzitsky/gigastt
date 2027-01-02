@@ -8,7 +8,6 @@
 //!
 //! Replaces `onnx-pb 0.1.4` (unmaintained, pinned to `prost 0.6`).
 
-#![allow(clippy::all)]
-#![allow(missing_docs)]
+#![allow(clippy::all, missing_docs, reason = "Generated ONNX protobuf bindings")]
 
 include!(concat!(env!("OUT_DIR"), "/onnx.rs"));

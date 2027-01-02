@@ -58,3 +58,12 @@ fn test_cache_gc_dry_run_reports_changes_and_handles_closed_stdout() {
     expect_closed_stdout_error(cmd);
     assert_eq!(std::fs::read(stale).unwrap(), b"stale");
 }
+
+#[cfg(v4_inference)]
+#[test]
+fn test_v4_output_rejects_input_before_model_setup() {
+    let args = "transcribe output.txt --output output.txt --model-family gigaam_v4 \
+                --model-head rnnt --model-precision fp32 --transcript-style raw --v4-mkl-runtime-dir mkl";
+    let args: Vec<_> = args.split_whitespace().collect();
+    super::assert_preflight_error(&args, 1, &["--output output.txt points to the input audio"]);
+}

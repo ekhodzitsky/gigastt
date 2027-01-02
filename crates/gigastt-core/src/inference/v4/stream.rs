@@ -11,6 +11,10 @@ use acoustic::AcousticCache;
 #[cfg(test)]
 mod trace_tests;
 #[cfg(all(test, not(miri)))]
+use super::engine::rnnt::Prediction;
+#[cfg(test)]
+use super::engine::rnnt::Trace;
+#[cfg(all(test, not(miri)))]
 use acoustic::{acoustic_outputs, scalar, take_mel};
 use decoder::*;
 use packet::{Packet, State, StreamProfile};
@@ -27,12 +31,10 @@ use std::sync::{
 
 use super::{
     LanguageHint, SAMPLE_RATE, V4Frontend, V4Token, V4Tokenizer, complete_mel_frames,
-    engine::{
-        acquire_request_slot,
-        decode::{self, Encoded, GreedyState, f32_output, f32_tensor, i64_tensor, run_session},
-        inference_error, model_error,
-    },
+    encoder::{CHANNELS, Encoded, MULTILINGUAL_CHANNELS},
+    engine::{Head, acquire_request_slot, inference_error, model_error, rnnt::GreedyState},
     group_word_spans_at,
+    session::{check_cancel, f32_output, f32_tensor, i64_tensor, run_session},
 };
 use crate::{
     error::GigasttError,
@@ -40,23 +42,13 @@ use crate::{
         HOP_LENGTH as HOP, N_FFT as WINDOW, N_MELS as MELS, SECONDS_PER_FRAME as FRAME_SECONDS,
     },
     model::{
-        CtcStreamingArtifactRole as CtcRole, MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES,
-        MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES, PackHead, QualifiedMultilingualStreamingPack,
-        QualifiedV4CtcStreamingPack, QualifiedV4StreamingPack, StreamingArtifactRole as Role,
-        TranscriptStyle, V4_STREAMING_FRONT_CACHE_SHAPES, V4_STREAMING_LAYER_CACHE_SHAPES,
-        V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
+        MULTILINGUAL_STREAMING_FRONT_CACHE_SHAPES, MULTILINGUAL_STREAMING_LAYER_CACHE_SHAPES,
+        PackHead, TranscriptStyle, V4_STREAMING_FRONT_CACHE_SHAPES,
+        V4_STREAMING_LAYER_CACHE_SHAPES, V4_STREAMING_LEFT_CONTEXT_FRAMES, V4StreamContext,
     },
-    runtime::{
-        RuntimeSession, Tensor, TensorData,
-        ort::v4::{
-            load_multilingual_streaming_cpu, load_verified_ctc_streaming_cpu,
-            load_verified_streaming_cpu,
-        },
-    },
+    runtime::{RuntimeSession, Tensor, TensorData},
     transcript::{ConfidenceAccumulator, WordInfo},
 };
-
-const CHANNELS: usize = 768;
 
 /// Native streaming accepts at most one second of canonical PCM per call.
 pub const V4_STREAM_MAX_PACKET_SAMPLES: usize = SAMPLE_RATE;
@@ -105,7 +97,7 @@ pub struct V4StreamingDelta {
     /// lexical word is not yet publishable. These tokens are never replayed.
     pub tokens: Vec<V4Token>,
     #[cfg(test)]
-    trace: decode::Trace,
+    trace: Trace,
     #[cfg(test)]
     ctc_log_probs: Vec<f32>,
     #[cfg(test)]
@@ -118,7 +110,7 @@ impl V4StreamingDelta {
             words: Vec::new(),
             tokens: Vec::new(),
             #[cfg(test)]
-            trace: decode::Trace::default(),
+            trace: Trace::default(),
             #[cfg(test)]
             ctc_log_probs: Vec::new(),
             #[cfg(test)]
@@ -267,7 +259,7 @@ impl V4StreamingSession {
         if state.finished {
             return Ok(state.empty_packet());
         }
-        decode::check_cancel(cancel)?;
+        check_cancel(cancel)?;
         let samples = state.samples_after(pcm)?;
         let slot = acquire_request_slot(&self.engine.request, cancel)?;
         let packet = Packet {

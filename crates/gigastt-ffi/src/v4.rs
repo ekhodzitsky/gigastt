@@ -75,7 +75,7 @@ fn core_error(error: &GigasttError) -> *mut c_char {
     target_arch = "x86_64",
     target_env = "gnu"
 ))]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "Read a caller-owned C string")]
 unsafe fn read_string<'a>(raw: *const c_char) -> Result<&'a str, &'static str> {
     if raw.is_null() {
         return Err("required string is NULL");
@@ -115,7 +115,7 @@ fn validated_audio_path(value: &str) -> Result<PathBuf, &'static str> {
 }
 
 /// Whether this library was built with the qualified optional v4 backend.
-#[allow(unsafe_code)] // Exported C ABI symbol.
+#[allow(unsafe_code, reason = "Export the C ABI symbol")]
 #[unsafe(no_mangle)]
 pub extern "C" fn gigastt_v4_supported() -> bool {
     cfg!(all(
@@ -133,7 +133,7 @@ pub extern "C" fn gigastt_v4_supported() -> bool {
 /// Each argument must be NULL or point to readable, NUL-terminated UTF-8
 /// storage in one allocation, shorter than `isize::MAX` including the NUL,
 /// not mutated during the call. A returned engine belongs only to the v4 ABI.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_v4_engine_new(
     pack_dir: *const c_char,
@@ -180,7 +180,7 @@ pub unsafe extern "C" fn gigastt_v4_engine_new(
             target_env = "gnu"
         )))]
         {
-            let _ = (pack_dir, mkl_runtime_dir, style);
+            let _unsupported_inputs = (pack_dir, mkl_runtime_dir, style);
             construction_error("unsupported_capability", UNSUPPORTED)
         }
     })
@@ -196,7 +196,7 @@ pub unsafe extern "C" fn gigastt_v4_engine_new(
 /// `engine` is a live opaque v4 handle (invalid/freed IDs are rejected).
 /// `audio_path` must meet the string contract of `gigastt_v4_engine_new`.
 /// A concurrent free is safe after lookup; it does not cancel an in-flight call.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_v4_transcribe_file(
     engine: *mut GigasttV4Engine,
@@ -217,7 +217,7 @@ pub unsafe extern "C" fn gigastt_v4_transcribe_file(
             }
         }
         #[cfg(not(all(feature="v4-mkl", target_os="linux", target_arch="x86_64", target_env="gnu")))]
-        { let _=(engine,audio_path); error_json("unsupported_capability",UNSUPPORTED) }
+        { let _unsupported_inputs = (engine, audio_path); error_json("unsupported_capability",UNSUPPORTED) }
     }).unwrap_or_else(|| error_json("inference_error", "v4 transcription failed"))
 }
 
@@ -227,31 +227,30 @@ pub unsafe extern "C" fn gigastt_v4_transcribe_file(
 /// # Safety
 /// Pass only an opaque handle returned by the library or NULL; do not
 /// dereference the pointer. Concurrent in-flight recognition may complete.
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "Exported C ABI boundary")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gigastt_v4_engine_free(engine: *mut GigasttV4Engine) {
-    let _ = catch_ffi_panic("gigastt_v4_engine_free", || {
+    catch_ffi_panic("gigastt_v4_engine_free", || {
         #[cfg(all(
             feature = "v4-mkl",
             target_os = "linux",
             target_arch = "x86_64",
             target_env = "gnu"
         ))]
-        {
-            take_v4_engine(engine);
-        }
+        drop(take_v4_engine(engine));
         #[cfg(not(all(
             feature = "v4-mkl",
             target_os = "linux",
             target_arch = "x86_64",
             target_env = "gnu"
         )))]
-        let _ = engine;
-    });
+        let _unsupported_handle = engine;
+    })
+    .unwrap_or_default();
 }
 
 #[cfg(test)]
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "Exercise the v4 C ABI with test-owned data")]
 mod tests {
     use super::*;
     use std::ffi::{CStr, CString};

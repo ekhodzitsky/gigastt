@@ -2,6 +2,15 @@
 use super::*;
 
 impl ArtifactRole {
+    /// Predictor, joiner and tokenizer of the same output style.
+    pub(crate) fn for_style(style: TranscriptStyle) -> (Self, Self, Self) {
+        use ArtifactRole::*;
+        match style {
+            TranscriptStyle::Raw => (RawDecoder, RawJoint, RawTokenizer),
+            TranscriptStyle::E2e => (E2eDecoder, E2eJoint, E2eTokenizer),
+        }
+    }
+
     /// Stable role name used in manifests and content identities.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -93,15 +102,11 @@ impl VersionedPackDescriptor {
             "unsupported model pack schema version"
         );
         ensure!(
-            self.family == PackFamily::GigaamV4
-                && self.head == PackHead::Rnnt
-                && self.abi == PackAbi::V4RnntSplitV1,
+            (self.family, self.head) == V4_RNNT && self.abi == PackAbi::V4RnntSplitV1,
             "unsupported model pack family/head/ABI"
         );
         ensure!(
-            self.mode == PackMode::FullContext
-                && self.precision == ModelPrecision::Fp32
-                && self.provider == "cpu",
+            self.mode == PackMode::FullContext && cpu_fp32(self.precision, &self.provider),
             "only the explicit CPU FP32 full-context v4 split profile is qualified"
         );
         ensure!(
@@ -221,7 +226,7 @@ impl PackSelection {
     }
 }
 
-#[cfg(v4_inference)]
+#[cfg(v4_ort)]
 impl VerifiedV4Graph {
     pub(crate) fn role(&self) -> ArtifactRole {
         self.role
@@ -245,14 +250,11 @@ impl QualifiedV4Pack {
     /// Re-read the selected small tokenizer and verify the bytes passed to its
     /// parser; a validated pack snapshot alone does not protect mutable files.
     pub(crate) fn read_tokenizer_bytes(&self, style: TranscriptStyle) -> Result<Vec<u8>> {
-        let role = match style {
-            TranscriptStyle::Raw => ArtifactRole::RawTokenizer,
-            TranscriptStyle::E2e => ArtifactRole::E2eTokenizer,
-        };
-        self.read_verified_artifact_bytes(role)
+        let (_, _, tokenizer) = ArtifactRole::for_style(style);
+        self.read_verified_artifact_bytes(tokenizer)
     }
 
-    #[cfg(v4_inference)]
+    #[cfg(v4_ort)]
     pub(crate) fn read_graph_bytes(&self, role: ArtifactRole) -> Result<VerifiedV4Graph> {
         ensure!(
             !matches!(
@@ -303,18 +305,7 @@ impl QualifiedV4Pack {
     }
 
     fn selected_files(&self, style: TranscriptStyle) -> Result<V4HeadFiles> {
-        let (decoder, joint, tokenizer) = match style {
-            TranscriptStyle::Raw => (
-                ArtifactRole::RawDecoder,
-                ArtifactRole::RawJoint,
-                ArtifactRole::RawTokenizer,
-            ),
-            TranscriptStyle::E2e => (
-                ArtifactRole::E2eDecoder,
-                ArtifactRole::E2eJoint,
-                ArtifactRole::E2eTokenizer,
-            ),
-        };
+        let (decoder, joint, tokenizer) = ArtifactRole::for_style(style);
         let mut hash = Sha256::new();
         hash_field(&mut hash, b"gigastt/versioned-pack/selection-v1");
         hash_field(&mut hash, self.identity.as_bytes());

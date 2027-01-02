@@ -99,23 +99,12 @@ pub(in super::super) fn exact_full_context_archive(summary: &Value, archived: &V
     exact
 }
 
-const RNNT_TIMING_PIECES: [&str; 11] = [
-    "▁«",
-    "мир",
-    "!»",
-    "▁",
-    "…",
-    "▁Да,",
-    "。",
-    "▁$",
-    "！",
-    "▁",
-    "слово",
-];
-
 #[test]
 fn test_rnnt_word_timing_uses_lexical_pieces() {
     let grid = V4FrameGrid::new(6400, 6400).unwrap();
+    let pieces: Vec<_> = "▁« мир !» ▁ … ▁Да, 。 ▁$ ！ ▁ слово"
+        .split_whitespace()
+        .collect();
     let tokens = [0, 1, 4, 5, 6, 6, 7, 7, 8, 8, 9]
         .into_iter()
         .zip([0.25, 1.0, 0.25, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5])
@@ -126,21 +115,21 @@ fn test_rnnt_word_timing_uses_lexical_pieces() {
             confidence,
         })
         .collect::<Vec<_>>();
-    let (words, spans) =
-        super::super::words::rnnt_words(&RNNT_TIMING_PIECES, &tokens, &grid).unwrap();
+    let (words, spans) = super::super::words::rnnt_words(&pieces, &tokens, &grid).unwrap();
+    // Absolute sample boundaries, independent of the production frame conversion.
     let expected = [
-        ("«мир!»", 1, 1),
-        ("…", 5, 6),
-        ("Да,。", 6, 6),
-        ("$！", 7, 7),
-        ("слово", 9, 9),
+        ("«мир!»", 640, 1280),
+        ("…", 3200, 4480),
+        ("Да,。", 3840, 4480),
+        ("$！", 4480, 5120),
+        ("слово", 5760, 6400),
     ];
     assert_eq!(spans, [0..3, 3..5, 5..7, 7..9, 9..11]);
     assert_eq!(words.len(), expected.len());
     for (word, (text, start, end)) in words.iter().zip(expected) {
         assert_eq!(word.word, text);
-        assert_eq!(word.start, grid.frame_bounds(start).unwrap().0);
-        assert_eq!(word.end, grid.frame_bounds(end).unwrap().1);
+        assert_eq!(word.start, start as f64 / 16000.);
+        assert_eq!(word.end, end as f64 / 16000.);
         assert_eq!(word.confidence, 0.5);
     }
 }

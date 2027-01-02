@@ -18,9 +18,6 @@ pub(crate) async fn run_transcribe(
     mut args: TranscribeArgs,
     selection: Option<V4Selection>,
 ) -> Result<()> {
-    if let Some(selection) = selection {
-        return crate::v4_cli::transcribe(selection, args).await;
-    }
     let file = args.file.as_str();
     let meta = fs::metadata(file).with_context(|| format!("Cannot access audio file: {file}"))?;
     ensure!(!meta.is_dir(), "{file} is a directory. Pass an audio file.");
@@ -40,10 +37,17 @@ pub(crate) async fn run_transcribe(
         let valid = parent.as_os_str().is_empty() || parent.is_dir();
         ensure!(valid, "--output {path} needs an existing parent directory");
     }
-    let rendered = format.render(&transcribe_file(args, raw).await?, &opts);
+    let legacy = selection.is_none();
+    let result = match selection {
+        Some(profile) => crate::v4_cli::transcribe(profile, args).await?,
+        None => transcribe_file(args, raw).await?,
+    };
+    let rendered = format.render(&result, &opts);
     if let Some(path) = output {
         write_output(&path, input, &rendered).with_context(|| format!("failed to write {path}"))?;
-        tracing::info!("Wrote {format} export to {path}");
+        if legacy {
+            tracing::info!("Wrote {format} export to {path}");
+        }
     } else {
         writeln!(stdout().lock(), "{rendered}").context("failed to write stdout")?;
     }

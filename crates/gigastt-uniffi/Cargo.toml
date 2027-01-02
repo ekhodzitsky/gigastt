@@ -43,3 +43,6 @@ path = "src/bin/uniffi-bindgen.rs"
 # Reuse model-free fault injection; both dependencies already exist in the workspace.
 gigastt-core = { version = "2.24.0", path = "../gigastt-core", default-features = false, features = ["__internals"] }
 tempfile = "3"
+
+[lints]
+workspace = true

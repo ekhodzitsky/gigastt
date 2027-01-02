@@ -5,6 +5,7 @@ use crate::server::{
     jobs::InMemoryJobStore,
     ws::native_v4::{NativeState, NativeV4Streaming},
 };
+pub use crate::v4_file::{v4_ctc_result, v4_result};
 use axum::body::Bytes;
 use gigastt_core::{
     error::GigasttError,
@@ -12,7 +13,7 @@ use gigastt_core::{
         TranscribeResult,
         v4::{
             GIGAAM_VAD_MAX_INPUT_SECONDS, GigaamVad, LanguageHint, MultilingualV2Engine,
-            V4CtcEngine, V4CtcTranscription, V4Engine, V4Transcription,
+            V4CtcEngine, V4Engine,
         },
     },
     model::{PackHead, TranscriptStyle, ctc_classes},
@@ -39,27 +40,6 @@ use runner::{RunError, api_run_error};
 mod native_metrics_tests;
 #[cfg(test)]
 mod tests;
-
-/// The legacy response envelope is a transport shape, not a legacy inference
-/// path. Preserve the complete SentencePiece text and author word groups.
-pub fn v4_result(result: V4Transcription) -> TranscribeResult {
-    TranscribeResult {
-        text: result.text,
-        words: result.words,
-        duration_s: result.duration_s,
-        confidence: result.confidence,
-    }
-}
-
-/// Preserve CTC's literal output while using the existing file response envelope.
-pub fn v4_ctc_result(result: V4CtcTranscription) -> TranscribeResult {
-    TranscribeResult {
-        text: result.text,
-        words: result.words,
-        duration_s: result.duration_s,
-        confidence: result.confidence,
-    }
-}
 
 type NativeRun = Arc<
     dyn Fn(Bytes, Option<f64>, LanguageHint, &AtomicBool) -> Result<TranscribeResult, GigasttError>
@@ -142,9 +122,6 @@ impl FileFamily {
         let family = self.name().replace('_', "-");
         format!("{family}-{}-{}-fp32", self.head().as_str(), style.as_str())
     }
-}
-fn style_name(style: TranscriptStyle) -> &'static str {
-    style.as_str()
 }
 
 /// The loaded decoder and the model capabilities advertised to clients.
